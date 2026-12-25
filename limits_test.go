@@ -289,7 +289,7 @@ var notListed = map[string]string{
 	"internal/regogen.maxPlainGroups":                          "a choice of how Go finds the groups an input satisfies; nothing fails",
 	"internal/regogen/spectables.maxProblems":                  "the problems one load of the embedded specification table reports",
 	"internal/tenant.maxResponseBytes":                         "a package no binary imports",
-	"internal/tenant.maxNameBytes":                             "a package no binary imports",
+	"internal/tenant.maxIDBytes":                               "a package no binary imports",
 	"internal/tenant.maxRetryDelay":                            "a package no binary imports",
 	"components/authz-agent/internal/authn.DefaultHTTPTimeout": "the trusted providers, documented with AUTHZ_JWKS_HTTP_TIMEOUT; token limits wait for the pull requests on tokens",
 	"components/authz-agent/internal/m2m.maxBackoff":           "the M2M token; token limits wait for the pull requests on tokens",

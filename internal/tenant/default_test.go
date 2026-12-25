@@ -21,6 +21,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -58,6 +59,8 @@ type fakeManager struct {
 	mu sync.Mutex
 	// next is the reply to the next request and to every later one.
 	next reply
+	// at holds the reply to each address that gets another one than next.
+	at map[string]reply
 	// block, when set, holds every request until its context ends.
 	block bool
 	// gate, when set, holds every request until it is closed.
@@ -86,6 +89,9 @@ func (f *fakeManager) RoundTrip(r *http.Request) (*http.Response, error) {
 	f.accepts = append(f.accepts, r.Header.Get("Accept"))
 	f.times = append(f.times, time.Now())
 	next, block, gate := f.next, f.block, f.gate
+	if own, ok := f.at[r.URL.String()]; ok {
+		next = own
+	}
 	f.mu.Unlock()
 	if block {
 		<-r.Context().Done()
@@ -173,24 +179,21 @@ func runBriefly(t *testing.T, d *Default) {
 }
 
 func TestNewDefault_UsesTheNameAsGivenWithoutTenantManager(t *testing.T) {
-	longest := strings.Repeat("a", 128)
-	twoByteLetters := strings.Repeat("é", 64)
+	longName := strings.Repeat("a", maxIDBytes+1)
 	tests := []struct {
 		name   string
 		tenant string
 		want   string
 	}{
 		{"no name", "", "default"},
-		{"letters", "acme", "acme"},
-		{"one character", "a", "a"},
-		{"every sign tenant-manager takes", "a.b_c-d", "a.b_c-d"},
-		{"digits and upper case", "Tenant42", "Tenant42"},
-		{"128 bytes", longest, longest},
-		{"a colon and an at sign", "a:b@c", "a:b@c"},
-		{"a space", "a b", "a b"},
-		{"a slash", "a/b", "a/b"},
+		{"a blank name", " \t", "default"},
+		{"white space around the name", " acme\n", "acme"},
+		{"a space inside", "North West", "North West"},
 		{"a letter outside ASCII", "café", "café"},
-		{"128 bytes of two-byte letters", twoByteLetters, twoByteLetters},
+		{"a slash", "a/b", "a/b"},
+		{"dots alone", "..", ".."},
+		{"a line break inside", "a\nb", "a\nb"},
+		{"more bytes than an identifier", longName, longName},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -206,8 +209,7 @@ func TestNewDefault_UsesTheNameAsGivenWithoutTenantManager(t *testing.T) {
 }
 
 // White space is not an address: a deployment that blanks the setting with a
-// space or a line break has no tenant-manager, and its name is used as given,
-// even one tenant-manager would not take.
+// space or a line break has no tenant-manager, and its name is used as given.
 func TestNewDefault_ReadsABlankManagerURLAsNoTenantManager(t *testing.T) {
 	for _, address := range []string{" ", "\t\n"} {
 		t.Run(fmt.Sprintf("%q", address), func(t *testing.T) {
@@ -230,75 +232,6 @@ func TestDefault_RunSendsNoRequestWithoutTenantManager(t *testing.T) {
 	runBriefly(t, d)
 	if got := manager.requests(); len(got) != 0 {
 		t.Errorf("Run() sent %q, want no request", got)
-	}
-}
-
-func TestNewDefault_RefusesANameTenantManagerDoesNotTake(t *testing.T) {
-	tests := []struct {
-		name  string
-		value string
-	}{
-		{"129 characters", strings.Repeat("a", 129)},
-		{"a space", "a b"},
-		{"a slash", "a/b"},
-		{"a letter outside ASCII", "caf\u00e9"},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if _, err := NewDefault(Config{Name: tt.value, ManagerURL: managerURL}); err == nil {
-				t.Errorf("NewDefault(Name: %q, ManagerURL: %q) error = nil, want an error", tt.value, managerURL)
-			}
-		})
-	}
-}
-
-// A name used as given is the key of the policy data, so a control character
-// or broken UTF-8, such as a line break left over from the configuration, is
-// refused at start.
-func TestNewDefault_RefusesANameThatCannotBeUsedAsGiven(t *testing.T) {
-	tests := []struct {
-		name  string
-		value string
-	}{
-		{"129 bytes", strings.Repeat("a", 129)},
-		{"128 bytes of two-byte letters and one more byte", strings.Repeat("\u00e9", 64) + "a"},
-		{"a line break", "a\nb"},
-		{"a tab", "a\tb"},
-		{"DEL", "a\x7fb"},
-		{"a C1 control character", "a\u0085b"},
-		{"broken UTF-8", "a\xffb"},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if _, err := NewDefault(Config{Name: tt.value}); err == nil {
-				t.Errorf("NewDefault(Name: %q) error = nil, want an error", tt.value)
-			}
-		})
-	}
-}
-
-// The error of a refused name reaches the log of a failed start, so it quotes
-// the name and cuts it after 64 bytes with the cut marked.
-func TestNewDefault_QuotesTheRefusedNameInItsError(t *testing.T) {
-	tests := []struct {
-		name   string
-		tenant string
-		quoted string
-	}{
-		{"a short name", "a/b", `"a/b"`},
-		{"64 bytes", strings.Repeat("a", 63) + "/", `"` + strings.Repeat("a", 63) + `/"`},
-		{"65 bytes", strings.Repeat("a", 64) + "/", `"` + strings.Repeat("a", 64) + `"...`},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			_, err := NewDefault(Config{Name: tt.tenant, ManagerURL: managerURL})
-			if err == nil {
-				t.Fatalf("NewDefault(Name: %q) error = nil, want an error", tt.tenant)
-			}
-			if want := "default tenant " + tt.quoted + ": "; !strings.HasPrefix(err.Error(), want) {
-				t.Errorf("NewDefault(Name: %q) error = %q, want it to start with %q", tt.tenant, err, want)
-			}
-		})
 	}
 }
 
@@ -336,6 +269,7 @@ func TestNewDefault_RefusesAnInvalidManagerURL(t *testing.T) {
 
 func TestDefault_RunAsksTenantManagerForTheName(t *testing.T) {
 	const path = "/api/v4/tenant-manager/registration/tenants?dns="
+	longName := strings.Repeat("a", maxIDBytes+1)
 	tests := []struct {
 		name       string
 		managerURL string
@@ -344,6 +278,12 @@ func TestDefault_RunAsksTenantManagerForTheName(t *testing.T) {
 	}{
 		{"default name", managerURL, "", managerURL + path + "default"},
 		{"named tenant", managerURL, "acme", managerURL + path + "acme"},
+		{"white space around the name", managerURL, " acme\n", managerURL + path + "acme"},
+		{"a space inside the name", managerURL, "North West", managerURL + path + "North+West"},
+		{"a letter outside ASCII", managerURL, "café", managerURL + path + "caf%C3%A9"},
+		{"signs that end a query parameter", managerURL, "a&dns=b#c", managerURL + path + "a%26dns%3Db%23c"},
+		{"dots alone", managerURL, "..", managerURL + path + ".."},
+		{"more bytes than an identifier", managerURL, longName, managerURL + path + longName},
 		{"trailing slash", managerURL + "/", "acme", managerURL + path + "acme"},
 		{"white space around the URL", " " + managerURL + "\n", "acme", managerURL + path + "acme"},
 		{"https and a path", "https://gateway/tenants/", "acme", "https://gateway/tenants" + path + "acme"},
@@ -440,10 +380,9 @@ func TestDefault_TakesTheIdentifierFromTheAnswer(t *testing.T) {
 	}{
 		{"UUID", reply{status: http.StatusOK, body: uuid}, uuid},
 		{"one character", reply{status: http.StatusOK, body: "a"}, "a"},
+		{"dots around a letter", reply{status: http.StatusOK, body: ".a."}, ".a."},
 		{"trailing newline", reply{status: http.StatusOK, body: uuid + "\n"}, uuid},
 		{"leading space", reply{status: http.StatusOK, body: " " + uuid}, uuid},
-		{"status 201", reply{status: http.StatusCreated, body: uuid}, uuid},
-		{"status 299", reply{status: 299, body: uuid}, uuid},
 		{"128 characters", reply{status: http.StatusOK, body: longest}, longest},
 		{"1024 bytes", reply{status: http.StatusOK, body: uuid + strings.Repeat(" ", 1024-len(uuid))}, uuid},
 	}
@@ -470,7 +409,11 @@ func TestDefault_RetriesAfterAnAnswerThatGivesNoIdentifier(t *testing.T) {
 		{"token refused", reply{status: http.StatusUnauthorized}},
 		{"server error", reply{status: http.StatusInternalServerError}},
 		{"identifier beside a failure status", reply{status: http.StatusServiceUnavailable, body: uuid}},
-		{"redirect", reply{status: http.StatusFound, location: "http://elsewhere/", body: uuid}},
+		{"redirect to another host", reply{status: http.StatusFound, location: "http://elsewhere/", body: uuid}},
+		{"redirect without a Location", reply{status: http.StatusFound, body: uuid}},
+		{"identifier beside HTTP 201", reply{status: http.StatusCreated, body: uuid}},
+		{"identifier beside HTTP 202", reply{status: http.StatusAccepted, body: uuid}},
+		{"part of the identifier beside HTTP 206", reply{status: http.StatusPartialContent, body: uuid[:8]}},
 		{"status 300", reply{status: http.StatusMultipleChoices, body: uuid}},
 		{"status below 200", reply{status: http.StatusSwitchingProtocols, body: uuid}},
 		{"no token yet", reply{err: outbound.ErrNoToken}},
@@ -480,6 +423,8 @@ func TestDefault_RetriesAfterAnAnswerThatGivesNoIdentifier(t *testing.T) {
 		{"URL", reply{status: http.StatusOK, body: "http://elsewhere/"}},
 		{"slash", reply{status: http.StatusOK, body: "a/b"}},
 		{"space inside", reply{status: http.StatusOK, body: "a b"}},
+		{"one dot", reply{status: http.StatusOK, body: "."}},
+		{"two dots", reply{status: http.StatusOK, body: ".."}},
 		{"129 characters", reply{status: http.StatusOK, body: strings.Repeat("a", 129)}},
 		{"1025 bytes", reply{status: http.StatusOK, body: uuid + strings.Repeat(" ", 1025-len(uuid))}},
 	}
@@ -672,42 +617,125 @@ func TestDefault_RunQuotesTheRefusedResponseBodyInItsWarning(t *testing.T) {
 	}
 }
 
+func TestDefault_RunFollowsARedirectThatKeepsTheSchemeHostAndPort(t *testing.T) {
+	tests := []struct {
+		name     string
+		status   int
+		location string
+		target   string
+	}{
+		{"301 to an absolute URL", http.StatusMovedPermanently, managerURL + "/v5/tenants", managerURL + "/v5/tenants"},
+		{"302 to a path", http.StatusFound, "/v5/tenants", managerURL + "/v5/tenants"},
+		{"308 to a query", http.StatusPermanentRedirect, "?name=default", managerURL + "/api/v4/tenant-manager/registration/tenants?name=default"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			manager := &fakeManager{next: reply{status: tt.status, location: tt.location},
+				at: map[string]reply{tt.target: {status: http.StatusOK, body: uuid}}}
+			d := newDefault(t, Config{ManagerURL: managerURL, Transport: manager})
+			runBriefly(t, d)
+			if got := d.ID(); got != uuid {
+				t.Errorf("ID() = %q, want %q", got, uuid)
+			}
+			if got, want := manager.requests(), []string{lookupURL, tt.target}; !slices.Equal(got, want) {
+				t.Errorf("requests = %q, want %q", got, want)
+			}
+		})
+	}
+}
+
 // A refused redirect leaves the service not ready until the URL changes, so
-// the warning of every 3xx says that redirects are not followed and names the
-// address the redirect points to; a 4xx says nothing about redirects.
-func TestDefault_RunNamesTheTargetOfARefusedRedirect(t *testing.T) {
-	const target = "https://tenant-manager:8443/api"
+// the warning names the address the redirect points to, by its origin alone,
+// and the setting to change.
+func TestDefault_RunRefusesARedirectToAnotherSchemeHostOrPort(t *testing.T) {
+	tests := []struct {
+		name     string
+		location string
+		origin   string
+		why      string
+	}{
+		{"another host", "http://elsewhere:8080/session/1", "http://elsewhere:8080", "another host"},
+		{"another port", "http://tenant-manager:9090/session/1", "http://tenant-manager:9090", "another port"},
+		{"https on the same port", "https://tenant-manager:8080/session/1", "https://tenant-manager:8080", "another scheme"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			manager := &fakeManager{next: reply{status: http.StatusFound, location: tt.location},
+				at: map[string]reply{tt.location: {status: http.StatusOK, body: uuid}}}
+			got := firstWarning(t, manager)
+			want := lookupURL + " answered 302 with a redirect to " + tt.origin + ", which is not followed: " + tt.why +
+				"; set the tenant-manager URL to "
+			if !strings.Contains(got, want) {
+				t.Errorf("warning %q does not hold %q", got, want)
+			}
+			if got := manager.requests(); !slices.Equal(got, []string{lookupURL}) {
+				t.Errorf("requests = %q, want only %q", got, lookupURL)
+			}
+		})
+	}
+}
+
+func TestDefault_RunFollowsFiveRedirectsAndRefusesTheSixth(t *testing.T) {
+	manager := &fakeManager{next: reply{status: http.StatusFound, location: lookupURL}}
+	if got, want := firstWarning(t, manager), "more than 5 redirects"; !strings.Contains(got, want) {
+		t.Errorf("warning %q does not hold %q", got, want)
+	}
+	if got := manager.requests(); len(got) != 6 {
+		t.Errorf("requests of one attempt = %d, want 6: the first one and 5 redirects", len(got))
+	}
+}
+
+// The path of a redirect target is text of the server that redirected, so the
+// warning names the target by its origin and the request by its own URL.
+func TestDefault_RunNamesTheRedirectTargetThatFailed(t *testing.T) {
+	const target = managerURL + "/session/1"
 	tests := []struct {
 		name   string
 		answer reply
 		want   string
 	}{
-		{"300 without a Location", reply{status: http.StatusMultipleChoices}, `HTTP 300 without a Location: redirects are not followed`},
-		{"301", reply{status: http.StatusMovedPermanently, location: target}, `HTTP 301 to "` + target + `": redirects are not followed`},
-		{"399", reply{status: 399, location: target}, `HTTP 399 to "` + target + `": redirects are not followed`},
+		{"a status", reply{status: http.StatusBadGateway}, "HTTP 502"},
+		{"no connection", reply{err: errors.New("connection refused")}, "connection refused"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := firstWarning(t, tt.answer); !strings.Contains(got, tt.want) {
-				t.Errorf("warning %q does not hold %q", got, tt.want)
+			manager := &fakeManager{next: reply{status: http.StatusFound, location: target},
+				at: map[string]reply{target: tt.answer}}
+			got := firstWarning(t, manager)
+			checkNames(t, got, "the redirect target on "+managerURL+" (from "+lookupURL+")", tt.want)
+			if strings.Contains(got, "session") {
+				t.Errorf("warning %q quotes the path of the redirect target", got)
 			}
 		})
 	}
-	t.Run("400", func(t *testing.T) {
-		if got := firstWarning(t, reply{status: http.StatusBadRequest, location: target}); strings.Contains(got, "redirect") {
-			t.Errorf("warning %q speaks of a redirect after HTTP 400", got)
-		}
-	})
 }
 
-// firstWarning runs a Default against a tenant-manager that gives answer, and
-// returns the warning of the first attempt.
-func firstWarning(t *testing.T, answer reply) string {
+// http://reader:123/x@tenant-manager is a URL with a password whose # or / was
+// not escaped: reader:123 reads as the host.
+func TestDefault_RunHidesAURLThatMayHoldAPassword(t *testing.T) {
+	log := &recorder{}
+	synctest.Test(t, func(t *testing.T) {
+		d := newDefault(t, Config{ManagerURL: "http://reader:123/x@tenant-manager", Log: log,
+			Transport: &fakeManager{next: reply{err: errors.New("dial reader:123: connection refused")}}})
+		go d.Run(t.Context())
+		synctest.Wait()
+	})
+	if len(log.warns) != 1 {
+		t.Fatalf("warnings = %q, want one", log.warns)
+	}
+	if got := log.warns[0]; strings.Contains(got, "123") || !strings.Contains(got, "<hidden: may hold a password>") {
+		t.Errorf("warning %q does not hide the URL", got)
+	}
+}
+
+// firstWarning runs a Default against manager and returns the warning of the
+// first attempt.
+func firstWarning(t *testing.T, manager *fakeManager) string {
 	t.Helper()
 	var warning string
 	synctest.Test(t, func(t *testing.T) {
 		log := &recorder{}
-		d := newDefault(t, Config{ManagerURL: managerURL, Transport: &fakeManager{next: answer}, Log: log})
+		d := newDefault(t, Config{ManagerURL: managerURL, Transport: manager, Log: log})
 		go d.Run(t.Context())
 		synctest.Wait()
 		if len(log.warns) != 1 {
