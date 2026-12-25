@@ -621,25 +621,40 @@ for volume in "authz-agent-trusted-providers" "authz-agent-client-credentials"; 
   fi
 done
 
-# ADR-0106 R4, R5, R7: with SSL_SECRET set, the agent Pod mounts that Secret
-# read-only and non-optional at /tmp/cert with mode 0444, sets
-# CERTIFICATE_BUNDLE_<SSL_SECRET>_MD5SUM to CERTIFICATE_BUNDLE_MD5SUM, and sets
-# neither SSL_CERT_FILE nor SSL_CERT_DIR. With SSL_SECRET empty, the agent Pod
-# mounts a read-only emptyDir at /tmp/cert and sets no CERTIFICATE_BUNDLE_*
-# variable.
-if ca_doc="$(decoded_deployment "${CHART_DIR}" --set SSL_SECRET=corporate-ca --set CERTIFICATE_BUNDLE_MD5SUM=0123456789abcdef0123456789abcdef 2>&1)"; then
-  ca_mount="$(jq -r '
+# cert_mount_of prints what container $2 of the decoded Deployment $1 has at
+# /tmp/cert: the number of mounts, whether they are read-only, the type of the
+# volume, its mode, and the sources of a projected volume in their order.
+cert_mount_of() {
+  jq -r --arg cname "$2" '
     .spec.template.spec as $pod
-    | ([$pod.containers[] | select(.name == "authz-agent")] | first) as $c
+    | ([$pod.containers[] | select(.name == $cname)] | first) as $c
     | ($c.volumeMounts // [] | map(select(.mountPath == "/tmp/cert"))) as $ms
     | ($ms | first) as $m
-    | ($pod.volumes // [] | map(select(.name == ($m.name // ""))) | first) as $v
-    | "count=\($ms | length) name=\($m.name // "none") type=\(if $v.secret != null then "secret" elif $v.emptyDir != null then "emptyDir" elif $v != null then "other" else "none" end) secret=\($v.secret.secretName // "none") readOnly=\($m.readOnly // false) optional=\($v.secret.optional // false) mode=\($v.secret.defaultMode // 0)"
-  ' <<<"${ca_doc}")"
-  if [[ "${ca_mount}" == "count=1 name=ssl-secret type=secret secret=corporate-ca readOnly=true optional=false mode=292" ]]; then
-    pass "SSL_SECRET mounts the named Secret read-only, non-optional, and mode 0444 at /tmp/cert"
+    | ($pod.volumes // [] | map(select(.name == ($m.name // ""))) | first // {}) as $v
+    | ($v.projected.sources // [] | map(
+        if .secret then "secret:\(.secret.name)\(if .secret.items then "(items)" else "" end)\(if .secret.optional then "(optional)" else "" end)"
+        elif .configMap then "configMap:\(.configMap.name)[\(.configMap.items // [] | map("\(.key)>\(.path)") | join(","))]\(if .configMap.optional then "(optional)" else "" end)"
+        else "other" end) | join(" ")) as $sources
+    | "count=\($ms | length) readOnly=\($m.readOnly // false) type=\($v | del(.name) | keys | join(","))"
+      + (if $v.projected then " mode=\($v.projected.defaultMode) sources=\($sources)" else "" end)
+  ' <<<"$1"
+}
+cluster_ca_source='configMap:kube-root-ca.crt[ca.crt>kube-root-ca.crt]'
+
+# ADR-0106 R2, R4, R5, R7: /tmp/cert in the agent Pod is read-only, has mode
+# 0444, and holds the cluster CA. With SSL_SECRET set, it also holds every key
+# of that Secret, and the Secret comes before the cluster CA, because the
+# kubelet lets the file of a later source replace one of the same name. The Pod
+# then sets CERTIFICATE_BUNDLE_<SSL_SECRET>_MD5SUM to CERTIFICATE_BUNDLE_MD5SUM,
+# and it sets no CERTIFICATE_BUNDLE_* variable with SSL_SECRET empty. It never
+# sets SSL_CERT_FILE or SSL_CERT_DIR.
+if ca_doc="$(decoded_deployment "${CHART_DIR}" --set SSL_SECRET=corporate-ca --set CERTIFICATE_BUNDLE_MD5SUM=0123456789abcdef0123456789abcdef 2>&1)"; then
+  ca_mount="$(cert_mount_of "${ca_doc}" authz-agent)"
+  want_mount="count=1 readOnly=true type=projected mode=292 sources=secret:corporate-ca ${cluster_ca_source}"
+  if [[ "${ca_mount}" == "${want_mount}" ]]; then
+    pass "SSL_SECRET mounts every key of the named Secret at /tmp/cert, before the cluster CA"
   else
-    fail "with SSL_SECRET=corporate-ca, /tmp/cert renders '${ca_mount}', expected 'count=1 name=ssl-secret type=secret secret=corporate-ca readOnly=true optional=false mode=292'"
+    fail "with SSL_SECRET=corporate-ca, /tmp/cert renders '${ca_mount}', expected '${want_mount}'"
   fi
   ca_md5="$(jq -r '
     ([.spec.template.spec.containers[] | select(.name == "authz-agent")] | first | .env // [] | map(select(.name == "CERTIFICATE_BUNDLE_corporate-ca_MD5SUM")) | first).value // "none"
@@ -669,7 +684,7 @@ if special_ca_doc="$(decoded_deployment "${CHART_DIR}" --set-json 'SSL_SECRET="a
   if jq -e --arg want "${special_scalar}" '
     .spec.template.spec as $pod
     | ([$pod.containers[] | select(.name == "authz-agent")] | first) as $c
-    | ($pod.volumes // [] | map(select(.name == "ssl-secret")) | first).secret.secretName == $want
+    | ([$pod.volumes[] | select(.name == "tmp-cert") | .projected.sources[] | .secret.name // empty] == [$want])
       and (($c.env // [] | map(select(.name == ("CERTIFICATE_BUNDLE_" + $want + "_MD5SUM"))) | first).value == $want)
   ' >/dev/null <<<"${special_ca_doc}"; then
     pass "SSL_SECRET and CERTIFICATE_BUNDLE_MD5SUM survive YAML-special characters intact"
@@ -677,7 +692,7 @@ if special_ca_doc="$(decoded_deployment "${CHART_DIR}" --set-json 'SSL_SECRET="a
     got_special="$(jq -c '
       .spec.template.spec as $pod
       | ([$pod.containers[] | select(.name == "authz-agent")] | first) as $c
-      | {secretName: ($pod.volumes // [] | map(select(.name == "ssl-secret")) | first).secret.secretName,
+      | {secretNames: [$pod.volumes[] | select(.name == "tmp-cert") | .projected.sources[]? | .secret.name // empty],
          env: ($c.env // [] | map(select(.name | startswith("CERTIFICATE_BUNDLE_"))))}
     ' <<<"${special_ca_doc}")"
     fail "SSL_SECRET and CERTIFICATE_BUNDLE_MD5SUM with YAML-special characters rendered ${got_special}, expected '${special_scalar}'"
@@ -701,18 +716,12 @@ else
 fi
 
 if default_ca_doc="$(decoded_deployment "${CHART_DIR}" 2>&1)"; then
-  default_ca_mount="$(jq -r '
-    .spec.template.spec as $pod
-    | ([$pod.containers[] | select(.name == "authz-agent")] | first) as $c
-    | ($c.volumeMounts // [] | map(select(.mountPath == "/tmp/cert"))) as $ms
-    | ($ms | first) as $m
-    | ($pod.volumes // [] | map(select(.name == ($m.name // ""))) | first) as $v
-    | "count=\($ms | length) type=\(if $v.emptyDir != null then "emptyDir" elif $v.secret != null then "secret" elif $v != null then "other" else "none" end) readOnly=\($m.readOnly // false)"
-  ' <<<"${default_ca_doc}")"
-  if [[ "${default_ca_mount}" == "count=1 type=emptyDir readOnly=true" ]]; then
-    pass "with SSL_SECRET empty, authz-agent mounts a read-only emptyDir at /tmp/cert"
+  default_ca_mount="$(cert_mount_of "${default_ca_doc}" authz-agent)"
+  want_mount="count=1 readOnly=true type=projected mode=292 sources=${cluster_ca_source}"
+  if [[ "${default_ca_mount}" == "${want_mount}" ]]; then
+    pass "with SSL_SECRET empty, authz-agent mounts the cluster CA alone at /tmp/cert"
   else
-    fail "with SSL_SECRET empty, /tmp/cert renders '${default_ca_mount}', expected 'count=1 type=emptyDir readOnly=true'"
+    fail "with SSL_SECRET empty, /tmp/cert renders '${default_ca_mount}', expected '${want_mount}'"
   fi
   default_md5_vars="$(jq -r '
     [.spec.template.spec.containers[] | .env // [] | .[] | select(.name | test("^CERTIFICATE_BUNDLE_")) | .name] | sort | join(",")
@@ -1048,12 +1057,17 @@ for chart in "${CHART_DIR}" "${STUB_CHART_DIR}"; do
     fail "${name}: readOnlyRootFilesystem renders ${ro_summary}, expected k8s=true openshift=false off=false"
   fi
 
-  # ADR-0106 R5 and R8: on both KUBERNETES (read-only and writable root) and
-  # OPENSHIFT, both charts mount writable emptyDir volumes at every path the
+  # ADR-0106 R2, R5, and R8: on both KUBERNETES (read-only and writable root)
+  # and OPENSHIFT, both charts mount writable emptyDir volumes at every path the
   # qubership-core-base usage guide lists plus /usr/local/share/ca-certificates,
-  # mount an empty read-only emptyDir at /tmp/cert by default so /tmp/cert
-  # exists inside the /tmp emptyDir when the base entrypoint scans it, and set
-  # neither SSL_CERT_FILE nor SSL_CERT_DIR.
+  # mount a read-only /tmp/cert by default so /tmp/cert exists inside the /tmp
+  # emptyDir when the base entrypoint scans it, and set neither SSL_CERT_FILE
+  # nor SSL_CERT_DIR. The volume at /tmp/cert holds the cluster CA for the
+  # agent and is empty for the policy admin.
+  want_cert_mount='count=1 readOnly=true type=emptyDir'
+  if [[ "${name}" == authz-agent ]]; then
+    want_cert_mount="count=1 readOnly=true type=projected mode=292 sources=${cluster_ca_source}"
+  fi
   for root in read-only-on-kubernetes writable-when-turned-off writable-on-openshift; do
     case "${root}" in
       read-only-on-kubernetes) root_args=(--set PAAS_PLATFORM=KUBERNETES --set READONLY_CONTAINER_FILE_SYSTEM_ENABLED=true) ;;
@@ -1086,18 +1100,11 @@ for chart in "${CHART_DIR}" "${STUB_CHART_DIR}"; do
     else
       fail "${name}: under ${root}, R8 writable path mounts differ: ${writable_mismatches} (expected one writable emptyDir at each)"
     fi
-    cert_mount="$(jq -r --arg cname "${name}" '
-      .spec.template.spec as $pod
-      | ([$pod.containers[] | select(.name == $cname)] | first) as $c
-      | ($c.volumeMounts // [] | map(select(.mountPath == "/tmp/cert"))) as $ms
-      | ($ms | first) as $m
-      | ($pod.volumes // [] | map(select(.name == ($m.name // ""))) | first) as $v
-      | "count=\($ms | length) type=\(if $v.emptyDir != null then "emptyDir" elif $v.secret != null then "secret" elif $v != null then "other" else "none" end) readOnly=\($m.readOnly // false)"
-    ' <<<"${root_doc}")"
-    if [[ "${cert_mount}" == "count=1 type=emptyDir readOnly=true" ]]; then
-      pass "${name}: under ${root}, /tmp/cert is mounted as a read-only emptyDir by default"
+    cert_mount="$(cert_mount_of "${root_doc}" "${name}")"
+    if [[ "${cert_mount}" == "${want_cert_mount}" ]]; then
+      pass "${name}: under ${root}, /tmp/cert is mounted as '${want_cert_mount}' by default"
     else
-      fail "${name}: under ${root}, /tmp/cert renders '${cert_mount}', expected 'count=1 type=emptyDir readOnly=true'"
+      fail "${name}: under ${root}, /tmp/cert renders '${cert_mount}', expected '${want_cert_mount}'"
     fi
     ssl_cert_env="$(jq -r '
       [.spec.template.spec.containers[] | .env // [] | .[] | select(.name == "SSL_CERT_FILE" or .name == "SSL_CERT_DIR") | .name] | sort | join(",")

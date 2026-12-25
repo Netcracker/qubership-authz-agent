@@ -132,21 +132,29 @@ spec:
                   expirationSeconds: 1200
             defaultMode: 292
         {{- end }}
-        {{- if .Values.SSL_SECRET }}
-        # The CA certificates of the environment (ADR-0106 R4). The base
-        # image's entrypoint adds PEM certificates from .crt, .cer, and .pem
-        # files in /tmp/cert to the system trust store before the agent starts.
-        - name: ssl-secret
-          secret:
-            secretName: {{ .Values.SSL_SECRET | quote }}
-            defaultMode: 292
-        {{- else }}
-        # Provides an empty read-only /tmp/cert directory inside the /tmp
-        # emptyDir, so the base image's entrypoint finds /tmp/cert when it
-        # scans it at start.
+        # The private CAs the agent trusts: the CAs of the environment
+        # (ADR-0106 R4) and the cluster CA, which signs the certificate of the
+        # Kubernetes API server (R2). The base image's entrypoint adds PEM
+        # certificates from .crt, .cer, and .pem files in /tmp/cert to the
+        # system trust store before the agent starts.
+        #
+        # The kubelet writes the sources in order, and a later file replaces
+        # an earlier one of the same name, so the cluster CA stays last: a key
+        # of the Secret must not take its place (R4). Its file is not called
+        # ca.crt, a usual key of a Secret with a CA, which it would replace.
         - name: tmp-cert
-          emptyDir: {}
-        {{- end }}
+          projected:
+            sources:
+              {{- if .Values.SSL_SECRET }}
+              - secret:
+                  name: {{ .Values.SSL_SECRET | quote }}
+              {{- end }}
+              - configMap:
+                  name: kube-root-ca.crt
+                  items:
+                    - key: ca.crt
+                      path: kube-root-ca.crt
+            defaultMode: 292
         # Writable paths that the qubership-core-base usage guide lists
         # (ADR-0106 R8: /tmp, /etc/env, /app/nss, /app/ncdiag, /etc/ssl/certs)
         # plus /usr/local/share/ca-certificates, where the base entrypoint
@@ -267,15 +275,9 @@ spec:
             {{- end }}
             - name: tmp
               mountPath: /tmp
-            {{- if .Values.SSL_SECRET }}
-            - name: ssl-secret
-              mountPath: /tmp/cert
-              readOnly: true
-            {{- else }}
             - name: tmp-cert
               mountPath: /tmp/cert
               readOnly: true
-            {{- end }}
             - name: env
               mountPath: /etc/env
             - name: nss

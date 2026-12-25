@@ -824,12 +824,19 @@ certificate, such as a certificate in DER, is skipped and adds nothing; the entr
 `Error process certificates file <path>: invalid certificates file data format.` and starts the agent without it.
 Neither the image nor the chart sets `SSL_CERT_FILE` or `SSL_CERT_DIR` (ADR-0106 R5).
 
-On Kubernetes, the chart mounts at `/tmp/cert` the Secret that the value
-[`SSL_SECRET`](../../helm-templates/authz-agent/values.yaml) names (ADR-0106 R4). The platform's deployer adds the CAs
-of the environment to the Secret `defaultsslcertificate` and sets that value to it, unless the environment names another
-Secret. The deployer also passes the MD5 of the certificates in that Secret in `CERTIFICATE_BUNDLE_MD5SUM`, and an
-upgrade of the agent that passes a new MD5 recreates its Pods so they trust the new certificates (ADR-0106 R7). A Helm
-install without the deployer leaves `SSL_SECRET` empty. To give such an install a private CA:
+On Kubernetes, the chart mounts two sources at `/tmp/cert`:
+
+- The cluster CA, which signs the certificate of the Kubernetes API server, as `kube-root-ca.crt` (ADR-0106 R2). It
+  comes from the ConfigMap `kube-root-ca.crt`, which Kubernetes keeps in every namespace. After a change of the cluster
+  CA, recreate the Pod.
+- Each key of the Secret that the value [`SSL_SECRET`](../../helm-templates/authz-agent/values.yaml) names, if it is set
+  (ADR-0106 R4). The cluster CA takes the place of a key called `kube-root-ca.crt`.
+
+The platform's deployer adds the CAs of the environment to the Secret `defaultsslcertificate` and sets `SSL_SECRET` to
+it, unless the environment names another Secret. The deployer also passes the MD5 of the certificates in that Secret in
+`CERTIFICATE_BUNDLE_MD5SUM`, and an upgrade of the agent that passes a new MD5 recreates its Pods so they trust the new
+certificates (ADR-0106 R7). A Helm install without the deployer leaves `SSL_SECRET` empty. To give such an install a
+private CA:
 
 1. Create a Secret in the agent's namespace that holds the CA certificate in PEM under a key ending in `.crt`, `.cer`,
    or `.pem`:
@@ -845,7 +852,7 @@ install without the deployer leaves `SSL_SECRET` empty. To give such an install 
    restart keeps that volume.
 
 A value of `SSL_SECRET` that names no Secret in the agent's namespace keeps the Pod in `ContainerCreating` with the
-event `MountVolume.SetUp failed for volume "ssl-secret" : secret "<name>" not found`.
+event `MountVolume.SetUp failed for volume "tmp-cert" : secret "<name>" not found`.
 
 ## Stopping the agent
 

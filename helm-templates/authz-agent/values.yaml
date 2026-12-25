@@ -60,17 +60,16 @@ READONLY_CONTAINER_FILE_SYSTEM_ENABLED: true
 # public CAs of its image for every HTTPS server it calls, such as the identity
 # provider, the policy source, and the PIPs. A key whose name has none of those
 # three suffixes, or that holds no PEM certificate (such as DER), adds nothing.
-# With the chart's default empty value, the Pod mounts an empty read-only
-# emptyDir at `/tmp/cert` instead of a Secret, so `/tmp/cert` exists inside the
-# `/tmp` emptyDir when the base entrypoint scans it at start. A Helm install
-# without the deployer names a Secret of its own when one of those servers
-# presents a certificate that a private CA signed.
+# A Helm install without the deployer names a Secret of its own when one of
+# those servers presents a certificate that a private CA signed.
 #
-# When set, the Pod mounts the Secret read-only at `/tmp/cert`. A change of the
-# CAs reaches the agent with new Pods (see CERTIFICATE_BUNDLE_MD5SUM below, or
-# `kubectl rollout restart` after editing the Secret by hand). A name with no
-# Secret behind it keeps the new Pod in ContainerCreating with the event:
-#   MountVolume.SetUp failed for volume "ssl-secret" : secret "<name>" not found
+# The Pod mounts the keys of the Secret read-only at `/tmp/cert`, beside the
+# cluster CA in `kube-root-ca.crt`, which the chart mounts whatever this value
+# is (ADR-0106 R2). A key of that name is left out. A change of the CAs reaches
+# the agent with new Pods (see CERTIFICATE_BUNDLE_MD5SUM below, or `kubectl
+# rollout restart` after editing the Secret by hand). A name with no Secret
+# behind it keeps the new Pod in ContainerCreating with the event:
+#   MountVolume.SetUp failed for volume "tmp-cert" : secret "<name>" not found
 SSL_SECRET: ''
 # MD5 of the bundle in the Secret that SSL_SECRET names, which the deployer
 # passes; the default is the MD5 of empty input. With SSL_SECRET set, the Pod
