@@ -45,8 +45,11 @@ needs a rule for what an operand is, and the parity goldens pin most of those ru
 - `==` between two lists or two objects holds for an equal pair (`p15-eq-resource-resource`, `v16-eq-049`). Legacy
   reads a resource attribute with Jayway JsonPath and copies a list it selects into a `java.util.HashSet`, so two such
   lists compare as `Set.equals` and two objects as `Map.equals`, each element with its type and case. A list inside an
-  element or a member stays a Jayway list, which compares in order. No golden yet compares two structures that differ
-  only in order, repeats, type, or case, and none shows how legacy reads a list from the subject or from a PIP.
+  element or a member stays a Jayway list, which compares in order. Two objects that differ only in the type of a
+  member, `{"x": 1}` and `{"x": "1"}`, or only in the case of a string are not equal (`on67-number-text-eq`,
+  `on67-string-case-eq`). Two lists that differ only in order or in repeats are equal (`ol69-order-eq`,
+  `ol69-repeats-eq`), and two objects whose list member differs in order are not (`ol69-member-list-order-eq`). No
+  golden shows how legacy reads a list from the subject or from a PIP.
 - `MATCH` over a number stops the condition (`vm-match-*`).
 - `<`, `<=`, `>`, and `>=` with a number that a jsonPath of a GENERAL PIP selected, on either side, stop the condition
   there. So `resource.amount <= subject.limit OR resource.a == 'y'` denies, while `resource.a == 'y' OR resource.amount
@@ -64,9 +67,8 @@ needs a rule for what an operand is, and the parity goldens pin most of those ru
 These goldens are consistent with one assumption: legacy reads the request with Jackson in its default configuration,
 an integer as `Integer`, `Long`, or `BigInteger` and any other number as `Double`, and each operator works on that
 object: on its `String.valueOf` text, except `==` between two lists or two objects, and except a number or a boolean
-that a GENERAL PIP returned. No golden yet tells this reading
-apart from one that orders numbers by the document's text: `0.300000000000000010 > 0.3` and `1e-400 > 0` are asked in
-PDP round 67.
+that a GENERAL PIP returned. Two goldens tell this reading apart from one that orders numbers by the document's text:
+`0.300000000000000010 > 0.3` and `1e-400 > 0` are both false (`on67-rel-gt-near`, `on67-rel-gt-underflow`).
 
 A first version of the record mixed the two readings. Its key for `==` came from the `Double`, and its number for `<`
 from the document's text, so `0.300000000000000010` was equal to `0.3` and greater than it at once.
@@ -228,14 +230,12 @@ that number alone.
   comparison, and the ALLOW rule with that condition allows, where legacy denies. The parity cases
   `nv-number-amount-at-most-the-pip` and `nv-number-pip-at-least-the-amount` record the legacy answer. A boolean gets
   the legacy answer.
-- The set, type, and case rule for two lists or two objects follows how legacy reads a resource attribute, not a
-  golden. A golden that shows legacy comparing them by text or in order revises that rule.
+- The rule that a list of the subject or of a PIP compares without order or repeats follows the reading of a resource
+  attribute, not a golden. A golden that shows legacy comparing such a list in order revises that rule.
 - The Java text of a list that a structure compares with a string keeps the document's order and repeats, where the
   text of a `HashSet` follows its hash order and drops repeats. The agent does not reproduce that text: `[2, 1]`
   equals `"[2, 1]"` and `[1, 1]` equals `"[1, 1]"`, where legacy prints `[1, 2]` and `[1]`. The parity suite has to
   record a golden that depends on that text as an accepted divergence.
-- If round 67 shows that legacy orders numbers by the document's text, the reading in this record is revised for every
-  operator at once, not patched for `<`.
 
 ## Open points
 
