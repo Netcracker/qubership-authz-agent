@@ -25,8 +25,8 @@ another ADR rule cites the owning rule without repeating the number.
 
 For any other limit, timeout, or interval, the rule states that a bound exists, what it covers, the outer deadline or
 budget it stays within, if any, and, for a limit or timeout, what happens when it is exceeded. The missing number is not
-an open point. When a rule refers to the scale or the request budget of `AGENTS.md`, cite `AGENTS.md` without repeating
-their numbers.
+an open point. When a rule refers to the scale in `AGENTS.md` or to a latency target of ADR-0115, cite the source
+without repeating its numbers.
 
 Apply these ADR rules to new rules, to rules whose requirements change, and to the open points of both. Do not rewrite
 a merged ADR only to move numbers.

@@ -44,7 +44,7 @@ subject each.
 ## Decision
 
 We will set the latency target of a decision request by the number of entries its sources return, and set none for an
-answer of more than 1200 entries.
+answer of more than 1200 entries or for a long list in the resource.
 
 ### Terms
 
@@ -77,12 +77,12 @@ every size to 5 ms would spend work on those cases and delay the release, so the
 the target for them (R2). The 50 ms cover the slowest single check in the table of the Context, a permission scope of
 1200 policies with nine IDs each.
 
-The agent does not control how long a source takes to answer, so the target leaves that wait out. The median on two CPUs
-is what the table of the Context reports, and a benchmark repeats it without a load-test stand (R1, R2).
+The agent does not control how long a source takes to answer, so the target leaves that wait out. The times in the
+Context were measured on two CPUs, and a benchmark on two CPUs repeats a median without a load-test stand (R1, R2).
 
 The targets follow the entries that sources return. The caller sends a list in the resource, and a condition that
 compares it with a source answer reads both, so a request with a long one gets no target (R3) instead of a size class of
-its own.
+its own. A list counts as long above the 50 elements that a source may give in a regular request.
 
 The owner does not want to hold a merge, or to spend much work, on rare cases (R4). A simple fix is still worth making
 at once.

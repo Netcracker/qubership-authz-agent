@@ -276,9 +276,9 @@ accents or trailing spaces, because `==` folds only case. The owner decided on 2
 
 Policy authors already write quotes around a placeholder in their templates, such as `t='${subject.id}'`, and some
 templates substitute a list that forms part of the syntax of the predicate. Escaping a value for its dialect would
-change the predicates those templates produce today, so the agent writes the value as it is (R13). Failing the request
-on a value that holds a quote would deny a subject named `O'Brien` a list that legacy returns. `customPredicate` keeps
-the values out of the text, and the application binds them itself (R13).
+change the predicates those templates produce today, and failing the request on a value that holds a separator or an
+operator would refuse them, so the agent writes the value as it is (R13). `customPredicate` keeps the values out of the
+text, and the application binds them itself (R13).
 
 Each of these departures agrees with `check/resource`, and still admits rows that a project may never have seen in a
 legacy filter, so each is named as allowing more (R8).
