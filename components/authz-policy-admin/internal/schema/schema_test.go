@@ -685,7 +685,7 @@ func TestMigrations_StartWithAnEmptyModel(t *testing.T) {
 		`SELECT count(*)::text FROM obligations`: "0",
 		`SELECT string_agg(id || ':' || snapshot_revision || ':' || source_bytes || ':' || source_elements || ':' || obligations_count || ':' || obligations_bytes, ',') FROM admin_state`: "1:0:0:0:0:0",
 		`SELECT string_agg(collection || ':' || revision, ',' ORDER BY collection) FROM collection_state`:                                                                                "obligations:0,pips:0,policySets:0",
-		`SELECT string_agg(form || ':' || item_bytes || ':' || item_count, ',' ORDER BY form) FROM collection_sizes`:                                                                     "v3_obligations:0:0,v3_pips:0:0,v3_policySets:0:0",
+		`SELECT string_agg(form || ':' || item_bytes || ':' || item_count, ',' ORDER BY form) FROM collection_sizes`:                                                                     "v3_obligations:0:0,v3_pips:0:0,v3_policySets:0:0,v4_policySets:0:0",
 		`SELECT count(*)::text FROM tenant_collection_sizes`:                                                                                                                             "0",
 	} {
 		var got string

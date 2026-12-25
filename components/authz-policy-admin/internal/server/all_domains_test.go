@@ -473,8 +473,8 @@ func TestAllDomains_JointValidationR17ConflictAndCorruptTolerance(t *testing.T) 
 	// 4b. Corrupt retained pips row in untouched domain ONLY -> policies-only replacement AND
 	// policies-only R17 removal succeed with exact admin_state, collection_sizes, and revisions.
 	const (
-		r4bKeep = "33333333-3333-4333-8333-333333333331"
-		r4bDrop = "33333333-3333-4333-8333-333333333332"
+		r4bKeep   = "33333333-3333-4333-8333-333333333331"
+		r4bDrop   = "33333333-3333-4333-8333-333333333332"
 		badPipDoc = `{"name":123}`
 	)
 	badPipCanon, _ := model.Canonical([]byte(badPipDoc))
@@ -1026,20 +1026,21 @@ func TestAllDomains_RepeatableReadBudgetsAndMigratedEdgeCases(t *testing.T) {
 		bigSimpSets[0].PolicySetID, string(bigSimpDoc))
 	exec(t, config, `INSERT INTO pips (tenant, name, domain, document) VALUES ('acme', 'subject.confBig', 'otherDom', '{"cacheable":false,"claim":"c","domain":"otherDom","name":"subject.confBig","pipType":"TOKEN","type":"UUID"}')`)
 	tidJSON, _ := tenantID("acme")
-	dedupV3, err := policySetsV3SizeForSizing([][]byte{bigSimpDoc}, tidJSON, false)
+	dedupSizes, err := policySetsSizesForSizing([][]byte{bigSimpDoc}, tidJSON, false)
 	if err != nil {
-		t.Fatalf("dedupV3: %v", err)
+		t.Fatalf("dedupSizes: %v", err)
 	}
-	rawV3, err := policySetsV3SizeForSizing([][]byte{bigSimpDoc}, tidJSON, true)
+	rawSizes, err := policySetsSizesForSizing([][]byte{bigSimpDoc}, tidJSON, true)
 	if err != nil {
-		t.Fatalf("rawV3: %v", err)
+		t.Fatalf("rawSizes: %v", err)
 	}
-	dedupResp := v3ResponseBytes(collectionPolicySets, dedupV3.itemBytes, dedupV3.itemCount)
-	rawResp := v3ResponseBytes(collectionPolicySets, rawV3.itemBytes, rawV3.itemCount)
+	dedupResp := v3ResponseBytes(collectionPolicySets, dedupSizes.v3.itemBytes, dedupSizes.v3.itemCount)
+	rawResp := v3ResponseBytes(collectionPolicySets, rawSizes.v3.itemBytes, rawSizes.v3.itemCount)
 	if rawResp <= dedupResp {
 		t.Fatalf("repeated disjuncts did not shrink under ToRoleForm dedup: raw=%d dedup=%d", rawResp, dedupResp)
 	}
-	execArgs(t, config, `UPDATE collection_sizes SET item_bytes = $1, item_count = 1 WHERE form = 'v3_policySets'`, dedupV3.itemBytes)
+	execV4AwareArgs(t, config, `UPDATE collection_sizes SET item_bytes = $1, item_count = 1 WHERE form = 'v3_policySets'`, dedupSizes.v3.itemBytes)
+	execV4AwareArgs(t, config, `UPDATE collection_sizes SET item_bytes = $1, item_count = 1 WHERE form = 'v4_policySets'`, dedupSizes.v4.itemBytes)
 	savedBigLim := srv.st.limits
 	srv.st.limits.MaxCollectionBytes = (dedupResp + rawResp) / 2
 	condJSON, _ := json.Marshal(bigRepCond)
@@ -1055,7 +1056,7 @@ func TestAllDomains_RepeatableReadBudgetsAndMigratedEdgeCases(t *testing.T) {
 	}
 	exec(t, config, `DELETE FROM policy_sets WHERE tenant = 'acme'`)
 	exec(t, config, `DELETE FROM pips WHERE tenant = 'acme'`)
-	exec(t, config, `UPDATE collection_sizes SET item_bytes = 0, item_count = 0`)
+	execV4Aware(t, config, `UPDATE collection_sizes SET item_bytes = 0, item_count = 0`)
 
 	// 5. Migrated >65,536-rune expression with subject.isM2M STILL rewrites to ROLE_M2M on v3 snapshot!
 	hugeCond := "subject.isM2M OR " + strings.Repeat("resource.a == 'x' OR ", 3500) + "resource.a == 'y'"
@@ -1193,7 +1194,7 @@ func TestAllDomains_BoundedStorePathsAndTightLimitConflictProjection(t *testing.
 	execArgs(t, config, `INSERT INTO policy_sets (tenant, id, status, type, domain, document) VALUES ('acme', $1, 'ACTIVE', 'SIMPLIFIED', 'd1', $2::jsonb)`,
 		hugeSets[0].PolicySetID, string(hugeRaw))
 	execArgs(t, config, `UPDATE admin_state SET source_bytes = $1, source_elements = 3`, len(hugeRaw))
-	execArgs(t, config, `UPDATE collection_sizes SET item_bytes = $1, item_count = 1 WHERE form = 'v3_policySets'`, len(hugeRaw)+200)
+	execV4AwareArgs(t, config, `UPDATE collection_sizes SET item_bytes = $1, item_count = 1 WHERE form IN ('v3_policySets', 'v4_policySets')`, len(hugeRaw)+200)
 	shrinkRec := request(t, mux, http.MethodPut, allDomainsPath, `{
 		"domainPolicies": [{"domain":"d1","component":"c","resourceType":"Small","operation":"READ","roles":["R1"]}],
 		"domainPIPs": [{"domain":"d1","name":"subject.num","pipType":"TOKEN","claim":"x","defaultValue":[`+strings.TrimSuffix(strings.Repeat(`1e63,`, 50), ",")+`]}]
@@ -1237,7 +1238,7 @@ func TestAllDomains_BoundedStorePathsAndTightLimitConflictProjection(t *testing.
 	}
 	exec(t, config, `DELETE FROM pips WHERE tenant = 'acme'`)
 	exec(t, config, `UPDATE admin_state SET source_bytes = 0, source_elements = 0`)
-	exec(t, config, `UPDATE collection_sizes SET item_bytes = 0, item_count = 0`)
+	execV4Aware(t, config, `UPDATE collection_sizes SET item_bytes = 0, item_count = 0`)
 	exec(t, config, `DELETE FROM tenant_collection_sizes WHERE tenant = 'acme'`)
 
 	// 2. Conflict-at-exact-limit test: shadowed conflicting PIP name is NOT double-counted -> 409 without spurious LIMIT_EXCEEDED.
@@ -1613,7 +1614,7 @@ func TestConfigImportAndDomainPolicies_MigratedUnknownAndPrecedenceRegressions(t
 				]
 			}]
 		}`)
-	exec(t, config, `UPDATE collection_sizes SET item_bytes = 5000, item_count = 1 WHERE form = 'v3_policySets'`)
+	execV4Aware(t, config, `UPDATE collection_sizes SET item_bytes = 5000, item_count = 1 WHERE form IN ('v3_policySets', 'v4_policySets')`)
 	// Request-body duplicates in config/import are refused under ADR-0112 R4 Clause 1 / R17,
 	// whereas PATCH /access/v1/policySets/{id} deactivates the migrated root via R17 without
 	// repeating duplicate IDs in the request body and preserves all nested Unknown fields.
@@ -1741,7 +1742,7 @@ func TestConfigImportAndDomainPolicies_MigratedUnknownAndPrecedenceRegressions(t
 	mixSimpRaw, _ := document(mixBuilt["mixDom"][0])
 	execArgs(t, config, `INSERT INTO policy_sets (tenant, id, status, type, domain, document) VALUES ('acme', $1, 'ACTIVE', 'SIMPLIFIED', 'mixDom', $2::jsonb)`,
 		mixBuilt["mixDom"][0].PolicySetID, string(mixSimpRaw))
-	execArgs(t, config, `UPDATE collection_sizes SET item_bytes = item_bytes + 5000, item_count = item_count + 1 WHERE form = 'v3_policySets'`)
+	execV4AwareArgs(t, config, `UPDATE collection_sizes SET item_bytes = item_bytes + 5000, item_count = item_count + 1 WHERE form IN ('v3_policySets', 'v4_policySets')`)
 	if r := request(t, mux, http.MethodPut, allDomainsPath, `{"domainPolicies":[`+
 		`{"domain":"mixDom","component":"c","resourceType":"Mix","operation":"READ","roles":["ROLE_ANCHOR"],"id":"`+ancRule+`"},`+
 		`{"domain":"mixDom","component":"c","resourceType":"Mix","operation":"READ","roles":["ROLE_SECOND"],"id":"`+mixSRule+`"},`+

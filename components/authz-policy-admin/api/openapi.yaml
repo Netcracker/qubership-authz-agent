@@ -9,8 +9,9 @@ info:
     multi-domain `allDomains` export and replacement), the policy-set API
     (import, export, clear, CRUD, and status lifecycle transitions), the PIP
     API (import, export, replaceAll, and delete), the domain obligations API,
-    the permissions administration API, the v3 config API that authz-agent
-    pulls, and the default tenant.
+    the permissions administration API, the southbound distribution APIs
+    (v1/v3/v4 policy sets, v1/v3 PIPs, and v3 obligations), `/api-version`, and
+    the default tenant.
 
     A second port, 8181, serves the probes (`/health`, `/ready`) and the
     metrics (`/prometheus`). It is not part of this contract.
@@ -65,8 +66,14 @@ tags:
     description: Permission discovery, role inspection, and role assignment of one tenant.
   - name: pips
     description: PIP declarations of one tenant.
+  - name: v1
+    description: Legacy v1 bare-array export routes for active policy sets and PIPs.
   - name: v3
-    description: The policy sets and PIPs of every tenant, in the shape authz-agent pulls.
+    description: The policy sets, PIPs, and obligations of every tenant, in the v3 shape authz-agent pulls.
+  - name: v4
+    description: The policy sets of every tenant, preserving stored expressions without v3 role-form rewriting.
+  - name: version
+    description: API version discovery metadata for the /access routes.
   - name: tenant
     description: The default tenant of the deployment.
 paths:
@@ -132,13 +139,14 @@ paths:
         configuration including `subject.permissionScope` (`PIP_NOT_DECLARED`),
         exceeds nesting depth or expression length limits (`LIMIT_EXCEEDED`),
         grows the tenant or installation past its element or stored-size limits
-        (`LIMIT_EXCEEDED`), or grows the v3 `policySets` response past 24 MiB
-        (25165824 bytes, `LIMIT_EXCEEDED`). A PUT that only removes elements is
-        not refused by reader, PIP-reference, stored-duplicate, expression,
-        depth, tenant-size, or installation limits; duplicate IDs within the
-        request body and growth of a distribution response past 24 MiB are
-        still refused. A PUT that leaves the stored values as they are changes
-        neither the revision nor the `lastModificationTimestamp` of v3.
+        (`LIMIT_EXCEEDED`), or grows the v3 or v4 `policySets` response past 24
+        MiB (25165824 bytes, `LIMIT_EXCEEDED`). A PUT that only removes
+        elements is not refused by reader, PIP-reference, stored-duplicate,
+        expression, depth, tenant-size, or installation limits; duplicate IDs
+        within the request body and growth of a distribution response past 24
+        MiB are still refused. A PUT that leaves the stored values as they are
+        changes neither the revision nor the `lastModificationTimestamp` of the
+        collection.
 
         A body over 10 MiB (10485760 bytes) answers 413, and a body with a
         `Content-Encoding` other than `identity` or a `Content-Type` other
@@ -375,9 +383,9 @@ paths:
         policy-to-PIP reference, semantic, stored-duplicate, expression, depth,
         tenant-size, or installation limits; request-format rules, duplicate
         IDs or names within the request body, broken inter-PIP dependencies on
-        remaining declarations, and growth of a distribution response past
-        24 MiB still apply. A write that leaves stored values unchanged bumps
-        neither collection revision.
+        remaining declarations, and growth of a distribution response past 24
+        MiB (on v3 and v4 `policySets` and v3 `pips`) still apply. A write that
+        leaves stored values unchanged bumps neither collection revision.
 
         A body over 10 MiB (10485760 bytes) answers 413, and a body with a
         `Content-Encoding` other than `identity` or a `Content-Type` other
@@ -437,15 +445,15 @@ paths:
         (`FORM_NOT_EXECUTABLE`), references an undeclared PIP
         (`PIP_NOT_DECLARED`), exceeds nesting depth or expression length limits
         (`LIMIT_EXCEEDED`), grows the tenant or installation past its element
-        or stored-size limits (`LIMIT_EXCEEDED`), or grows the v3 `policySets`
-        response past 24 MiB (25165824 bytes, `LIMIT_EXCEEDED`). A write whose
-        every change removes elements or sets the status of a top-level policy
-        set to a value other than `ACTIVE` is not refused by reader,
-        PIP-reference, stored-duplicate, expression, depth, tenant-size, or
-        installation limits; duplicate IDs within the request body, status
-        changes on nested policy sets, and growth of a distribution response
-        past 24 MiB are not exempted. A write that leaves the stored values as
-        they are changes neither the database nor the v3
+        or stored-size limits (`LIMIT_EXCEEDED`), or grows the v3 or v4
+        `policySets` response past 24 MiB (25165824 bytes, `LIMIT_EXCEEDED`). A
+        write whose every change removes elements or sets the status of a
+        top-level policy set to a value other than `ACTIVE` is not refused by
+        reader, PIP-reference, stored-duplicate, expression, depth,
+        tenant-size, or installation limits; duplicate IDs within the request
+        body, status changes on nested policy sets, and growth of a
+        distribution response past 24 MiB are not exempted. A write that leaves
+        the stored values as they are changes neither the database nor the
         `lastModificationTimestamp`.
 
         A body over 10 MiB (10485760 bytes) answers 413, and a body with a
@@ -535,7 +543,9 @@ paths:
         sent. Absent, `null`, or blank `policySetId` receives a random
         lowercase UUID v4. Non-empty `domain` must satisfy `DomainName`
         verbatim. `type: SIMPLIFIED` and non-empty `policies` or `policySets`
-        arrays are refused with 400 `FORMAT_INVALID`.
+        arrays are refused with 400 `FORMAT_INVALID`. Active writes enforce
+        tenant, installation, and 24 MiB v3 and v4 `policySets`
+        collection-response size limits (`LIMIT_EXCEEDED`).
 
         A body over 10 MiB (10485760 bytes) answers 413, and a body with a
         `Content-Encoding` other than `identity` or a `Content-Type` other
@@ -606,6 +616,9 @@ paths:
         no-op and bumps no revision. A status-only change on a top-level policy
         set to a non-`ACTIVE` status qualifies for the ADR-0112 R17
         deactivation exemption; status changes on nested policy sets do not.
+        Writes affecting an `ACTIVE` top-level set enforce tenant,
+        installation, and 24 MiB v3 and v4 `policySets` collection-response
+        size limits (`LIMIT_EXCEEDED`).
 
         A body over 10 MiB (10485760 bytes) answers 413, and a body with a
         `Content-Encoding` other than `identity` or a `Content-Type` other
@@ -643,6 +656,9 @@ paths:
         top-level rows before nested policy sets). A non-UUID `id` answers 404;
         a valid UUID absent from the tenant answers 400 with an empty `errors`
         array; a `SIMPLIFIED` parent or ancestor answers 400 `FORMAT_INVALID`.
+        Writes affecting an `ACTIVE` top-level set enforce tenant,
+        installation, and 24 MiB v3 and v4 `policySets` collection-response
+        size limits (`LIMIT_EXCEEDED`).
 
         A body over 10 MiB (10485760 bytes) answers 413, and a body with a
         `Content-Encoding` other than `identity` or a `Content-Type` other
@@ -705,7 +721,8 @@ paths:
         Transitions the policy set with `id` (top-level or nested) to `ACTIVE`
         from `INACTIVE`, `ARCHIVED`, or `ACTIVE` (no-op). Requires no request
         body and no `Content-Type` header. Validated against reader, PIP,
-        duplicate, and size limits when transitioning to `ACTIVE`.
+        duplicate, and size limits (including the 24 MiB v3 and v4 `policySets`
+        collection-response limits) when transitioning to `ACTIVE`.
       responses:
         '200':
           description: The updated policy set, as stored without `tenantId`.
@@ -1018,23 +1035,7 @@ paths:
         conservatively without false negatives. `hash` and
         `lastModificationTimestamp` remain those of the full collection.
       parameters:
-        - name: resource_types
-          in: query
-          required: false
-          description: |
-            Comma-separated list of up to 1000 resource type names to filter
-            top-level policy sets by their `target`, compared case-insensitively
-            to match the agent's string equality semantics. Absent, empty,
-            blank, or containing `*` returns every ACTIVE top-level policy set.
-            Individual atoms using operators outside case-insensitive string
-            membership (`==`, `!=`, `IN`, `NOT IN`), such as `MATCH`, are
-            treated as unconstrained while exact constraints in the same
-            conjunction still apply; targets that do not parse are
-            conservatively included. More than 1000 non-empty entries, or a
-            filtered response exceeding 24 MiB (25165824 bytes), answers 400
-            with `LIMIT_EXCEEDED`. Does not change `hash`.
-          schema:
-            type: string
+        - $ref: '#/components/parameters/PolicySetResourceTypes'
       security:
         - authorizationHeader: []
       responses:
@@ -1047,6 +1048,80 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/V3PolicySets'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /access/v4/config/policySets:
+    get:
+      operationId: getV4PolicySets
+      tags: [v4]
+      summary: The policy sets of every tenant with stored expressions.
+      description: |
+        Returns the ACTIVE policy sets of every tenant, tenants in the byte
+        order of their names and then policy sets in the order of their IDs.
+        A nested policy set is returned in any status. Each policy set,
+        policy, and rule carries its tenant as `tenantId`, and every `target`
+        and `condition` is returned as stored without role-form rewriting
+        (omitting any absent `target` or `condition`). Shares the collection
+        `hash` and `lastModificationTimestamp` with `GET
+        /access/v3/config/policySets`.
+
+        When `resource_types` names one or more resource types (and does not
+        include `*`), the response includes only top-level policy sets whose
+        `target` can match at least one named resource type, evaluated
+        conservatively without false negatives. `hash` and
+        `lastModificationTimestamp` remain those of the full collection.
+      parameters:
+        - $ref: '#/components/parameters/PolicySetResourceTypes'
+      security:
+        - authorizationHeader: []
+      responses:
+        '200':
+          description: The policy sets with stored expressions.
+          headers:
+            X-Authz-Snapshot:
+              $ref: '#/components/headers/SnapshotHeader'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/V3PolicySets'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /access/v1/config/export/all/active:
+    get:
+      operationId: exportAllActivePolicySets
+      tags: [v1]
+      summary: All ACTIVE policy sets of every tenant as a bare JSON array.
+      description: |
+        Returns the ACTIVE top-level policy sets of every tenant as a bare JSON
+        array in v3 role form (with `tenantId` on every policy set, policy, and
+        rule, and non-nil `policySets` arrays), ordered by tenant byte order
+        and policy set ID. Supports the same conservative `resource_types`
+        filtering as `GET /access/v3/config/policySets`.
+      parameters:
+        - $ref: '#/components/parameters/PolicySetResourceTypes'
+      security:
+        - authorizationHeader: []
+      responses:
+        '200':
+          description: Bare JSON array of ACTIVE policy sets.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/V3PolicySet'
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -1087,6 +1162,104 @@ paths:
           $ref: '#/components/responses/InternalError'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
+  /access/v1/pip/export/all:
+    get:
+      operationId: exportAllPIPs
+      tags: [v1]
+      summary: All PIP declarations of every tenant as a bare JSON array.
+      description: |
+        Returns the PIP declarations of every tenant as a bare JSON array in
+        the same merged shape and order as `GET /access/v3/config/pips` (each
+        carrying `tenantId`, with `MAPPING` declarations merged into one
+        `subject.permissions` entry per tenant when non-empty).
+      security:
+        - authorizationHeader: []
+      responses:
+        '200':
+          description: Bare JSON array of PIP declarations.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/V3PIP'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /access/v3/config/obligations:
+    get:
+      operationId: getV3Obligations
+      tags: [v3]
+      summary: The merged obligations of every tenant.
+      description: |
+        Streams the merged obligations of every tenant ordered by tenant byte
+        order, role byte order, and resource type byte order. Across all
+        domains of a tenant, concrete resource types are matched
+        case-insensitively and emitted with their lexicographically smallest
+        UTF-8 stored spelling. Operation `ALL` expands to both `READ` and
+        `WRITE`; `FULL_ACCESS` dominates `WHITELIST`; wildcard (`all`)
+        obligations expand into every concrete resource type of the tenant and
+        also retain the `"all"` entry in UTF-8 byte order alongside concrete
+        resource types.
+
+        When `resource_types` names one or more resource types (and does not
+        include `*`), requested names are deduplicated case-insensitively
+        keeping the first requested spelling; wildcard obligations expand into
+        every requested type (using canonical stored spelling when matched,
+        requested spelling when unlisted, and `"all"` when `all` is requested),
+        unrequested concrete types are omitted, and `hash` and
+        `lastModificationTimestamp` remain those of the full collection.
+      parameters:
+        - name: resource_types
+          in: query
+          required: false
+          description: |
+            Comma-separated list of up to 1000 resource type names to filter
+            and expand obligations. Absent, empty, blank, or containing `*`
+            disables filtering. More than 1000 non-empty entries, or a filtered
+            response exceeding 24 MiB (25165824 bytes), answers 400 with
+            `LIMIT_EXCEEDED`. Does not change `hash`.
+          schema:
+            type: string
+      security:
+        - authorizationHeader: []
+      responses:
+        '200':
+          description: The merged obligations.
+          headers:
+            X-Authz-Snapshot:
+              $ref: '#/components/headers/SnapshotHeader'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/V3Obligations'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /api-version:
+    get:
+      operationId: getApiVersion
+      tags: [version]
+      summary: Supported API major versions.
+      description: |
+        Returns the `/access` API version discovery payload listing supported
+        major versions `1`, `2`, `3`, and `4`. Checks no token and reads no
+        database.
+      responses:
+        '200':
+          description: Supported API versions.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiVersionResponse'
   /access/v2/obligations/domainObligations/{domainName}:
     put:
       operationId: putDomainObligations
@@ -1364,6 +1537,25 @@ components:
         The tenant, where `tenant_id` is empty or absent and this header is
         not empty, under the rules of `tenant_id`. With neither, the request
         reads or writes the default tenant.
+      schema:
+        type: string
+    PolicySetResourceTypes:
+      name: resource_types
+      in: query
+      required: false
+      description: |
+        Comma-separated list of up to 1000 resource type names to filter
+        top-level policy sets by their `target`, compared case-insensitively to
+        match the agent's string equality semantics. Absent, empty, blank, or
+        containing `*` returns every ACTIVE top-level policy set. A top-level
+        policy set is omitted only when its `target` parses and every disjunct
+        restricts `resourceType` through exact case-insensitive membership
+        constraints (`=`, `==`, `EQUALS`, `!=`, `NOT EQUALS`, `IN`, or
+        `NOT IN` against quoted strings) exclusively to values outside the
+        requested set; every other top-level policy set is included. More than
+        1000 non-empty entries, or a filtered response exceeding 24 MiB
+        (25165824 bytes), answers 400 with `LIMIT_EXCEEDED`. Does not change
+        `hash`.
       schema:
         type: string
   requestBodies:
@@ -2105,8 +2297,9 @@ components:
           pattern: '^[0-9a-f]{64}$'
           description: |
             Lowercase 64-character SHA-256 hex digest of the collection's
-            distributed content in stored canonical form, independent of route
-            version and `resource_types`.
+            normalized distributed v4 canonical form (stamping `tenantId` at
+            every depth and explicit `policySets: []` while preserving stored
+            expressions), independent of route version and `resource_types`.
         lastModificationTimestamp: { $ref: '#/components/schemas/Timestamp' }
         policySets:
           type: array
@@ -2340,3 +2533,66 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/AssignPermissionMapping'
+    V3Obligations:
+      type: object
+      additionalProperties: false
+      required: [hash, lastModificationTimestamp, obligations]
+      properties:
+        hash:
+          type: string
+          pattern: '^[0-9a-f]{64}$'
+          description: |
+            Lowercase 64-character SHA-256 hex digest of the collection's
+            distributed content (including pre-expansion wildcard obligations),
+            independent of `resource_types`.
+        lastModificationTimestamp: { $ref: '#/components/schemas/Timestamp' }
+        obligations:
+          type: array
+          items:
+            $ref: '#/components/schemas/V3RoleObligation'
+    V3RoleObligation:
+      type: object
+      additionalProperties: false
+      required: [resourceType, read, write, tenantId, role]
+      properties:
+        resourceType: { type: string }
+        read: { $ref: '#/components/schemas/V3FieldPolicy' }
+        write: { $ref: '#/components/schemas/V3FieldPolicy' }
+        tenantId: { type: string }
+        role: { type: string }
+    V3FieldPolicy:
+      type: object
+      additionalProperties: false
+      required: [whitelist]
+      properties:
+        whitelist: { $ref: '#/components/schemas/V3Whitelist' }
+    V3Whitelist:
+      type: object
+      additionalProperties: false
+      required: [fullAccess, fields]
+      properties:
+        fullAccess: { type: boolean }
+        fields:
+          type: array
+          items: { type: string }
+    ApiVersionResponse:
+      type: object
+      additionalProperties: false
+      required: [specs]
+      properties:
+        specs:
+          type: array
+          minItems: 1
+          items:
+            $ref: '#/components/schemas/ApiVersionSpec'
+    ApiVersionSpec:
+      type: object
+      additionalProperties: false
+      required: [specRootUrl, major, minor, supportedMajors]
+      properties:
+        specRootUrl: { type: string }
+        major: { type: integer }
+        minor: { type: integer }
+        supportedMajors:
+          type: array
+          items: { type: integer }

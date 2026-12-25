@@ -107,8 +107,8 @@ declarations before policy sets that reference them. A write is refused when:
 - a written policy set nests deeper than 8 levels or holds a target or condition longer than 65,536 characters
   (`LIMIT_EXCEEDED`);
 - the write grows the tenant past 50,000 elements or 16 MiB stored JSON, grows the installation past 150,000 elements
-  or 64 MiB stored JSON, or grows the v3 `policySets` or `pips` response past 24 MiB (25165824 bytes)
-  (`LIMIT_EXCEEDED`).
+  or 64 MiB stored JSON, or grows the v3 or v4 `policySets` response or the v3 `pips` response past 24 MiB (25165824
+  bytes) (`LIMIT_EXCEEDED`).
 
 A `PUT` that only removes elements is not refused by reader, policy-to-PIP reference, stored-duplicate, expression,
 depth, tenant-size, or installation limits. Duplicate IDs or names within the request body, broken inter-PIP
@@ -259,37 +259,64 @@ POST   /access/v1/permissions/assign
   `null`, or `""` resolves to the effective level), resolving `pipNames` per entry and auto-creating
   `subject.permissions` only when targeted. It answers `200` with no body once committed.
 
-### v3 config export (southbound, read by the agent's pull loop)
+### Distribution and version discovery (southbound, read by evaluators and the agent)
 
-These paths are the pull endpoint that the agent's pull loop polls at the interval set
-by `AUTHZ_PAP_CLIENT_PULL_INTERVAL`.
+These routes serve committed configuration snapshots to `authz-agent` and in-process evaluators:
 
 ```text
 GET  /access/v3/config/policySets
+GET  /access/v4/config/policySets
 GET  /access/v3/config/pips
+GET  /access/v3/config/obligations
+GET  /access/v1/config/export/all/active
+GET  /access/v1/pip/export/all
+GET  /api-version
 ```
 
-Both require an `Authorization` header (the bearer token that the agent holds;
-the value is not validated, only presence-checked). They return the ACTIVE policy sets and the PIP declarations of
-every tenant, each with its tenant in `tenantId`. For each tenant, `GET /access/v3/config/pips` merges all `MAPPING`
-declarations that carry a non-empty `productMapping` or a `customMapping` into one `subject.permissions` entry with no
-`domain` (and omits `MAPPING` declarations with neither).
+All six collection routes under `/access/` require a non-empty `Authorization` header (the value is not validated, only
+presence-checked). `GET /api-version` checks no token, reads no database, and returns the supported `/access` API major
+versions (`1`, `2`, `3`, and `4`).
 
-Each response carries a 64-character lowercase SHA-256 hex `hash` computed from the collection's distributed content in
-stored canonical form (independent of route version and `resource_types`), `lastModificationTimestamp`, the time of
-the last write that changed the collection, and an `X-Authz-Snapshot` header holding the committed snapshot vector.
-Each replica caches one immutable snapshot per collection and checks the committed collection revision in PostgreSQL on
-every request, so every replica serves the same committed state and returns `503 Service Unavailable` when the database
-cannot be read or when an active policy set carries an M2M expression with no role-form representation for v3.
+- `GET /access/v3/config/policySets` and `GET /access/v4/config/policySets` return the `ACTIVE` top-level policy sets of
+  every tenant (each with `tenantId` at every depth and non-nil `policySets` arrays) wrapped in `{hash,
+  lastModificationTimestamp, policySets}`. `v3` rewrites positive and negated M2M predicates into role form (and answers
+  `503 Service Unavailable` if an active policy set carries an M2M expression with no role-form equivalent); `v4`
+  returns every stored `target` and `condition` unchanged and continues to answer `200`. Both share the same `hash` and
+  `lastModificationTimestamp`.
+- `GET /access/v1/config/export/all/active` returns the same v3 role-form `ACTIVE` policy sets as a bare JSON array with
+  no envelope (and answers `503 Service Unavailable` under the same role-form failure condition as v3).
+- `GET /access/v3/config/pips` returns the PIP declarations of every tenant wrapped in `{hash,
+  lastModificationTimestamp, pips}`, merging each tenant's `MAPPING` declarations that carry a non-empty
+  `productMapping` or a `customMapping` into one `subject.permissions` entry with no `domain` (and omitting `MAPPING`
+  declarations with neither). `GET /access/v1/pip/export/all` returns the same merged PIP items as a bare JSON array
+  with no envelope.
+- `GET /access/v3/config/obligations` streams the merged obligations of every tenant wrapped in `{hash,
+  lastModificationTimestamp, obligations}`. Concrete resource types are matched case-insensitively across domains and
+  roles of each tenant using the lexicographically smallest UTF-8 stored spelling; operation `ALL` expands to both
+  `READ` and `WRITE`; `FULL_ACCESS` dominates `WHITELIST`; wildcard (`all`) obligations expand into every concrete
+  resource type of the tenant and also retain an `"all"` entry in UTF-8 byte order alongside concrete types.
 
-`GET /access/v3/config/policySets` accepts an optional `resource_types` query parameter containing comma-separated
-resource type names (at most 1000 non-empty entries, else `400 LIMIT_EXCEEDED`). When present and not empty, blank, or
-containing `*`, the response includes only top-level policy sets whose `target` can match at least one requested
-resource type, compared case-insensitively without false negatives (individual atoms using operators outside
-case-insensitive string membership, such as `MATCH`, are treated as unconstrained while exact constraints in the same
-conjunction still apply, and targets that do not parse are included). If the filtered response exceeds 24 MiB
-(25165824 bytes), the route answers `400 LIMIT_EXCEEDED`. `hash` and `lastModificationTimestamp` remain those of the
-full collection.
+Each v3/v4 collection envelope carries a 64-character lowercase SHA-256 hex `hash` computed from the collection's
+distributed content (independent of route version and `resource_types`), `lastModificationTimestamp`, the time of the
+last write that changed the collection, and an `X-Authz-Snapshot` header holding the committed snapshot vector. Each
+replica caches one immutable snapshot per collection and checks the committed collection revision in PostgreSQL on every
+request, so every replica serves the same committed state and answers `503 Service Unavailable` when the database cannot
+be read.
+
+`GET /access/v3/config/policySets`, `GET /access/v4/config/policySets`, `GET /access/v1/config/export/all/active`, and
+`GET /access/v3/config/obligations` accept an optional `resource_types` query parameter containing comma-separated
+resource type names (ignoring empty values, capped at 1000 non-empty entries, else `400 LIMIT_EXCEEDED`; absent, blank,
+or containing `*` disables filtering). If any filtered response exceeds 24 MiB (25165824 bytes), the route answers
+`400 LIMIT_EXCEEDED`:
+
+- On policy-set routes, filtering omits a top-level policy set only when its `target` parses and every disjunct
+  restricts `resourceType` through exact case-insensitive membership constraints (`=`, `==`, `EQUALS`, `!=`,
+  `NOT EQUALS`, `IN`, `NOT IN` against quoted strings) exclusively to values outside the requested set. Every other
+  top-level policy set is included, and `hash` and `lastModificationTimestamp` stay those of the full collection.
+- On `GET /access/v3/config/obligations`, requested names are deduplicated case-insensitively keeping the first
+  requested spelling; wildcard obligations expand into every requested type (using the tenant's canonical spelling for
+  matched concrete types, the requested spelling for unlisted types, and `all` when `all` is requested), unrequested
+  concrete types are omitted, and `hash` and `lastModificationTimestamp` stay those of the full collection.
 
 The agent reads neither the tenant of a policy set nor a nested policy set yet, so install the service with one tenant:
 send no `tenant_id` and no `Tenant`.
@@ -412,40 +439,62 @@ claim in place. The database does not take the policies over:
    kubectl delete pvc authz-policy-admin-data
    ```
 
-### Mixed-version upgrades and rollback with obligations
+### Mixed-version upgrades and rollback with schema-barrier migrations
 
-Migration `20261221000001_obligations_table` creates the `obligations` table, adds `obligations_count` and
-`obligations_bytes` to `admin_state`, seeds `collection_state('obligations')` and `collection_sizes('v3_obligations')`,
-and installs a `BEFORE UPDATE ON admin_state` trigger (`reject_legacy_write_with_obligations`) that rejects writes from
-pre-obligations replicas whenever `admin_state.obligations_count > 0` so older replicas cannot bypass per-tenant
-`MaxTenantBytes` accounting.
+Two migrations install fail-closed PostgreSQL write barriers so pre-migration replicas cannot silently drift accounting
+or bypass collection-size limits (cross-release mixed-version policy is tracked in issue `#500`):
 
-- **Rolling upgrade:** While `obligations_count = 0`, old replicas serve reads and writes normally. Once any obligation
-  row is written, writes landing on remaining old replicas fail cleanly and roll back until the rollout completes.
-- **Safe in-place rollback (read-only on old replicas):** Rolling back while `obligations_count > 0` keeps all rows in
-  `obligations` intact and keeps reads and v3 distribution working on old replicas, while blocking writes on old
-  replicas with `500` until an obligations-aware release is restored.
-- **Full rollback re-enabling legacy writes and lossless restore:**
-  1. Quiesce write traffic (for example, scale to `REPLICAS=0`).
-  2. In one PostgreSQL transaction, lock `admin_state` (`SELECT source_bytes, source_elements, obligations_count,
-     obligations_bytes FROM admin_state WHERE id = 1 FOR UPDATE`) and run
-     `SELECT set_config('authz.obligations_aware', '1', true)`. Export raw rows from `obligations` (including
-     `accounted_bytes`), `tenant_collection_sizes WHERE form = 'v3_obligations'`,
-     `collection_sizes WHERE form = 'v3_obligations'`, `collection_state WHERE collection = 'obligations'`, and
-     `saved_obligations_bytes = admin_state.obligations_bytes`. Then run `DELETE FROM obligations`,
+- `20261221000001_obligations_table` creates `obligations`, adds `obligations_count` and `obligations_bytes` to
+  `admin_state`, seeds `collection_state('obligations')` and `collection_sizes('v3_obligations')`, and installs
+  `reject_legacy_write_with_obligations` (`BEFORE UPDATE ON admin_state`) rejecting writes from pre-obligations
+  replicas whenever `admin_state.obligations_count > 0`.
+- `20261222000001_v4_policysets_size` locks `admin_state FOR UPDATE`, backfills `collection_sizes('v4_policySets')`
+  from `ACTIVE` top-level `policy_sets`, and installs `reject_legacy_write_without_v4_policysets` (`BEFORE UPDATE ON
+  collection_sizes FOR EACH ROW WHEN (NEW.form = 'v3_policySets')`) rejecting `ACTIVE` policy-set writes from
+  pre-v4-distribution replicas that do not set `authz.v4_policysets_aware = '1'` with PostgreSQL error
+  `cannot update ACTIVE policy sets from a pre-v4-distribution replica after migration 20261222000001_v4_policysets_size`.
+
+Concurrent mixed-version `ACTIVE` policy-set writes across `20261222000001_v4_policysets_size` are unsupported; if an
+unaware replica attempts an `ACTIVE` policy-set write after migration commits, PostgreSQL rejects and rolls back the
+transaction cleanly so `v4_policySets` accounting and ADR-0112 R13 enforcement cannot drift.
+
+- **Required upgrade procedure (across `20261222000001_v4_policysets_size`):**
+  1. Stop new writes to pre-v4 replicas and wait for every in-flight pre-v4 write request to finish (for example, scale
+     pre-v4 replicas to `REPLICAS=0` and wait for Pod termination).
+  2. Start v4-aware replicas; migration `20261222000001_v4_policysets_size` backfills `v4_policySets` and installs the
+     fail-closed barrier before opening the public listener and answering `/ready` with `200`.
+  3. Resume write routing to v4-aware replicas only after `/ready` answers `200`.
+- **Safe in-place rollback (read-only on older replicas):** Rolling back without tearing down the barriers keeps all
+  rows intact and keeps reads and distribution working on older replicas, while rejecting incompatible writes with
+  `500` until a newer release is restored.
+- **Full rollback re-enabling legacy writes:**
+  1. Quiesce write traffic (scale to `REPLICAS=0`) and wait for all in-flight writes to finish.
+  2. In one PostgreSQL transaction after locking `admin_state` (`SELECT id FROM admin_state WHERE id = 1 FOR UPDATE`),
+     tear down `20261222000001_v4_policysets_size`: drop trigger `reject_legacy_write_without_v4_policysets` on
+     `collection_sizes`, drop function `reject_legacy_write_without_v4_policysets()`, delete `'v4_policySets'` from
+     `collection_sizes`, and delete `20261222000001_v4_policysets_size` from `bun_migrations`.
+  3. When also rolling back to a pre-obligations release (across `20261221000001_obligations_table`), run in the same
+     transaction `SELECT set_config('authz.obligations_aware', '1', true)`, export raw rows from `obligations`
+     (including `accounted_bytes`), `tenant_collection_sizes WHERE form = 'v3_obligations'`,
+     `collection_sizes WHERE form = 'v3_obligations'`, `saved_revision = collection_state.revision`
+     (`WHERE collection = 'obligations'`), `saved_obligations_bytes = admin_state.obligations_bytes`, and
+     `saved_obligations_count = admin_state.obligations_count`, then run `DELETE FROM obligations`,
      `DELETE FROM tenant_collection_sizes WHERE form = 'v3_obligations'`,
      `UPDATE collection_sizes SET item_bytes = 0, item_count = 0 WHERE form = 'v3_obligations'`, and
      `UPDATE admin_state SET source_bytes = GREATEST(0, source_bytes - obligations_bytes), obligations_bytes = 0,
      obligations_count = 0 WHERE id = 1`, and commit.
-  3. Roll back to the pre-obligations release: legacy writes now succeed with accurate `admin_state.source_bytes`.
-  4. Upon re-upgrading to an obligations-aware release while quiesced, open one PostgreSQL transaction, lock
-     `admin_state FOR UPDATE`, run `SELECT set_config('authz.obligations_aware', '1', true)`, delete the singleton
-     placeholder rows (`DELETE FROM collection_sizes WHERE form = 'v3_obligations'` and
-     `DELETE FROM collection_state WHERE collection = 'obligations'`), restore the exported rows for `obligations`,
-     `tenant_collection_sizes`, `collection_sizes`, and `collection_state`, and run
-     `UPDATE admin_state SET source_bytes = source_bytes + <saved_obligations_bytes>,
-     obligations_bytes = <saved_obligations_bytes>, obligations_count = (SELECT count(*) FROM obligations)
-     WHERE id = 1`.
+  4. Start the target older replicas and resume write routing after `/ready` answers `200`.
+  5. When re-upgrading later while quiesced, `20261222000001_v4_policysets_size` re-runs automatically to backfill
+     `v4_policySets` and reinstall its barrier; if obligations were exported in step 3, restore them before admitting
+     distribution reads in one transaction under `admin_state FOR UPDATE` with
+     `set_config('authz.obligations_aware', '1', true)`: insert the exported rows into `obligations` and
+     `tenant_collection_sizes` (`form = 'v3_obligations'`), update the existing `collection_sizes` row
+     (`WHERE form = 'v3_obligations'`) in place with the saved `item_bytes` and `item_count`, update `admin_state` with
+     `source_bytes = source_bytes + saved_obligations_bytes, obligations_bytes = saved_obligations_bytes,
+     obligations_count = saved_obligations_count` (preserving policy and PIP bytes written during rollback), and update
+     the existing `collection_state` row (`WHERE collection = 'obligations'`) in place with
+     `revision = GREATEST(revision, saved_revision) + 1, last_modified = now()` so any replica that cached the empty
+     collection before restore immediately invalidates its cache.
 
 ## Replicas and autoscaling
 
@@ -488,6 +537,7 @@ ADR-0112 R18, are defined in their owning ADRs):
 | Limit | Value | Constant | Scope and behavior |
 | --- | --- | --- | --- |
 | Request header size | `10240 bytes` | `headerLimit` (`internal/server/server.go`) | Maximum size of the request line and headers, including the trailing blank line; larger requests answer 431 |
+| Response write timeout | `30s` | `defaultWriteTimeout` (`internal/server/server.go`) | Maximum time allowed to write one HTTP response after its handler returns, bounding stalled or slow readers so superseded distribution snapshots are not retained indefinitely |
 | Tenant selector length | `128 bytes` | `maxTenantBytes` (`internal/server/tenant.go`) | Maximum UTF-8 byte length of a selected `tenant_id` query parameter or `Tenant` header; longer selectors answer 400 `FORMAT_INVALID` |
 | Domain name length | `128 bytes` | `MaxDomainBytes` (`internal/model/body.go`) | Maximum UTF-8 byte length of a percent-decoded `{domainName}` path parameter or `?domain=` query parameter (longer names answer 400 with an empty `errors` array), or of a non-empty `domain` field in PIP import/replaceAll, `allDomains`, and `POST /access/v1/policySets*` (longer names answer 400 `FORMAT_INVALID`) |
 | Write body JSON nesting depth | `64 levels` | `maxDepth` (`internal/model/body.go`) | Maximum nesting depth of JSON arrays and objects in a write body (the outer array or object is level 1); deeper bodies answer 400 `FORMAT_INVALID` |
@@ -499,6 +549,7 @@ ADR-0112 R18, are defined in their owning ADRs):
 | Permission assignment entry count | `50000` | `maxAssignUploadEntries` (`internal/model/permissions.go`) | Maximum number of entries in `mapping` for one `POST /access/v1/permissions/assign` request; larger bodies answer 400 `LIMIT_EXCEEDED` |
 | Permission assignment diagnostic count | `64` | `MaxAssignDiagnostics` (`internal/model/permissions.go`) | Maximum number of diagnostic errors reported for one `POST /access/v1/permissions/assign` request across body validation or target PIP checks |
 | Permissions export response budget | `24 MiB` | `maxPermissionsExportBytes` (`internal/server/handlers.go`) | Maximum encoded JSON response size for one `GET /access/v1/permissions/list` or `GET /access/v1/permissions/list/{role}` request; larger responses answer 500 |
+| Obligations snapshot field-policy cache cap | `24 MiB` | `maxObligationsPolicyPoolBytes` (`internal/server/handlers.go`) | Maximum combined byte size of pre-encoded field policies and collapsed field-set slices cached per tenant in an obligations snapshot; entries beyond the cap stream directly from stored field sets without refusing requests |
 | PIP declaration name length | `256 characters` | `maxPIPName` (`internal/model/body.go`) | Maximum Unicode character length of a PIP declaration's `name`; longer names answer 400 `FORMAT_INVALID` |
 | PIP JSONPath length | `256 characters` | `maxPIPJSONPathChars` (`internal/validate/pip.go`) | Maximum Unicode character length of `jsonPath` on a `GENERAL` `type: JSON` PIP declaration; longer expressions answer 400 `FORMAT_INVALID` |
 | PIP URL length | `2048 characters` | `maxPIPURLChars` (`internal/validate/pip.go`) | Maximum Unicode character length of a non-blank `url` on a `GENERAL`, `FILTERED`, or `PERMISSION_SCOPE` PIP declaration; longer URLs answer 400 `FORMAT_INVALID` |
@@ -530,6 +581,6 @@ the agent at it directly.  `authz-policy-admin` is then not needed.
 test suites use: the simplified-policy upload and `allDomains` paths, the
 policy-set import/export/clear/CRUD/lifecycle paths, the PIP
 import/export/replaceAll/delete paths, the domain obligations and permissions
-administration paths, and the v3 export paths.  It returns 405 on `PATCH` for
-`domainPIPs`, on `POST`/`PATCH`/`DELETE` for `domainPolicies`, and does not
-implement tenant-management routes.
+administration paths, the v1/v3/v4 distribution paths, and `/api-version`.  It
+returns 405 on `PATCH` for `domainPIPs`, on `POST`/`PATCH`/`DELETE` for
+`domainPolicies`, and does not implement tenant-management routes.

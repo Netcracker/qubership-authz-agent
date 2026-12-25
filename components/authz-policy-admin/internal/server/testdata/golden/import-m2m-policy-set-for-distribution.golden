@@ -1,0 +1,6 @@
+HTTP 200
+Content-Length: 546
+Content-Type: application/json; charset=utf-8
+X-Request-Id: <id>
+
+[{"policySetId":"55555555-5555-4555-8555-555555555555","name":"M2MSet","type":"DEFAULT","domain":"","status":"ACTIVE","target":"resourceType == 'Invoice' AND subject.isM2M == true","combiningAlgorithm":"DENY_UNLESS_PERMIT","policies":[{"policyId":"66666666-6666-4666-8666-666666666666","name":"M2MPolicy","target":"true","combiningAlgorithm":"DENY_UNLESS_PERMIT","rules":[{"ruleId":"77777777-7777-4777-8777-777777777778","name":"AllowM2M","ruleType":"DEFAULT","target":"true","condition":"subject.serviceAccount == 'svc-a'","effect":"ALLOW"}]}]}]

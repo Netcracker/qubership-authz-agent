@@ -70,18 +70,53 @@ const (
 	v3SmallWildSharedHeavyLimit       = 256
 	v3ProllyTargetMask                = 7
 	v3ProllyMaxChunk                  = 32
+	v3MaxOverlapEntries               = 4096
+	v3MaxCompSplitDepth               = 1
 )
 
 type v3UniformAtomRun struct {
-	wordStart int
-	wordEnd   int
-	slotLen   int64
+	wordStart    int
+	wordEnd      int
+	slotLen      int64
+	lastWordMask uint64
+}
+
+type ownerFP struct {
+	id int32
+	fp V3FieldSetFingerprint
+}
+
+type wildOverlapMaskEntry struct {
+	unmaskedUnique V3FieldSetFingerprint
+	unmaskedShared V3FieldSetFingerprint
+}
+
+type lightFPOverlap struct {
+	overlapTotal V3FieldSetFingerprint
+	unique       []ownerFP
+	atoms        []ownerFP
+}
+
+var emptyLightFPOverlap = &lightFPOverlap{}
+
+func (o *lightFPOverlap) memBytes() int64 {
+	if o == nil || o == emptyLightFPOverlap {
+		return 0
+	}
+	return v3FPSizeBytes + 48 + int64(cap(o.unique)+cap(o.atoms))*(v3FPSizeBytes+8)
+}
+
+type fidMult struct {
+	fid  int32
+	mult int64
 }
 
 type collapsedLightUnion struct {
 	fieldIDs []int32
 	fields   []string
 	slotLen  int64
+	fp       V3FieldSetFingerprint
+	overlap  *lightFPOverlap
 }
 
 type v3FieldSet struct {
@@ -111,8 +146,9 @@ type v3ObligationsPlan struct {
 	rtRankByID       []int32
 	sumConcreteRTLen int64
 
-	fieldSets     []v3FieldSet
-	fieldSetIndex map[uint64][]int32
+	fieldSets        []v3FieldSet
+	fieldSetIndex    map[uint64][]int32
+	fieldSetRoleUses []int32 // distinct roles referencing each fieldSet (populated by prepareFieldSetsAndHeavyBitsets)
 
 	events []v3OblEvent
 
@@ -168,6 +204,62 @@ type v3ObligationsPlan struct {
 	prollyCacheHits          int64
 	stringMergeLongCmps      int64
 	wildLightUniqueChecks    int64
+
+	// Snapshot fingerprint tables (populated only when computeFP is true).
+	computeFP                   bool
+	fieldFPCache                []fieldFPCacheEntry
+	fieldFPComputes             int64
+	collapsedMaterializedFields int64
+	heavyCountWorkUnits         int64
+	heavyCountORAborts          int64
+	heavyCountScanAborts        int64
+	atomFPAdds                  int64
+	compMaskFPCacheHits         int64
+	wildOverlapFPCacheHits      int64
+	wildMaskFPCacheHits         int64
+	wildOverlapMaskCacheHits    int64
+	wildConcAtomCacheHits       int64
+	wildOverlapEntryVisits      int64
+	setFP                       []V3FieldSetFingerprint
+	setFPReady                  []bool
+	setOverlapFP                []*lightFPOverlap
+	setOverlapFPReady           []bool
+	setOverlapFPBytes           int64
+	wildOverlapFPCache          map[string]*lightFPOverlap
+	wildOverlapFPCacheBytes     int64
+	lastWildOverlapKey          string
+	lastWildOverlap             *lightFPOverlap
+	wildMaskFPCache             map[string]V3FieldSetFingerprint
+	wildMaskFPKeyBytes          int64
+	lastWildMaskKey             string
+	lastWildMaskFP              V3FieldSetFingerprint
+	wildOverlapMaskCache        map[string]wildOverlapMaskEntry
+	wildOverlapMaskKeyBytes     int64
+	lastWildOverlapMaskKey      string
+	lastWildOverlapMask         wildOverlapMaskEntry
+	wildConcAtomCache           map[string]V3FieldSetFingerprint
+	wildConcAtomKeyBytes        int64
+	prollyDupScratch            []fidMult
+	prollyNotBaseScratch        []int32
+	heavyUniqueFP               []V3FieldSetFingerprint
+	heavySharedFP               []V3FieldSetFingerprint
+	heavySharedAtomCount        []int64
+	atomFP                      []V3FieldSetFingerprint
+	wordAtomFP                  []V3FieldSetFingerprint
+	compAllAtomFP               []V3FieldSetFingerprint
+	compAtomCount               []int64
+	compSplitLeftBits           []uint64
+	compSplitRightBits          []uint64
+	compMaskFPCache             map[string]V3FieldSetFingerprint
+	compMaskFPBytes             int64
+	compMaskKeyBuf              []byte
+	compHalfSeen                map[uint64]struct{}
+	heavyFPCache                map[string]V3FieldSetFingerprint
+	heavyFPKeyBytes             int64
+	compSharedFPCache           map[string]V3FieldSetFingerprint
+	compSharedFPKeyBytes        int64
+	wildOnlyFPCache             map[string]V3FieldSetFingerprint
+	wildOnlyFPKeyBytes          int64
 
 	// Strictly separate scratch buffers (never aliased).
 	roleWildReadScratch  []uint64
@@ -403,6 +495,18 @@ func buildV3ObligationsPlan(
 	maxBytes int64,
 	unionCacheCap int64,
 ) (*v3ObligationsPlan, bool, error) {
+	return buildV3ObligationsPlanWithOptions(tenant, domainDocs, tolerant, shouldStop, maxBytes, unionCacheCap, false)
+}
+
+func buildV3ObligationsPlanWithOptions(
+	tenant string,
+	domainDocs [][]byte,
+	tolerant bool,
+	shouldStop func(itemBytes, itemCount int64) bool,
+	maxBytes int64,
+	unionCacheCap int64,
+	includeMaskedWildcards bool,
+) (*v3ObligationsPlan, bool, error) {
 	tenantJSON, err := encode(tenant)
 	if err != nil {
 		return nil, false, err
@@ -592,7 +696,7 @@ func buildV3ObligationsPlan(
 
 	// Count refCount and multiSetRefs, lazily intern fields for multiSetRefs >= 2,
 	// and build dynamic weight-based heavy-set bitsets.
-	p.prepareFieldSetsAndHeavyBitsets()
+	p.prepareFieldSetsAndHeavyBitsets(includeMaskedWildcards)
 
 	return p, false, nil
 }
@@ -624,7 +728,7 @@ func (p *v3ObligationsPlan) internFieldSet(fields []string) int32 {
 	return id
 }
 
-func (p *v3ObligationsPlan) prepareFieldSetsAndHeavyBitsets() {
+func (p *v3ObligationsPlan) prepareFieldSetsAndHeavyBitsets(includeMaskedWildcards bool) {
 	nSets := len(p.fieldSets)
 	p.heavyIDBySet = make([]int32, nSets)
 	for i := range p.heavyIDBySet {
@@ -636,6 +740,18 @@ func (p *v3ObligationsPlan) prepareFieldSetsAndHeavyBitsets() {
 
 	refCount := make([]int32, nSets)
 	multiSetRefs := make([]int32, nSets)
+	p.fieldSetRoleUses = make([]int32, nSets)
+	lastRoleSeen := make([]int32, nSets)
+	for i := range lastRoleSeen {
+		lastRoleSeen[i] = -1
+	}
+	var curRoleRank int32
+	markRoleUse := func(sid int32) {
+		if lastRoleSeen[sid] != curRoleRank {
+			lastRoleSeen[sid] = curRoleRank
+			p.fieldSetRoleUses[sid]++
+		}
+	}
 
 	var wildRead, wildWrite, concRead, concWrite, extraConc []int32
 	accountConcreteOp := func(wildOp, concOp []int32, wildSolo, wildCombined *int32) {
@@ -655,6 +771,7 @@ func (p *v3ObligationsPlan) prepareFieldSetsAndHeavyBitsets() {
 		combinedLen := len(wildOp) + len(extraConc)
 		for _, sid := range extraConc {
 			refCount[sid]++
+			markRoleUse(sid)
 			if combinedLen >= 2 {
 				multiSetRefs[sid]++
 			}
@@ -670,6 +787,7 @@ func (p *v3ObligationsPlan) prepareFieldSetsAndHeavyBitsets() {
 
 	for i := 0; i < len(p.events); {
 		roleRank := p.events[i].roleID
+		curRoleRank = roleRank
 		end := i + 1
 		for end < len(p.events) && p.events[end].roleID == roleRank {
 			end++
@@ -765,6 +883,7 @@ func (p *v3ObligationsPlan) prepareFieldSetsAndHeavyBitsets() {
 			}
 			for _, sid := range wildRead {
 				refCount[sid] += total
+				markRoleUse(sid)
 				multiSetRefs[sid] += multi
 			}
 		}
@@ -775,6 +894,7 @@ func (p *v3ObligationsPlan) prepareFieldSetsAndHeavyBitsets() {
 			}
 			for _, sid := range wildWrite {
 				refCount[sid] += total
+				markRoleUse(sid)
 				multiSetRefs[sid] += multi
 			}
 		}
@@ -1087,10 +1207,15 @@ func (p *v3ObligationsPlan) prepareFieldSetsAndHeavyBitsets() {
 			runWords := (cnt + 63) / 64
 			runStartWord := curWord
 			curWord += runWords
+			lastMask := ^uint64(0)
+			if rem := cnt & 63; rem != 0 {
+				lastMask = (uint64(1) << uint(rem)) - 1
+			}
 			runs = append(runs, v3UniformAtomRun{
-				wordStart: runStartWord,
-				wordEnd:   curWord,
-				slotLen:   sl,
+				wordStart:    runStartWord,
+				wordEnd:      curWord,
+				slotLen:      sl,
+				lastWordMask: lastMask,
 			})
 			rc[sl] = int32(runStartWord * 64)
 		}
@@ -1375,8 +1500,9 @@ func (w *wildLightState) resetOverlap() {
 
 func (w *wildLightState) containsFieldID(fid int32, fieldTable []string) bool {
 	if len(w.fieldIDs) > 0 {
-		_, ok := slices.BinarySearch(w.fieldIDs, fid)
-		return ok
+		if _, ok := slices.BinarySearch(w.fieldIDs, fid); ok {
+			return true
+		}
 	}
 	if len(w.fields) > 0 {
 		_, ok := slices.BinarySearch(w.fields, fieldTable[fid])
@@ -1387,8 +1513,9 @@ func (w *wildLightState) containsFieldID(fid int32, fieldTable []string) bool {
 
 func (w *wildLightState) containsString(s string, fieldTable []string) bool {
 	if len(w.fields) > 0 {
-		_, ok := slices.BinarySearch(w.fields, s)
-		return ok
+		if _, ok := slices.BinarySearch(w.fields, s); ok {
+			return true
+		}
 	}
 	if len(w.fieldIDs) > 0 {
 		fid, ok := slices.BinarySearch(fieldTable, s)
@@ -1625,8 +1752,13 @@ func (p *v3ObligationsPlan) prepareWildOp(
 	// Build wildLightBase for every non-empty wildLight.
 	if len(st.wildLightIDs) == 1 {
 		fs := &p.fieldSets[st.wildLightIDs[0]]
-		st.wildLight.fieldIDs = fs.fieldIDs
-		st.wildLight.fields = fs.fields
+		if len(fs.fieldIDs) > 0 {
+			st.wildLight.fieldIDs = fs.fieldIDs
+			st.wildLight.fields = nil
+		} else {
+			st.wildLight.fieldIDs = nil
+			st.wildLight.fields = fs.fields
+		}
 		st.wildLight.slotLen = fs.slotLen
 	} else if len(st.wildLightIDs) >= 2 {
 		p.collapseLightSets(&st.wildLight, st.wildLightIDs)
@@ -1704,28 +1836,79 @@ func splitmix64(x uint64) uint64 {
 }
 
 func (p *v3ObligationsPlan) resolveCollapsedLightUnion(setIDs []int32) collapsedLightUnion {
+	u, _, _ := p.resolveCollapsedLightUnionWithMeta(setIDs)
+	return u
+}
+
+func (p *v3ObligationsPlan) resolveCollapsedLightUnionWithMeta(setIDs []int32) (collapsedLightUnion, string, V3FieldSetFingerprint) {
 	internedCount := 0
+	var maxRoleUses int32
 	for _, sid := range setIDs {
 		if len(p.fieldSets[sid].fieldIDs) > 0 {
 			internedCount++
+			if int(sid) < len(p.fieldSetRoleUses) && p.fieldSetRoleUses[sid] > maxRoleUses {
+				maxRoleUses = p.fieldSetRoleUses[sid]
+			}
 		}
 	}
-	if internedCount == len(setIDs) {
-		return p.resolveCollapsedInterned(setIDs)
+	isLowReuse := func(sid int32) bool {
+		if int(sid) >= len(p.fieldSetRoleUses) {
+			return false
+		}
+		ru := p.fieldSetRoleUses[sid]
+		return ru <= 1 || ru*4 <= maxRoleUses
+	}
+	coreInternedCount := 0
+	lowReuseCount := 0
+	var coreFields, lowReuseFields, lowReuseWork int64
+	for _, sid := range setIDs {
+		if n := int64(len(p.fieldSets[sid].fieldIDs)); n > 0 {
+			if isLowReuse(sid) {
+				lowReuseCount++
+				lowReuseFields += n
+				ru := int64(p.fieldSetRoleUses[sid])
+				if ru < 1 {
+					ru = 1
+				}
+				lowReuseWork += ru * n
+			} else {
+				coreInternedCount++
+				coreFields += n
+			}
+		}
+	}
+	// Peel small low-reuse interned additions (single-role or low-reuse pair/group
+	// sets) into the tail when their reuse-weighted tail work stays within the
+	// shared core size, preserving identical cache keys across roles without
+	// peeling high-absolute-reuse groups.
+	peelLowReuse := coreInternedCount > 0 && lowReuseCount > 0 &&
+		lowReuseFields*4 <= coreFields && lowReuseWork <= coreFields
+	if !peelLowReuse && internedCount == len(setIDs) {
+		u, key := p.resolveCollapsedInternedWithKey(setIDs)
+		return u, key, u.fp
 	}
 	if internedCount == 0 {
 		var u collapsedLightUnion
 		p.forEachUniqueFieldString(setIDs, func(s string) {
 			u.fields = append(u.fields, s)
-			u.slotLen += jsonEncodedLen(s) + 1
+			slot := jsonEncodedLen(s) + 1
+			u.slotLen += slot
+			if p.computeFP {
+				u.fp.Add(v3FieldFPWithSlot(s, slot))
+			}
 		})
-		return u
+		return u, "", V3FieldSetFingerprint{}
 	}
 
-	internedIDs := make([]int32, 0, internedCount)
-	uninternedIDs := make([]int32, 0, len(setIDs)-internedCount)
+	coreCount := internedCount
+	if peelLowReuse {
+		coreCount = coreInternedCount
+	}
+	internedIDs := make([]int32, 0, coreCount)
+	uninternedIDs := make([]int32, 0, len(setIDs)-coreCount)
 	for _, sid := range setIDs {
-		if len(p.fieldSets[sid].fieldIDs) > 0 {
+		isCore := len(p.fieldSets[sid].fieldIDs) > 0 && (!peelLowReuse || !isLowReuse(sid))
+		if isCore {
 			internedIDs = append(internedIDs, sid)
 		} else {
 			uninternedIDs = append(uninternedIDs, sid)
@@ -1733,11 +1916,20 @@ func (p *v3ObligationsPlan) resolveCollapsedLightUnion(setIDs []int32) collapsed
 	}
 
 	var uInt collapsedLightUnion
+	var internedKey string
 	if len(internedIDs) == 1 {
-		fs := &p.fieldSets[internedIDs[0]]
+		sid := internedIDs[0]
+		fs := &p.fieldSets[sid]
 		uInt = collapsedLightUnion{fieldIDs: fs.fieldIDs, slotLen: fs.slotLen}
+		if p.computeFP {
+			uInt.fp = p.fieldSetFP(sid)
+			if len(p.heavySetIDs) > 0 {
+				uInt.overlap = p.fieldSetOverlapFP(sid)
+			}
+		}
+		internedKey = encodeInt32Key(internedIDs)
 	} else {
-		uInt = p.resolveCollapsedInterned(internedIDs)
+		uInt, internedKey = p.resolveCollapsedInternedWithKey(internedIDs)
 	}
 
 	var unFields []string
@@ -1748,51 +1940,85 @@ func (p *v3ObligationsPlan) resolveCollapsedLightUnion(setIDs []int32) collapsed
 			unFields = append(unFields, s)
 		})
 	}
-	return p.mergeInternedAndUninterned(uInt.fieldIDs, unFields)
+	return p.mergeInternedAndUninterned(uInt, unFields), internedKey, uInt.fp
 }
 
-func (p *v3ObligationsPlan) mergeInternedAndUninterned(internedIDs []int32, unFields []string) collapsedLightUnion {
-	out := make([]string, 0, len(internedIDs)+len(unFields))
-	var totalSlot int64
-	i, j := 0, 0
-	for i < len(internedIDs) && j < len(unFields) {
-		fid := internedIDs[i]
-		fs := p.fieldTable[fid]
-		us := unFields[j]
-		cmp := strings.Compare(fs, us)
-		switch {
-		case cmp < 0:
-			out = append(out, fs)
-			totalSlot += p.fieldSlotLen[fid]
-			i++
-		case cmp > 0:
-			out = append(out, us)
-			totalSlot += jsonEncodedLen(us) + 1
-			j++
-		default:
-			out = append(out, fs)
-			totalSlot += p.fieldSlotLen[fid]
-			i++
-			j++
+// mergeInternedAndUninterned carries forward uInt.slotLen, uInt.fp, and
+// uInt.overlap without re-scanning or copying uInt.fieldIDs, storing only
+// genuinely new uninterned strings in fields so fieldIDs and fields remain
+// strictly disjoint.
+func (p *v3ObligationsPlan) mergeInternedAndUninterned(uInt collapsedLightUnion, unFields []string) collapsedLightUnion {
+	totalSlot := uInt.slotLen
+	totalFP := uInt.fp
+	var extra []string
+	for _, us := range unFields {
+		if _, found := slices.BinarySearchFunc(uInt.fieldIDs, us, func(fid int32, target string) int {
+			return strings.Compare(p.fieldTable[fid], target)
+		}); found {
+			continue
+		}
+		extra = append(extra, us)
+		slot := jsonEncodedLen(us) + 1
+		totalSlot += slot
+		if p.computeFP {
+			p.fieldFPComputes++
+			totalFP.Add(v3FieldFPWithSlot(us, slot))
 		}
 	}
-	for ; i < len(internedIDs); i++ {
-		fid := internedIDs[i]
-		out = append(out, p.fieldTable[fid])
-		totalSlot += p.fieldSlotLen[fid]
+	return collapsedLightUnion{
+		fieldIDs: uInt.fieldIDs,
+		fields:   extra,
+		slotLen:  totalSlot,
+		fp:       totalFP,
+		overlap:  uInt.overlap,
 	}
-	for ; j < len(unFields); j++ {
-		us := unFields[j]
-		out = append(out, us)
-		totalSlot += jsonEncodedLen(us) + 1
+}
+
+func (p *v3ObligationsPlan) makeLeafProllyItem(sid int32) prollyItem {
+	fs := &p.fieldSets[sid]
+	u := collapsedLightUnion{fieldIDs: fs.fieldIDs, slotLen: fs.slotLen}
+	if p.computeFP {
+		u.fp = p.fieldSetFP(sid)
+		if len(p.heavySetIDs) > 0 {
+			u.overlap = p.fieldSetOverlapFP(sid)
+		}
 	}
-	return collapsedLightUnion{fields: out, slotLen: totalSlot}
+	return prollyItem{nodeID: -1 - sid, union: u}
+}
+
+func (p *v3ObligationsPlan) mergeInternedLeafChunk(sids []int32) collapsedLightUnion {
+	if !p.computeFP {
+		var u collapsedLightUnion
+		p.forEachUniqueFieldID(sids, func(fid int32) {
+			u.fieldIDs = append(u.fieldIDs, fid)
+			u.slotLen += p.fieldSlotLen[fid]
+		})
+		return u
+	}
+	items := make([]prollyItem, len(sids))
+	for i, sid := range sids {
+		items[i] = p.makeLeafProllyItem(sid)
+	}
+	return p.mergeProllyItems(items)
+}
+
+func shrinkForCache(u collapsedLightUnion) collapsedLightUnion {
+	if cap(u.fieldIDs) > len(u.fieldIDs)+len(u.fieldIDs)/4 {
+		cp := make([]int32, len(u.fieldIDs))
+		copy(cp, u.fieldIDs)
+		u.fieldIDs = cp
+	}
+	return u
 }
 
 func (p *v3ObligationsPlan) resolveCollapsedInterned(internedIDs []int32) collapsedLightUnion {
+	u, _ := p.resolveCollapsedInternedWithKey(internedIDs)
+	return u
+}
+
+func (p *v3ObligationsPlan) resolveCollapsedInternedWithKey(internedIDs []int32) (collapsedLightUnion, string) {
 	if len(internedIDs) == 1 {
-		fs := &p.fieldSets[internedIDs[0]]
-		return collapsedLightUnion{fieldIDs: fs.fieldIDs, slotLen: fs.slotLen}
+		return p.makeLeafProllyItem(internedIDs[0]).union, encodeInt32Key(internedIDs)
 	}
 	capBytes := p.maxUnionBitsCacheBytes
 	if capBytes <= 0 {
@@ -1804,37 +2030,70 @@ func (p *v3ObligationsPlan) resolveCollapsedInterned(internedIDs []int32) collap
 	key := encodeInt32Key(internedIDs)
 	if cached, ok := p.collapsedLightCache[key]; ok {
 		p.collapsedLightCacheHits++
-		return cached
+		return cached, key
 	}
 
 	var u collapsedLightUnion
 	if len(internedIDs) <= v3ProllyMaxChunk {
-		p.forEachUniqueFieldID(internedIDs, func(fid int32) {
-			u.fieldIDs = append(u.fieldIDs, fid)
-			u.slotLen += p.fieldSlotLen[fid]
-		})
+		u = p.mergeInternedLeafChunk(internedIDs)
 	} else {
 		u = p.resolveProllyInterned(internedIDs, prollyCap)
 	}
 
-	entryBytes := int64(len(key)) + int64(len(u.fieldIDs))*4
-	if len(p.collapsedLightCache) < v3MaxHeavyLenCacheEntries &&
-		p.collapsedLightCacheBytes+entryBytes <= topCap {
-		p.collapsedLightCache[key] = u
-		p.collapsedLightCacheBytes += entryBytes
+	minBaseBytes := int64(len(key)) + int64(len(u.fieldIDs))*4
+	if p.computeFP {
+		minBaseBytes += v3FPSizeBytes
 	}
-	return u
+	if len(p.collapsedLightCache) < v3MaxHeavyLenCacheEntries &&
+		p.collapsedLightCacheBytes+minBaseBytes <= topCap {
+		stored := shrinkForCache(u)
+		baseBytes := int64(len(key)) + int64(cap(stored.fieldIDs))*4
+		if p.computeFP {
+			baseBytes += v3FPSizeBytes
+		}
+		ovBytes := stored.overlap.memBytes()
+		if p.collapsedLightCacheBytes+baseBytes+ovBytes <= topCap {
+			p.collapsedLightCache[key] = stored
+			p.collapsedLightCacheBytes += baseBytes + ovBytes
+			return stored, key
+		} else if ovBytes > 0 && p.collapsedLightCacheBytes+baseBytes <= topCap {
+			storedNoOv := stored
+			storedNoOv.overlap = nil
+			p.collapsedLightCache[key] = storedNoOv
+			p.collapsedLightCacheBytes += baseBytes
+		}
+	}
+	return u, key
 }
 
 func (p *v3ObligationsPlan) resolveProllyInterned(internedIDs []int32, prollyCap int64) collapsedLightUnion {
 	storeNode := func(cache map[string]int32, key string, u collapsedLightUnion) int32 {
-		entryBytes := int64(len(key)) + int64(len(u.fieldIDs))*4 + 32
-		if len(p.prollyNodes) >= v3MaxHeavyLenCacheEntries ||
-			p.prollyCacheBytes+entryBytes > prollyCap {
+		if len(p.prollyNodes) >= v3MaxHeavyLenCacheEntries {
 			return 0
 		}
+		minBaseBytes := int64(len(key)) + int64(len(u.fieldIDs))*4 + 32
+		if p.computeFP {
+			minBaseBytes += v3FPSizeBytes
+		}
+		if p.prollyCacheBytes+minBaseBytes > prollyCap {
+			return 0
+		}
+		stored := shrinkForCache(u)
+		baseBytes := int64(len(key)) + int64(cap(stored.fieldIDs))*4 + 32
+		if p.computeFP {
+			baseBytes += v3FPSizeBytes
+		}
+		ovBytes := stored.overlap.memBytes()
+		entryBytes := baseBytes + ovBytes
+		if p.prollyCacheBytes+entryBytes > prollyCap {
+			if ovBytes == 0 || p.prollyCacheBytes+baseBytes > prollyCap {
+				return 0
+			}
+			stored.overlap = nil
+			entryBytes = baseBytes
+		}
 		nid := int32(len(p.prollyNodes))
-		p.prollyNodes = append(p.prollyNodes, u)
+		p.prollyNodes = append(p.prollyNodes, stored)
 		cache[key] = nid
 		p.prollyCacheBytes += entryBytes
 		return nid
@@ -1852,12 +2111,7 @@ func (p *v3ObligationsPlan) resolveProllyInterned(internedIDs []int32, prollyCap
 			}
 		}
 		if end-start == 1 {
-			sid := internedIDs[start]
-			fs := &p.fieldSets[sid]
-			items = append(items, prollyItem{
-				nodeID: -1 - sid,
-				union:  collapsedLightUnion{fieldIDs: fs.fieldIDs, slotLen: fs.slotLen},
-			})
+			items = append(items, p.makeLeafProllyItem(internedIDs[start]))
 		} else {
 			chunk := internedIDs[start:end]
 			ckey := encodeInt32Key(chunk)
@@ -1865,11 +2119,7 @@ func (p *v3ObligationsPlan) resolveProllyInterned(internedIDs []int32, prollyCap
 				p.prollyCacheHits++
 				items = append(items, prollyItem{nodeID: nid, union: p.prollyNodes[nid]})
 			} else {
-				var u collapsedLightUnion
-				p.forEachUniqueFieldID(chunk, func(fid int32) {
-					u.fieldIDs = append(u.fieldIDs, fid)
-					u.slotLen += p.fieldSlotLen[fid]
-				})
+				u := p.mergeInternedLeafChunk(chunk)
 				nid := storeNode(p.prollyLeafCache, ckey, u)
 				items = append(items, prollyItem{nodeID: nid, union: u})
 			}
@@ -1946,94 +2196,239 @@ func (p *v3ObligationsPlan) mergeProllyItems(items []prollyItem) collapsedLightU
 	if len(items) == 1 {
 		return items[0].union
 	}
+
+	baseIdx := 0
+	totalInputLen := 0
+	for i := range items {
+		n := len(items[i].union.fieldIDs)
+		totalInputLen += n
+		if n > len(items[baseIdx].union.fieldIDs) {
+			baseIdx = i
+		}
+	}
+	initCap := min(totalInputLen, len(p.fieldTable))
+
+	if !p.computeFP {
+		if len(items) == 2 {
+			a := items[0].union.fieldIDs
+			b := items[1].union.fieldIDs
+			out := make([]int32, 0, initCap)
+			var totalSlot int64
+			i, j := 0, 0
+			for i < len(a) && j < len(b) {
+				switch {
+				case a[i] < b[j]:
+					out = append(out, a[i])
+					totalSlot += p.fieldSlotLen[a[i]]
+					i++
+				case b[j] < a[i]:
+					out = append(out, b[j])
+					totalSlot += p.fieldSlotLen[b[j]]
+					j++
+				default:
+					out = append(out, a[i])
+					totalSlot += p.fieldSlotLen[a[i]]
+					i++
+					j++
+				}
+			}
+			for ; i < len(a); i++ {
+				out = append(out, a[i])
+				totalSlot += p.fieldSlotLen[a[i]]
+			}
+			for ; j < len(b); j++ {
+				out = append(out, b[j])
+				totalSlot += p.fieldSlotLen[b[j]]
+			}
+			return collapsedLightUnion{fieldIDs: out, slotLen: totalSlot}
+		}
+
+		type cursor struct {
+			ids []int32
+			pos int
+			val int32
+		}
+		heap := make([]cursor, 0, len(items))
+		for _, it := range items {
+			ids := it.union.fieldIDs
+			if len(ids) > 0 {
+				heap = append(heap, cursor{ids: ids, pos: 0, val: ids[0]})
+			}
+		}
+		siftDown := func(i, n int) {
+			for {
+				l := 2*i + 1
+				if l >= n {
+					break
+				}
+				s := l
+				if r := l + 1; r < n && heap[r].val < heap[l].val {
+					s = r
+				}
+				if heap[i].val <= heap[s].val {
+					break
+				}
+				heap[i], heap[s] = heap[s], heap[i]
+				i = s
+			}
+		}
+		for i := len(heap)/2 - 1; i >= 0; i-- {
+			siftDown(i, len(heap))
+		}
+		u := collapsedLightUnion{fieldIDs: make([]int32, 0, initCap)}
+		for len(heap) > 0 {
+			cur := heap[0].val
+			u.fieldIDs = append(u.fieldIDs, cur)
+			u.slotLen += p.fieldSlotLen[cur]
+			for len(heap) > 0 && heap[0].val == cur {
+				next := heap[0].pos + 1
+				if next < len(heap[0].ids) {
+					heap[0].pos = next
+					heap[0].val = heap[0].ids[next]
+					siftDown(0, len(heap))
+				} else {
+					last := len(heap) - 1
+					heap[0] = heap[last]
+					heap = heap[:last]
+					if len(heap) > 0 {
+						siftDown(0, len(heap))
+					}
+				}
+			}
+		}
+		return u
+	}
+
+	// Fingerprint-preserving merge: reuse child fingerprints via exact 1024-bit
+	// add-subtract algebra so unique fields are never rehashed (only min(|dups|,
+	// |notInBase|) fields call fieldFPForID).
+	dupFIDs := p.prollyDupScratch[:0]
+	notInBaseFIDs := p.prollyNotBaseScratch[:0]
+	out := make([]int32, 0, initCap)
+
 	if len(items) == 2 {
-		a := items[0].union.fieldIDs
-		b := items[1].union.fieldIDs
-		out := make([]int32, 0, max(len(a), len(b)))
-		var totalSlot int64
+		a := items[baseIdx].union.fieldIDs
+		b := items[1-baseIdx].union.fieldIDs
 		i, j := 0, 0
 		for i < len(a) && j < len(b) {
 			switch {
 			case a[i] < b[j]:
 				out = append(out, a[i])
-				totalSlot += p.fieldSlotLen[a[i]]
 				i++
 			case b[j] < a[i]:
 				out = append(out, b[j])
-				totalSlot += p.fieldSlotLen[b[j]]
+				notInBaseFIDs = append(notInBaseFIDs, b[j])
 				j++
 			default:
 				out = append(out, a[i])
-				totalSlot += p.fieldSlotLen[a[i]]
+				dupFIDs = append(dupFIDs, fidMult{fid: a[i], mult: 1})
 				i++
 				j++
 			}
 		}
-		for ; i < len(a); i++ {
-			out = append(out, a[i])
-			totalSlot += p.fieldSlotLen[a[i]]
+		out = append(out, a[i:]...)
+		if j < len(b) {
+			out = append(out, b[j:]...)
+			notInBaseFIDs = append(notInBaseFIDs, b[j:]...)
 		}
-		for ; j < len(b); j++ {
-			out = append(out, b[j])
-			totalSlot += p.fieldSlotLen[b[j]]
+	} else {
+		type cursor struct {
+			ids    []int32
+			pos    int
+			val    int32
+			isBase bool
 		}
-		return collapsedLightUnion{fieldIDs: out, slotLen: totalSlot}
-	}
-
-	type cursor struct {
-		ids []int32
-		pos int
-		val int32
-	}
-	heap := make([]cursor, 0, len(items))
-	for _, it := range items {
-		ids := it.union.fieldIDs
-		if len(ids) > 0 {
-			heap = append(heap, cursor{ids: ids, pos: 0, val: ids[0]})
-		}
-	}
-	siftDown := func(i, n int) {
-		for {
-			l := 2*i + 1
-			if l >= n {
-				break
+		heap := make([]cursor, 0, len(items))
+		for idx, it := range items {
+			ids := it.union.fieldIDs
+			if len(ids) > 0 {
+				heap = append(heap, cursor{ids: ids, pos: 0, val: ids[0], isBase: idx == baseIdx})
 			}
-			s := l
-			if r := l + 1; r < n && heap[r].val < heap[l].val {
-				s = r
-			}
-			if heap[i].val <= heap[s].val {
-				break
-			}
-			heap[i], heap[s] = heap[s], heap[i]
-			i = s
 		}
-	}
-	for i := len(heap)/2 - 1; i >= 0; i-- {
-		siftDown(i, len(heap))
-	}
-	var u collapsedLightUnion
-	for len(heap) > 0 {
-		cur := heap[0].val
-		u.fieldIDs = append(u.fieldIDs, cur)
-		u.slotLen += p.fieldSlotLen[cur]
-		for len(heap) > 0 && heap[0].val == cur {
-			next := heap[0].pos + 1
-			if next < len(heap[0].ids) {
-				heap[0].pos = next
-				heap[0].val = heap[0].ids[next]
-				siftDown(0, len(heap))
-			} else {
-				last := len(heap) - 1
-				heap[0] = heap[last]
-				heap = heap[:last]
-				if len(heap) > 0 {
+		siftDown := func(i, n int) {
+			for {
+				l := 2*i + 1
+				if l >= n {
+					break
+				}
+				s := l
+				if r := l + 1; r < n && heap[r].val < heap[l].val {
+					s = r
+				}
+				if heap[i].val <= heap[s].val {
+					break
+				}
+				heap[i], heap[s] = heap[s], heap[i]
+				i = s
+			}
+		}
+		for i := len(heap)/2 - 1; i >= 0; i-- {
+			siftDown(i, len(heap))
+		}
+		for len(heap) > 0 {
+			cur := heap[0].val
+			out = append(out, cur)
+			var cnt int64
+			inBase := false
+			for len(heap) > 0 && heap[0].val == cur {
+				cnt++
+				if heap[0].isBase {
+					inBase = true
+				}
+				next := heap[0].pos + 1
+				if next < len(heap[0].ids) {
+					heap[0].pos = next
+					heap[0].val = heap[0].ids[next]
 					siftDown(0, len(heap))
+				} else {
+					last := len(heap) - 1
+					heap[0] = heap[last]
+					heap = heap[:last]
+					if len(heap) > 0 {
+						siftDown(0, len(heap))
+					}
 				}
 			}
+			if cnt >= 2 {
+				dupFIDs = append(dupFIDs, fidMult{fid: cur, mult: cnt - 1})
+			}
+			if !inBase {
+				notInBaseFIDs = append(notInBaseFIDs, cur)
+			}
 		}
 	}
-	return u
+
+	var totalFP V3FieldSetFingerprint
+	var overlap *lightFPOverlap
+	if len(dupFIDs) <= len(notInBaseFIDs) {
+		for i := range items {
+			totalFP.Add(items[i].union.fp)
+		}
+		for _, d := range dupFIDs {
+			totalFP.SubMul(p.fieldFPForID(d.fid), d.mult)
+		}
+		if len(p.heavySetIDs) > 0 {
+			overlap = p.mergeLightFPOverlapSumSub(items, dupFIDs)
+		}
+	} else {
+		totalFP = items[baseIdx].union.fp
+		for _, fid := range notInBaseFIDs {
+			totalFP.Add(p.fieldFPForID(fid))
+		}
+		if len(p.heavySetIDs) > 0 {
+			overlap = p.mergeLightFPOverlapBaseAdd(items[baseIdx].union.overlap, notInBaseFIDs)
+		}
+	}
+
+	p.prollyDupScratch = dupFIDs[:0]
+	p.prollyNotBaseScratch = notInBaseFIDs[:0]
+
+	return collapsedLightUnion{
+		fieldIDs: out,
+		slotLen:  totalFP.SlotLen,
+		fp:       totalFP,
+		overlap:  overlap,
+	}
 }
 
 func (p *v3ObligationsPlan) collapseLightSets(w *wildLightState, setIDs []int32) {
@@ -2089,9 +2484,10 @@ func (p *v3ObligationsPlan) precomputeWildLightOverlap(w *wildLightState) {
 		for _, fid := range w.fieldIDs {
 			classifyFID(fid)
 		}
-	} else if len(w.fields) > 0 {
+	}
+	if len(w.fields) > 0 {
 		if len(p.fieldTable) == 0 {
-			w.disjointSlotBytes = w.slotLen
+			w.disjointSlotBytes += w.slotLen
 		} else if len(w.fields)*8 < len(p.fieldTable) {
 			for _, f := range w.fields {
 				if fid, ok := slices.BinarySearch(p.fieldTable, f); ok {
@@ -2819,17 +3215,17 @@ func (p *v3ObligationsPlan) computeOpFieldsBytes(
 	var concFields []string
 	if len(concLight) == 1 {
 		fs := &p.fieldSets[concLight[0]]
-		concFieldIDs = fs.fieldIDs
-		concFields = fs.fields
+		if len(fs.fieldIDs) > 0 {
+			concFieldIDs = fs.fieldIDs
+		} else {
+			concFields = fs.fields
+		}
 	} else {
 		u := p.resolveCollapsedLightUnion(concLight)
 		concFieldIDs = u.fieldIDs
 		concFields = u.fields
 	}
-	remainingLight := len(concFieldIDs)
-	if remainingLight == 0 {
-		remainingLight = len(concFields)
-	}
+	remainingLight := len(concFieldIDs) + len(concFields)
 	if unionBits == nil && p.words > 0 && len(concSharedHeavy) > 0 {
 		csk := resolveConcSharedKey()
 		if wild.itemScratchConcKey == csk {
@@ -2897,14 +3293,11 @@ func (p *v3ObligationsPlan) computeOpFieldsBytes(
 		}
 		totalSlots += slot
 	}
-	if len(concFieldIDs) > 0 {
-		for _, fid := range concFieldIDs {
-			visitConcField(fid, "", p.fieldSlotLen[fid])
-		}
-	} else {
-		for _, s := range concFields {
-			visitConcField(-1, s, jsonEncodedLen(s)+1)
-		}
+	for _, fid := range concFieldIDs {
+		visitConcField(fid, "", p.fieldSlotLen[fid])
+	}
+	for _, s := range concFields {
+		visitConcField(-1, s, jsonEncodedLen(s)+1)
 	}
 
 	return slotToFieldsBytes(totalSlots)
@@ -2925,11 +3318,8 @@ func (p *v3ObligationsPlan) forEachUniqueConcLight(setIDs []int32, visit func(fi
 		return
 	}
 	u := p.resolveCollapsedLightUnion(setIDs)
-	if len(u.fieldIDs) > 0 {
-		for _, fid := range u.fieldIDs {
-			visit(fid, "", p.fieldSlotLen[fid])
-		}
-		return
+	for _, fid := range u.fieldIDs {
+		visit(fid, "", p.fieldSlotLen[fid])
 	}
 	for _, f := range u.fields {
 		visit(-1, f, jsonEncodedLen(f)+1)

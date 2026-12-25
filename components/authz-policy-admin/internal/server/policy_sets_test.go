@@ -1215,8 +1215,9 @@ func TestPolicySets_SparseMigratedSimplifiedPrecedenceAndR17(t *testing.T) {
 		 ('acme', '`+lowerRootID+`', 'ACTIVE', 'DEFAULT', NULL, '{"policySetId":"`+lowerRootID+`","name":"LowerRoot","type":"DEFAULT","status":"ACTIVE","combiningAlgorithm":"DENY_UNLESS_PERMIT","target":"true","policySets":[{"policySetId":"`+strings.ToUpper(sharedID)+`","name":"NestedCopy","type":"DEFAULT","status":"ACTIVE","combiningAlgorithm":"DENY_UNLESS_PERMIT","target":"true"}]}'),
 		 ('acme', '`+sharedID+`', 'ACTIVE', 'DEFAULT', NULL, '{"policySetId":"`+strings.ToUpper(sharedID)+`","name":"TopLevelCopy","type":"DEFAULT","status":"ACTIVE","combiningAlgorithm":"DENY_UNLESS_PERMIT","target":"true"}')`)
 
-	// Sync collection_sizes so v3 sizing arithmetic stays consistent.
-	exec(t, config, `UPDATE collection_sizes SET item_bytes = 10000, item_count = 5 WHERE form = 'v3_policySets'`)
+	// Sync collection_sizes so v3 and v4 sizing arithmetic stays consistent.
+	execV4Aware(t, config,
+		`UPDATE collection_sizes SET item_bytes = 10000, item_count = 5 WHERE form IN ('v3_policySets', 'v4_policySets')`)
 
 	// 1. GET sparse active root returns resolved SQL id/status/type/domain.
 	rec := request(t, mux, http.MethodGet, policySetBase+sparseActiveID, "")
@@ -1350,7 +1351,8 @@ func TestPolicySets_SparseMigratedSimplifiedPrecedenceAndR17(t *testing.T) {
 	exec(t, config,
 		`INSERT INTO policy_sets (tenant, id, status, type, domain, document) VALUES
 		 ('acme', '`+dupRootID+`', 'ACTIVE', 'DEFAULT', NULL, '{"policySetId":"`+dupRootID+`","name":"LegacyDup","type":"DEFAULT","status":"ACTIVE","combiningAlgorithm":"DENY_UNLESS_PERMIT","target":"true","policies":[{"policyId":"50000000-0000-4000-8000-000000000010","name":"P","combiningAlgorithm":"DENY_UNLESS_PERMIT","target":"true","rules":[{"ruleId":"`+dupRuleID+`","ruleType":"DEFAULT","effect":"ALLOW","target":"true","condition":"true"},{"ruleId":"`+dupRuleID+`","ruleType":"DEFAULT","effect":"DENY","target":"true","condition":"true"}]}]}')`)
-	exec(t, config, `UPDATE collection_sizes SET item_bytes = item_bytes + 1000, item_count = item_count + 1 WHERE form = 'v3_policySets'`)
+	execV4Aware(t, config,
+		`UPDATE collection_sizes SET item_bytes = item_bytes + 1000, item_count = item_count + 1 WHERE form IN ('v3_policySets', 'v4_policySets')`)
 	rDupChild := request(t, mux, http.MethodPost, policySetBase+dupRootID, `{"name":"NewChild"}`)
 	if rDupChild.Code != http.StatusBadRequest || !strings.Contains(rDupChild.Body.String(), `"code":"DUPLICATE_ELEMENT"`) ||
 		!strings.Contains(rDupChild.Body.String(), "written policy sets") {
@@ -1365,10 +1367,10 @@ func TestPolicySets_SparseMigratedSimplifiedPrecedenceAndR17(t *testing.T) {
 	// SQL status = 'DRAFT' with JSON "status":"ACTIVE" must NOT be silently activated by root or nested PATCH,
 	// and SQL type = 'SIMPLIFIED' with JSON "type":"DEFAULT" must still refuse PATCH.
 	const (
-		incRoot1ID  = "50000000-0000-4000-8000-000000000011"
-		incRoot2ID  = "50000000-0000-4000-8000-000000000012"
-		incChildID  = "50000000-0000-4000-8000-000000000013"
-		incSimpID   = "50000000-0000-4000-8000-000000000014"
+		incRoot1ID = "50000000-0000-4000-8000-000000000011"
+		incRoot2ID = "50000000-0000-4000-8000-000000000012"
+		incChildID = "50000000-0000-4000-8000-000000000013"
+		incSimpID  = "50000000-0000-4000-8000-000000000014"
 	)
 	exec(t, config,
 		`INSERT INTO policy_sets (tenant, id, status, type, domain, document) VALUES
@@ -1459,7 +1461,8 @@ func TestPolicySets_SparseMigratedSimplifiedPrecedenceAndR17(t *testing.T) {
 		}
 		execArgs(t, cfg, `INSERT INTO policy_sets (tenant, id, status, type, domain, document) VALUES ('acme', $1, 'ACTIVE', 'DEFAULT', NULL, $2::jsonb)`,
 			sqlID_A, seedA)
-		execArgs(t, cfg, `UPDATE collection_sizes SET item_bytes = $1, item_count = 1 WHERE form = 'v3_policySets'`, int64(len(v3A)))
+		execV4AwareArgs(t, cfg,
+			`UPDATE collection_sizes SET item_bytes = $1, item_count = 1 WHERE form IN ('v3_policySets', 'v4_policySets')`, int64(len(v3A)))
 
 		if r := request(t, m, http.MethodPost, policySetsPath,
 			`{"policySetId":"`+jsonID_B+`","name":"NewB","status":"ACTIVE","target":"true"}`); r.Code != http.StatusOK {
@@ -1495,10 +1498,10 @@ func TestPolicySets_SparseMigratedSimplifiedPrecedenceAndR17(t *testing.T) {
 		cfg := migratedDatabase(t)
 		m := serverOn(t, cfg, discardLog{})
 		const (
-			badRootID    = "61000000-0000-4000-8000-000000000001"
-			badChildID   = "61000000-0000-4000-8000-000000000002"
-			goodRootID   = "61000000-0000-4000-8000-000000000003"
-			goodChildID  = "61000000-0000-4000-8000-000000000004"
+			badRootID   = "61000000-0000-4000-8000-000000000001"
+			badChildID  = "61000000-0000-4000-8000-000000000002"
+			goodRootID  = "61000000-0000-4000-8000-000000000003"
+			goodChildID = "61000000-0000-4000-8000-000000000004"
 		)
 		badDoc := `{"policySetId":"` + badRootID + `","name":"BadActiveDraft","type":"DEFAULT","status":"DRAFT","combiningAlgorithm":"DENY_UNLESS_PERMIT","target":"subject.undeclared == 'x'","policySets":[{"policySetId":"` + badChildID + `","name":"BadChild","type":"DEFAULT","status":"ACTIVE","combiningAlgorithm":"DENY_UNLESS_PERMIT","target":"true"}]}`
 		goodDoc := `{"policySetId":"` + goodRootID + `","name":"GoodActiveDraft","type":"DEFAULT","status":"DRAFT","combiningAlgorithm":"DENY_UNLESS_PERMIT","target":"true","policySets":[{"policySetId":"` + goodChildID + `","name":"GoodChild","type":"DEFAULT","status":"ACTIVE","combiningAlgorithm":"DENY_UNLESS_PERMIT","target":"true"}]}`
@@ -1511,7 +1514,8 @@ func TestPolicySets_SparseMigratedSimplifiedPrecedenceAndR17(t *testing.T) {
 			('acme', $1, 'ACTIVE', 'DEFAULT', NULL, $2::jsonb),
 			('acme', $3, 'ACTIVE', 'DEFAULT', NULL, $4::jsonb)`,
 			badRootID, badDoc, goodRootID, goodDoc)
-		execArgs(t, cfg, `UPDATE collection_sizes SET item_bytes = $1, item_count = 2 WHERE form = 'v3_policySets'`,
+		execV4AwareArgs(t, cfg,
+			`UPDATE collection_sizes SET item_bytes = $1, item_count = 2 WHERE form IN ('v3_policySets', 'v4_policySets')`,
 			int64(len(v3Bad)+len(v3Good)))
 
 		// v3 distributes both roots with status="ACTIVE".
@@ -1559,7 +1563,8 @@ func TestPolicySets_SparseMigratedSimplifiedPrecedenceAndR17(t *testing.T) {
 		}
 		execArgs(t, cfg, `INSERT INTO policy_sets (tenant, id, status, type, domain, document) VALUES ('acme', $1, 'ACTIVE', 'DEFAULT', 'very_long_sql_domain_name', $2::jsonb)`,
 			idDomMismatch, rawDoc)
-		execArgs(t, cfg, `UPDATE collection_sizes SET item_bytes = $1, item_count = 1 WHERE form = 'v3_policySets'`, int64(len(v3Before)))
+		execV4AwareArgs(t, cfg,
+			`UPDATE collection_sizes SET item_bytes = $1, item_count = 1 WHERE form IN ('v3_policySets', 'v4_policySets')`, int64(len(v3Before)))
 
 		importBody := `[` + rawDoc + `,{"policySetId":"` + idSecondRoot + `","name":"Second","type":"DEFAULT","status":"ACTIVE","combiningAlgorithm":"DENY_UNLESS_PERMIT","target":"true"}]`
 		if r := request(t, m, http.MethodPost, importPath, importBody); r.Code != http.StatusOK {
@@ -1752,11 +1757,12 @@ func TestPolicySets_CountersLimitsPrecedenceAndMultiPIPs(t *testing.T) {
 		('acme', '`+badAlgRootID+`', 'ACTIVE', 'DEFAULT', NULL, '`+badAlgSeedJSON+`')`)
 	tidJSON, _ := tenantID("acme")
 	seedBadAlgCanon, _ := model.Canonical([]byte(badAlgSeedJSON))
-	seedBadAlgSz, err := policySetsV3Size([][]byte{seedBadAlgCanon}, tidJSON)
+	seedBadAlgSz, err := policySetsSizesForSizing([][]byte{seedBadAlgCanon}, tidJSON, false)
 	if err != nil {
 		t.Fatalf("seed badAlg size: %v", err)
 	}
-	execArgs(t, config, `UPDATE collection_sizes SET item_bytes = $1, item_count = 1 WHERE form = 'v3_policySets'`, seedBadAlgSz.itemBytes)
+	execV4AwareArgs(t, config, `UPDATE collection_sizes SET item_bytes = $1, item_count = 1 WHERE form = 'v3_policySets'`, seedBadAlgSz.v3.itemBytes)
+	execV4AwareArgs(t, config, `UPDATE collection_sizes SET item_bytes = $1, item_count = 1 WHERE form = 'v4_policySets'`, seedBadAlgSz.v4.itemBytes)
 
 	// Build flat DNF without parentheses using 100 distinct rewritable disjuncts so joinUniqueMatchingAST does not collapse them.
 	var m2mBuf strings.Builder
@@ -1780,16 +1786,16 @@ func TestPolicySets_CountersLimitsPrecedenceAndMultiPIPs(t *testing.T) {
 	if err != nil {
 		t.Fatalf("document(candSet): %v", err)
 	}
-	unrewrittenSz, err := policySetsV3SizeForSizing([][]byte{candDoc}, tidJSON, true)
+	unrewrittenSz, err := policySetsSizesForSizing([][]byte{candDoc}, tidJSON, true)
 	if err != nil {
 		t.Fatalf("unrewritten size: %v", err)
 	}
-	fullSz, err := policySetsV3SizeForSizing([][]byte{candDoc}, tidJSON, false)
+	fullSz, err := policySetsSizesForSizing([][]byte{candDoc}, tidJSON, false)
 	if err != nil {
 		t.Fatalf("full size: %v", err)
 	}
-	unrewrittenResp := v3ResponseBytes(collectionPolicySets, unrewrittenSz.itemBytes, unrewrittenSz.itemCount)
-	fullResp := v3ResponseBytes(collectionPolicySets, fullSz.itemBytes, fullSz.itemCount)
+	unrewrittenResp := v3ResponseBytes(collectionPolicySets, unrewrittenSz.v3.itemBytes, unrewrittenSz.v3.itemCount)
+	fullResp := v3ResponseBytes(collectionPolicySets, fullSz.v3.itemBytes, fullSz.v3.itemCount)
 	if fullResp <= unrewrittenResp+500 {
 		t.Fatalf("distinct flat-DNF target did not expand under ToRoleForm: full=%d unrewritten=%d", fullResp, unrewrittenResp)
 	}
@@ -1804,7 +1810,7 @@ func TestPolicySets_CountersLimitsPrecedenceAndMultiPIPs(t *testing.T) {
 			patchBadAlg.Code, patchBadAlg.Body)
 	}
 	exec(t, config, `DELETE FROM policy_sets WHERE tenant = 'acme' AND id = '`+badAlgRootID+`'`)
-	exec(t, config, `UPDATE collection_sizes SET item_bytes = 0, item_count = 0 WHERE form = 'v3_policySets'`)
+	execV4Aware(t, config, `UPDATE collection_sizes SET item_bytes = 0, item_count = 0 WHERE form IN ('v3_policySets', 'v4_policySets')`)
 
 	// 5. Tight tenant limits enforced on POST /policySets, POST /policySets/{id}, and PATCH /policySets/{id}.
 	savedLimits := srv.st.limits
@@ -1855,7 +1861,7 @@ func TestPolicySets_CountersLimitsPrecedenceAndMultiPIPs(t *testing.T) {
 
 		srv.st.limits = savedLimits
 		srv.st.limits.MaxCollectionBytes = projLimit
-		refusedWith(t, request(t, mux, method, path, body), "LIMIT_EXCEEDED")
+		refusedWith(t, request(t, mux, method, path, body), "LIMIT_EXCEEDED", "LIMIT_EXCEEDED")
 		srv.st.limits = savedLimits
 
 		var rowsAfter int

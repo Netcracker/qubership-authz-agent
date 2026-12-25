@@ -19,9 +19,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -54,22 +56,37 @@ const maxAllDomainsExportBytes = 24 << 20
 // /access/v1/permissions/list/{role} request before failing with 500.
 const maxPermissionsExportBytes = 24 << 20
 
+// maxObligationsPolicyPoolBytes is the largest combined byte size of cached
+// field policies and collapsed field-set slices retained per tenant in an
+// obligations snapshot (24 MiB, 25165824 bytes). Entries past this cap stream
+// directly from stored field sets without refusing requests.
+const maxObligationsPolicyPoolBytes = 24 << 20
+
+// apiVersionBody is the static JSON response body served by GET /api-version
+// (ADR-0108 R4, ADR-0110 R5).
+var apiVersionBody = []byte(`{"specs":[{"specRootUrl":"/access","major":4,"minor":0,"supportedMajors":[1,2,3,4]}]}`)
+
 // Server serves the routes of the public port over one store.
 //
 // The paths are those of the existing service, prefix included, so that its
 // callers reach this service at the URLs they use. Nothing here is
-// authenticated: the v3 routes only check that Authorization is not empty.
+// authenticated: the collection routes only check that Authorization is not
+// empty, and GET /api-version checks no token.
 type Server struct {
 	st *store
 	// defaultTenant is the tenant of a request that selects none.
 	defaultTenant string
 
-	allDomainsRestoreWorkBudget int64
-	allDomainsExportBudget      int64
-	permissionsExportBudget     int64
+	allDomainsRestoreWorkBudget   int64
+	allDomainsExportBudget        int64
+	permissionsExportBudget       int64
+	obligationsPolicyPoolCap      int64
+	obligationsStreamWriteTimeout time.Duration
+	obligationsStreamWrap         func(io.ReadCloser) io.ReadCloser
 
-	policySetsCache collectionCache[policySetsSnapshot]
-	pipsCache       collectionCache[pipsSnapshot]
+	policySetsCache  collectionCache[policySetsSnapshot]
+	pipsCache        collectionCache[pipsSnapshot]
+	obligationsCache collectionCache[obligationsSnapshot]
 }
 
 // New returns the server whose store runs its queries on the pool that open
@@ -77,11 +94,13 @@ type Server struct {
 // selects none.
 func New(open Open, log Logger, defaultTenant string) *Server {
 	return &Server{
-		st:                          &store{open: open, log: log, limits: validate.DefaultLimits},
-		defaultTenant:               defaultTenant,
-		allDomainsRestoreWorkBudget: maxAllDomainsRestoreWorkBytes,
-		allDomainsExportBudget:      maxAllDomainsExportBytes,
-		permissionsExportBudget:     maxPermissionsExportBytes,
+		st:                            &store{open: open, log: log, limits: validate.DefaultLimits},
+		defaultTenant:                 defaultTenant,
+		allDomainsRestoreWorkBudget:   maxAllDomainsRestoreWorkBytes,
+		allDomainsExportBudget:        maxAllDomainsExportBytes,
+		permissionsExportBudget:       maxPermissionsExportBytes,
+		obligationsPolicyPoolCap:      maxObligationsPolicyPoolBytes,
+		obligationsStreamWriteTimeout: defaultWriteTimeout,
 	}
 }
 
@@ -141,7 +160,12 @@ func (s *Server) PublicRoutes() []Route {
 		{http.MethodGet, permissionsByRolePath, s.handleListPermissionsByRole},
 		{http.MethodPost, permissionsAssignPath, s.handleAssignPermissions},
 		{http.MethodGet, "/access/v3/config/policySets", s.handleV3PolicySets},
+		{http.MethodGet, "/access/v4/config/policySets", s.handleV4PolicySets},
 		{http.MethodGet, "/access/v3/config/pips", s.handleV3PIPs},
+		{http.MethodGet, "/access/v3/config/obligations", s.handleV3Obligations},
+		{http.MethodGet, "/access/v1/config/export/all/active", s.handleV1ExportAllActivePolicySets},
+		{http.MethodGet, "/access/v1/pip/export/all", s.handleV1ExportAllPIPs},
+		{http.MethodGet, "/api-version", s.handleApiVersion},
 		{http.MethodGet, "/access/v1/technical/defaultTenant", s.handleDefaultTenant},
 	}
 }
@@ -867,16 +891,6 @@ func tenantID(tenant string) (json.RawMessage, error) {
 	return encode(tenant)
 }
 
-// withTenant sets tenantId to id in unknown, which it returns.
-func withTenant(unknown map[string]json.RawMessage, id json.RawMessage) map[string]json.RawMessage {
-	out := make(map[string]json.RawMessage, len(unknown)+1)
-	for k, v := range unknown {
-		out[k] = v
-	}
-	out["tenantId"] = id
-	return out
-}
-
 // roleFormError names the stored element and expression field that failed
 // role-form projection (ADR-0110 R4).
 type roleFormError struct {
@@ -903,23 +917,20 @@ func roleForm(expr *string, element, field string) (*string, error) {
 	return &served, nil
 }
 
-// exportSet changes set, and every set, policy, and rule in it, to the form
-// the v3 export serves: targets and conditions in the role form, tenantId
-// set, and an empty list of policy sets where it has none. It returns an error
-// wrapping [roleform.ErrNoRoleForm] if any stored expression cannot be
-// projected into the role form (ADR-0110 R4).
-func exportSet(set *model.PolicySet, id json.RawMessage) error {
+// rewriteSetRoleForm rewrites every target and condition expression inside set
+// and its nested policy sets, policies, and rules to v3 role form in place. It
+// returns an error wrapping [roleform.ErrNoRoleForm] when an expression cannot
+// be projected into role form (ADR-0110 R4).
+func rewriteSetRoleForm(set *model.PolicySet) error {
 	var err error
 	if set.Target, err = roleForm(set.Target, set.PolicySetID, "target"); err != nil {
 		return err
 	}
-	set.Unknown = withTenant(set.Unknown, id)
 	for i := range set.Policies {
 		p := &set.Policies[i]
 		if p.Target, err = roleForm(p.Target, p.PolicyID, "target"); err != nil {
 			return err
 		}
-		p.Unknown = withTenant(p.Unknown, id)
 		for j := range p.Rules {
 			r := &p.Rules[j]
 			if r.Target, err = roleForm(r.Target, r.RuleID, "target"); err != nil {
@@ -928,18 +939,20 @@ func exportSet(set *model.PolicySet, id json.RawMessage) error {
 			if r.Condition, err = roleForm(r.Condition, r.RuleID, "condition"); err != nil {
 				return err
 			}
-			r.Unknown = withTenant(r.Unknown, id)
 		}
 	}
-	if set.PolicySets == nil {
-		set.PolicySets = []model.PolicySet{}
-	}
 	for i := range set.PolicySets {
-		if err := exportSet(&set.PolicySets[i], id); err != nil {
+		if err := rewriteSetRoleForm(&set.PolicySets[i]); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// handleApiVersion answers the API version discovery document (ADR-0108 R4,
+// ADR-0110 R5) without requiring authentication or database access.
+func (s *Server) handleApiVersion(c fiber.Ctx) error {
+	return sendJSON(c, http.StatusOK, apiVersionBody)
 }
 
 // handleV3PolicySets answers the ACTIVE top-level policy sets of every tenant,
@@ -969,7 +982,7 @@ func (s *Server) handleV3PolicySets(c fiber.Ctx) error {
 		s.st.log.Errorf("GET /access/v3/config/policySets refused: %v", snap.v3Err)
 		return refuse(c, http.StatusServiceUnavailable, "role-form projection failed for a stored expression")
 	}
-	body, err := snap.filteredBody(requested, s.st.limits.MaxCollectionBytes)
+	body, err := snap.filteredV3Body(requested, s.st.limits.MaxCollectionBytes)
 	if err != nil {
 		if errors.Is(err, errFilteredResponseLimit) {
 			return refused(c, "filtered response exceeds limit", []model.Error{{
@@ -985,6 +998,90 @@ func (s *Server) handleV3PolicySets(c fiber.Ctx) error {
 		hdrVec = vec
 	}
 	c.Set(snapshotHeaderName, hdrVec.headerValue())
+	return sendJSON(c, http.StatusOK, body)
+}
+
+// handleV4PolicySets answers the ACTIVE top-level policy sets of every tenant
+// with stored target and condition expressions preserved without role-form
+// rewriting, optionally filtered conservatively by resource_types (ADR-0110
+// R1, R2, R4, R7, R8, R12, R15, R16).
+func (s *Server) handleV4PolicySets(c fiber.Ctx) error {
+	if c.Get(fiber.HeaderAuthorization) == "" {
+		return refuse(c, http.StatusUnauthorized, "missing Authorization header")
+	}
+	requested, err := parseResourceTypesQuery(c.Request().URI().QueryArgs().PeekMulti("resource_types"))
+	if errors.Is(err, errResourceTypesLimit) {
+		return refused(c, "resource_types filter exceeds limit", []model.Error{{
+			Code:   model.LimitExceeded,
+			Record: -1,
+			Text:   fmt.Sprintf("resource_types names more than %d entries", maxResourceTypesFilter),
+		}})
+	}
+	vec, err := s.st.snapshotVector(c.Context())
+	if err != nil {
+		return s.serviceUnavailable(c, err)
+	}
+	snap, err := s.policySetsCache.get(c.Context(), vec.policySets, s.buildPolicySetsSnapshot)
+	if err != nil {
+		return s.v3Error(c, err)
+	}
+	body, err := snap.filteredV4Body(requested, s.st.limits.MaxCollectionBytes)
+	if err != nil {
+		if errors.Is(err, errFilteredResponseLimit) {
+			return refused(c, "filtered response exceeds limit", []model.Error{{
+				Code:   model.LimitExceeded,
+				Record: -1,
+				Text:   fmt.Sprintf("filtered v4 policySets response would exceed the limit of %d bytes", s.st.limits.MaxCollectionBytes),
+			}})
+		}
+		return s.internalError(c, err)
+	}
+	hdrVec := snap.vec
+	if snap.vec.policySets == vec.policySets && vec.global >= snap.vec.global {
+		hdrVec = vec
+	}
+	c.Set(snapshotHeaderName, hdrVec.headerValue())
+	return sendJSON(c, http.StatusOK, body)
+}
+
+// handleV1ExportAllActivePolicySets answers the ACTIVE top-level policy sets
+// of every tenant as a bare JSON array in v3 role form, optionally filtered
+// conservatively by resource_types (ADR-0110 R1, R2, R4, R8, R12, R13, R16).
+func (s *Server) handleV1ExportAllActivePolicySets(c fiber.Ctx) error {
+	if c.Get(fiber.HeaderAuthorization) == "" {
+		return refuse(c, http.StatusUnauthorized, "missing Authorization header")
+	}
+	requested, err := parseResourceTypesQuery(c.Request().URI().QueryArgs().PeekMulti("resource_types"))
+	if errors.Is(err, errResourceTypesLimit) {
+		return refused(c, "resource_types filter exceeds limit", []model.Error{{
+			Code:   model.LimitExceeded,
+			Record: -1,
+			Text:   fmt.Sprintf("resource_types names more than %d entries", maxResourceTypesFilter),
+		}})
+	}
+	rev, err := s.st.collectionRevision(c.Context(), collectionPolicySets)
+	if err != nil {
+		return s.serviceUnavailable(c, err)
+	}
+	snap, err := s.policySetsCache.get(c.Context(), rev, s.buildPolicySetsSnapshot)
+	if err != nil {
+		return s.v3Error(c, err)
+	}
+	if snap.v3Err != nil {
+		s.st.log.Errorf("GET /access/v1/config/export/all/active refused: %v", snap.v3Err)
+		return refuse(c, http.StatusServiceUnavailable, "role-form projection failed for a stored expression")
+	}
+	body, err := snap.filteredV1Body(requested, s.st.limits.MaxCollectionBytes)
+	if err != nil {
+		if errors.Is(err, errFilteredResponseLimit) {
+			return refused(c, "filtered response exceeds limit", []model.Error{{
+				Code:   model.LimitExceeded,
+				Record: -1,
+				Text:   fmt.Sprintf("filtered v1 policySets response would exceed the limit of %d bytes", s.st.limits.MaxCollectionBytes),
+			}})
+		}
+		return s.internalError(c, err)
+	}
 	return sendJSON(c, http.StatusOK, body)
 }
 
@@ -1009,6 +1106,65 @@ func (s *Server) handleV3PIPs(c fiber.Ctx) error {
 	}
 	c.Set(snapshotHeaderName, hdrVec.headerValue())
 	return sendJSON(c, http.StatusOK, snap.allBody)
+}
+
+// handleV1ExportAllPIPs answers the PIP declarations of every tenant as a bare
+// JSON array with each tenant's MAPPING declarations merged into one
+// subject.permissions element (ADR-0110 R1, R8, R12).
+func (s *Server) handleV1ExportAllPIPs(c fiber.Ctx) error {
+	if c.Get(fiber.HeaderAuthorization) == "" {
+		return refuse(c, http.StatusUnauthorized, "missing Authorization header")
+	}
+	rev, err := s.st.collectionRevision(c.Context(), collectionPIPs)
+	if err != nil {
+		return s.serviceUnavailable(c, err)
+	}
+	snap, err := s.pipsCache.get(c.Context(), rev, s.buildPIPsSnapshot)
+	if err != nil {
+		return s.v3Error(c, err)
+	}
+	return sendJSON(c, http.StatusOK, snap.v1Body)
+}
+
+// handleV3Obligations streams the merged obligations of every tenant,
+// optionally filtered and wildcard-expanded by resource_types (ADR-0110 R1,
+// R2, R3, R7, R8, R12, R15, R16).
+func (s *Server) handleV3Obligations(c fiber.Ctx) error {
+	if c.Get(fiber.HeaderAuthorization) == "" {
+		return refuse(c, http.StatusUnauthorized, "missing Authorization header")
+	}
+	requested, err := parseResourceTypesOrdered(c.Request().URI().QueryArgs().PeekMulti("resource_types"))
+	if errors.Is(err, errResourceTypesLimit) {
+		return refused(c, "resource_types filter exceeds limit", []model.Error{{
+			Code:   model.LimitExceeded,
+			Record: -1,
+			Text:   fmt.Sprintf("resource_types names more than %d entries", maxResourceTypesFilter),
+		}})
+	}
+	vec, err := s.st.snapshotVector(c.Context())
+	if err != nil {
+		return s.serviceUnavailable(c, err)
+	}
+	snap, err := s.obligationsCache.get(c.Context(), vec.obligations, s.buildObligationsSnapshot)
+	if err != nil {
+		return s.v3Error(c, err)
+	}
+	hdrVec := snap.vec
+	if snap.vec.obligations == vec.obligations && vec.global >= snap.vec.global {
+		hdrVec = vec
+	}
+	timeout := effectiveWriteTimeout(c, s.obligationsStreamWriteTimeout)
+	if err := snap.sendStream(c, requested, s.st.limits.MaxCollectionBytes, hdrVec.headerValue(), timeout, s.obligationsStreamWrap); err != nil {
+		if errors.Is(err, errFilteredResponseLimit) {
+			return refused(c, "filtered response exceeds limit", []model.Error{{
+				Code:   model.LimitExceeded,
+				Record: -1,
+				Text:   fmt.Sprintf("filtered v3 obligations response would exceed the limit of %d bytes", s.st.limits.MaxCollectionBytes),
+			}})
+		}
+		return s.internalError(c, err)
+	}
+	return nil
 }
 
 // ── Default tenant ────────────────────────────────────────────────────────────

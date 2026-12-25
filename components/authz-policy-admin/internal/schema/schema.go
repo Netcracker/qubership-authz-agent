@@ -497,8 +497,116 @@ var obligationsTable = migration{
 	},
 }
 
+// v4PolicySetsSize backfills the v4_policySets counter in collection_sizes
+// from existing ACTIVE top-level policy sets and installs a fail-closed
+// BEFORE UPDATE barrier on collection_sizes for v3_policySets (ADR-0112 R13).
+// Every statement runs inside fn after locking admin_state FOR UPDATE so the
+// lock order matches live writes (admin_state before collection_sizes).
+var v4PolicySetsSize = migration{
+	name: "20261222000001_v4_policysets_size",
+	fn:   v4PolicySetsSizeTx,
+}
+
+func v4PolicySetsSizeTx(ctx context.Context, tx bun.Tx) error {
+	var lockID int
+	if err := tx.Tx.QueryRowContext(ctx, `SELECT id FROM admin_state WHERE id = 1 FOR UPDATE`).Scan(&lockID); err != nil {
+		return fmt.Errorf("locking admin_state: %w", err)
+	}
+
+	var exists bool
+	if err := tx.Tx.QueryRowContext(ctx,
+		`SELECT EXISTS (SELECT 1 FROM collection_sizes WHERE form = 'v4_policySets')`,
+	).Scan(&exists); err != nil {
+		return fmt.Errorf("checking v4_policySets collection size row: %w", err)
+	}
+
+	if !exists {
+		rows, err := tx.Tx.QueryContext(ctx,
+			`SELECT tenant, id::text, status, type, domain, document::text
+			 FROM policy_sets
+			 WHERE status = 'ACTIVE'
+			 ORDER BY tenant COLLATE "C", id`,
+		)
+		if err != nil {
+			return fmt.Errorf("reading active policy sets for v4_policySets backfill: %w", err)
+		}
+		var itemBytes, itemCount int64
+		tenantJSONCache := make(map[string]json.RawMessage)
+		for rows.Next() {
+			var tenant, id, status, typ string
+			var domain sql.NullString
+			var raw []byte
+			if err := rows.Scan(&tenant, &id, &status, &typ, &domain, &raw); err != nil {
+				_ = rows.Close()
+				return fmt.Errorf("scanning active policy set for v4_policySets backfill: %w", err)
+			}
+			var check model.PolicySet
+			if json.Unmarshal(raw, &check) != nil {
+				continue
+			}
+			canonDoc, err := model.CanonicalPolicySetWithMetadata(raw, id, status, typ, domain.String, domain.Valid)
+			if err != nil {
+				continue
+			}
+			tid, ok := tenantJSONCache[tenant]
+			if !ok {
+				tid, err = model.TenantJSON(tenant)
+				if err != nil {
+					_ = rows.Close()
+					return fmt.Errorf("encoding tenant %q: %w", tenant, err)
+				}
+				tenantJSONCache[tenant] = tid
+			}
+			encoded, err := model.ExportPolicySetV4Bytes(canonDoc, tid)
+			if err != nil {
+				continue
+			}
+			itemBytes += int64(len(encoded))
+			itemCount++
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return fmt.Errorf("iterating active policy sets for v4_policySets backfill: %w", err)
+		}
+		if err := rows.Close(); err != nil {
+			return fmt.Errorf("closing active policy sets cursor: %w", err)
+		}
+
+		if _, err := tx.Tx.ExecContext(ctx,
+			`INSERT INTO collection_sizes (form, item_bytes, item_count)
+			 VALUES ('v4_policySets', $1, $2)
+			 ON CONFLICT (form) DO NOTHING`,
+			itemBytes, itemCount,
+		); err != nil {
+			return fmt.Errorf("inserting v4_policySets collection size row: %w", err)
+		}
+	}
+
+	barrierStmts := []string{
+		`CREATE OR REPLACE FUNCTION reject_legacy_write_without_v4_policysets()
+		RETURNS trigger LANGUAGE plpgsql AS $$
+		BEGIN
+			IF current_setting('authz.v4_policysets_aware', true) IS DISTINCT FROM '1' THEN
+				RAISE EXCEPTION 'cannot update ACTIVE policy sets from a pre-v4-distribution replica after migration 20261222000001_v4_policysets_size';
+			END IF;
+			RETURN NEW;
+		END $$`,
+		`DROP TRIGGER IF EXISTS reject_legacy_write_without_v4_policysets ON collection_sizes`,
+		`CREATE TRIGGER reject_legacy_write_without_v4_policysets
+			BEFORE UPDATE ON collection_sizes
+			FOR EACH ROW WHEN (NEW.form = 'v3_policySets')
+			EXECUTE FUNCTION reject_legacy_write_without_v4_policysets()`,
+	}
+	for _, stmt := range barrierStmts {
+		if _, err := tx.Tx.ExecContext(ctx, stmt); err != nil {
+			return fmt.Errorf("installing v4_policySets legacy-write barrier: %w", err)
+		}
+	}
+	return nil
+}
+
 // all lists the migrations in the order they apply.
-var all = []migration{stubTables, modelTables, reconcileV3PIPsIdentity, obligationsTable}
+var all = []migration{stubTables, modelTables, reconcileV3PIPsIdentity, obligationsTable, v4PolicySetsSize}
 
 // migration is one migration: its name, which the migrator records once the
 // migration has committed, its statements, and an optional Go step run in the

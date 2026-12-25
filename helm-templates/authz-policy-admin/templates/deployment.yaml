@@ -11,7 +11,8 @@
 # pulling from it.
 #
 # The stub keeps its state in its PostgreSQL database (authz-agent-ADR-0109),
-# so its replicas serve the same content and can roll one after another.
+# so its replicas serve the same content and can roll one after another between
+# releases without schema-barrier migrations (see spec.strategy and README.md).
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -32,9 +33,11 @@ spec:
   # REPLICAS 0 stops the stub; without REPLICAS it runs one Pod.
   replicas: {{ if kindIs "invalid" .Values.REPLICAS }}1{{ else }}{{ .Values.REPLICAS }}{{ end }}
   strategy:
-    # A new Pod migrates the schema before it is ready, and a Pod of the
-    # previous release keeps working on the migrated schema (ADR-0109 R16), so
-    # the two releases can serve side by side while the rollout runs.
+    # A new Pod applies schema migrations before reporting /ready=200. Releases
+    # without schema-barrier migrations can roll in place; upgrades or rollbacks
+    # across a schema-barrier migration (such as 20261222000001_v4_policysets_size;
+    # cross-release mixed-version policy tracked in issue #500) require quiescing
+    # writes and draining pre-migration replicas first (see README.md).
     type: RollingUpdate
   selector:
     matchLabels:

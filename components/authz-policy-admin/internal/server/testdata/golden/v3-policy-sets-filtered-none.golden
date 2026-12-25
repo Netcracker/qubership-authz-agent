@@ -4,4 +4,4 @@ Content-Type: application/json; charset=utf-8
 X-Authz-Snapshot: rev=4; policySets=3; pips=1; obligations=0
 X-Request-Id: <id>
 
-{"hash":"4015de658c9955c53ec96b49c7945d426d395d528a95c500082d9659618049f8","lastModificationTimestamp":"<timestamp>","policySets":[]}
+{"hash":"7643373fdd1b201fbba80fedc82553202b0c39a9bdd3d19237c9198efa8959b4","lastModificationTimestamp":"<timestamp>","policySets":[]}

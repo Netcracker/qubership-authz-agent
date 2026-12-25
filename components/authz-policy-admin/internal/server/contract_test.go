@@ -231,15 +231,29 @@ func TestRoutesAnswerAsTheContractStates(t *testing.T) {
 			('acme', '11111111-1111-1111-1111-111111111111', 'ACTIVE', 'SIMPLIFIED', 'billing',
 			 '{"policySetId":"11111111-1111-1111-1111-111111111111","name":"s","type":"SIMPLIFIED",`+
 			`"status":"ACTIVE","target":"subject.serviceAccount MATCH svc*","combiningAlgorithm":"DENY_UNLESS_PERMIT"}')`)
-		r := goldenRequest{method: http.MethodGet, path: v3PolicySetsPath}
-		rec := send(serverOn(t, config, discardLog{}), r)
-		if rec.Code != http.StatusServiceUnavailable {
-			t.Errorf("GET %s with non-projectable M2M expression = %d %s, want 503", v3PolicySetsPath, rec.Code, rec.Body)
+		muxBroken := serverOn(t, config, discardLog{})
+		for _, p := range []string{v3PolicySetsPath, v1ActivePolicySetsPath} {
+			r := goldenRequest{method: http.MethodGet, path: p}
+			rec := send(muxBroken, r)
+			if rec.Code != http.StatusServiceUnavailable {
+				t.Errorf("GET %s with non-projectable M2M expression = %d %s, want 503", p, rec.Code, rec.Body)
+			}
+			if got, operation := c.check(t, r, rec); got != matches {
+				t.Errorf("GET %s %s, want it to be one that %s", p, got, matches)
+			} else {
+				answered[fmt.Sprintf("%s %d", operation, rec.Code)] = true
+			}
 		}
-		if got, operation := c.check(t, r, rec); got != matches {
-			t.Errorf("GET %s %s, want it to be one that %s", v3PolicySetsPath, got, matches)
+		// v4 serves stored direct expressions without role-form projection (ADR-0110 R4).
+		rV4 := goldenRequest{method: http.MethodGet, path: v4PolicySetsPath}
+		recV4 := send(muxBroken, rV4)
+		if recV4.Code != http.StatusOK || !strings.Contains(recV4.Body.String(), "subject.serviceAccount MATCH svc*") {
+			t.Errorf("GET %s with non-projectable M2M expression = %d %s, want 200 with direct expression", v4PolicySetsPath, recV4.Code, recV4.Body)
+		}
+		if got, operation := c.check(t, rV4, recV4); got != matches {
+			t.Errorf("GET %s %s, want it to be one that %s", v4PolicySetsPath, got, matches)
 		} else {
-			answered[fmt.Sprintf("%s %d", operation, rec.Code)] = true
+			answered[fmt.Sprintf("%s %d", operation, recV4.Code)] = true
 		}
 	})
 
@@ -248,15 +262,18 @@ func TestRoutesAnswerAsTheContractStates(t *testing.T) {
 		for i := range parts {
 			parts[i] = fmt.Sprintf("T%d", i)
 		}
-		r := goldenRequest{method: http.MethodGet, path: v3PolicySetsPath + "?resource_types=" + strings.Join(parts, ",")}
-		rec := send(mux, r)
-		if rec.Code != http.StatusBadRequest {
-			t.Errorf("GET %s over resource_types limit = %d %s, want 400", v3PolicySetsPath, rec.Code, rec.Body)
-		}
-		if got, operation := c.check(t, r, rec); got != matches {
-			t.Errorf("GET %s %s, want it to be one that %s", v3PolicySetsPath, got, matches)
-		} else {
-			answered[fmt.Sprintf("%s %d", operation, rec.Code)] = true
+		query := "?resource_types=" + strings.Join(parts, ",")
+		for _, p := range []string{v3PolicySetsPath, v4PolicySetsPath, v1ActivePolicySetsPath, v3ObligationsPath} {
+			r := goldenRequest{method: http.MethodGet, path: p + query}
+			rec := send(mux, r)
+			if rec.Code != http.StatusBadRequest {
+				t.Errorf("GET %s over resource_types limit = %d %s, want 400", p, rec.Code, rec.Body)
+			}
+			if got, operation := c.check(t, r, rec); got != matches {
+				t.Errorf("GET %s %s, want it to be one that %s", p, got, matches)
+			} else {
+				answered[fmt.Sprintf("%s %d", operation, rec.Code)] = true
+			}
 		}
 	})
 
@@ -308,7 +325,12 @@ func answerFromAFailingStore(t *testing.T, c *contractChecker, answered map[stri
 		{goldenRequest{method: http.MethodGet, path: "/access/v1/permissions/list/ROLE_ADMIN"}, http.StatusInternalServerError},
 		{goldenRequest{method: http.MethodPost, path: permissionsAssignPath, body: `{"role":"ROLE_ADMIN","mapping":[]}`}, http.StatusInternalServerError},
 		{goldenRequest{method: http.MethodGet, path: "/access/v3/config/policySets"}, http.StatusServiceUnavailable},
+		{goldenRequest{method: http.MethodGet, path: "/access/v4/config/policySets"}, http.StatusServiceUnavailable},
 		{goldenRequest{method: http.MethodGet, path: "/access/v3/config/pips"}, http.StatusServiceUnavailable},
+		{goldenRequest{method: http.MethodGet, path: "/access/v3/config/obligations"}, http.StatusServiceUnavailable},
+		{goldenRequest{method: http.MethodGet, path: "/access/v1/config/export/all/active"}, http.StatusServiceUnavailable},
+		{goldenRequest{method: http.MethodGet, path: "/access/v1/pip/export/all"}, http.StatusServiceUnavailable},
+		{goldenRequest{method: http.MethodGet, path: "/api-version", noAuth: true}, http.StatusOK},
 	} {
 		rec := send(failing, r.req)
 		if rec.Code != r.wantStatus {
@@ -331,11 +353,16 @@ func answerV3FromCorruptStore(t *testing.T, c *contractChecker, answered map[str
 		`INSERT INTO policy_sets (tenant, id, status, type, domain, document) VALUES
 		 ('acme', '11111111-1111-1111-1111-111111111111', 'ACTIVE', 'SIMPLIFIED', 'billing',
 		  '{"policySetId":"11111111-1111-1111-1111-111111111111","policies":1}')`,
-		`INSERT INTO pips (tenant, name, domain, document) VALUES ('acme', 'a', 'billing', '{"name":1}')`)
+		`INSERT INTO pips (tenant, name, domain, document) VALUES ('acme', 'a', 'billing', '{"name":1}')`,
+		`INSERT INTO obligations (tenant, domain, document, accounted_bytes) VALUES ('acme', 'billing', '{"not":"an-array"}', 18)`)
 	corrupt := serverOn(t, config, discardLog{})
 	for _, r := range []goldenRequest{
 		{method: http.MethodGet, path: "/access/v3/config/policySets"},
+		{method: http.MethodGet, path: "/access/v4/config/policySets"},
 		{method: http.MethodGet, path: "/access/v3/config/pips"},
+		{method: http.MethodGet, path: "/access/v3/config/obligations"},
+		{method: http.MethodGet, path: "/access/v1/config/export/all/active"},
+		{method: http.MethodGet, path: "/access/v1/pip/export/all"},
 	} {
 		rec := send(corrupt, r)
 		if rec.Code != http.StatusInternalServerError {
@@ -543,6 +570,12 @@ func TestHeadAnswersAsGet(t *testing.T) {
 		{path: "/access/v1/permissions/list/ROLE_ADMIN"},
 		{path: "/access/v1/permissions/list/bad%0Arole"},
 		{path: "/access/v3/config/pips"},
+		{path: "/access/v3/config/policySets"},
+		{path: "/access/v4/config/policySets"},
+		{path: "/access/v3/config/obligations"},
+		{path: "/access/v1/config/export/all/active"},
+		{path: "/access/v1/pip/export/all"},
+		{path: "/api-version", noAuth: true},
 		{path: defaultTenantPath},
 		{path: policiesPath + "bad%0Aname"},
 		{path: pipsPath + "%2e%2e"},

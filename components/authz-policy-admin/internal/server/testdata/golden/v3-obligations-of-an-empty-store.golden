@@ -1,0 +1,7 @@
+HTTP 200
+Content-Length: 149
+Content-Type: application/json; charset=utf-8
+X-Authz-Snapshot: rev=0; policySets=0; pips=0; obligations=0
+X-Request-Id: <id>
+
+{"hash":"480f11a0f27928bc6a48205afe48fec42c62660459116c1159abc52800529045","lastModificationTimestamp":"<timestamp>","obligations":[]}
