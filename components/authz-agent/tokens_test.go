@@ -30,10 +30,16 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/gofiber/fiber/v2"
+
 	"authz-agent/components/authz-agent/internal/pull"
+	"authz-agent/components/authz-agent/internal/server"
+	"authz-agent/components/authz-agent/internal/snapshot"
+	"authz-agent/internal/regogen"
 	"authz-agent/internal/token/keys"
 	"authz-agent/internal/token/tokentest"
 	"authz-agent/internal/token/verify"
@@ -121,6 +127,82 @@ func TestReadiness_HoldsFromTheFirstMomentEveryConditionIsMetAtOnce(t *testing.T
 			t.Errorf("after %s: StopRetries was called %d times, want %d", step.name, sources.stopped, step.stopped)
 		}
 	}
+}
+
+// The policies are loaded by a real [pull.Puller] into a [snapshot.Registry],
+// and the internal routes answer GET /ready.
+func TestReadiness_WaitsForEveryTenantOfTheLastLoad(t *testing.T) {
+	const accepted, rejected = "resource.a == 'x'", "resource.a =="
+	var policySets atomic.Value
+	source := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/access/v3/config/pips" {
+			_, _ = io.WriteString(w, `{"pips": []}`)
+			return
+		}
+		_, _ = io.WriteString(w, policySets.Load().(string))
+	}))
+	defer source.Close()
+	table, err := regogen.DefaultTable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	puller := pull.New(pull.Config{SourceURL: source.URL, Snapshots: snapshot.New(snapshot.Config{}, table, quiet{})}, nil, quiet{})
+	required := &sourcesOfKeys{unready: []keys.Source{apiServer}}
+	r := &readiness{keys: required, policies: puller.Status, defaultTenant: func() string { return "a" }}
+	app := fiber.New()
+	server.Register(app, server.Options{Log: logger, Health: func() server.Report { return server.Report{Unready: r.unmet()} }})
+	load := func(sets ...string) func() {
+		return func() {
+			policySets.Store(`{"policySets": [` + strings.Join(sets, ",") + `]}`)
+			if err := puller.PullNow(t.Context()); err != nil {
+				t.Fatalf("PullNow() = %v", err)
+			}
+		}
+	}
+
+	for _, step := range []struct {
+		name    string
+		change  func()
+		want    string
+		stopped int
+	}{
+		{"tenant a is accepted", load(policySetOf("a", accepted)),
+			`503 {"message":"no usable key yet of provider kubernetes","details":{}}`, 0},
+		{"tenant b appears and is rejected", load(policySetOf("a", accepted), policySetOf("b", rejected)),
+			`503 {"message":"no usable key yet of provider kubernetes; no snapshot accepted yet for tenants b","details":{}}`, 0},
+		{"the key arrives", func() { required.unready = nil },
+			`503 {"message":"no snapshot accepted yet for tenants b","details":{}}`, 0},
+		{"tenant b is accepted", load(policySetOf("a", accepted), policySetOf("b", accepted)),
+			`200 {"status":"ready"}`, 1},
+		{"tenant c appears and is rejected", load(policySetOf("a", accepted), policySetOf("b", accepted), policySetOf("c", rejected)),
+			`200 {"status":"ready"}`, 1},
+	} {
+		step.change()
+		resp, err := app.Test(httptest.NewRequest(http.MethodGet, "/ready", nil))
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, err := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := fmt.Sprintf("%d %s", resp.StatusCode, body); got != step.want {
+			t.Errorf("after %s: GET /ready = %s, want %s", step.name, got, step.want)
+		}
+		if required.stopped != step.stopped {
+			t.Errorf("after %s: StopRetries was called %d times, want %d", step.name, required.stopped, step.stopped)
+		}
+	}
+}
+
+// policySetOf is a policy set of tenant whose one rule holds condition.
+func policySetOf(tenant, condition string) string {
+	return fmt.Sprintf(`{"policySetId": "s-%[1]s", "name": "s", "status": "ACTIVE", "tenantId": %[1]q,
+		"target": "resourceType == 'doc'", "combiningAlgorithm": "DENY_UNLESS_PERMIT",
+		"policies": [{"policyId": "p", "target": "true", "combiningAlgorithm": "DENY_UNLESS_PERMIT", "tenantId": %[1]q,
+			"rules": [{"ruleId": "r", "target": "operation == 'read'", "condition": %[2]q, "effect": "ALLOW", "tenantId": %[1]q}]}]}`,
+		tenant, condition)
 }
 
 // providerDir writes a provider directory with one file for each of providers.

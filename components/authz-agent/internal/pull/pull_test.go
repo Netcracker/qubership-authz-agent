@@ -492,7 +492,7 @@ func TestPullNow_ATenantWithoutASnapshotKeepsThePoliciesNotLoaded(t *testing.T) 
 	if got := p.Status(); got.PoliciesLoaded || !reflect.DeepEqual(got.Waiting, []string{"a"}) {
 		t.Errorf("Status() = %+v, want not loaded and waiting for [a]", got)
 	}
-	want := []string{"warn: policies: pulled from " + srv.URL + "; tenants rejected: 1; the service is not ready until these tenants have a snapshot: a"}
+	want := []string{"warn: policies: pulled from " + srv.URL + "; tenants rejected: 1; these tenants have no snapshot and deny every request: a"}
 	if !reflect.DeepEqual(rec.lines, want) {
 		t.Errorf("lines =\n%s\nwant\n%s", strings.Join(rec.lines, "\n"), strings.Join(want, "\n"))
 	}
@@ -521,10 +521,7 @@ func TestPullNow_ASnapshotOfTheLastWaitingTenantMarksThePoliciesLoaded(t *testin
 	}
 }
 
-// TestPullNow_ATenantRefusedAfterThePoliciesLoadedKeepsThemLoaded: readiness,
-// once released, stays released when a later load leaves a tenant without a
-// snapshot; that tenant denies every request meanwhile.
-func TestPullNow_ATenantRefusedAfterThePoliciesLoadedKeepsThemLoaded(t *testing.T) {
+func TestPullNow_ATenantThatALaterLoadRefusesWithoutASnapshotIsWaitedFor(t *testing.T) {
 	srv, _ := source(t, http.StatusOK)
 	snaps := &loader{}
 	p := New(Config{SourceURL: srv.URL, Interval: time.Hour, Snapshots: snaps}, nil, quiet{})
@@ -539,8 +536,8 @@ func TestPullNow_ATenantRefusedAfterThePoliciesLoadedKeepsThemLoaded(t *testing.
 		t.Errorf("PullNow() = %v, want nil", err)
 	}
 
-	if got := p.Status(); !got.PoliciesLoaded || got.Waiting != nil {
-		t.Errorf("Status() = %+v, want loaded and waiting for nothing", got)
+	if got := p.Status(); got.PoliciesLoaded || !reflect.DeepEqual(got.Waiting, []string{"b"}) {
+		t.Errorf("Status() = %+v, want not loaded and waiting for [b]", got)
 	}
 }
 
@@ -596,7 +593,7 @@ func TestPullNow_ConcurrentCallsRecordTheirOutcomesInTheOrderOfTheirLoads(t *tes
 		t.Errorf("Status() = %+v, want loaded and waiting for nothing", got)
 	}
 	want := []string{
-		"warn: policies: pulled from " + srv.URL + "; tenants rejected: 1; the service is not ready until these tenants have a snapshot: a",
+		"warn: policies: pulled from " + srv.URL + "; tenants rejected: 1; these tenants have no snapshot and deny every request: a",
 		"info: policies: pulled from " + srv.URL + ", and every tenant is updated",
 	}
 	if got := pulledLines(rec); !reflect.DeepEqual(got, want) {

@@ -15,8 +15,8 @@
 // Package pull keeps the policies in step with their source, the v3
 // configuration API of the policy source, fetched every interval: the
 // per-tenant snapshots of [Config.Snapshots], built from the documents as
-// sent. [Puller.Status] reports the first successful load, which readiness
-// waits for.
+// sent. [Puller.Status] reports whether the last load left every tenant with a
+// snapshot, which readiness waits for.
 package pull
 
 import (
@@ -100,13 +100,14 @@ type Logger interface {
 	Warnf(format string, args ...any)
 }
 
-// Status reports the pull. PoliciesLoaded is set by the first load after
-// which every tenant the documents name has a snapshot, and never cleared:
-// a later load that rejects a tenant, or a source that becomes unreachable,
-// leaves the snapshots already published, which are better than none.
-// Until it is set, Waiting names the tenants of the last load that have no
-// snapshot. Reason explains a PoliciesLoaded set without a load because the
-// pull is disabled.
+// Status is the state that the last load left. PoliciesLoaded tells whether
+// every tenant its documents name has a snapshot, the previous one of a
+// tenant it rejected included, and Waiting names the tenants that have none.
+// A tenant that a later load adds and rejects therefore clears
+// PoliciesLoaded, and a pull that fails changes nothing. FirstSuccessAt and
+// LastSuccessAt are the times of the loads that left PoliciesLoaded set.
+// Reason explains a PoliciesLoaded set without a load because the pull is
+// disabled.
 type Status struct {
 	PoliciesLoaded bool     `json:"policiesLoaded"`
 	FirstSuccessAt string   `json:"firstSuccessAt,omitempty"`
@@ -321,9 +322,7 @@ type partialState struct {
 // the tenants it did not reject, and PullNow returns nil for it. PullNow
 // warns of the number of rejected tenants and of the unserved ones when
 // either differs from the previous pull's, and logs at info the first pull
-// after a partial one that rejects no tenant. A partial load that leaves a
-// tenant without a snapshot sets no [Status.PoliciesLoaded] unless an
-// earlier load did. It loads whatever the pull interval, even 0; with no
+// after a partial one that rejects no tenant. It loads whatever the pull interval, even 0; with no
 // source URL it returns an error and loads nothing.
 func (p *Puller) PullNow(ctx context.Context) error {
 	if strings.TrimSpace(p.cfg.SourceURL) == "" {
@@ -345,20 +344,9 @@ func (p *Puller) PullNow(ctx context.Context) error {
 		unserved = partial.Unserved()
 		now = partialState{rejected: len(partial.Rejected()), unserved: strings.Join(unserved, ", ")}
 	}
-	p.mu.Lock()
-	p.lastPulled = time.Now()
-	previous := p.partial
-	p.partial = now
-	waiting := !p.status.PoliciesLoaded && len(unserved) > 0
-	if waiting {
-		p.status.Waiting = unserved
-	}
-	p.mu.Unlock()
+	previous := p.record(now, unserved)
 	switch {
 	case now == previous:
-	case waiting:
-		p.log.Warnf("policies: pulled from %s; tenants rejected: %d; the service is not ready until these tenants have a snapshot: %s",
-			p.shownURL, now.rejected, now.unserved)
 	case now.unserved != "":
 		p.log.Warnf("policies: pulled from %s; tenants rejected: %d; these tenants have no snapshot and deny every request: %s",
 			p.shownURL, now.rejected, now.unserved)
@@ -367,9 +355,6 @@ func (p *Puller) PullNow(ctx context.Context) error {
 			p.shownURL, now.rejected)
 	default:
 		p.log.Infof("policies: pulled from %s, and every tenant is updated", p.shownURL)
-	}
-	if !waiting {
-		p.loaded()
 	}
 	return nil
 }
@@ -512,18 +497,25 @@ func size(n int64) string {
 	return fmt.Sprintf("%d bytes", n)
 }
 
-func (p *Puller) loaded() {
-	now := time.Now().UTC()
+// record makes now and the unserved tenants of a load the state of the pull,
+// and returns the partialState of the load before it.
+func (p *Puller) record(now partialState, unserved []string) (previous partialState) {
+	at := time.Now()
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.firstSuccess.IsZero() {
-		p.firstSuccess = now
+	previous, p.partial = p.partial, now
+	p.lastPulled = at
+	p.status.PoliciesLoaded = len(unserved) == 0
+	p.status.Waiting = unserved
+	p.status.Reason = ""
+	if p.status.PoliciesLoaded {
+		if p.firstSuccess.IsZero() {
+			p.firstSuccess = at
+			p.status.FirstSuccessAt = at.UTC().Format(time.RFC3339)
+		}
+		p.status.LastSuccessAt = at.UTC().Format(time.RFC3339)
 	}
-	p.status = Status{
-		PoliciesLoaded: true,
-		FirstSuccessAt: p.firstSuccess.Format(time.RFC3339),
-		LastSuccessAt:  now.Format(time.RFC3339),
-	}
+	return previous
 }
 
 func (p *Puller) disabled(reason string) {
