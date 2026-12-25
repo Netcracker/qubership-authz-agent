@@ -362,7 +362,9 @@ const specAborts spectables.Outcome = "ABORT"
 // tables where they give one, the rules of ADR-0083 and ADR-0098 over the
 // values where the tables leave the outcome to the values, and unknown over a
 // source that failed (ADR-0098 R1), unless every value the source could give
-// has one outcome (R2).
+// has one outcome (R2). An order comparison of a number or a boolean of a PIP
+// with a source that failed is unknown, although the values that the comparison
+// reads give false there (ADR-0083 R12).
 func specOutcome(t *testing.T, op spectables.Operator, l specOperand, r *specOperand, settled map[spectables.Key]specCell) specCell {
 	t.Helper()
 	k := spectables.Key{Op: op, Left: l.Point}
@@ -416,6 +418,12 @@ func specPointOutcome(t *testing.T, op spectables.Operator, l specOperand, r *sp
 	if (lf || rf) && c.Outcome != spectables.OutcomeUnsupported {
 		if lf && rf || c.Outcome == spectables.OutcomeU {
 			return specCell{spectables.OutcomeU, c}
+		}
+		switch op {
+		case spectables.OpLT, spectables.OpLE, spectables.OpGT, spectables.OpGE:
+			if l.State == spectables.StateScalarOdd || rp.State == spectables.StateScalarOdd {
+				return specCell{spectables.OutcomeU, c}
+			}
 		}
 		kind := l.Kind
 		if rf {

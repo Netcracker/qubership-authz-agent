@@ -502,7 +502,7 @@ func allOf(ds []dnf) dnf {
 func (g *gen) rails(op spectables.Operator, L, R *side, cells [][]spectables.Cell) (rails leafRails, cause dnf,
 	templates map[[2]int]string, err error) {
 	lps, rps := L.points(), rightPoints(R)
-	failedL, failedR := failedCells(cells, L, lps, R, rps)
+	failedL, failedR := failedCells(op, cells, L, lps, R, rps)
 
 	// unknownAll reports whether the leaf is unknown at the point i of the
 	// left side whatever the right side holds
@@ -660,9 +660,11 @@ func matchBeyondDouble(rails *leafRails, not bool, L, R *side, lp point) {
 // where the values give different outcomes or depend on the value. A rule
 // over a failed source is then unknown wherever its outcome depends on the
 // source, whatever outcome the table gives the failure itself. A
-// point where both sides failed is U. failedCells returns, for each point of
-// each side, whether the side's source failed there.
-func failedCells(cells [][]spectables.Cell, L *side, lps []point, R *side, rps []point) (failedL, failedR []bool) {
+// point where both sides failed is U, and so is a point where one side failed
+// and the other is a number or a boolean of a PIP under an order operator,
+// although the values that the comparison reads give F there (ADR-0083 R12). failedCells returns, for
+// each point of each side, whether the side's source failed there.
+func failedCells(op spectables.Operator, cells [][]spectables.Cell, L *side, lps []point, R *side, rps []point) (failedL, failedR []bool) {
 	failedL = make([]bool, len(lps))
 	for i, p := range lps {
 		failedL[i] = L.failed(p)
@@ -672,6 +674,8 @@ func failedCells(cells [][]spectables.Cell, L *side, lps []point, R *side, rps [
 		failedR[j] = R != nil && R.failed(p)
 	}
 	unknown := spectables.Cell{Outcome: spectables.OutcomeU}
+	_, order := relText[op]
+	orderedScalar := func(p point) bool { return order && p.st == spectables.StateScalarOdd }
 	// valueOutcome is the one constant outcome of the cells at, or U
 	valueOutcome := func(at [][2]int) spectables.Cell {
 		var o spectables.Outcome
@@ -693,7 +697,7 @@ func failedCells(cells [][]spectables.Cell, L *side, lps []point, R *side, rps [
 		for j := range cells[i] {
 			var at [][2]int
 			switch {
-			case failedL[i] && failedR[j]:
+			case failedL[i] && (failedR[j] || orderedScalar(rps[j])), failedR[j] && orderedScalar(lps[i]):
 				out[i][j] = unknown
 				continue
 			case failedL[i]:

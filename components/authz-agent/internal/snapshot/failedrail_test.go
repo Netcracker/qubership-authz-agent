@@ -20,6 +20,7 @@ import (
 	"testing"
 
 	"authz-agent/internal/jsonvalue"
+	"authz-agent/internal/regogen"
 )
 
 // denyBesideAllow is a set of tenant a whose policy, under algorithm alg,
@@ -191,5 +192,62 @@ func TestADenyOverAComparisonOfTwoPIPListsWithANullElement(t *testing.T) {
 					tc.wantFilter)
 			}
 		})
+	}
+}
+
+// An order comparison of a number or a boolean of a PIP with a value the
+// agent could not read is unknown, and a DENY rule over it denies the
+// resource. With a string read on the other side the comparison is false, and
+// the ALLOW rule beside the DENY rule decides.
+func TestAnOrderComparisonOfAPIPScalarIsUnknownOnlyOverAFailedOperand(t *testing.T) {
+	// a jsonPath with .. over a tree of this depth stops at the work limit
+	tree := `{"children": []}`
+	for range 8 {
+		tree = `{"children": [` + tree + `, ` + tree + `]}`
+	}
+	entry := `{"a": "y", "w": ` + tree + `}`
+	failedPIP := Result{Reason: ReasonUnknown + ": subject.h"}
+	for _, other := range []struct {
+		name, operand string
+		status        int
+		body          string
+		want          Result
+		wantFilter    string
+	}{
+		{"a PIP that answers 500", "subject.h", http.StatusInternalServerError, `oops`, failedPIP, deny},
+		{"a jsonPath over the resource that stops at the work limit", "resource.w..children", http.StatusOK, `7`,
+			Result{Reason: ReasonUnknown}, allow},
+		{"a string of a PIP", "subject.h", http.StatusOK, `"7"`, Result{Allowed: true}, allow},
+		{"a string of the resource", "resource.a", http.StatusOK, `7`, Result{Allowed: true}, allow},
+	} {
+		for _, scalar := range []struct{ name, pipType, body string }{
+			{"a number of a GENERAL PIP", "GENERAL", `5`},
+			{"a boolean of a GENERAL PIP", "GENERAL", `true`},
+			{"a number of a FILTERED PIP", "FILTERED", `5`},
+		} {
+			for _, op := range []string{"<", "<=", ">", ">="} {
+				for _, c := range []struct{ name, condition string }{
+					{scalar.name + " " + op + " " + other.name, "subject.g " + op + " " + other.operand},
+					{other.name + " " + op + " " + scalar.name, other.operand + " " + op + " subject.g"},
+				} {
+					t.Run(c.name, func(t *testing.T) {
+						g, _ := pipServer(t, http.StatusOK, scalar.body)
+						h, _ := pipServer(t, other.status, other.body)
+						r := pipRegistry(t)
+						load(t, r, fmt.Sprintf(`{"tenantId": "a", "name": "subject.g", "pipType": %q, "url": %q,
+							"httpMethod": "GET"}, {"tenantId": "a", "name": "subject.h", "pipType": "GENERAL", "url": %q,
+							"httpMethod": "GET"}`, scalar.pipType, g.URL, h.URL), denyBesideAllow("PERMIT_OVERRIDES", c.condition))
+						req := readDoc(t, "a", "y", 1)
+						req.Entries = []regogen.Entry{readEntry(t, entry)}
+						if got := namedSources(decide(t, r, req)); got[0] != other.want {
+							t.Errorf("Decide(%s, g = %s) = %+v, want %+v", c.condition, scalar.body, got[0], other.want)
+						}
+						if got := filterOf(t, r, "a", "read"); got != other.wantFilter {
+							t.Errorf("Filter(%s, g = %s) = %s, want %s", c.condition, scalar.body, got, other.wantFilter)
+						}
+					})
+				}
+			}
+		}
 	}
 }
