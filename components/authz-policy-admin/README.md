@@ -110,9 +110,11 @@ declarations before policy sets that reference them. A write is refused when:
   or 64 MiB stored JSON, or grows the v3 `policySets` or `pips` response past 24 MiB (25165824 bytes)
   (`LIMIT_EXCEEDED`).
 
-A `PUT` that only removes elements is not refused by content, duplicate, tenant-size, installation, or v3
-collection-response limits. Removing or replacing a PIP declaration is never refused because an unchanged stored policy
-set reads it.
+A `PUT` that only removes elements is not refused by reader, policy-to-PIP reference, stored-duplicate, expression,
+depth, tenant-size, or installation limits. Duplicate IDs or names within the request body, broken inter-PIP
+dependencies from remaining declarations to a removed or retyped `HEADER` or `TOKEN` declaration, and growth of a
+distribution response past 24 MiB are still refused. Removing or replacing a PIP declaration is never refused because an
+unchanged stored policy set reads it.
 
 A domain `PUT` or `POST` body is at most 10 MiB, is read as sent, with no `Content-Encoding`, and needs `Content-Type`
 `application/json`; anything else answers 415. Every error answers a JSON object with a `message` and an `errors`
@@ -172,8 +174,8 @@ PATCH  /access/v1/policySets/{id}/archive
   non-`SIMPLIFIED` policy set (top-level or nested). Absent or `null` fields and `"name": ""` leave stored values
   unchanged; `"target": ""` or whitespace-only answers 400 `FORMAT_INVALID`. Status transitions follow
   `DRAFT <-> INACTIVE <-> ACTIVE <-> ARCHIVED`, with `DRAFT -> INACTIVE` requiring at least one direct policy holding at
-  least one rule. A no-op patch changes neither the database nor v3 revisions; a status-only change to a non-`ACTIVE`
-  status receives the ADR-0112 R17 exemption.
+  least one rule. A no-op patch changes neither the database nor v3 revisions; a status-only change on a top-level
+  policy set to a non-`ACTIVE` status receives the ADR-0112 R17 exemption.
 - `POST /access/v1/policySets/{id}` appends a new child `DEFAULT` policy set (without child `policies` or `policySets`)
   under parent `{id}` and answers 200 with the created child. A non-UUID `{id}` answers 404; a valid UUID absent from
   the tenant answers 400 with `errors: []`; a `SIMPLIFIED` parent or ancestor answers 400 `FORMAT_INVALID`.
@@ -186,8 +188,10 @@ PATCH  /access/v1/policySets/{id}/archive
 
 All write validation rules and limits of [`api/openapi.yaml`](api/openapi.yaml) apply to
 `POST /access/v1/config/import` and `/access/v1/policySets*`.
-A write whose every change removes elements or sets a policy set's status to a value other than `ACTIVE` is not refused
-by content, duplicate, tenant-size, installation, or v3 collection-response limits.
+A write whose every change removes elements or sets the status of a top-level policy set to a value other than `ACTIVE`
+is not refused by reader, PIP-reference, stored-duplicate, expression, depth, tenant-size, or installation limits;
+duplicate IDs within the request body, status changes on nested policy sets, and growth of a distribution response past
+24 MiB are not exempted.
 
 ### PIP API (northbound, for tenant-wide PIP declarations)
 
@@ -212,9 +216,11 @@ DELETE /access/v1/pip/delete/{name}
 - `PUT /access/v1/pip/replaceAll` atomically replaces every PIP declaration of the tenant with the body (keeping stored
   unknown keys for matching names, without inheriting `productMapping`), and answers 200 with the stored declarations in
   request order, without `tenantId`. A write that only removes declarations (including `[]`) is not refused by reader,
-  semantic, tenant-size, installation, or v3 collection-response limits.
+  semantic, stored-duplicate, tenant-size, or installation limits; duplicate names within the request body, broken
+  inter-PIP dependencies on remaining declarations, and growth of a distribution response past 24 MiB are still refused.
 - `DELETE /access/v1/pip/delete/{name}` removes the named PIP declaration from the tenant (leaving other tenants and
-  policy sets untouched) and answers 200 with no body whether or not it existed.
+  policy sets untouched) and answers 200 with no body whether or not it existed, or 400 when removing a `HEADER` or
+  `TOKEN` declaration breaks a reference from another remaining PIP declaration of the tenant.
 
 All PIP format, uniqueness, reader, semantic, and limit rules of [`api/openapi.yaml`](api/openapi.yaml) apply to
 `POST /access/v1/pip/import` and `PUT /access/v1/pip/replaceAll`. Removing or replacing a PIP declaration is never
@@ -269,17 +275,20 @@ declarations that carry a non-empty `productMapping` or a `customMapping` into o
 `domain` (and omits `MAPPING` declarations with neither).
 
 Each response carries a 64-character lowercase SHA-256 hex `hash` computed from the collection's distributed content in
-stored canonical form (independent of route version and `resource_types`) and `lastModificationTimestamp`, the time of
-the last write that changed the collection. Each replica caches one immutable snapshot per collection and checks the
-committed collection revision in PostgreSQL on every request, so every replica serves the same committed state and
-returns `503 Service Unavailable` when the database cannot be read.
+stored canonical form (independent of route version and `resource_types`), `lastModificationTimestamp`, the time of
+the last write that changed the collection, and an `X-Authz-Snapshot` header holding the committed snapshot vector.
+Each replica caches one immutable snapshot per collection and checks the committed collection revision in PostgreSQL on
+every request, so every replica serves the same committed state and returns `503 Service Unavailable` when the database
+cannot be read or when an active policy set carries an M2M expression with no role-form representation for v3.
 
 `GET /access/v3/config/policySets` accepts an optional `resource_types` query parameter containing comma-separated
-resource type names. When present and not empty, blank, or containing `*`, the response includes only top-level policy
-sets whose `target` can match at least one requested resource type, compared case-insensitively without false negatives
-(individual atoms using operators outside case-insensitive string membership, such as `MATCH`, are treated as
-unconstrained while exact constraints in the same conjunction still apply, and targets that do not parse are included).
-`hash` and `lastModificationTimestamp` remain those of the full collection.
+resource type names (at most 1000 non-empty entries, else `400 LIMIT_EXCEEDED`). When present and not empty, blank, or
+containing `*`, the response includes only top-level policy sets whose `target` can match at least one requested
+resource type, compared case-insensitively without false negatives (individual atoms using operators outside
+case-insensitive string membership, such as `MATCH`, are treated as unconstrained while exact constraints in the same
+conjunction still apply, and targets that do not parse are included). If the filtered response exceeds 24 MiB
+(25165824 bytes), the route answers `400 LIMIT_EXCEEDED`. `hash` and `lastModificationTimestamp` remain those of the
+full collection.
 
 The agent reads neither the tenant of a policy set nor a nested policy set yet, so install the service with one tenant:
 send no `tenant_id` and no `Tenant`.
