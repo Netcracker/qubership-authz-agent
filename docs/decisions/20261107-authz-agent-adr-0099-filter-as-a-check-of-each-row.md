@@ -133,12 +133,15 @@ predicate of each rule as its condition on the row, and narrow that set where a 
      R9 evaluates. A set whose target is false does not count. A set with `iterate` counts as any other set. A tree of
      8 nested sets gets its text; a tree of 9 gets `DENY`. The load refuses a tenant with a set deeper than level 8
      (ADR-0100 R14), so this bound fires on no loaded tree; it stays in force where the load bound is removed or raised.
-  2. Size: the text of any dialect, the text of a predicate after the substitution of R13, or the compact JSON of
-     `customFilterCondition`, is longer than 1 MiB, that is, 1 048 576 bytes in UTF-8. Each text is measured on its own
-     and in bytes, so a text in Cyrillic can pass the bound with fewer characters than that, and one dialect, such as
-     mongodb, can pass it alone. Compact JSON has no space after `,` or `:`, and `<`, `>`, and `&` count
-     as one byte each, as ADR-0097 R7 writes them. A text of exactly 1 MiB is returned; one byte more gives `DENY`. The
-     agent stops building a text, and stops the substitution, as soon as the part it has written passes the bound.
+  2. Size: the text of any dialect of the answer, or the compact JSON of `customFilterCondition`, is longer than 1 MiB,
+     that is, 1 048 576 bytes in UTF-8. Each text is measured on its own and in bytes, so a text in Cyrillic can pass
+     the bound with fewer characters than that, and one dialect, such as mongodb, can pass it alone. Compact JSON has no
+     space after `,` or `:`, and `<`, `>`, and `&` count as one byte each, as ADR-0097 R7 writes them. A text of exactly
+     1 MiB is returned; one byte more gives `DENY`. A predicate counts only in the texts of the answer that contain it.
+     A predicate counts in none of them where its rule gives no rows, where a rule without a predicate allows every row,
+     or where the dialect is `null` in the answer. The agent substitutes values (R13) only into a text of the answer,
+     and stops the substitution as soon as the part it has written passes the bound. A failed source of a predicate that
+     counts in no text still gives `DENY` under R6.
 
 #### The text of a predicate
 
@@ -214,8 +217,10 @@ owner decided on 2026-11-26 that a substituted value is final text (R13). The pr
 text where legacy matches the value it stands for. An allowing predicate admits a row whose attribute holds that text,
 such as `a` equal to `${subject.id}`, and a DENY predicate excludes that row in place of the subject's own row, which
 the filter then admits. Either can admit a row that legacy does not admit, so R8 names the departure as allowing
-more. Checking the size while the text is written limits a predicate to 1 MiB whatever the values
-hold, and an oversized value fails its request with `DENY` (R12).
+more. Checking the size while the text is written limits each text of the answer to 1 MiB whatever the values hold, and
+an oversized value fails the request whose answer contains it with `DENY`. A value that no text of the answer contains
+costs the client nothing, so it does not count: an answer of `ALLOW`, or a short answer in SQL, does not become `DENY`
+because of a predicate it leaves out (R12).
 
 A node whose target is unknown either applies or does not, and ADR-0098 R2 allows a resource only if it is allowed
 both ways. A node that can deny may deny when its target holds, so `check/resource` denies, and the filter gives the
@@ -326,9 +331,8 @@ Negative:
   `null` (R8).
 - A node that can deny and whose target reads the resource makes the answer `DENY` under a `DENY_OVERRIDES` or
   `PERMIT_UNLESS_DENY` parent (R9, R5), where legacy leaves the node out and returns the predicates of its siblings.
-- A tree that evaluates sets deeper than 8 levels, whose text in any dialect passes 1 MiB, or in which the
-  substitution makes the text of a predicate longer than 1 MiB, gets `DENY` (R12), where legacy, which has neither
-  bound, answers with a predicate.
+- A tree that evaluates sets deeper than 8 levels, or whose answer has a text longer than 1 MiB, gets `DENY` (R12),
+  where legacy, which has neither bound, answers with a predicate.
 - Where the template of a DENY rule selects fewer rows than its condition denies, `check/filter` admits rows that
   `check/resource` denies, as legacy does (R11). With the condition `resource.segment == "VIP"` and the SQL template
   `segment = 'VIP'`, a row with `segment = 'vip'` appears in the list, and `check/resource` denies it because `==`
@@ -360,8 +364,6 @@ Follow-ups:
 - #205 writes a text derived from the condition for the rows that ADR-0098 R11 item 2 denies, such as `a!="y"` for
   `subject.x == 'v' OR resource.a == 'y'`, and a text derived from the targets above the rule (`e.path` in
   `internal/regogen/filteralg.go`), where R14 gives `null`.
-- `substitute` in `internal/regogen/filtersub.go` of #205 checks no size, where R12 item 2 stops the substitution at
-  1 MiB.
 - A page for policy authors that states how a value is substituted into each dialect, and that `customPredicate` is the
   form for a value a caller controls (R13).
 - An option of a policy set that turns on escaping of substituted values, off by default, is a compatible way to fix
