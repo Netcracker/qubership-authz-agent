@@ -1,0 +1,32 @@
+[
+  {
+    "_comment": "PSUITE row 06: filter endpoint renders a GENERAL-PIP-backed SQL predicate template by substituting the allowed-ids array exposed as subject.parityAllowed. The SQL formatter produces each element in single quotes: 'row6-sql-1', 'row6-sql-2', filling the IN clause. Covers TestRow06CheckFilterV1GeneralArrayIntoSQL.",
+    "policySetId": "00000000-0000-0000-0000-000000000f40",
+    "name": "PARITY_SUITE_ARRAY_SQL",
+    "type": "SIMPLIFIED",
+    "status": "ACTIVE",
+    "component": "PARITY",
+    "combiningAlgorithm": "DENY_UNLESS_PERMIT",
+    "target": "resourceType == 'PARITY_SUITE_ARRAY_SQL'",
+    "policies": [
+      {
+        "policyId": "00000000-0000-0000-0000-000000000f41",
+        "name": "LIST",
+        "combiningAlgorithm": "DENY_UNLESS_PERMIT",
+        "target": "operation == 'LIST'",
+        "rules": [
+          {
+            "ruleId": "00000000-0000-0000-0000-000000000f42",
+            "name": "GENERAL PIP SQL array filter rendering",
+            "ruleType": "DEFAULT",
+            "target": "subject.roles CONTAINS ANY 'ROLE_PARITY_READER'",
+            "condition": "true",
+            "effect": "ALLOW",
+            "sqlPredicate": "id IN (${subject.parityAllowed})"
+          }
+        ]
+      }
+    ],
+    "policySets": []
+  }
+]

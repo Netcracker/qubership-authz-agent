@@ -1,0 +1,32 @@
+[
+  {
+    "_comment": "PSUITE row 06: filter endpoint renders a TOKEN-PIP-backed SQL predicate template by substituting the department JWT claim exposed as subject.parityDepartment. The template wraps the placeholder in single quotes; the SQL formatter produces 'finance', yielding the double-single-quote form department=''finance''. Covers TestRow06CheckFilterV1TokenScalarIntoSQL.",
+    "policySetId": "00000000-0000-0000-0000-000000000f20",
+    "name": "PARITY_SUITE_TOKEN_SQL",
+    "type": "SIMPLIFIED",
+    "status": "ACTIVE",
+    "component": "PARITY",
+    "combiningAlgorithm": "DENY_UNLESS_PERMIT",
+    "target": "resourceType == 'PARITY_SUITE_TOKEN_SQL'",
+    "policies": [
+      {
+        "policyId": "00000000-0000-0000-0000-000000000f21",
+        "name": "LIST",
+        "combiningAlgorithm": "DENY_UNLESS_PERMIT",
+        "target": "operation == 'LIST'",
+        "rules": [
+          {
+            "ruleId": "00000000-0000-0000-0000-000000000f22",
+            "name": "TOKEN PIP SQL scalar filter rendering",
+            "ruleType": "DEFAULT",
+            "target": "subject.roles CONTAINS ANY 'ROLE_PARITY_READER'",
+            "condition": "true",
+            "effect": "ALLOW",
+            "sqlPredicate": "department='${subject.parityDepartment}'"
+          }
+        ]
+      }
+    ],
+    "policySets": []
+  }
+]

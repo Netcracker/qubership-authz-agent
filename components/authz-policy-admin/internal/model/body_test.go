@@ -76,6 +76,14 @@ func TestReadPoliciesRefusesABody(t *testing.T) {
 			[]Error{{FormatInvalid, "", 0, "record 0: id is not a UUID"}}},
 		{"an id that is a number", `[{` + viewer + `,"id":1}]`,
 			[]Error{{FormatInvalid, "", 0, "record 0: id must be a string"}}},
+		{"an empty id", `[{` + viewer + `,"id":""}]`,
+			[]Error{{FormatInvalid, "", 0, "record 0: id is not a UUID"}}},
+		{"an id of one space", `[{` + viewer + `,"id":" "}]`,
+			[]Error{{FormatInvalid, " ", 0, "id is not a UUID"}}},
+		{"a space-padded UUID id", `[{` + viewer + `,"id":" aaaaaaaa-0000-0000-0000-000000000001 "}]`,
+			[]Error{{FormatInvalid, " aaaaaaaa-0000-0000-0000-000000000001 ", 0, "id is not a UUID"}}},
+		{"a no-break-space-padded UUID id", `[{` + viewer + `,"id":"\u00a0aaaaaaaa-0000-0000-0000-000000000001"}]`,
+			[]Error{{FormatInvalid, "\u00a0aaaaaaaa-0000-0000-0000-000000000001", 0, "id is not a UUID"}}},
 		{"an error of a record with an id", `[{` + viewer + `,"id":"AAAAAAAA-0000-0000-0000-000000000001","reason":true}]`,
 			[]Error{{FormatInvalid, "aaaaaaaa-0000-0000-0000-000000000001", 0, "reason must be a string"}}},
 		{"predicates without mongodbPredicate", `[{` + viewer + `,"predicates":{}}]`,
@@ -133,19 +141,14 @@ func TestReadPoliciesRefusesABody(t *testing.T) {
 			[]Error{{FormatInvalid, "", 0, "record 0: predicates is not allowed when component is ALL"}}},
 		{"component ALL with non-object predicates", `[{"component":"ALL","resourceType":"ALL","operation":"ALL","roles":["a"],"predicates":[]}]`,
 			[]Error{{FormatInvalid, "", 0, "record 0: predicates must be a JSON object"}}},
-		{"component ALL with top-level mongodbPredicate", `[{"component":"ALL","resourceType":"ALL","operation":"ALL","roles":["a"],"mongodbPredicate":"{}"}]`,
-			[]Error{{FormatInvalid, "", 0, "record 0: mongodbPredicate is not allowed when component is ALL"}}},
-		{"component ALL with empty top-level mongodbPredicate", `[{"component":"ALL","resourceType":"ALL","operation":"ALL","roles":["a"],"mongodbPredicate":""}]`,
-			[]Error{{FormatInvalid, "", 0, "record 0: mongodbPredicate is not allowed when component is ALL"}}},
 		{"component ALL reports all global policy violations together",
-			`[{"component":"ALL","resourceType":"R","operation":"READ","roles":["a"],"condition":"","rsqlPredicate":"","predicates":{"mongodbPredicate":"{}"},"mongodbPredicate":"{}"}]`,
+			`[{"component":"ALL","resourceType":"R","operation":"READ","roles":["a"],"condition":"","rsqlPredicate":"","predicates":{"mongodbPredicate":"{}"}}]`,
 			[]Error{
 				{FormatInvalid, "", 0, "record 0: resourceType must be ALL when component is ALL"},
 				{FormatInvalid, "", 0, "record 0: operation must be ALL when component is ALL"},
 				{FormatInvalid, "", 0, "record 0: condition is not allowed when component is ALL"},
 				{FormatInvalid, "", 0, "record 0: rsqlPredicate is not allowed when component is ALL"},
 				{FormatInvalid, "", 0, "record 0: predicates is not allowed when component is ALL"},
-				{FormatInvalid, "", 0, "record 0: mongodbPredicate is not allowed when component is ALL"},
 			}},
 		{"omitted component with resourceType ALL is refused",
 			`[{"resourceType":"ALL","operation":"ALL","roles":["a"]}]`,
@@ -224,63 +227,64 @@ func TestReadPoliciesAcceptsABody(t *testing.T) {
 		{"64 levels", `[{` + viewer + `,"x":` + strings.Repeat("[", 62) + strings.Repeat("]", 62) + `}]`,
 			`[{"component":"c","resourceType":"R","operation":"READ","roles":["ROLE_Viewer"],"serviceAccounts":null,` +
 				`"allowM2MAccess":null,"condition":null,"rsqlPredicate":null,"predicates":null,"reason":null,` +
-				`"applicableForFrontend":null,"id":null,"predicate":null,"sqlPredicate":null,"mongodbPredicate":null}]`},
-		{"every member", `[{"component":"c","resourceType":"R","operation":"READ","roles":["ROLE_M2M"],` +
+				`"applicableForFrontend":null,"id":null}]`},
+		{"every member and dropped transitional predicates", `[{"component":"c","resourceType":"R","operation":"READ","roles":["ROLE_M2M"],` +
 			`"serviceAccounts":["s"],"allowM2MAccess":false,"condition":" x ","rsqlPredicate":"a==1",` +
 			`"predicates":{"mongodbPredicate":"{}"},"reason":"why","applicableForFrontend":true,` +
 			`"id":"AAAAAAAA-0000-0000-0000-000000000001","predicate":"p","sqlPredicate":"a = 1",` +
 			`"mongodbPredicate":"","unknown":1e400}]`,
 			`[{"component":"c","resourceType":"R","operation":"READ","roles":["ROLE_M2M"],"serviceAccounts":["s"],` +
 				`"allowM2MAccess":false,"condition":" x ","rsqlPredicate":"a==1","predicates":{"mongodbPredicate":"{}"},` +
-				`"reason":"why","applicableForFrontend":true,"id":"aaaaaaaa-0000-0000-0000-000000000001",` +
-				`"predicate":"p","sqlPredicate":"a = 1","mongodbPredicate":""}]`},
+				`"reason":"why","applicableForFrontend":true,"id":"aaaaaaaa-0000-0000-0000-000000000001"}]`},
 		{"null members", `[{` + viewer + `,"condition":null,"predicates":null,"roles":null,"serviceAccounts":["s"]}]`,
 			`[{"component":"c","resourceType":"R","operation":"READ","roles":null,"serviceAccounts":["s"],` +
 				`"allowM2MAccess":null,"condition":null,"rsqlPredicate":null,"predicates":null,"reason":null,` +
-				`"applicableForFrontend":null,"id":null,"predicate":null,"sqlPredicate":null,"mongodbPredicate":null}]`},
+				`"applicableForFrontend":null,"id":null}]`},
 		{"roles the target carries", `[{"component":"c","resourceType":"R","operation":"READ",` +
 			`"roles":[")(","ROLE_admin(eu)","a,b"," ROLE_M2M "]}]`,
 			`[{"component":"c","resourceType":"R","operation":"READ","roles":[")(","ROLE_admin(eu)","a,b"," ROLE_M2M "],` +
 				`"serviceAccounts":null,"allowM2MAccess":null,"condition":null,"rsqlPredicate":null,"predicates":null,` +
-				`"reason":null,"applicableForFrontend":null,"id":null,"predicate":null,"sqlPredicate":null,` +
-				`"mongodbPredicate":null}]`},
+				`"reason":null,"applicableForFrontend":null,"id":null}]`},
 		{"ROLE_M2M as the only subject", `[{"component":"c","resourceType":"R","operation":"READ","roles":["ROLE_M2M"]}]`,
 			`[{"component":"c","resourceType":"R","operation":"READ","roles":["ROLE_M2M"],"serviceAccounts":null,` +
 				`"allowM2MAccess":null,"condition":null,"rsqlPredicate":null,"predicates":null,"reason":null,` +
-				`"applicableForFrontend":null,"id":null,"predicate":null,"sqlPredicate":null,"mongodbPredicate":null}]`},
+				`"applicableForFrontend":null,"id":null}]`},
 		{"component omitted", `[{"resourceType":"R","operation":"READ","roles":["ROLE_Viewer"]}]`,
 			`[{"resourceType":"R","operation":"READ","roles":["ROLE_Viewer"],"serviceAccounts":null,` +
 				`"allowM2MAccess":null,"condition":null,"rsqlPredicate":null,"predicates":null,"reason":null,` +
-				`"applicableForFrontend":null,"id":null,"predicate":null,"sqlPredicate":null,"mongodbPredicate":null}]`},
+				`"applicableForFrontend":null,"id":null}]`},
 		{"whitespace replaced with spaces", `[{"component":"c\t1","resourceType":"R\n1","operation":"READ\r1",` +
 			`"roles":["ROLE_a\t1"],"serviceAccounts":["svc\n1"],"condition":"a\n==\t1","rsqlPredicate":"x==1\r\n",` +
-			`"predicates":{"mongodbPredicate":"{a:\n1}"},"reason":"line1\r\nline2","predicate":"p\t1",` +
-			`"sqlPredicate":"a\n=\t1","mongodbPredicate":"m\u00a01"}]`,
+			`"predicates":{"mongodbPredicate":"{a:\n1}"},"reason":"line1\r\nline2"}]`,
 			`[{"component":"c 1","resourceType":"R 1","operation":"READ 1","roles":["ROLE_a 1"],"serviceAccounts":["svc 1"],` +
 				`"allowM2MAccess":null,"condition":"a == 1","rsqlPredicate":"x==1  ","predicates":{"mongodbPredicate":"{a: 1}"},` +
-				`"reason":"line1  line2","applicableForFrontend":null,"id":null,"predicate":"p 1","sqlPredicate":"a = 1",` +
-				`"mongodbPredicate":"m 1"}]`},
+				`"reason":"line1  line2","applicableForFrontend":null,"id":null}]`},
 		{"global ALL policy with null predicates", `[{"component":"ALL","resourceType":"ALL","operation":"ALL",` +
-			`"roles":["ROLE_Admin"],"condition":null,"rsqlPredicate":null,"predicates":null,"mongodbPredicate":null}]`,
+			`"roles":["ROLE_Admin"],"condition":null,"rsqlPredicate":null,"predicates":null}]`,
 			`[{"component":"ALL","resourceType":"ALL","operation":"ALL","roles":["ROLE_Admin"],"serviceAccounts":null,` +
 				`"allowM2MAccess":null,"condition":null,"rsqlPredicate":null,"predicates":null,"reason":null,` +
-				`"applicableForFrontend":null,"id":null,"predicate":null,"sqlPredicate":null,"mongodbPredicate":null}]`},
+				`"applicableForFrontend":null,"id":null}]`},
+		{"global ALL policy drops an unknown top-level mongodbPredicate", `[{"component":"ALL","resourceType":"ALL",` +
+			`"operation":"ALL","roles":["ROLE_Admin"],"mongodbPredicate":"{a: 1}"}]`,
+			`[{"component":"ALL","resourceType":"ALL","operation":"ALL","roles":["ROLE_Admin"],"serviceAccounts":null,` +
+				`"allowM2MAccess":null,"condition":null,"rsqlPredicate":null,"predicates":null,"reason":null,` +
+				`"applicableForFrontend":null,"id":null}]`},
 		{"operation ALL on concrete resourceType with predicates", `[{"component":"c","resourceType":"R","operation":"ALL",` +
 			`"roles":["ROLE_Viewer"],"condition":"x == 1","rsqlPredicate":"a==1","predicates":{"mongodbPredicate":"{}"}}]`,
 			`[{"component":"c","resourceType":"R","operation":"ALL","roles":["ROLE_Viewer"],"serviceAccounts":null,` +
 				`"allowM2MAccess":null,"condition":"x == 1","rsqlPredicate":"a==1","predicates":{"mongodbPredicate":"{}"},` +
-				`"reason":null,"applicableForFrontend":null,"id":null,"predicate":null,"sqlPredicate":null,"mongodbPredicate":null}]`},
+				`"reason":null,"applicableForFrontend":null,"id":null}]`},
 		{"non-exact ALL spellings on component and resourceType are concrete values",
 			`[{"component":"all","resourceType":" ALL ","operation":"*","roles":["ROLE_Viewer"],"condition":"x == 1"}]`,
 			`[{"component":"all","resourceType":" ALL ","operation":"*","roles":["ROLE_Viewer"],"serviceAccounts":null,` +
 				`"allowM2MAccess":null,"condition":"x == 1","rsqlPredicate":null,"predicates":null,"reason":null,` +
-				`"applicableForFrontend":null,"id":null,"predicate":null,"sqlPredicate":null,"mongodbPredicate":null}]`},
+				`"applicableForFrontend":null,"id":null}]`},
 		{"an empty body", ` [ ] `, `[]`},
 		{"empty roles with allowM2MAccess keeps non-nil slice",
 			`[{"resourceType":"R","operation":"READ","roles":[],"allowM2MAccess":true}]`,
 			`[{"resourceType":"R","operation":"READ","roles":[],"serviceAccounts":null,"allowM2MAccess":true,` +
 				`"condition":null,"rsqlPredicate":null,"predicates":null,"reason":null,"applicableForFrontend":null,` +
-				`"id":null,"predicate":null,"sqlPredicate":null,"mongodbPredicate":null}]`},
+				`"id":null}]`},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

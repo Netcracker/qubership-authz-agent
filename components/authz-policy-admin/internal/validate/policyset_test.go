@@ -264,9 +264,7 @@ func TestPolicySets_ChecksUndeclaredPIPsAcrossConditionsPredicatesAndStatuses(t 
 			"roles":["ROLE_ADMIN"],
 			"condition":"subject.fromCond == 'a'",
 			"rsqlPredicate":"x==${subject.fromRsql}",
-			"sqlPredicate":"y=${subject.fromSql}",
-			"mongodbPredicate":"{\"z\":\"${subject.fromMongo}\"}",
-			"predicate":"q=${subject.fromQuerydsl}"
+			"predicates":{"mongodbPredicate":"{\"z\":\"${subject.fromMongo}\"}"}
 		}]`))
 		if len(errs) != 0 {
 			t.Fatalf("ReadPolicies: %+v", errs)
@@ -276,7 +274,7 @@ func TestPolicySets_ChecksUndeclaredPIPsAcrossConditionsPredicatesAndStatuses(t 
 			t.Fatalf("Build: %+v", errs)
 		}
 
-		// Inactive regular set: still checked per ADR-0112 R1.
+		// Inactive regular set: still checked per ADR-0112 R1, including SQL and QueryDSL predicates.
 		inactive := validRegularSet("s-inactive-miss")
 		inactive.Status = "INACTIVE"
 		inactive.Target = strPtr("subject.inSetTarget == '1'")
@@ -285,16 +283,18 @@ func TestPolicySets_ChecksUndeclaredPIPsAcrossConditionsPredicatesAndStatuses(t 
 		inactive.Policies[0].Rules[0].Condition = strPtr(
 			"resource.x IN subject.items FILTERED 'READ' AND subject.permissionScope == 'raw'",
 		)
+		inactive.Policies[0].Rules[0].SQLPredicate = strPtr("y=${subject.fromSql}")
+		inactive.Policies[0].Rules[0].Predicate = strPtr("q=${subject.fromQuerydsl}")
 
 		got := PolicySets("t1", []model.PolicySet{simpSets[0], inactive}, nil, DefaultLimits)
 		wantSimp := []string{
 			`PIP "subject.fromCond" is not declared`,
 			`PIP "subject.fromMongo" is not declared`,
-			`PIP "subject.fromQuerydsl" is not declared`,
 			`PIP "subject.fromRsql" is not declared`,
-			`PIP "subject.fromSql" is not declared`,
 		}
 		wantInactive := []string{
+			`PIP "subject.fromQuerydsl" is not declared`,
+			`PIP "subject.fromSql" is not declared`,
 			`PIP "subject.inPolTarget" is not declared`,
 			`PIP "subject.inRuleTarget" is not declared`,
 			`PIP "subject.inSetTarget" is not declared`,

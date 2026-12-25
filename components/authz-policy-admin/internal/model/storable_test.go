@@ -65,6 +65,12 @@ func TestCheckStorableRefusesAValue(t *testing.T) {
 			[]Error{{FormatInvalid, "n", 0, `url: the string holds the escape \u0000`}}},
 		{"a PIP declaration whose name is too long", PIPBody, `[{"name":"` + strings.Repeat("n", 257) + `","url":"\u0000"}]`,
 			[]Error{{FormatInvalid, "", 0, `record 0: url: the string holds the escape \u0000`}}},
+		{"a policy set with a UUID policySetId", PolicySetBody, `[{"policySetId":"AAAAAAAA-0000-0000-0000-000000000001","name":"\u0000"}]`,
+			[]Error{{FormatInvalid, "aaaaaaaa-0000-0000-0000-000000000001", 0, `name: the string holds the escape \u0000`}}},
+		{"a policy set with no policySetId and oversized stored customPredicate number", PolicySetBody, `[{"name":"n","policies":[{"rules":[{"customPredicate":{"params":{"x":1e131072}}}]}]}]`,
+			[]Error{{FormatInvalid, "", 0, "record 0: policies[0].rules[0].customPredicate.params.x: the number is outside the range of the PostgreSQL type numeric"}}},
+		{"a policy set with a non-UUID policySetId over 64 characters", PolicySetBody, `[{"policySetId":"` + strings.Repeat("s", 65) + `","name":"\u0000"}]`,
+			[]Error{{FormatInvalid, "", 0, `record 0: name: the string holds the escape \u0000`}}},
 		{"two values one record refuses", PolicyBody, `[{` + viewer + `,"x":"\u0000","y":1e131072}]`,
 			[]Error{{FormatInvalid, "", 0, `record 0: x: the string holds the escape \u0000`}}},
 		{"values of two records", PolicyBody, `[{"x":"\u0000"},{` + viewer + `},{"y":{"a":1,"a":1}}]`,
@@ -78,6 +84,8 @@ func TestCheckStorableRefusesAValue(t *testing.T) {
 			[]Error{{FormatInvalid, "", 0, "record 0: " + strings.Repeat("p", 200) + "...: the object has two members of this name"}}},
 		{"a value nested 9000 levels deep", PolicyBody, strings.Repeat("[", 9000) + `"\u0000"` + strings.Repeat("]", 9000),
 			[]Error{{FormatInvalid, "", 0, "record 0: " + strings.Repeat("[0]", 66) + "[0...: the string holds the escape \\u0000"}}},
+		{"an oversized number in retained PolicySet description field", PolicySetBody, `[{"policySetId":"aaaaaaaa-0000-0000-0000-000000000001","description":1e131072}]`,
+			[]Error{{FormatInvalid, "aaaaaaaa-0000-0000-0000-000000000001", 0, "description: the number is outside the range of the PostgreSQL type numeric"}}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -102,6 +110,7 @@ func TestCheckStorableAcceptsAValue(t *testing.T) {
 		{"a number exactly at the limit in a stored PIP field", PIPBody, `[{"name":"subject.p","defaultValue":1` + strings.Repeat("0", 63) + `}]`},
 		{"a zero with an exponent at the bound in a stored PIP field", PIPBody, `[{"name":"subject.p","defaultValue":0e1073741823}]`},
 		{"an oversized number in an unknown dropped policy field (ADR-0112 R6, R18)", PolicyBody, `[{` + viewer + `,"x":1e131072,"y":[1` + strings.Repeat("0", 100) + `]}]`},
+		{"an oversized number in dropped top-level predicate fields (ADR-0112 R6, R18)", PolicyBody, `[{` + viewer + `,"predicate":1e131072,"sqlPredicate":1e131072,"mongodbPredicate":1e131072}]`},
 		{"an oversized number in an unknown dropped PIP field (ADR-0112 R6, R18)", PIPBody, `[{"name":"subject.p","x":1e131072,"tenantId":1` + strings.Repeat("0", 100) + `}]`},
 		{"an object body without a refused value", PolicyBody, `{"a":1}`},
 		{"a body that is not JSON", PolicyBody, `[{"a":"\u0000"`},
@@ -231,6 +240,11 @@ func TestMemberSpecsMatchModelStructs(t *testing.T) {
 		{"Record", policySpec, reflect.TypeFor[Record]()},
 		{"Predicates", policySpec.children["predicates"], reflect.TypeFor[Predicates]()},
 		{"PIP", pipSpec, reflect.TypeFor[PIP]()},
+		{"PolicySet", policySetSpec, reflect.TypeFor[PolicySet]()},
+		{"Policy", policyItemSpec, reflect.TypeFor[Policy]()},
+		{"Rule", ruleItemSpec, reflect.TypeFor[Rule]()},
+		{"Iterate", iterateItemSpec, reflect.TypeFor[Iterate]()},
+		{"CustomPredicate", customPredSpec, reflect.TypeFor[CustomPredicate]()},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

@@ -1,0 +1,32 @@
+[
+  {
+    "_comment": "PSUITE row 06: filter endpoint renders a HEADER-PIP-backed MongoDB predicate template by substituting the x-parity-pip-attribute header exposed as subject.parityHeaderAttr. Covers TestRow06CheckFilterV1HeaderScalarIntoMongo. Unlike regular/parity-suite-full.json, this fixture carries the pre-expanded MongoDB Extended JSON shape expected by the parity golden because authz-agent substitutes the placeholder verbatim without applying Extended JSON wrapping.",
+    "policySetId": "00000000-0000-0000-0000-000000000f30",
+    "name": "PARITY_SUITE_HEADER_MONGO",
+    "type": "SIMPLIFIED",
+    "status": "ACTIVE",
+    "component": "PARITY",
+    "combiningAlgorithm": "DENY_UNLESS_PERMIT",
+    "target": "resourceType == 'PARITY_SUITE_HEADER_MONGO'",
+    "policies": [
+      {
+        "policyId": "00000000-0000-0000-0000-000000000f31",
+        "name": "LIST",
+        "combiningAlgorithm": "DENY_UNLESS_PERMIT",
+        "target": "operation == 'LIST'",
+        "rules": [
+          {
+            "ruleId": "00000000-0000-0000-0000-000000000f32",
+            "name": "HEADER PIP MongoDB scalar filter rendering",
+            "ruleType": "DEFAULT",
+            "target": "subject.roles CONTAINS ANY 'ROLE_PARITY_READER'",
+            "condition": "true",
+            "effect": "ALLOW",
+            "mongodbPredicate": "{ { \"region\": \"[ { \"$uuid\": ${subject.parityHeaderAttr} } ]\" } }"
+          }
+        ]
+      }
+    ],
+    "policySets": []
+  }
+]

@@ -32,6 +32,9 @@ const (
 	// PIPBody is the body of PUT domainPIPs: an error names the name of its
 	// declaration, as [ReadPIPs] does.
 	PIPBody
+	// PolicySetBody is the body of POST config/import: an error names the
+	// policySetId of its top-level policy set, as [ReadPolicySets] does.
+	PolicySetBody
 )
 
 // maxPathText is the longest JSON path, in characters, that the text of an
@@ -64,9 +67,6 @@ var (
 			"reason":                anyMemberSpec,
 			"applicableForFrontend": anyMemberSpec,
 			"id":                    anyMemberSpec,
-			"predicate":             anyMemberSpec,
-			"sqlPredicate":          anyMemberSpec,
-			"mongodbPredicate":      anyMemberSpec,
 		},
 	}
 	pipSpec = &memberSpec{
@@ -97,13 +97,81 @@ var (
 			"response":          anyMemberSpec,
 		},
 	}
+	policySetSpec   *memberSpec
+	policyItemSpec  *memberSpec
+	ruleItemSpec    *memberSpec
+	iterateItemSpec = &memberSpec{
+		children: map[string]*memberSpec{
+			"foreach":            anyMemberSpec,
+			"combiningAlgorithm": anyMemberSpec,
+		},
+	}
+	customPredSpec = &memberSpec{
+		children: map[string]*memberSpec{
+			"predicate": anyMemberSpec,
+			"params":    anyMemberSpec,
+		},
+	}
 )
 
-func specForBodyKind(kind BodyKind) *memberSpec {
-	if kind == PIPBody {
-		return pipSpec
+func init() {
+	ruleItemSpec = &memberSpec{
+		children: map[string]*memberSpec{
+			"ruleId":           anyMemberSpec,
+			"name":             anyMemberSpec,
+			"ruleType":         anyMemberSpec,
+			"target":           anyMemberSpec,
+			"condition":        anyMemberSpec,
+			"effect":           anyMemberSpec,
+			"rsqlPredicate":    anyMemberSpec,
+			"sqlPredicate":     anyMemberSpec,
+			"mongodbPredicate": anyMemberSpec,
+			"predicate":        anyMemberSpec,
+			"customPredicate":  customPredSpec,
+			"description":      anyMemberSpec,
+			"deprecated":       anyMemberSpec,
+		},
 	}
-	return policySpec
+	policyItemSpec = &memberSpec{
+		children: map[string]*memberSpec{
+			"policyId":           anyMemberSpec,
+			"name":               anyMemberSpec,
+			"target":             anyMemberSpec,
+			"combiningAlgorithm": anyMemberSpec,
+			"rules":              {elem: ruleItemSpec},
+			"description":        anyMemberSpec,
+			"deprecated":         anyMemberSpec,
+		},
+	}
+	policySetSpec = &memberSpec{
+		children: map[string]*memberSpec{
+			"policySetId":        anyMemberSpec,
+			"name":               anyMemberSpec,
+			"type":               anyMemberSpec,
+			"domain":             anyMemberSpec,
+			"component":          anyMemberSpec,
+			"status":             anyMemberSpec,
+			"target":             anyMemberSpec,
+			"combiningAlgorithm": anyMemberSpec,
+			"iterate":            iterateItemSpec,
+			"policies":           {elem: policyItemSpec},
+			"externalId":         anyMemberSpec,
+			"description":        anyMemberSpec,
+			"deprecated":         anyMemberSpec,
+		},
+	}
+	policySetSpec.children["policySets"] = &memberSpec{elem: policySetSpec}
+}
+
+func specForBodyKind(kind BodyKind) *memberSpec {
+	switch kind {
+	case PIPBody:
+		return pipSpec
+	case PolicySetBody:
+		return policySetSpec
+	default:
+		return policySpec
+	}
 }
 
 func (m *memberSpec) child(name string) *memberSpec {
@@ -153,9 +221,12 @@ func CheckStorable(body []byte, kind BodyKind, numberLimit int) []Error {
 		}
 		element := ""
 		if members, ok := object(raw); ok {
-			if kind == PIPBody {
+			switch kind {
+			case PIPBody:
 				element = pipElement(members)
-			} else {
+			case PolicySetBody:
+				element = policySetElement(members)
+			default:
 				element = recordElement(members)
 			}
 		}

@@ -20,44 +20,68 @@ import (
 )
 
 // RemovalOnly reports whether replacing removed with next only removes
-// elements (ADR-0112 R17): each policy set of next, and each policy set,
-// policy, and rule in it at any depth, matches an element of removed of its
-// kind with the same ID, the same parent, and the same known members without
-// the objects nested in them, and each list of policy sets, policies, and
-// rules in it keeps the order of the matching list in removed with some of
-// its elements left out. A policy set of next matches a top-level policy set
-// of removed. Reordering two elements is a change, not a removal.
+// elements or sets the status of a top-level policy set to a value other than
+// ACTIVE (ADR-0112 R17): each policy set of next matches a distinct top-level
+// policy set of removed, and each policy set, policy, and rule in it at any
+// depth matches an element of removed of its kind with the same ID, the same
+// parent, and the same known members without the objects nested in them
+// (except that a top-level policy set may change its status to any value other
+// than ACTIVE; a nested policy set's status must match), and each list of
+// policy sets, policies, and rules in it keeps the order of the matching list
+// in removed with some of its elements left out. Reordering two elements,
+// changing a nested policy set's status, or transitioning a policy set to
+// ACTIVE is a change, not a removal or deactivation.
 func RemovalOnly(removed, next []PolicySet) bool {
-	byID := make(map[string][]*PolicySet, len(removed))
-	for i := range removed {
-		byID[removed[i].PolicySetID] = append(byID[removed[i].PolicySetID], &removed[i])
+	type indexedSet struct {
+		idx int
+		set *PolicySet
 	}
+	byID := make(map[string][]indexedSet, len(removed))
+	for i := range removed {
+		byID[removed[i].PolicySetID] = append(byID[removed[i].PolicySetID], indexedSet{idx: i, set: &removed[i]})
+	}
+	used := make([]bool, len(removed))
 	for i := range next {
-		if !matchesOne(byID[next[i].PolicySetID], &next[i]) {
+		matched := false
+		for _, candidate := range byID[next[i].PolicySetID] {
+			if !used[candidate.idx] && setMatchesRoot(candidate.set, &next[i]) {
+				used[candidate.idx] = true
+				matched = true
+				break
+			}
+		}
+		if !matched {
 			return false
 		}
 	}
 	return true
 }
 
-// matchesOne reports whether a policy set of candidates matches s as
-// [RemovalOnly] defines the match.
-func matchesOne(candidates []*PolicySet, s *PolicySet) bool {
-	for _, candidate := range candidates {
-		if setMatches(candidate, s) {
-			return true
-		}
+func setMatchesRoot(stored, s *PolicySet) bool {
+	if stored.PolicySetID != s.PolicySetID {
+		return false
 	}
-	return false
-}
-
-func setMatches(stored, s *PolicySet) bool {
-	if stored.PolicySetID != s.PolicySetID ||
-		!bytes.Equal(occurrence{kind: kindSet, set: stored}.own(), occurrence{kind: kindSet, set: s}.own()) {
+	if s.Status != stored.Status && s.Status == statusActive {
+		return false
+	}
+	if !bytes.Equal(occurrence{kind: kindSet, set: stored}.ownWithoutStatus(),
+		occurrence{kind: kindSet, set: s}.ownWithoutStatus()) {
 		return false
 	}
 	return subsequence(stored.Policies, s.Policies, policyMatches) &&
-		subsequence(stored.PolicySets, s.PolicySets, setMatches)
+		subsequence(stored.PolicySets, s.PolicySets, setMatchesNested)
+}
+
+func setMatchesNested(stored, s *PolicySet) bool {
+	if stored.PolicySetID != s.PolicySetID {
+		return false
+	}
+	if !bytes.Equal(occurrence{kind: kindSet, set: stored}.own(),
+		occurrence{kind: kindSet, set: s}.own()) {
+		return false
+	}
+	return subsequence(stored.Policies, s.Policies, policyMatches) &&
+		subsequence(stored.PolicySets, s.PolicySets, setMatchesNested)
 }
 
 func policyMatches(stored, p *Policy) bool {
@@ -114,6 +138,94 @@ func StoredDuplicates(written, kept []PolicySet) []Error {
 		errs = append(errs, Error{Code: DuplicateElement, Element: o.id, Record: -1,
 			Text: fmt.Sprintf("a %s with this id is stored in the policy set %s", o.kind, root)})
 	})
+	return errs
+}
+
+// CheckBodyDuplicates returns a [DuplicateElement] error for any policy set,
+// policy, or rule ID repeated within incoming at any depth (ADR-0112 R4
+// Clause 1, R17). Each (kind, id) pair is reported at most once.
+func CheckBodyDuplicates(incoming []PolicySet) []Error {
+	var errs []Error
+	reported := map[occurrenceKey]bool{}
+	collectBodyDuplicates(incoming, reported, &errs)
+	return errs
+}
+
+func collectBodyDuplicates(incoming []PolicySet, reported map[occurrenceKey]bool, errs *[]Error) {
+	bodySeen := map[occurrenceKey]string{}
+	walk(incoming, func(o occurrence) {
+		k := occurrenceKey{o.kind, o.id}
+		firstRoot, seen := bodySeen[k]
+		if !seen {
+			bodySeen[k] = o.root
+			return
+		}
+		if reported[k] {
+			return
+		}
+		reported[k] = true
+		*errs = append(*errs, Error{
+			Code:    DuplicateElement,
+			Element: o.id,
+			Record:  -1,
+			Text:    fmt.Sprintf("a %s with this id appears more than once in the request body (first in policy set %s)", o.kind, firstRoot),
+		})
+	})
+}
+
+// CheckImportDuplicates returns a [DuplicateElement] error for every ID
+// collision that ADR-0112 R4 refuses on a non-R17 policy-set import:
+//
+//   - any policy set, policy, or rule ID repeated within the request body
+//     incoming at any depth (Clause 1), unchanged roots included;
+//   - any policy set, policy, or rule ID of writtenSets that appears in
+//     unchangedSets or appears more than once across writtenSets (Clause 3).
+//
+// Each (kind, id) pair is reported at most once. An unchanged root in incoming
+// is not compared against untouched roots outside incoming. A policy set, a
+// policy, and a rule may share an ID.
+func CheckImportDuplicates(incoming, writtenSets, unchangedSets []PolicySet) []Error {
+	var errs []Error
+	reported := map[occurrenceKey]bool{}
+	collectBodyDuplicates(incoming, reported, &errs)
+
+	unchangedHolder := map[occurrenceKey]string{}
+	walk(unchangedSets, func(o occurrence) {
+		k := occurrenceKey{o.kind, o.id}
+		if _, seen := unchangedHolder[k]; !seen {
+			unchangedHolder[k] = o.root
+		}
+	})
+
+	writtenSeen := map[occurrenceKey]string{}
+	walk(writtenSets, func(o occurrence) {
+		k := occurrenceKey{o.kind, o.id}
+		if reported[k] {
+			return
+		}
+		if root, held := unchangedHolder[k]; held {
+			reported[k] = true
+			errs = append(errs, Error{
+				Code:    DuplicateElement,
+				Element: o.id,
+				Record:  -1,
+				Text:    fmt.Sprintf("a %s with this id is stored in the policy set %s", o.kind, root),
+			})
+			return
+		}
+		if firstRoot, seen := writtenSeen[k]; seen {
+			reported[k] = true
+			errs = append(errs, Error{
+				Code:    DuplicateElement,
+				Element: o.id,
+				Record:  -1,
+				Text:    fmt.Sprintf("a %s with this id appears more than once in the written policy sets (first in policy set %s)", o.kind, firstRoot),
+			})
+			return
+		}
+		writtenSeen[k] = o.root
+	})
+
 	return errs
 }
 

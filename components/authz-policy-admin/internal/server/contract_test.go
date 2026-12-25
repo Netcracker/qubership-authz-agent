@@ -248,6 +248,10 @@ func answerFromAFailingStore(t *testing.T, c *contractChecker, answered map[stri
 		{method: http.MethodPut, path: policiesPath + "sales", body: `[]`},
 		{method: http.MethodGet, path: pipsPath + "sales"},
 		{method: http.MethodPut, path: pipsPath + "sales", body: `[]`},
+		{method: http.MethodPost, path: importPath, body: `[{"policySetId":"11111111-1111-4111-8111-111111111111","name":"Fail"}]`},
+		{method: http.MethodGet, path: exportPath},
+		{method: http.MethodPost, path: clearPath, contentType: "-"},
+		{method: http.MethodDelete, path: policySetBase + "11111111-1111-4111-8111-111111111111"},
 		{method: http.MethodGet, path: "/access/v3/config/policySets"},
 		{method: http.MethodGet, path: "/access/v3/config/pips"},
 	} {
@@ -383,6 +387,7 @@ func TestHeadAnswersAsGet(t *testing.T) {
 	t.Cleanup(server.Close)
 	for _, r := range []goldenRequest{
 		{path: policiesPath + "sales"},
+		{path: exportPath},
 		{path: "/access/v3/config/pips"},
 		{path: defaultTenantPath},
 		{path: policiesPath + "bad%0Aname"},

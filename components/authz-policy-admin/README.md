@@ -40,10 +40,10 @@ Each request reads and writes one tenant: the query parameter `tenant_id` where 
   and `operation`, and a subject: a role in `roles`, a service account in `serviceAccounts`, or `allowM2MAccess: true`.
   `component` is optional; when present, it cannot be `null` or blank. `resourceType` `"ALL"` is allowed only when
   `component` is `"ALL"`, and when `component` is `"ALL"`, `resourceType` and `operation` must both be `"ALL"` with no
-  `condition`, `rsqlPredicate`, `predicates`, or `mongodbPredicate` (exact case, no surrounding white space; ADR-0112
-  R7). The service builds policy sets from them, one for each `component` (or none) and `resourceType`, one policy for
-  each operation in it, and one rule for each record, and stores the sets in place of the ACTIVE simplified policy sets
-  of the domain. It answers 200 with no body.
+  `condition`, `rsqlPredicate`, or `predicates` (exact case, no surrounding white space; ADR-0112 R7). The service
+  builds policy sets from them, one for each `component` (or none) and `resourceType`, one policy for each operation in
+  it, and one rule for each record, and stores the sets in place of the ACTIVE simplified policy sets of the domain. It
+  answers 200 with no body.
 - `GET .../domainPolicies/{domainName}` returns one record for each rule of the domain's simplified policy sets that
   a `PUT` of that record would store as the same rule, in the order of the IDs of the policy sets, then of their
   policies and rules. The order of the `PUT` is not kept. A rule that no record gives back is left out, and the
@@ -98,6 +98,47 @@ array, with the exceptions that [`api/openapi.yaml`](api/openapi.yaml) names.
 The API is **unauthenticated**.  Deploy `authz-policy-admin` only in
 development and test namespaces, never in a namespace that is reachable by
 untrusted callers.
+
+### Policy-set API (northbound, for full policy sets)
+
+These routes manage full policy sets (both `DEFAULT` and `SIMPLIFIED`) for one tenant, selected by `tenant_id`,
+`Tenant`, or the default tenant under the same rules as the simplified-policy API:
+
+```text
+POST   /access/v1/config/import
+GET    /access/v1/config/export
+POST   /access/v1/config/clear
+DELETE /access/v1/policySets/{id}
+```
+
+- `POST /access/v1/config/import` takes a JSON array of policy sets (up to 10 MiB, `Content-Type: application/json`,
+  no `Content-Encoding` other than `identity`). The characters `U+0000` through `U+0020` are trimmed from both ends of
+  each `policySetId`, `policyId`, and `ruleId`; an ID that is absent, `null`, or empty after trimming receives a random
+  lowercase UUID v4 value, and any other ID must be a UUID of any version and is stored in lower case (an ID padded
+  with other white space, such as `U+00A0`, answers `400 FORMAT_INVALID`, and so does an ID that holds `\u0000`, as any
+  string of the body that holds it does). Absent or `null` `status` inherits the stored status of the policy set with
+  the same ID or defaults to `ACTIVE`; `type` defaults to `DEFAULT`, `combiningAlgorithm` to `DENY_UNLESS_PERMIT`,
+  `target` and `condition` to `"true"`, `ruleType` to `DEFAULT`, and `effect` is required (`ALLOW`, `DENY`,
+  `NOT_APPLICABLE`, or `USE_FILTER_CONDITION`). `description` and `deprecated` are stored with strict type checking.
+  Each top-level set replaces any stored top-level set of the same `policySetId` or promotes a matching nested set out
+  of its parent, keeping stored unknown keys and refusing to overwrite or indirectly mutate (through a replaced or
+  promoted ancestor or a promoted descendant) an already-stored `SIMPLIFIED` policy set (`400 DUPLICATE_ELEMENT`).
+  Targets and conditions are stored as sent without role conversion. The response is 200 with the stored policy sets in
+  request order, without `tenantId`.
+- `GET /access/v1/config/export` returns every top-level policy set of the tenant regardless of status (`ACTIVE`,
+  `INACTIVE`, `DRAFT`, `ARCHIVED`) and type (`DEFAULT` and `SIMPLIFIED`), with nested policy sets, sorted by
+  `policySetId`, without `tenantId` and without role conversion (`[]` when none).
+- `POST /access/v1/config/clear` deletes every policy set of the tenant regardless of status or type while leaving PIP
+  declarations untouched, and answers 200 with no body. It requires no request body and no `Content-Type` header.
+- `DELETE /access/v1/policySets/{id}` deletes a top-level policy set or excises a nested policy set from its parent
+  document (matching `id` case-insensitively as a UUID) and answers 200 with no body, or 404 with
+  `{"message":"Policy set with id=<id> doesn't exist","errors":[]}` when absent.
+
+All write validation rules and limits of [`api/openapi.yaml`](api/openapi.yaml) apply to
+`POST /access/v1/config/import`.
+A write whose every change removes elements or sets the status of a top-level policy set to a value other than `ACTIVE`
+is not refused by reader, PIP-reference, stored-duplicate, expression, depth, tenant-size, or installation limits;
+duplicate IDs within the request body and status changes on nested policy sets are not exempted.
 
 ### v3 config export (southbound, read by the agent's pull loop)
 
@@ -285,7 +326,7 @@ ADR-0112 R18, are defined in their owning ADRs):
 | PIP declaration name length | `256 characters` | `maxPIPName` (`internal/model/body.go`) | Maximum Unicode character length of a PIP declaration's `name`; longer names answer 400 `FORMAT_INVALID` |
 | PIP JSONPath length | `256 characters` | `maxPIPJSONPathChars` (`internal/validate/pip.go`) | Maximum Unicode character length of `jsonPath` on a `GENERAL` `type: JSON` PIP declaration; longer expressions answer 400 `FORMAT_INVALID` |
 | PIP URL length | `2048 characters` | `maxPIPURLChars` (`internal/validate/pip.go`) | Maximum Unicode character length of a non-blank `url` on a `GENERAL`, `FILTERED`, or `PERMISSION_SCOPE` PIP declaration; longer URLs answer 400 `FORMAT_INVALID` |
-| Error element non-UUID ID length | `64 characters` | `maxIDElement` (`internal/model/body.go`) | Maximum Unicode character length of a non-UUID record `id` echoed in error `element`; longer invalid IDs omit `element` and prefix error text with `record <i>:` |
+| Error element non-UUID ID length | `64 characters` | `maxIDElement` (`internal/model/body.go`) | Maximum Unicode character length of a non-UUID ID that an error echoes in `element`: a simplified-policy `id` as sent, or a `policySetId`, `policyId`, or `ruleId` of `config/import` after trimming. A format error on a `config/import` element whose ID is longer, blank, or not a string names the nearest enclosing policy set or policy whose ID it can echo; a stored-value error (ADR-0112 R18) names only the top-level `policySetId`. An error with no ID to echo omits `element` and prefixes its text with `record <i>:` |
 | Error JSON path text length | `200 characters` | `maxPathText` (`internal/model/storable.go`) | Maximum character length of a JSON path echoed in `CheckStorable` error text; longer paths are truncated with `...` |
 | Port shutdown wait | `1s` | `shutdownTimeout` (`main.go`) | Maximum drain time a stopping port waits for in-flight handlers after stopping acceptance; logs a warning if the deadline expires |
 | Migration lock wait | `120s` | `lockWait` (`database.go`) | Maximum time a replica waits to acquire the PostgreSQL migration advisory lock before exiting with status 1 (ADR-0109 R10) |
@@ -308,7 +349,8 @@ When a platform access-control service is available (for example, in a
 production Netcracker environment), set `AUTHZ_PAP_CLIENT_SOURCE_URL` to point
 the agent at it directly.  `authz-policy-admin` is then not needed.
 
-`authz-policy-admin` implements only the subset of the API that the agent uses:
-the simplified-policy upload paths and the v3 export paths.  It does not
+`authz-policy-admin` implements only the subset of the API that the agent and
+its test suites use: the simplified-policy upload paths, the policy-set
+import/export/clear/delete paths, and the v3 export paths.  It does not
 implement POST / PATCH / DELETE on the PIP path (those return 405), nor any
-management or tenant-management surface.
+other management or tenant-management surface.

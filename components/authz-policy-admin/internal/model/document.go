@@ -13,10 +13,10 @@
 // limitations under the License.
 
 // Package model holds the documents authz-policy-admin stores and the
-// functions that turn the bodies of the simplified write routes into them and
-// back: [ReadPolicies] and [ReadPIPs] read a body, [Build] builds the policy
-// sets of a domain from simplified policies, and [Restore] gives the
-// simplified policies of a domain from its stored sets.
+// functions that turn write request bodies into them and back: [ReadPolicies],
+// [ReadPIPs], and [ReadPolicySets] read a body, [Build] builds the policy sets
+// of a domain from simplified policies, and [Restore] gives the simplified
+// policies of a domain from its stored sets.
 //
 // A document has the keys of the v3 configuration export (ADR-0109 R4). A key
 // this release does not know is kept in the Unknown field of the object that
@@ -49,6 +49,8 @@ type PolicySet struct {
 	Policies           []Policy    `json:"policies"`
 	PolicySets         []PolicySet `json:"policySets"`
 	ExternalID         *string     `json:"externalId"`
+	Description        *string     `json:"description"`
+	Deprecated         *bool       `json:"deprecated"`
 
 	Unknown map[string]json.RawMessage `json:"-"`
 }
@@ -68,6 +70,8 @@ type Policy struct {
 	Target             *string `json:"target"`
 	CombiningAlgorithm string  `json:"combiningAlgorithm"`
 	Rules              []Rule  `json:"rules"`
+	Description        *string `json:"description"`
+	Deprecated         *bool   `json:"deprecated"`
 
 	Unknown map[string]json.RawMessage `json:"-"`
 }
@@ -85,6 +89,8 @@ type Rule struct {
 	MongoDBPredicate *string          `json:"mongodbPredicate"`
 	Predicate        *string          `json:"predicate"`
 	CustomPredicate  *CustomPredicate `json:"customPredicate"`
+	Description      *string          `json:"description"`
+	Deprecated       *bool            `json:"deprecated"`
 
 	Unknown map[string]json.RawMessage `json:"-"`
 }
@@ -421,11 +427,24 @@ type occurrence struct {
 // own returns the canonical JSON of the known members of the element, without
 // its unknown keys and without the objects nested in it.
 func (o occurrence) own() []byte {
+	return o.ownWithStatus(true)
+}
+
+// ownWithoutStatus returns the canonical JSON of the known members of the
+// element, without its unknown keys, nested objects, or PolicySet.Status.
+func (o occurrence) ownWithoutStatus() []byte {
+	return o.ownWithStatus(false)
+}
+
+func (o occurrence) ownWithStatus(includeStatus bool) []byte {
 	var v any
 	switch o.kind {
 	case kindSet:
 		s := *o.set
 		s.Unknown, s.Policies, s.PolicySets = nil, nil, nil
+		if !includeStatus {
+			s.Status = ""
+		}
 		if s.Iterate != nil {
 			it := *s.Iterate
 			it.Unknown = nil

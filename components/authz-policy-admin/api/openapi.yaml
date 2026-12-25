@@ -6,8 +6,9 @@ info:
     HTTP contract of the public port of authz-policy-admin: port 18090 by
     default, set by `AUTHZ_POLICY_ADMIN_PORT`. It carries the
     simplified-policy API, which takes the policies and PIPs of a domain of
-    one tenant, the v3 config API, which authz-agent pulls, and the default
-    tenant.
+    one tenant, the policy-set API, which imports, exports, clears, and
+    deletes policy sets of one tenant, the v3 config API, which authz-agent
+    pulls, and the default tenant.
 
     A second port, 8181, serves the probes (`/health`, `/ready`) and the
     metrics (`/prometheus`). It is not part of this contract.
@@ -53,6 +54,8 @@ servers:
 tags:
   - name: simplified
     description: The policies and PIPs of one domain of one tenant.
+  - name: policy-sets
+    description: Full policy sets of one tenant.
   - name: v3
     description: The policy sets and PIPs of every tenant, in the shape authz-agent pulls.
   - name: tenant
@@ -221,6 +224,154 @@ paths:
           $ref: '#/components/responses/UnsupportedMediaType'
         '500':
           $ref: '#/components/responses/InternalError'
+  /access/v1/config/import:
+    parameters:
+      - $ref: '#/components/parameters/TenantID'
+      - $ref: '#/components/parameters/Tenant'
+    post:
+      operationId: importPolicySets
+      tags: [policy-sets]
+      summary: Import policy sets into a tenant.
+      description: |
+        Upserts each top-level policy set of the body into the tenant by its
+        `policySetId`, replacing any stored top-level policy set of that ID
+        with its subtree and excising any matching nested policy set from its
+        stored parent. Policy sets outside the body remain unchanged. Stored
+        members unknown to this release on replaced or promoted elements are
+        kept.
+
+        The service trims the characters `U+0000` through `U+0020` from both
+        ends of each `policySetId`, `policyId`, and `ruleId`. An ID that is
+        absent, `null`, or empty after trimming receives a random lowercase
+        UUID v4 value; any other ID must be a UUID of any version, in any
+        case, and is stored in lower case. Other white space, such as
+        `U+00A0`, is not trimmed, so an ID padded with it is refused with
+        `FORMAT_INVALID`. A string that holds `\u0000` is refused wherever
+        it appears in the body, an ID included, before any ID is trimmed.
+        Absent or `null` `status`
+        inherits the stored status of the policy set with the same ID or
+        defaults to `ACTIVE`. Targets and conditions are stored as sent without
+        role conversion.
+
+        The body is refused, and nothing is stored, when any element breaks the
+        format or strict type rules of `UploadedPolicySet`, when the import
+        would directly match or indirectly mutate (by replacing or promoting a
+        strict ancestor, or by promoting a strict descendant of) a stored
+        `SIMPLIFIED` policy set (`DUPLICATE_ELEMENT`), when the body or any
+        written policy set (including a modified parent) violates ID uniqueness
+        (`DUPLICATE_ELEMENT`), fails or is isolated by the policy reader
+        (`ELEMENT_UNREADABLE`), carries an unsupported form
+        (`FORM_NOT_EXECUTABLE`), references an undeclared PIP
+        (`PIP_NOT_DECLARED`), exceeds nesting depth or expression length limits
+        (`LIMIT_EXCEEDED`), or grows the tenant or installation past its
+        element or stored-size limits (`LIMIT_EXCEEDED`). A write whose every
+        change removes elements or sets the status of a top-level policy set to
+        a value other than `ACTIVE` is not refused by reader, PIP-reference,
+        stored-duplicate, expression, depth, tenant-size, or installation
+        limits; duplicate IDs within the request body and status changes on
+        nested policy sets are not exempted. A write that leaves the stored
+        values as they are changes neither the database nor the v3
+        `lastModificationTimestamp`.
+
+        A body over 10 MiB (10485760 bytes) answers 413, and a body with a
+        `Content-Encoding` other than `identity` or a `Content-Type` other
+        than `application/json` answers 415.
+      requestBody:
+        $ref: '#/components/requestBodies/PolicySets'
+      responses:
+        '200':
+          description: The imported policy sets in request order, as stored without `tenantId`.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/StoredPolicySet'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /access/v1/config/export:
+    parameters:
+      - $ref: '#/components/parameters/TenantID'
+      - $ref: '#/components/parameters/Tenant'
+    get:
+      operationId: exportPolicySets
+      tags: [policy-sets]
+      summary: Export all policy sets of a tenant.
+      description: |
+        Returns every top-level policy set of the tenant regardless of status
+        (`ACTIVE`, `INACTIVE`, `DRAFT`, `ARCHIVED`) and type (`DEFAULT` and
+        `SIMPLIFIED`), with nested policy sets, sorted by `policySetId`,
+        without `tenantId` and without role conversion. Returns an empty array
+        when the tenant has none.
+      responses:
+        '200':
+          description: The policy sets of the tenant.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/StoredPolicySet'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /access/v1/config/clear:
+    parameters:
+      - $ref: '#/components/parameters/TenantID'
+      - $ref: '#/components/parameters/Tenant'
+    post:
+      operationId: clearPolicySets
+      tags: [policy-sets]
+      summary: Delete all policy sets of a tenant.
+      description: |
+        Deletes every policy set of the tenant regardless of status or type.
+        PIP declarations of the tenant and configurations of other tenants are
+        left untouched. Requires no request body and no `Content-Type` header.
+      responses:
+        '200':
+          description: The tenant has no policy sets. No body.
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '415':
+          $ref: '#/components/responses/UnsupportedContentEncoding'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /access/v1/policySets/{id}:
+    parameters:
+      - $ref: '#/components/parameters/PolicySetID'
+      - $ref: '#/components/parameters/TenantID'
+      - $ref: '#/components/parameters/Tenant'
+    delete:
+      operationId: deletePolicySet
+      tags: [policy-sets]
+      summary: Delete a policy set by ID.
+      description: |
+        Deletes the policy set with `id` (matched case-insensitively as a UUID)
+        in the tenant. A top-level policy set is deleted with its subtree; a
+        nested policy set is excised from its root document while preserving
+        the parent's unknown keys and remaining children.
+      responses:
+        '200':
+          description: The policy set was deleted. No body.
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          description: No policy set with this ID exists in the tenant.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          $ref: '#/components/responses/InternalError'
   /access/v3/config/policySets:
     get:
       operationId: getV3PolicySets
@@ -317,6 +468,15 @@ components:
         minLength: 1
         maxLength: 128
         pattern: '^([^\x00-\x1f\x7f-\x9f/.]|\.[^.\x00-\x1f\x7f-\x9f/]|\.\.[^\x00-\x1f\x7f-\x9f/])[^\x00-\x1f\x7f-\x9f/]*$'
+    PolicySetID:
+      name: id
+      in: path
+      required: true
+      description: |
+        The UUID of the policy set to delete, matched case-insensitively. Any
+        value that is not a stored UUID in the tenant answers 404.
+      schema:
+        type: string
     TenantID:
       name: tenant_id
       in: query
@@ -354,13 +514,22 @@ components:
             type: array
             items:
               $ref: '#/components/schemas/UploadedPIP'
+    PolicySets:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: array
+            items:
+              $ref: '#/components/schemas/UploadedPolicySet'
   responses:
     BadRequest:
       description: |
         The domain name is outside `DomainName`, the tenant is outside
-        `tenant_id`, or, on PUT, the body is refused. `errors` holds every
-        error reported for the write. An error that concerns a policy set, a
-        policy, a rule, or a PIP declaration names its ID or its name in
+        `tenant_id`, or, on a write with a body (`PUT` or
+        `POST /access/v1/config/import`), the body is refused. `errors` holds
+        every error reported for the write. An error that concerns a policy
+        set, a policy, a rule, or a PIP declaration names its ID or its name in
         `element`. A record-level error without `element` starts its text with
         `record <i>: `, the index of the record in the body; whole-body errors
         and tenant or installation `LIMIT_EXCEEDED` errors carry neither
@@ -388,6 +557,12 @@ components:
         The request has a `Content-Encoding` other than `identity`, or a
         `Content-Type` whose media type, parameters and case aside, is not
         `application/json`, a missing one included.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    UnsupportedContentEncoding:
+      description: The request has a `Content-Encoding` other than `identity`.
       content:
         application/json:
           schema:
@@ -455,9 +630,9 @@ components:
         and, when sent, cannot be `null` or blank. `resourceType` equal to
         `"ALL"` is allowed only when `component` is explicitly `"ALL"`. When
         `component` is `"ALL"`, `resourceType` and `operation` must both be
-        `"ALL"` and `condition`, `rsqlPredicate`, `predicates`, and
-        `mongodbPredicate` must be absent or `null` (empty strings are
-        refused). Each check matches `"ALL"` in exact case with no surrounding
+        `"ALL"` and `condition`, `rsqlPredicate`, and `predicates` must be
+        absent or `null` (empty strings are refused). Each check matches
+        `"ALL"` in exact case with no surrounding
         white space; `operation` equal to `"ALL"` is allowed for any
         concrete `resourceType`. At least one of `roles`,
         `serviceAccounts`, and `allowM2MAccess: true` is required. `id`, where
@@ -491,9 +666,6 @@ components:
         reason: { type: string, nullable: true }
         applicableForFrontend: { type: boolean, nullable: true }
         id: { type: string, nullable: true }
-        predicate: { type: string, nullable: true }
-        sqlPredicate: { type: string, nullable: true }
-        mongodbPredicate: { type: string, nullable: true }
     Policy:
       type: object
       description: |
@@ -512,9 +684,6 @@ components:
         - reason
         - applicableForFrontend
         - id
-        - predicate
-        - sqlPredicate
-        - mongodbPredicate
       properties:
         component: { type: string }
         resourceType: { type: string }
@@ -538,9 +707,6 @@ components:
         reason: { type: string, nullable: true }
         applicableForFrontend: { type: boolean }
         id: { type: string, format: uuid }
-        predicate: { type: string, nullable: true }
-        sqlPredicate: { type: string, nullable: true }
-        mongodbPredicate: { type: string, nullable: true }
     UploadedPIP:
       type: object
       description: |
@@ -673,6 +839,151 @@ components:
       type: string
       description: The time of the last write that changed the collection, in UTC, to the microsecond.
       pattern: '^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}$'
+    UploadedPolicySet:
+      type: object
+      description: |
+        A policy set as `POST /access/v1/config/import` sends it. Member names
+        match case-sensitively; unknown members and `tenantId` are dropped.
+        Member types are checked strictly without scalar conversion.
+      additionalProperties: true
+      properties:
+        policySetId: { type: string, nullable: true }
+        name: { type: string, nullable: true }
+        type: { type: string, nullable: true, enum: [DEFAULT, SIMPLIFIED] }
+        domain: { type: string, nullable: true }
+        component: { type: string, nullable: true }
+        status: { type: string, nullable: true, enum: [ACTIVE, INACTIVE, DRAFT, ARCHIVED] }
+        target: { type: string, nullable: true }
+        combiningAlgorithm:
+          type: string
+          nullable: true
+          enum: [DENY_UNLESS_PERMIT, PERMIT_UNLESS_DENY, DENY_OVERRIDES, PERMIT_OVERRIDES]
+        iterate: { $ref: '#/components/schemas/UploadedIterate' }
+        policies:
+          type: array
+          nullable: true
+          items:
+            $ref: '#/components/schemas/UploadedPolicySetPolicy'
+        policySets:
+          type: array
+          nullable: true
+          items:
+            $ref: '#/components/schemas/UploadedPolicySet'
+        externalId: { type: string, nullable: true }
+        description: { type: string, nullable: true }
+        deprecated: { type: boolean, nullable: true }
+    UploadedIterate:
+      type: object
+      nullable: true
+      additionalProperties: true
+      properties:
+        foreach: { type: string, nullable: true }
+        combiningAlgorithm: { type: string, nullable: true }
+    UploadedPolicySetPolicy:
+      type: object
+      additionalProperties: true
+      properties:
+        policyId: { type: string, nullable: true }
+        name: { type: string, nullable: true }
+        target: { type: string, nullable: true }
+        combiningAlgorithm:
+          type: string
+          nullable: true
+          enum: [DENY_UNLESS_PERMIT, PERMIT_UNLESS_DENY, DENY_OVERRIDES, PERMIT_OVERRIDES]
+        rules:
+          type: array
+          nullable: true
+          items:
+            $ref: '#/components/schemas/UploadedPolicySetRule'
+        description: { type: string, nullable: true }
+        deprecated: { type: boolean, nullable: true }
+    UploadedPolicySetRule:
+      type: object
+      additionalProperties: true
+      required: [effect]
+      properties:
+        ruleId: { type: string, nullable: true }
+        name: { type: string, nullable: true }
+        ruleType: { type: string, nullable: true, enum: [DEFAULT, APPLICABLE_FOR_FRONTEND] }
+        target: { type: string, nullable: true }
+        condition: { type: string, nullable: true }
+        effect: { type: string, enum: [ALLOW, DENY, NOT_APPLICABLE, USE_FILTER_CONDITION] }
+        rsqlPredicate: { type: string, nullable: true }
+        sqlPredicate: { type: string, nullable: true }
+        mongodbPredicate: { type: string, nullable: true }
+        predicate: { type: string, nullable: true }
+        customPredicate: { $ref: '#/components/schemas/UploadedCustomPredicate' }
+        description: { type: string, nullable: true }
+        deprecated: { type: boolean, nullable: true }
+    UploadedCustomPredicate:
+      type: object
+      nullable: true
+      additionalProperties: true
+      properties:
+        predicate: { type: string, nullable: true }
+        params: { type: object, nullable: true }
+    StoredPolicySet:
+      type: object
+      description: |
+        A policy set as stored and served by `POST /access/v1/config/import`
+        and `GET /access/v1/config/export`, without `tenantId`, with any stored
+        members unknown to this release preserved.
+      additionalProperties: true
+      required: [policySetId, name, type, domain, status, combiningAlgorithm]
+      properties:
+        policySetId: { type: string }
+        name: { type: string }
+        type: { type: string }
+        domain: { type: string }
+        component: { type: string }
+        status: { type: string }
+        target: { type: string }
+        combiningAlgorithm: { type: string }
+        iterate: { type: object }
+        policies:
+          type: array
+          items:
+            $ref: '#/components/schemas/StoredPolicySetPolicy'
+        policySets:
+          type: array
+          items:
+            $ref: '#/components/schemas/StoredPolicySet'
+        externalId: { type: string }
+        description: { type: string }
+        deprecated: { type: boolean }
+    StoredPolicySetPolicy:
+      type: object
+      additionalProperties: true
+      required: [policyId, name, combiningAlgorithm]
+      properties:
+        policyId: { type: string }
+        name: { type: string }
+        target: { type: string }
+        combiningAlgorithm: { type: string }
+        rules:
+          type: array
+          items:
+            $ref: '#/components/schemas/StoredPolicySetRule'
+        description: { type: string }
+        deprecated: { type: boolean }
+    StoredPolicySetRule:
+      type: object
+      additionalProperties: true
+      required: [ruleId, ruleType, effect]
+      properties:
+        ruleId: { type: string }
+        name: { type: string }
+        ruleType: { type: string }
+        target: { type: string }
+        condition: { type: string }
+        effect: { type: string }
+        rsqlPredicate: { type: string }
+        sqlPredicate: { type: string }
+        mongodbPredicate: { type: string }
+        predicate: { type: string }
+        customPredicate: { type: object }
+        description: { type: string }
+        deprecated: { type: boolean }
     V3PolicySets:
       type: object
       additionalProperties: false
@@ -688,7 +999,7 @@ components:
             $ref: '#/components/schemas/V3PolicySet'
     V3PolicySet:
       type: object
-      description: A policy set, with the members no PUT knows that a stored policy set holds.
+      description: A policy set, with the members unknown to this release that a stored policy set holds.
       additionalProperties: true
       required: [policySetId, name, type, domain, status, combiningAlgorithm, policySets, tenantId]
       properties:
@@ -710,6 +1021,8 @@ components:
           items:
             $ref: '#/components/schemas/V3PolicySet'
         externalId: { type: string }
+        description: { type: string }
+        deprecated: { type: boolean }
         tenantId: { type: string }
     V3Policy:
       type: object
@@ -724,6 +1037,8 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/V3Rule'
+        description: { type: string }
+        deprecated: { type: boolean }
         tenantId: { type: string }
     V3Rule:
       type: object
@@ -741,6 +1056,8 @@ components:
         mongodbPredicate: { type: string }
         predicate: { type: string }
         customPredicate: { type: object }
+        description: { type: string }
+        deprecated: { type: boolean }
         tenantId: { type: string }
     V3PIPs:
       type: object

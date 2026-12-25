@@ -26,12 +26,15 @@ repository) has **only** these predicate-carrying fields:
 There is **no** `sqlPredicate` / `mongodbPredicate` input. The
 `sqlFilterCondition` / `mongodbFilterCondition` fields that the parity
 response carries are populated by a different code path (full-policy /
-XACML) that simplified-policies do not reach. Step 3 therefore splits the
-fixture pack across two channels:
+XACML) that simplified-policies do not reach. The fixture pack therefore
+splits across three channels:
 
 - this `suite/` directory for simplified-policy and simplified-PIP payloads;
-- `../regular/parity-suite-full.json` for the small regular-policy subset
-  that needs `predicate` / `mongodbPredicate` / `sqlPredicate`.
+- `../import/` for the `authz-agent` profile policy-set fixtures carrying
+  `predicate` / `mongodbPredicate` / `sqlPredicate`, imported via
+  `POST /access/v1/config/import`;
+- `../regular/parity-suite-full.json` for the legacy profile regular-policy
+  subset that needs `predicate` / `mongodbPredicate` / `sqlPredicate`.
 
 ## CLANG spellings that parse cleanly
 
@@ -70,6 +73,7 @@ Pattern the fixtures reuse for subject-attribute-to-resource comparison:
 | `clang-contains-any.json` | simplified policies | CLANG row 56: `resource.tags CONTAINS ANY 'red', 'blue'`. |
 | `clang-null.json` | simplified policies | CLANG row 58: `resource.ownerId IS NOT NULL`. |
 | `suite-pips.json` | simplified PIPs | TOKEN / HEADER / GENERAL PIP declarations the RLS rows above bind against. Includes leaf aliases for dict-return GENERAL PIPs and scalar/list aliases for the SUB / CLANG / filter slices. |
+| `../import/rls-filter-*.json` | imported policy sets | Policy-set fixtures (`rls-filter-full.json`, `rls-filter-token-sql.json`, `rls-filter-header-mongo.json`, `rls-filter-array-sql.json`) carrying `sqlPredicate`, `mongodbPredicate`, and querydsl `predicate` templates. Seeded by the `authz-agent` profile through `POST /access/v1/config/import` with the target domain attached. |
 | `../regular/parity-suite-full.json` | regular policy set | Full-policy fixtures for PSUITE row 22 and SUB rows 71/72/73, imported via the legacy PAP `policySets/externalId` channel. |
 
 ## Seed channel
@@ -82,7 +86,9 @@ Pattern the fixtures reuse for subject-attribute-to-resource comparison:
 2. bulk-loads the suite simplified PIPs,
 3. bulk-loads the smoke simplified policies,
 4. bulk-loads the suite simplified policies,
-5. imports every file under `../regular/` via
+5. for the `authz-agent` profile, imports every file under `../import/` via
+   `POST /access/v1/config/import` (with `domain` set to the seeded domain);
+   for the legacy profile, imports every file under `../regular/` via
    `PUT /access/v1/policySets/externalId/{externalId}`.
 
 This preserves the old compose seed ordering while making the `go test`
