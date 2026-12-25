@@ -70,7 +70,8 @@ type Config struct {
 	// zero or less means [defaultBulkWorkers].
 	BulkWorkers int
 	// Entitlements is the base URL of the entitlements service, which
-	// subject.entitledResources calls; empty fails every such operand.
+	// subject.entitledResources of a user calls; empty fails every such
+	// operand.
 	Entitlements string
 	// FilterFirstApproximation is [regogen.Options.FirstApproximation].
 	FilterFirstApproximation bool

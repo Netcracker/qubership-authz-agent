@@ -363,9 +363,11 @@ AUTHZ_PIP_TIMEOUT: 2
 # A condition on `subject.entitledResources` sends a GET of
 # `<AUTHZ_ENTITLEMENTS_URL>/api/v3/user-entitlements/user/<subject id>`, with
 # the tenant of the decision in the Tenant header, once per decision request,
-# within AUTHZ_PIP_TIMEOUT and without retries. With the URL
-# empty (default) such a condition's operand fails, and check/resource and bulk
-# deny the item; the line LOG_LEVEL debug adds for the decision gives the reason
+# within AUTHZ_PIP_TIMEOUT and without retries. The agent calls the service for a
+# user alone: for a service and for an anonymous subject a rule with such a
+# condition does not apply, whether or not the URL is set. With the URL
+# empty (default) the condition's operand fails for a user, and check/resource and
+# bulk deny the item; the line LOG_LEVEL debug adds for the decision gives the reason
 # `PIP resolution failed: subject.entitledResources`. Set the URL wherever
 # entitlements-based policies are in use. check/filter reads it the same way.
 AUTHZ_ENTITLEMENTS_URL: ''

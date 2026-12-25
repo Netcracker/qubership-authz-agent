@@ -53,10 +53,21 @@ const entitlementsPIP = regobuiltins.EntitlementsPIP
 
 // entCall returns the q of an entitlements operand on req: the
 // [subjectCall] of <req.Entitlements>/api/v3/user-entitlements/user/<subject.id>.
-// Without a subject.id value the agent makes no call, and the operand fails
-// (ADR-0098 R18).
+// The service holds the entitlements of users alone, so for a subject that is
+// not one ([Request.isUser]) the agent makes no call and the operand is
+// ABSENT, whatever subject.id is. For a user without a subject.id value the
+// agent makes no call either, and the operand fails (ADR-0098 R18).
 func entCall(req *Request) *ast.Term {
+	if !req.isUser() {
+		return stateCall(entitlementsPIP, spectables.StateAbsent)
+	}
 	return subjectCall(req, entitlementsPIP, req.Entitlements, "/api/v3/user-entitlements/user/", "")
+}
+
+// isUser reports whether subject.type is USER, the type of a subject that is
+// neither a service nor anonymous.
+func (r *Request) isUser() bool {
+	return r.Values[keySubjType].Value == "USER"
 }
 
 // EntRecordDecl declares nc.ent.record as generated modules call it.

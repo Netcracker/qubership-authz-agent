@@ -131,10 +131,7 @@ func TestResolveSubject_ReadsAMappingPIPByNameAsAbsent(t *testing.T) {
 	}
 }
 
-// subject.entitledResources is left to the module where the request names
-// the entitlements service, and is ERROR, named for the reason of a denial,
-// where it does not.
-func TestResolveSubject_LeavesEntitlementsToTheModuleWithAService(t *testing.T) {
+func TestResolveSubject_LeavesOnlyTheEntitlementsOfAUserToTheModule(t *testing.T) {
 	m, err := Generate(tenantWithSetAndPIPs(t, "DENY_UNLESS_PERMIT", "ALLOW",
 		"subject.entitledResources.of('order').as('owner') CONTAINS resource.id", ""), table(t), DefaultOptions())
 	if err != nil {
@@ -149,17 +146,24 @@ func TestResolveSubject_LeavesEntitlementsToTheModuleWithAService(t *testing.T) 
 	if key == "" {
 		t.Fatalf("the module has no entitlements operand: %+v", m.Refs)
 	}
-
-	with := Request{Entitlements: "http://ent"}
-	if unread := m.ResolveSubject(&with); len(unread) != 0 || with.Values[key] != (Resolved{}) {
-		t.Errorf("with a service: value %+v, unread %v; want no value and none unread", with.Values[key], unread)
-	}
-	var without Request
-	unread := m.ResolveSubject(&without)
-	if want := (Resolved{State: "ERROR"}); without.Values[key] != want ||
-		!slices.Equal(unread, []string{"subject.entitledResources"}) {
-		t.Errorf("without a service: value %+v, unread %v; want %+v, [subject.entitledResources]", without.Values[key],
-			unread, want)
+	for _, tc := range []struct {
+		name, url, typ string
+		want           Resolved
+		unread         []string
+	}{
+		{"a user with a service", "http://ent", "USER", Resolved{}, nil},
+		{"a service with an entitlements service", "http://ent", "SERVICE", Resolved{}, nil},
+		{"a user without a service", "", "USER", Resolved{State: "ERROR"}, []string{"subject.entitledResources"}},
+		{"a service without an entitlements service", "", "SERVICE", Resolved{State: "ABSENT"}, nil},
+		{"an anonymous subject without a service", "", "ANONYMOUS", Resolved{State: "ABSENT"}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := Request{Entitlements: tc.url, Values: map[string]Resolved{keySubjType: {State: "VALUE", Value: tc.typ}}}
+			unread := m.ResolveSubject(&req)
+			if got := req.Values[key]; got != tc.want || !slices.Equal(unread, tc.unread) {
+				t.Errorf("value %+v, unread %v; want %+v, %v", got, unread, tc.want, tc.unread)
+			}
+		})
 	}
 }
 

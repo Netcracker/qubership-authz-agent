@@ -43,7 +43,7 @@ func TestTheOperationsOfABulkItemShareTheRecordsOfAResourceThatIsAList(t *testin
 		for i := range ops - 1 {
 			entry.Ops = append(entry.Ops, NewKey([]string{"write", "read"}[i%2]))
 		}
-		b := serviceBulk(t, m, "")
+		b := userBulk(t, m, "")
 		items, err := b.prepare([]Entry{entry})
 		if err != nil {
 			t.Fatalf("prepare: %v", err)

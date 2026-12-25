@@ -95,7 +95,7 @@ func TestEntResolve_ReadsTheIDsOfTheNamedReferences(t *testing.T) {
 }
 
 func TestEntCall_GetsForTheSubjectOrMakesNoCall(t *testing.T) {
-	id := map[string]Resolved{keySubjID: resolved(t, "VALUE", `"u-1.x_~"`)}
+	id := subjectValues(t, `"u-1.x_~"`)
 	for _, tc := range []struct {
 		name   string
 		tenant string
@@ -114,14 +114,15 @@ func TestEntCall_GetsForTheSubjectOrMakesNoCall(t *testing.T) {
 		})
 	}
 	for _, v := range []string{`"7"`, `"true"`} {
-		req := Request{Entitlements: "http://ent", Values: map[string]Resolved{keySubjID: resolved(t, "VALUE", v)}}
+		req := Request{Entitlements: "http://ent", Values: subjectValues(t, v)}
 		if _, noCall, err := callState(entCall(&req)); err != nil || noCall {
 			t.Errorf("entCall of subject.id %s makes no call (%v), want one", v, err)
 		}
 	}
-	noCall := []Request{{Values: id}, {Entitlements: "http://ent", Values: map[string]Resolved{keySubjID: {State: "NULL"}}}}
+	noCall := []Request{{Values: id}, {Entitlements: "http://ent", Values: map[string]Resolved{keySubjID: {State: "NULL"},
+		keySubjType: resolved(t, "VALUE", `"USER"`)}}}
 	for _, v := range []string{`7`, `true`, `""`, `".."`, `"."`, `[]`, `"a/b"`, `"a?b"`, `"a#b"`, `"a b"`, `"a:b"`} {
-		noCall = append(noCall, Request{Entitlements: "http://ent", Values: map[string]Resolved{keySubjID: resolved(t, "VALUE", v)}})
+		noCall = append(noCall, Request{Entitlements: "http://ent", Values: subjectValues(t, v)})
 	}
 	for _, req := range noCall {
 		got := entCall(&req)
@@ -178,7 +179,7 @@ func evalEntitled(t *testing.T, url, id string, token func() (string, error)) bo
 		t.Fatalf("Generate: %v", err)
 	}
 	req := Request{Entitlements: url, Tenant: "t1", Body: Body{Operation: "read", ResourceType: "doc", HasResource: true,
-		Resource: mustDecode(t, `{"id": "`+id+`"}`)}, Values: map[string]Resolved{keySubjID: resolved(t, "VALUE", `"u1"`)}}
+		Resource: mustDecode(t, `{"id": "`+id+`"}`)}, Values: subjectValues(t, `"u1"`)}
 	m.Resolve(req.Body, req.Values)
 	m.ResolveSubject(&req)
 	in, err := Project(m, req)
@@ -258,7 +259,7 @@ func TestAnEntitlementsAnswerTooBigToLookUpReadsAsAFailedCall(t *testing.T) {
 		}
 		req := Request{Entitlements: srv.URL, Body: Body{Operation: "read", ResourceType: "doc", HasResource: true,
 			Resource: mustDecode(t, `{"x": "1", "a": [0]}`)},
-			Values: map[string]Resolved{keySubjID: resolved(t, "VALUE", `"u1"`)}}
+			Values: subjectValues(t, `"u1"`)}
 		m.Resolve(req.Body, req.Values)
 		m.ResolveSubject(&req)
 		in, err := Project(m, req)

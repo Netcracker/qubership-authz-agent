@@ -657,7 +657,7 @@
       "$id": "#/properties/AUTHZ_ENTITLEMENTS_URL",
       "type": "string",
       "title": "The AUTHZ_ENTITLEMENTS_URL schema",
-      "description": "Base URL of the entitlements service a condition on subject.entitledResources calls. Empty makes such a condition fail, and the item is denied. Otherwise an http or https URL with no user, query, or fragment, in the characters RFC 3986 allows; the agent also checks its host, its port, and its percent-escapes when it starts",
+      "description": "Base URL of the entitlements service a condition on subject.entitledResources calls. The agent calls it for a user alone: for a service and for an anonymous subject a rule with such a condition does not apply. Empty makes the condition fail for a user, and the item is denied. Otherwise an http or https URL with no user, query, or fragment, in the characters RFC 3986 allows; the agent also checks its host, its port, and its percent-escapes when it starts",
       "default": "",
       "examples": [
         "http://entitlements-aggregator:8080"

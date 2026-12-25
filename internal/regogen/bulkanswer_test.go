@@ -58,12 +58,11 @@ func allowModule(t *testing.T, tree *policyir.Tree) (*Module, rego.PreparedEvalQ
 	return m, pq
 }
 
-// serviceBulk returns the bulk request of the service account of
-// serviceClaims whose entitlements service is at ent.
-func serviceBulk(t testing.TB, m *Module, ent string) *Bulk {
+// userBulk returns the bulk request of the user of userClaims whose entitlements service is at ent.
+func userBulk(t testing.TB, m *Module, ent string) *Bulk {
 	t.Helper()
 	shared := Request{Entitlements: ent}
-	SubjectOf(claimsOf(t, serviceClaims), false, DefaultSubjectRules).Apply(&shared)
+	SubjectOf(claimsOf(t, userClaims), false, DefaultSubjectRules).Apply(&shared)
 	m.ResolveSubject(&shared)
 	b, err := NewBulk(m, shared)
 	if err != nil {
@@ -107,7 +106,7 @@ func TestTheItemsOfABulkRequestReadTheAnswerToTheirOwnCall(t *testing.T) {
 	t.Cleanup(srv.Close)
 	m, pq := bulkAnswerModule(t, "subject.g CONTAINS resource.b",
 		`{"name": "subject.g", "pipType": "GENERAL", "url": "`+srv.URL+`", "requestAttributes": {"r": "${resource.a}"}}`)
-	b := serviceBulk(t, m, "")
+	b := userBulk(t, m, "")
 	h := &regobuiltins.HTTP{Transport: srv.Client().Transport, Token: own}
 	ctx := h.Context(regobuiltins.WithCalls(context.Background()))
 	for _, tc := range []struct {
@@ -175,7 +174,7 @@ func TestEachItemThatReadsTheSharedAnswerOfAFailedSourceNotesIt(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 	m, pq := bulkAnswerModule(t, "subject.entitledResources.of('order').as('owner') IS SUBSET resource.a", "")
-	b := serviceBulk(t, m, srv.URL)
+	b := userBulk(t, m, srv.URL)
 	h := &regobuiltins.HTTP{Transport: srv.Client().Transport, Token: own}
 	for i := range 3 {
 		ctx := h.Context(regobuiltins.WithCalls(context.Background()))
@@ -189,12 +188,12 @@ func TestEachItemThatReadsTheSharedAnswerOfAFailedSourceNotesIt(t *testing.T) {
 }
 
 // echoBulk returns the module of condition over the PIP of [echoPIP], and the
-// bulk request of the service account.
+// bulk request of a user.
 func echoBulk(t *testing.T, condition string, answer func(a string) string) (*Bulk, rego.PreparedEvalQuery, *regobuiltins.HTTP) {
 	t.Helper()
 	pip, h := echoPIP(t, answer)
 	m, pq := bulkAnswerModule(t, condition, pip)
-	return serviceBulk(t, m, ""), pq, h
+	return userBulk(t, m, ""), pq, h
 }
 
 // echoPIP returns the declaration of the GENERAL PIP subject.g, whose call
@@ -633,7 +632,7 @@ func TestTheEntitlementsOfTwoTypesInOneAnswerAreTwoRecords(t *testing.T) {
 	srv, calls := entServer(t)
 	m, pq := bulkAnswerModule(t, "subject.entitledResources.of('order').as('owner') CONTAINS resource.id AND "+
 		"subject.entitledResources.of('invoice').as('owner') NOT CONTAINS resource.id", "")
-	req := Request{Entitlements: srv.URL, Tenant: "t1", Values: map[string]Resolved{keySubjID: resolved(t, "VALUE", `"u1"`)}}
+	req := Request{Entitlements: srv.URL, Tenant: "t1", Values: subjectValues(t, `"u1"`)}
 	m.ResolveSubject(&req)
 	b, err := NewBulk(m, req)
 	if err != nil {
@@ -651,7 +650,7 @@ func TestTheEntitlementsOfTwoTypesInOneAnswerAreTwoRecords(t *testing.T) {
 func TestAnEntitlementRecordMustFitAfterTheResponse(t *testing.T) {
 	srv, calls := entServer(t)
 	m, pq := bulkAnswerModule(t, "subject.entitledResources.of('order').as('owner') CONTAINS resource.id", "")
-	req := Request{Entitlements: srv.URL, Tenant: "t1", Body: Body{Operation: "read", ResourceType: "doc", HasResource: true, Resource: mustDecode(t, `{"id":"o1"}`)}, Values: map[string]Resolved{keySubjID: resolved(t, "VALUE", `"u1"`)}}
+	req := Request{Entitlements: srv.URL, Tenant: "t1", Body: Body{Operation: "read", ResourceType: "doc", HasResource: true, Resource: mustDecode(t, `{"id":"o1"}`)}, Values: subjectValues(t, `"u1"`)}
 	m.Resolve(req.Body, req.Values)
 	m.ResolveSubject(&req)
 	for i, full := range []bool{false, true} {

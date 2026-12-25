@@ -87,6 +87,16 @@ type specRequest struct {
 	entitled map[string]string // the resource IDs of a reference; "" answers 503
 }
 
+// typeIs reports whether typ is the subject.type of r.
+func (r *specRequest) typeIs(typ string) bool {
+	v := r.req.Values[keySubjType]
+	return v.State == spectables.StateValue && v.Value == typ
+}
+
+func (r *specRequest) setType(typ string) {
+	r.req.Values[keySubjType] = Resolved{State: spectables.StateValue, Value: typ}
+}
+
 // RoundTrip implements [http.RoundTripper].
 func (r *specRequest) RoundTrip(q *http.Request) (*http.Response, error) {
 	body, status := r.pips[q.URL.Host], http.StatusOK
@@ -219,6 +229,11 @@ func specOperands(t *testing.T, kind spectables.Kind, side string) []specOperand
 		switch {
 		case s != spectables.StateValue:
 			return []string{""}
+		case kind == spectables.KindSubjType:
+			// only a user has entitled resources
+			return append(slices.Clone(specValues[c]), `"USER"`)
+		case kind == spectables.KindEntitled && c == spectables.ClassList:
+			return append(slices.Clone(specValues[c]), `["USER"]`, `["USER", "x"]`)
 		case kind == spectables.KindSubjScopes || kind == spectables.KindSubjPermissions,
 			kind == spectables.KindSubjPermissionScope && c == spectables.ClassList:
 			return specStringLists
@@ -267,7 +282,12 @@ func specOperands(t *testing.T, kind spectables.Kind, side string) []specOperand
 				host := strings.TrimPrefix(name, "subject.")
 				if s == spectables.StateAbsent {
 					// only the request of an anonymous subject makes no call
-					add(s, c, name, "", func(q *specRequest, _ Resolved) { q.req.Anonymous = true })
+					add(s, c, name, "", func(q *specRequest, _ Resolved) {
+						q.req.Anonymous = true
+						if q.typeIs("USER") || q.typeIs("SERVICE") {
+							q.setType("ANONYMOUS")
+						}
+					})
 				}
 				for _, b := range specGeneral[strings.TrimSpace(string(s)+" "+string(c))] {
 					body, value := b[0], b[1]
@@ -277,6 +297,15 @@ func specOperands(t *testing.T, kind spectables.Kind, side string) []specOperand
 					add(s, c, name, value, func(q *specRequest, _ Resolved) { q.pips[host] = body })
 				}
 			case spectables.KindEntitled:
+				if s == spectables.StateAbsent {
+					// only the request of a subject that is not a user makes no call
+					add(s, c, name, "", func(q *specRequest, _ Resolved) {
+						if q.typeIs("USER") {
+							q.setType("SERVICE")
+						}
+					})
+					continue
+				}
 				values := at(s, c)
 				if s == spectables.StateEmptyColl {
 					values = []string{`[]`}
@@ -889,14 +918,22 @@ func specTogether(l, r specOperand) bool {
 	}
 	pip := func(k spectables.Kind) bool { return k == spectables.KindPIPGeneral || k == spectables.KindPIPFiltered }
 	for _, o := range [][2]specOperand{{l, r}, {r, l}} {
+		called := o[1].Kind == spectables.KindEntitled && o[1].State != spectables.StateAbsent
 		// an anonymous subject has neither an answer of a GENERAL PIP nor
-		// entitled resources, and the call for the entitled resources of a
-		// subject needs its id
+		// entitled resources, a service has none of the two either, and the
+		// call for the entitled resources of a user needs its id
 		if pip(o[0].Kind) && o[0].State == spectables.StateAbsent &&
-			(pip(o[1].Kind) && o[1].State != spectables.StateAbsent || o[1].Kind == spectables.KindEntitled) {
+			(pip(o[1].Kind) && o[1].State != spectables.StateAbsent || called) {
 			return false
 		}
-		if o[0].Kind == spectables.KindSubjID && o[1].Kind == spectables.KindEntitled && o[0].json != `"abc"` {
+		if pip(o[0].Kind) && o[0].State != spectables.StateAbsent && o[0].State != spectables.StateError &&
+			o[1].Kind == spectables.KindEntitled && !called {
+			return false
+		}
+		if o[0].Kind == spectables.KindSubjID && called && o[0].json != `"abc"` {
+			return false
+		}
+		if o[0].Kind == spectables.KindSubjType && o[1].Kind == spectables.KindEntitled && called != (o[0].json == `"USER"`) {
 			return false
 		}
 		if o[0].Kind == spectables.KindSubjPermissionScope && o[1].Kind == spectables.KindSubjPermissionScope &&
@@ -906,7 +943,8 @@ func specTogether(l, r specOperand) bool {
 	}
 	// one call answers both references of the entitled resources
 	return l.Kind != spectables.KindEntitled || r.Kind != spectables.KindEntitled ||
-		(l.State == spectables.StateError) == (r.State == spectables.StateError)
+		(l.State == spectables.StateError) == (r.State == spectables.StateError) &&
+			(l.State == spectables.StateAbsent) == (r.State == spectables.StateAbsent)
 }
 
 // specPair is a kind on each side of the operators that take both, or a kind
@@ -1177,6 +1215,7 @@ func specAsk(m *Module, l specOperand, r *specOperand) *specRequest {
 	q.req = Request{Body: Body{Operation: "read", ResourceType: "doc", HasResource: true, Resource: q.resource},
 		Entitlements: "http://ent", Values: map[string]Resolved{
 			keySubjID:              {State: spectables.StateValue, Value: "u1"},
+			keySubjType:            {State: spectables.StateValue, Value: "USER"},
 			specKey("res", ".sel"): {State: spectables.StateValue, Value: "none"},
 			specKey("res", ".id"):  {State: spectables.StateValue, Value: "r1"}}}
 	put := func() {

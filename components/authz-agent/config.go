@@ -65,8 +65,8 @@ type config struct {
 	// PIPTimeout bounds one call of a PIP the generated policies make.
 	PIPTimeout time.Duration
 	// EntitlementsURL is the base URL of the entitlements service, which a
-	// condition on subject.entitledResources calls; empty fails such a
-	// condition's operand.
+	// condition on subject.entitledResources calls for a user; empty fails
+	// such a condition's operand.
 	EntitlementsURL string
 }
 

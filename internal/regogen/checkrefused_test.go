@@ -137,7 +137,7 @@ func TestSubjectServicesCountARefusedPathSegmentOnce(t *testing.T) {
 			h := &regobuiltins.HTTP{Token: own, Log: pipLog, Transport: fixedAnswer{http.StatusOK, `{}`}}
 			ctx := regobuiltins.WithCalls(h.Context(context.Background()))
 			req := Request{Entitlements: "http://ent", Body: Body{ResourceType: "doc", Operation: "read"},
-				Values: map[string]Resolved{keySubjID: tc.id}}
+				Values: map[string]Resolved{keySubjID: tc.id, keySubjType: resolved(t, "VALUE", `"USER"`)}}
 			for range 2 {
 				if !scope.ReadScope(ctx, &req).Failed {
 					t.Error("ReadScope succeeded without a usable subject.id")

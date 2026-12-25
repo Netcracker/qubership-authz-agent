@@ -161,7 +161,7 @@ func checkPIPCases(t *testing.T, decl string, req Request, cases []pipCase) {
 
 // subjectValues gives the subject's attribute id the JSON value id.
 func subjectValues(t *testing.T, id string) map[string]Resolved {
-	return map[string]Resolved{`["subj","id"]`: resolved(t, "VALUE", id)}
+	return map[string]Resolved{keySubjID: resolved(t, "VALUE", id), keySubjType: resolved(t, "VALUE", `"USER"`)}
 }
 
 // TestPIPFunction_ReadsTheResponse: the function of a GENERAL PIP reads the

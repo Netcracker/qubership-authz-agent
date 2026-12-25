@@ -128,7 +128,7 @@ type Request struct {
 	// no HEADER PIP reads it.
 	HasIncomingToken bool
 	// Entitlements is the base URL of the entitlements service, which
-	// subject.entitledResources calls; empty fails such an operand.
+	// subject.entitledResources of a user calls; empty fails such an operand.
 	Entitlements string
 }
 

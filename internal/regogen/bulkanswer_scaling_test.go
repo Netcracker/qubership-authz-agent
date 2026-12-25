@@ -75,7 +75,7 @@ func TestASharedSourceAnswerCostsABulkRequestLinearly(t *testing.T) {
 				}
 				return func() {
 					body.Store(&answer)
-					b := serviceBulk(t, m, srv.URL)
+					b := userBulk(t, m, srv.URL)
 					ctx := h.Context(regobuiltins.WithCalls(context.Background()))
 					for _, data := range bodies {
 						if !evalBulkItem(t, pq, b, ctx, data) {

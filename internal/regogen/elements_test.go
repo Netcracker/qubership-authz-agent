@@ -634,7 +634,7 @@ func allowedWithSource(t *testing.T, condition, pips, ent string) bool {
 		t.Fatalf("Generate: %v", err)
 	}
 	req := Request{Entitlements: ent, Body: Body{Operation: "read", ResourceType: "doc", HasResource: true,
-		Resource: mustDecode(t, `{"a": [1]}`)}, Values: map[string]Resolved{keySubjID: resolved(t, "VALUE", `"u1"`)}}
+		Resource: mustDecode(t, `{"a": [1]}`)}, Values: subjectValues(t, `"u1"`)}
 	m.Resolve(req.Body, req.Values)
 	m.ResolveSubject(&req)
 	in, err := Project(m, req)

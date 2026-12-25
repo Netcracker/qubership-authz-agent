@@ -109,7 +109,7 @@ func TestARefusedValueCountsARefusalByItsReasonAndItsCallStaysOK(t *testing.T) {
 			}
 			req := Request{Entitlements: srv.URL, Body: Body{Operation: "read", ResourceType: "doc", HasResource: true,
 				Resource: mustDecode(t, `{"a": [["z"]]}`)},
-				Values: map[string]Resolved{keySubjID: resolved(t, "VALUE", `"u1"`)}}
+				Values: subjectValues(t, `"u1"`)}
 			m.Resolve(req.Body, req.Values)
 			m.ResolveSubject(&req)
 			evalAllowTwice(t, m, req, requestContext(h))
@@ -304,7 +304,7 @@ func TestAResourceListThatManyValuesAreComparedWithIsABadRequestWhereItIsCrowded
 			body := Body{Operation: "read", ResourceType: "doc", HasResource: true,
 				Resource: mustDecode(t, `{"a": `+tc.value+`, "b": [0]}`)}
 			req := Request{Scope: scopeOf(t, `["0"]`, `["1"]`),
-				Values: map[string]Resolved{keySubjID: resolved(t, "VALUE", `"u1"`)}}
+				Values: subjectValues(t, `"u1"`)}
 			b, err := NewBulk(m, req)
 			if err != nil {
 				t.Fatalf("NewBulk: %v", err)

@@ -16,6 +16,7 @@ package snapshot
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -1824,6 +1825,84 @@ func countingServer(t *testing.T, path, body string) (*httptest.Server, func() [
 		mu.Lock()
 		defer mu.Unlock()
 		return slices.Clone(requests)
+	}
+}
+
+func TestARuleOverEntitlementsAppliesToAUserAlone(t *testing.T) {
+	const (
+		user    = `{"sub": "u1", "preferred_username": "alice"}`
+		service = `{"sub": "u1", "client_id": "c1", "level": "m2m"}`
+		noID    = `{"sub": "u1", "level": "m2m"}`
+	)
+	rules := []struct{ alg, effect, condition string }{
+		{"DENY_UNLESS_PERMIT", "ALLOW", "subject.entitledResources.of('doc').as('owner') CONTAINS 'y'"},
+		{"DENY_UNLESS_PERMIT", "ALLOW", "subject.entitledResources.of('doc').as('owner') NOT CONTAINS 'y'"},
+		{"PERMIT_UNLESS_DENY", "DENY", "subject.entitledResources.of('doc').as('owner') CONTAINS 'y'"},
+		{"PERMIT_UNLESS_DENY", "DENY", "subject.entitledResources.of('doc').as('owner') NOT CONTAINS 'y'"},
+		{"DENY_UNLESS_PERMIT", "ALLOW", "subject.entitledResources.of('doc').as('owner') CONTAINS 'y' OR subject.type == 'SERVICE'"},
+		{"DENY_UNLESS_PERMIT", "ALLOW", "subject.type == 'SERVICE' OR subject.entitledResources.of('doc').as('owner') CONTAINS 'y'"},
+	}
+	for _, tc := range []struct {
+		name, claims     string
+		anonymous, noURL bool
+		allowed          [6]bool // by the rule of rules
+		calls            int
+	}{
+		{name: "a user", claims: user, allowed: [6]bool{true, false, false, true, true, true}, calls: 1},
+		{name: "a user without sub", claims: `{"preferred_username": "alice"}`},
+		{name: "a user without the service's URL", claims: user, noURL: true},
+		{name: "a service", claims: service, allowed: [6]bool{false, false, true, true, true, true}},
+		{name: "a service without the service's URL", claims: service, noURL: true, allowed: [6]bool{false, false, true, true, true, true}},
+		{name: "a service without client_id", claims: noID, allowed: [6]bool{false, false, true, true, true, true}},
+		{name: "an anonymous subject", claims: service, anonymous: true, allowed: [6]bool{false, false, true, true, false, false}},
+		{name: "an anonymous subject without the service's URL", claims: service, anonymous: true, noURL: true,
+			allowed: [6]bool{false, false, true, true, false, false}},
+	} {
+		for i, rule := range rules {
+			t.Run(tc.name+"/"+rule.effect+" "+rule.condition, func(t *testing.T) {
+				srv, calls := pipServer(t, http.StatusOK, `{"entitlements": [{"resourceType": "doc",
+					"references": [{"name": "owner", "resources": [{"resourceId": "y"}]}]}]}`)
+				url := srv.URL
+				if tc.noURL {
+					url = ""
+				}
+				r := New(Config{Entitlements: url, HTTP: &regobuiltins.HTTP{Token: func() (string, error) { return "own", nil }}}, tab(t), quiet{})
+				load(t, r, ``, fmt.Sprintf(`{"policySetId": "s", "name": "s", "status": "ACTIVE", "tenantId": "a",
+					"target": "resourceType == 'doc'", "combiningAlgorithm": %[1]q,
+					"policies": [{"policyId": "p", "target": "true", "combiningAlgorithm": %[1]q, "tenantId": "a",
+						"rules": [{"ruleId": "r", "target": "true", "condition": %[2]q, "effect": %[3]q, "tenantId": "a"}]}]}`,
+					rule.alg, rule.condition, rule.effect))
+				for _, items := range []int{1, 3} {
+					req := readDoc(t, "a", "y", items)
+					req.Claims = mustObject(t, tc.claims).(*jsonvalue.Object)
+					req.Anonymous = tc.anonymous
+					before := int(calls.Load())
+					for n, got := range decide(t, r, req) {
+						if got.Allowed != tc.allowed[i] {
+							t.Errorf("Decide of item %d of %d = %+v, want allowed %t", n+1, items, got, tc.allowed[i])
+						}
+					}
+					if got := int(calls.Load()) - before; got != tc.calls {
+						t.Errorf("Decide of %d items made %d calls of the service, want %d", items, got, tc.calls)
+					}
+				}
+				want, op, before := deny, "read", int(calls.Load())
+				if tc.allowed[i] {
+					want = allow
+				}
+				got, err := r.Filter(context.Background(), FilterRequest{Subject: Subject{Tenant: "a",
+					Claims: mustObject(t, tc.claims).(*jsonvalue.Object), Anonymous: tc.anonymous}, ResourceType: "doc", Operation: &op})
+				if err != nil {
+					t.Fatalf("Filter: %v", err)
+				}
+				if raw, err := json.Marshal(got); err != nil || string(raw) != want {
+					t.Errorf("Filter(doc, read) = %s, %v; want %s", raw, err, want)
+				}
+				if got := int(calls.Load()) - before; got != tc.calls {
+					t.Errorf("Filter made %d calls of the service, want %d", got, tc.calls)
+				}
+			})
+		}
 	}
 }
 

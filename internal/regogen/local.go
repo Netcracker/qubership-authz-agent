@@ -43,8 +43,9 @@ const pipNamePermissions = "subject.permissions"
 // comparison, whose domain holds that state alone.
 // subject.entitledResources is left to
 // the module, which calls the entitlements service, unless req names no
-// such service: then it is ERROR, and the result holds [entitlementsPIP],
-// the name the reason of a denial gives that source. A placeholder a PIP's
+// such service: then it is ERROR for a user, and the result holds
+// [entitlementsPIP], the name the reason of a denial gives that source. For
+// any other subject it is ABSENT ([Request.isUser]). A placeholder a PIP's
 // request reads takes its value from its source as an operand does:
 // ${subject.permissions} from the mapping tables, whether or not a
 // condition reads subject.permissions; any other that nothing gives is
@@ -91,6 +92,10 @@ func (m *Module) ResolveSubject(req *Request) []string {
 			if req.Entitlements != "" {
 				// the module calls the service itself
 				continue
+			}
+			if !req.isUser() {
+				v = Resolved{State: spectables.StateAbsent}
+				break
 			}
 			v = Resolved{State: spectables.StateError}
 			// the name a call of the service that is not made goes by
