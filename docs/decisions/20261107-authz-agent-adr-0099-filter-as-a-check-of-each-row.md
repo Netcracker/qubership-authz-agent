@@ -101,9 +101,8 @@ predicate of each rule as its condition on the row, and narrow that set where a 
   without it, such as an `OR` with a true operand, gets its row here.
 - **R9** (`translate`). In `check/filter`, a rule, a policy, or a set whose target is an unknown target gets its rows
   as follows, whatever made the target unknown:
-  1. a DENY rule with a predicate, whose condition is not false for the subject, keeps its predicate: it gets the rows
-     of its predicate as denied rows and no allowed rows, also where its condition depends on a failed value, and
-     ADR-0098 R11 item 2 does not give it rows;
+  1. a DENY rule with a predicate, whose condition is not false for the subject and does not depend on a failed value,
+     keeps its predicate: it gets the rows of its predicate as denied rows and no allowed rows;
   2. a node that item 1 does not cover, and that can deny only through rules whose condition depends on a failed
      value, gets, as denied rows, the rows that ADR-0098 R11 item 2 denies through those rules, and no allowed rows;
   3. any other node that can deny gets denied rows that are unknown and no allowed rows;
@@ -228,6 +227,11 @@ attribute in the filter or a failed source, because ADR-0098 R1 does not tell th
 A DENY rule with a predicate already names the rows it denies, so under an unknown target the filter subtracts those
 rows rather than every row. That denies each row `check/resource` denies through the rule, and also the rows where the
 target does not hold (R9).
+
+The predicate does not name every row the rule denies where the condition of the rule depends on a failed value. With
+the condition `subject.g == 'y' OR resource.a == 'n'`, the predicate `a==n`, and a failed `subject.g`, `check/resource`
+also denies the rows whose `a` is not `n`, because their condition is unknown (ADR-0098 R11). A filter that subtracted
+only the predicate would admit those rows, so such a rule does not keep its predicate (R9).
 
 The legacy text of a DENY group in mongodb and of some negated operators changes which rows the query matches, so these
 are changes of meaning that ADR-0097 R7 allows. The pairs that legacy already writes correctly keep their text, because
