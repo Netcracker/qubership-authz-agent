@@ -132,6 +132,40 @@ spec:
                   expirationSeconds: 1200
             defaultMode: 292
         {{- end }}
+        {{- if .Values.SSL_SECRET }}
+        # The CA certificates of the environment (ADR-0106 R4). The base
+        # image's entrypoint adds PEM certificates from .crt, .cer, and .pem
+        # files in /tmp/cert to the system trust store before the agent starts.
+        - name: ssl-secret
+          secret:
+            secretName: {{ .Values.SSL_SECRET | quote }}
+            defaultMode: 292
+        {{- else }}
+        # Provides an empty read-only /tmp/cert directory inside the /tmp
+        # emptyDir, so the base image's entrypoint finds /tmp/cert when it
+        # scans it at start.
+        - name: tmp-cert
+          emptyDir: {}
+        {{- end }}
+        # Writable paths that the qubership-core-base usage guide lists
+        # (ADR-0106 R8: /tmp, /etc/env, /app/nss, /app/ncdiag, /etc/ssl/certs)
+        # plus /usr/local/share/ca-certificates, where the base entrypoint
+        # copies CA files for update-ca-certificates
+        # (Netcracker/qubership-core-base-images#388). Mounted regardless of
+        # readOnlyRootFilesystem so the entrypoint can write them under any
+        # container runtime and non-root UID.
+        - name: tmp
+          emptyDir: {}
+        - name: env
+          emptyDir: {}
+        - name: nss
+          emptyDir: {}
+        - name: ncdiag
+          emptyDir: {}
+        - name: certs
+          emptyDir: {}
+        - name: ca-certificates
+          emptyDir: {}
       containers:
         - name: '{{ .Values.SERVICE_NAME }}'
           image: '{{ .Values.IMAGE_REPOSITORY }}:{{ .Values.TAG }}'
@@ -210,6 +244,12 @@ spec:
             {{- end }}
             - name: AUTHZ_ENTITLEMENTS_URL
               value: {{ .Values.AUTHZ_ENTITLEMENTS_URL | quote }}
+            {{- if .Values.SSL_SECRET }}
+            # An upgrade that passes a new CERTIFICATE_BUNDLE_MD5SUM changes the
+            # Pod template, so the Pods are recreated and trust the new bundle.
+            - name: {{ printf "CERTIFICATE_BUNDLE_%v_MD5SUM" .Values.SSL_SECRET | quote }}
+              value: {{ .Values.CERTIFICATE_BUNDLE_MD5SUM | default "" | quote }}
+            {{- end }}
           volumeMounts:
             - name: trusted-providers
               mountPath: /etc/authz
@@ -225,6 +265,27 @@ spec:
               mountPath: /var/run/secrets/tokens
               readOnly: true
             {{- end }}
+            - name: tmp
+              mountPath: /tmp
+            {{- if .Values.SSL_SECRET }}
+            - name: ssl-secret
+              mountPath: /tmp/cert
+              readOnly: true
+            {{- else }}
+            - name: tmp-cert
+              mountPath: /tmp/cert
+              readOnly: true
+            {{- end }}
+            - name: env
+              mountPath: /etc/env
+            - name: nss
+              mountPath: /app/nss
+            - name: ncdiag
+              mountPath: /app/ncdiag
+            - name: certs
+              mountPath: /etc/ssl/certs
+            - name: ca-certificates
+              mountPath: /usr/local/share/ca-certificates
           # /health answers once the trusted providers meet the bootstrap
           # rules, and /ready once every tenant has a snapshot and
           # tenant-manager has resolved the default tenant as well, so a Pod
@@ -257,8 +318,11 @@ spec:
               ephemeral-storage: '{{ .Values.AUTHZ_AGENT_EPHEMERAL_STORAGE_LIMIT }}'
           securityContext:
             allowPrivilegeEscalation: false
-            # Read-only on Kubernetes only, as on the platform's charts: the
-            # container writes nothing to its file system.
+            # Read-only on Kubernetes only, as on the platform's charts. The
+            # base image's entrypoint writes only to the writable emptyDir
+            # volumes listed by the qubership-core-base usage guide (ADR-0106
+            # R8) and /usr/local/share/ca-certificates, and the agent writes
+            # nothing.
             readOnlyRootFilesystem: {{ and .Values.READONLY_CONTAINER_FILE_SYSTEM_ENABLED (eq .Values.PAAS_PLATFORM "KUBERNETES") }}
             seccompProfile:
               type: RuntimeDefault
