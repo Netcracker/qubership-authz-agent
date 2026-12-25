@@ -66,7 +66,7 @@ it, answer 200, and read each value from its source at most once per request and
 - **Source**: a PIP, the permission scope service, User Management, or the entitlements service.
 - **Source failure**: an outgoing call to a source that ends in a transport error, in the expiry of its timeout, at an
   open circuit breaker, or without a current agent token to present, a response that R5, R6, R15, R17, R19, or R20
-  reads as a failure, or a call that R16 or R18 does not make.
+  reads as a failure, or a call that the agent does not make because R16, R18, or R20 makes it a source failure.
 - **Unknown value**: a value that is one of these:
   1. the value of a source whose call ended in a source failure;
   2. a value of a PIP that the tenant's policy data does not declare;
@@ -209,7 +209,7 @@ it, answer 200, and read each value from its source at most once per request and
      permission scope fails for the decision request. This item is an exception to ADR-0097 R3;
   3. a body whose lists and objects are nested more than 10000 levels deep;
   4. an answer of the permission scope service with more than 10000 policies.
-- **R20** (`translate`). A value that a condition reads, which a source returned or the tenant's MAPPING tables grant
+- **R20** (`client`, `translate`). A value that a condition reads, which a source returned or the tenant's MAPPING tables grant
   as the subject's permissions, is a failed value of item 9 when it is over one of these limits. A value of a pass of
   the permission scope that is over one of them, or a list of a pass that ADR-0083 R13 refuses, is instead a source
   failure of the permission scope service for the decision request, so every iterate over the scope fails. No setting
@@ -218,6 +218,12 @@ it, answer 200, and read each value from its source at most once per request and
      nesting;
   2. a string, a member key, or a number longer than 65536 bytes;
   3. more than 1048576 bytes of strings, member keys, and numbers in all, at every level of nesting.
+
+  A PIP whose `requestAttributes` read the `defaultValue` of a HEADER or TOKEN PIP, directly or through a mapping key of
+  `${subject.permissions}`, has a source failure on a request that takes that `defaultValue` where it is over one of
+  these limits: the agent makes no call, and sends no `null` in place of the value. The same holds for a jsonPath
+  selection over the claims or the resource that stops at the agent's work limit. A value the agent does not have, such
+  as a claim that the token lacks, goes in as `null`.
 - **R7** (`client`). Every outgoing call to a source has a timeout.
 - **R8** (`snapshot`). A policy set that reads a PIP the tenant's policy data does not declare is named in the `/health`
   of the internal listener. Only the conditions that read that PIP get an unknown value. ADR-0100 R6 states what the
@@ -330,7 +336,9 @@ source that answers 200 with a large or deeply nested body could make one reques
 Bounding the body, its nesting, the answers of one request, and the passes of the scope turns such an answer into a
 source failure that affects only the resources that read it (R19). Comparing a value takes a record several times its
 size, more for many small elements, so a value that a condition reads is bounded too, and only the conditions that read
-it fail, except in the permission scope, whose passes the agent builds for every iterate at once (R20). The owner
+it fail, except in the permission scope, whose passes the agent builds for every iterate at once (R20). A PIP that got
+`null` in place of a value the agent refused would answer another question than the policy asks, and the agent would
+decide by that answer, so it does not make the call (R20). The owner
 decided on 2026-12-07 that the limit on the answers of one request may make the answer depend on when each call finishes
 reading its body and when each item of a bulk request derives its records, against ADR-0097 R3: the limit is a guard of
 the memory of the process, reached only by a request whose answers the agent estimates at more than 128 MiB.
