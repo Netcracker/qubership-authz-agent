@@ -276,8 +276,9 @@ accents or trailing spaces, because `==` folds only case. The owner decided on 2
 
 Policy authors already write quotes around a placeholder in their templates, such as `t='${subject.id}'`, and some
 templates substitute a list that forms part of the syntax of the predicate. Escaping a value for its dialect would
-change the predicates those templates produce today, so the agent writes the value as it is (R13). `customPredicate`
-keeps the values out of the text, and the application binds them itself (R13).
+change the predicates those templates produce today, so the agent writes the value as it is (R13). Failing the request
+on a value that holds a quote would deny a subject named `O'Brien` a list that legacy returns. `customPredicate` keeps
+the values out of the text, and the application binds them itself (R13).
 
 Each of these departures agrees with `check/resource`, and still admits rows that a project may never have seen in a
 legacy filter, so each is named as allowing more (R8).
@@ -363,16 +364,11 @@ Follow-ups:
   template for a `==` condition on a string, is left for a later change.
 - A page for policy authors that states how a value is substituted into each dialect, and that `customPredicate` is the
   form for a value a caller controls (R13).
-- An option of a policy set that turns on escaping of substituted values, off by default, is a compatible way to fix
-  R13 later. It needs an issue.
+- An option of a policy set, off by default, that escapes a substituted value or fails the request on a value that
+  changes the meaning of the predicate, is a compatible way to fix R13 later. It needs an issue.
 
 ## Open points
 
 - **O1.** Whether R5 may make the answer `DENY` for a DENY rule without a predicate next to a condition on the resource,
   as the second negative consequence states. The owner of the policy decision code (`vlsi`) confirms it against data on
   `check/filter` calls for resource types that use deny lists. The point affects R3 and R5.
-- **O2.** Whether the agent fails the request instead of substituting a value that contains the quote character of the
-  surrounding template, or, for a placeholder without quotes, a separator or an operator of the dialect. In RSQL, the
-  characters and forms that change the meaning of a value without changing the structure of the predicate, such as `*`
-  and `{{name}}`, belong to the same question. The owner of the policy decision code
-  (`vlsi`) decides. The point affects R13.
