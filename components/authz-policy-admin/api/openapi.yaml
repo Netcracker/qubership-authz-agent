@@ -129,10 +129,11 @@ paths:
         grows the tenant or installation past its element or stored-size limits
         (`LIMIT_EXCEEDED`), or grows the v3 `policySets` response past 24 MiB
         (25165824 bytes, `LIMIT_EXCEEDED`). A PUT that only removes elements is
-        not refused by reader, PIP-reference, duplicate, expression, depth,
-        tenant-size, installation, or v3 collection-response limits. A PUT that
-        leaves the stored values as they are changes neither the revision nor
-        the `lastModificationTimestamp` of v3.
+        not refused by reader, PIP-reference, stored-duplicate, expression,
+        depth, tenant-size, or installation limits; duplicate IDs within the
+        request body and growth of a distribution response past 24 MiB are
+        still refused. A PUT that leaves the stored values as they are changes
+        neither the revision nor the `lastModificationTimestamp` of v3.
 
         A body over 10 MiB (10485760 bytes) answers 413, and a body with a
         `Content-Encoding` other than `identity` or a `Content-Type` other
@@ -192,11 +193,16 @@ paths:
         the rules of `UploadedPIP`, when two declarations share a name, when a
         name is declared in another domain of the tenant or with no domain,
         when a written declaration fails reader or semantic validation, when
-        the write grows the tenant or installation past its element or
-        stored-size limits (`LIMIT_EXCEEDED`), or when the write grows the v3
-        `pips` response past 24 MiB (25165824 bytes, `LIMIT_EXCEEDED`). A PUT
-        that only removes declarations is not refused by reader, semantic,
-        duplicate, tenant-size, installation, or v3 collection-response limits.
+        removing or changing the `pipType` of a `HEADER` or `TOKEN`
+        declaration breaks a reference from another remaining PIP declaration
+        (`PIP_NOT_DECLARED` or `FORMAT_INVALID`), when the write grows the
+        tenant or installation past its element or stored-size limits
+        (`LIMIT_EXCEEDED`), or when the write grows the v3 `pips` response past
+        24 MiB (25165824 bytes, `LIMIT_EXCEEDED`). A PUT that only removes
+        declarations is not refused by reader, semantic, stored-duplicate,
+        tenant-size, or installation limits; duplicate names in the request
+        body, broken inter-PIP dependencies on remaining declarations, and
+        growth of a distribution response past 24 MiB are still refused.
         Removing or replacing a PIP declaration is never refused because an
         unchanged stored policy set reads it. A PUT that leaves the stored
         values as they are changes neither the revision nor the
@@ -330,10 +336,12 @@ paths:
         (`LIMIT_EXCEEDED`), grows the tenant or installation past its element
         or stored-size limits (`LIMIT_EXCEEDED`), or grows the v3 `policySets`
         response past 24 MiB (25165824 bytes, `LIMIT_EXCEEDED`). A write whose
-        every change removes elements or sets the status of a policy set to a
-        value other than `ACTIVE` is not refused by reader, PIP-reference,
-        duplicate, expression, depth, tenant-size, installation, or v3
-        collection-response limits. A write that leaves the stored values as
+        every change removes elements or sets the status of a top-level policy
+        set to a value other than `ACTIVE` is not refused by reader,
+        PIP-reference, stored-duplicate, expression, depth, tenant-size, or
+        installation limits; duplicate IDs within the request body, status
+        changes on nested policy sets, and growth of a distribution response
+        past 24 MiB are not exempted. A write that leaves the stored values as
         they are changes neither the database nor the v3
         `lastModificationTimestamp`.
 
@@ -542,14 +550,19 @@ paths:
         rules of `UploadedPIP`, when two elements share a `name`
         (`DUPLICATE_ELEMENT`), when an added or changed declaration fails
         reader or semantic PIP validation against the declarations in the body,
-        grows the tenant or installation past its element or stored-size limits
-        (`LIMIT_EXCEEDED`), or grows the v3 `pips` response past 24 MiB
-        (25165824 bytes, `LIMIT_EXCEEDED`). A write that only removes
+        when removing or changing the `pipType` of a `HEADER` or `TOKEN`
+        declaration breaks a reference from another remaining PIP declaration
+        (`PIP_NOT_DECLARED` or `FORMAT_INVALID`), when the write grows the
+        tenant or installation past its element or stored-size limits
+        (`LIMIT_EXCEEDED`), or when the write grows the v3 `pips` response past
+        24 MiB (25165824 bytes, `LIMIT_EXCEEDED`). A write that only removes
         declarations (including `[]`) is not refused by reader, semantic,
-        tenant-size, installation, or v3 collection-response limits. Removing
-        or replacing a PIP declaration is never refused because an unchanged
-        stored policy set reads it. A write that leaves the stored values as
-        they are changes neither the database nor the v3
+        stored-duplicate, tenant-size, or installation limits; duplicate names
+        within the request body, broken inter-PIP dependencies on remaining
+        declarations, and growth of a distribution response past 24 MiB are
+        still refused. Removing or replacing a PIP declaration is never refused
+        because an unchanged stored policy set reads it. A write that leaves
+        the stored values as they are changes neither the database nor the v3
         `lastModificationTimestamp`.
 
         A body over 10 MiB (10485760 bytes) answers 413, and a body with a
