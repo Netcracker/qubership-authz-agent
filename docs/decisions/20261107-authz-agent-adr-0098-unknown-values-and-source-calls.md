@@ -170,9 +170,10 @@ it, answer 200, and read each value from its source at most once per request and
   placeholder outside its path and its query, a `${subject.id}` right after `%` or after `%` and one hexadecimal digit,
   or a value outside that set, the agent makes no call, the PIP has a source failure, and a log record, written once per
   PIP and kind of refusal, names the PIP and the placeholder, the first character it refuses, or that the value is
-  empty, `.`, or `..`. A URL that is not an absolute `http` or `https` URL with a host, or that `java.net.URI` does not
-  parse, such as one that holds a space or `{`, is a source failure on every call. Where the URL itself is refused, the
-  tenant still loads, and the internal `/health` names the PIP and the reason among the failures of the load.
+  empty, `.`, or `..`. A URL that, with the value put in, is not an absolute `http` or `https` URL with a host, or that
+  `java.net.URI` does not parse, such as one that holds a space or `{`, is a source failure on every call. Where the URL
+  itself is refused, the tenant still loads, and the internal `/health` names the PIP and the reason among the failures
+  of the load.
 - **R17** (`client`). Every outgoing request of the agent, a call to a source, the pull from the policy source, and the
   lookup in tenant-manager, follows a redirect only to the scheme, host, and port of the URL it was sent to, and follows
   a limited number of redirects. A redirect to another scheme, host, or port, including from `http` to `https` on port
@@ -320,17 +321,18 @@ value passes an allowlist of the unreserved characters of RFC 3986. For such a v
 percent-encoding it give the same bytes, so the agent sends what legacy sends wherever it calls. A list of refused
 characters would let through `;`, which servers read as the end of a path segment, and `+` and `=` in a query. An empty
 value leaves the segment out, `.` and `..` move the path, and a value right after `%` completes an escape such as `%2F`,
-so each names another resource. Legacy fails a call to a URL that `java.net.URI` does not parse before it makes the
-call. The refusals are new behavior that ADR-0097 R6 requires a rule for (R16). The permission scope service and the
-entitlements service take the subject in their path, so the same allowlist protects them. A subject without an
-identifier has no scope and no entitlements to read, and the owner decided on 2026-12-01 that the agent does not ask for
-the scope or the entitlements of a subject called `null`. Reading the answer of the entitlements service as an empty
-list would grant what a condition allows to a user with no entitlements (R18). The entitlements service stores the
-entitlements of users, so a call for a service or an anonymous subject would send an identifier that names no user, and
-an outage of the service would deny a subject that legacy decides without it (R18). A redirect to another host or port
-would send the call, and the agent token with it, where the configuration did not point, and one from `http` to `https`
-changes the server that answers; limiting the number of redirects ends a loop. The owner decided on 2026-12-02 that this
-holds for the entitlements service too, where legacy follows such a redirect (R17).
+so each names another resource. A URL that `java.net.URI` does not parse names no resource, and legacy makes no call for
+the braces of `r34gaps-url-with-double-braces`. The refusals are new behavior that ADR-0097 R6 requires a rule for
+(R16). The permission scope service and the entitlements service take the subject in their path, so the same allowlist
+protects them. A subject without an identifier has no scope and no entitlements to read, and the owner decided on
+2026-12-01 that the agent does not ask for the scope or the entitlements of a subject called `null`. Reading the answer
+of the entitlements service as an empty list would grant what a condition allows to a user with no entitlements (R18).
+The entitlements service stores the entitlements of users, so a call for a service or an anonymous subject would send an
+identifier that names no user, and an outage of the service would deny a subject that legacy decides without it (R18). A
+redirect to another host or port would send the call, and the agent token with it, where the configuration did not
+point, and one from `http` to `https` changes the server that answers; limiting the number of redirects ends a loop. The
+owner decided on 2026-12-02 that this holds for the entitlements service too, where legacy follows such a redirect
+(R17).
 
 One decision request has to fit the memory and the time of one decision. The agent holds every answer of a request until
 the request ends, decoded, and builds one pass of every iterate for each policy of the permission scope, so a source

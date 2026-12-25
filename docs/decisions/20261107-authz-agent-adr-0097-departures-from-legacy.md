@@ -257,6 +257,7 @@ Follow-ups:
   and the entries are removed.
 - The substitution of `${subject.isM2M}` in `requestAttributes`, which legacy does not perform, is a decision of the
   owner without a record. It needs an ADR rule under R6.
+- The checks that R8, R9, and R11 describe need a change of the suite.
 - Two records depart from legacy without a numbered rule that names the departure, so their parity entries have no rule
   to cite under R8: ADR-0093, whose first Negative bullet turns `tenant-claim/tc7-claim-in-the-end-user-token` from
   `false` to `true`, and ADR-0083, which compares a number with a string by value and a list with its text in document

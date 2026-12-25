@@ -47,7 +47,7 @@ needs a rule for what an operand is, and the parity goldens pin most of those ru
   lists compare as `Set.equals` and two objects as `Map.equals`, each element with its type and case. A list inside an
   element or a member stays a Jayway list, which compares in order. No golden yet compares two structures that differ
   only in order, repeats, type, or case, and none shows how legacy reads a list from the subject or from a PIP.
-- `MATCH` over a number ends the rule (`vm-match-*`).
+- `MATCH` over a number stops the condition (`vm-match-*`).
 - `<`, `<=`, `>`, and `>=` with a number that a jsonPath of a GENERAL PIP selected, on either side, stop the condition
   there. So `resource.amount <= subject.limit OR resource.a == 'y'` denies, while `resource.a == 'y' OR resource.amount
   <= subject.limit` allows the same resource (`nv-number-amount-at-most-the-pip`, `nv-number-pip-at-least-the-amount`,
@@ -125,8 +125,8 @@ that number alone.
   list left with one value is that value, a number included. A PIP answer that is a list of one number, `[5]`, stays a
   list of one value, and the PIP fails under every operator other than a collection operator. Legacy keys a number by
   its text, so `[5, 5.0]` is two values for it. Under `subject.p IS SUBSET '5','v'` legacy denies where the agent
-  allows, and this departure allows more under ADR-0097 R5. Under `subject.p == '5' OR …` legacy ends the rule at `==`
-  over two values, where the agent compares the value `5`.
+  allows, and this departure allows more under ADR-0097 R5. Under `subject.p == '5' OR …` legacy stops the condition at
+  `==` over two values, where the agent compares the value `5`.
 - **R12** (`translate`). A comparison under `<`, `<=`, `>`, or `>=` is false where either operand is a number or a
   boolean that a GENERAL PIP returned and the other operand is not a failed value of ADR-0098, and the agent evaluates
   the rest of the condition. An attribute of the resource during `check/filter` is not a failed value, so the comparison

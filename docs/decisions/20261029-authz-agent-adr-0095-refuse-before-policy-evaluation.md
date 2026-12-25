@@ -76,18 +76,16 @@ and the reason code in the audit and a metric.
   2. Verify the token in `Incoming-Token`: the checks of ADR-0091, ADR-0094, and ADR-0104, and R19.
   3. Take the tenant of the decision (ADR-0093 R1) and log a mismatch (ADR-0093 R8).
   4. Compare a caller that is not M2M with that tenant (ADR-0092 R4, R5).
-  5. Choose the policies of that tenant and evaluate them.
+  5. Refuse a request that ADR-0093 R22 item 2 names, and evaluate the policies of that tenant for every other one.
 - **R2** (`handler`). A refusal in step 1 is a 401, or a 503 for `TOKEN_KEYS_UNAVAILABLE`.
 - **R3** (`handler`). A failure in step 2 does not end the request: R18 gives its answer in step 5. The exception is
   `TOKEN_KEYS_UNAVAILABLE`, which ends the request with a 503, because the tenant of step 3 cannot be known.
-- **R18** (`handler`). In step 5, a request whose `Incoming-Token` failed in step 2 with a reason code other than
-  `TOKEN_KEYS_UNAVAILABLE` gets, instead of policy evaluation, status 200 and the denial of every resource of ADR-0103
-  R1, with the reason code as the denial reason. This holds on every check route of ADR-0092, `check/filter` and the
-  bulk routes included.
+- **R18** (`handler`). In step 5, a request that is not refused and whose `Incoming-Token` failed in step 2 with a
+  reason code other than `TOKEN_KEYS_UNAVAILABLE` gets, instead of policy evaluation, status 200 and the denial of every
+  resource of ADR-0103 R1, with the reason code as the denial reason. This holds on every check route of ADR-0092,
+  `check/filter` and the bulk routes included.
 - **R4** (`handler`). A refusal in step 4 is a 403, or a 503 for `DEFAULT_TENANT_NOT_TRANSLATED` of ADR-0093 R22.
-- **R5** (`handler`). In step 5 a tenant without a snapshot, as ADR-0103 defines it, gets the denial of ADR-0103 R1. The
-  exception is a request that ADR-0093 R22 refuses in step 5 with a 503 for `DEFAULT_TENANT_NOT_TRANSLATED`.
-
+- **R5** (`handler`). In step 5 a tenant without a snapshot, as ADR-0103 defines it, gets the denial of ADR-0103 R1.
 - **R20** (`handler`). A claim `tenant-id` that is a number, a boolean, a list, or an object is a non-empty claim that
   names a tenant equal to no other tenant, the default tenant included, and equal to no key of the policy data. A claim
   that is `null` counts as absent. Two results follow:
