@@ -266,4 +266,4 @@ Follow-ups:
   repeat, some of which allow more, such as `=~` over a missing member in the condition of a DENY rule; ADR-0093, whose
   first Negative bullet turns `tenant-claim/tc7-claim-in-the-end-user-token` from `false` to `true`; and ADR-0083, which
   compares a number with a string by value and a list with its text in document order. Each needs a numbered rule that
-  names the departure, as ADR-0083 R12 does for an order operator over a value that a GENERAL PIP returned.
+  names the departure, as ADR-0083 R12 does for an order operator over a value that a GENERAL or FILTERED PIP returned.

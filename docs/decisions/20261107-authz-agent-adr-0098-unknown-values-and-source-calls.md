@@ -17,8 +17,9 @@ vlsi
 #### Related ADRs
 
 - [authz-agent-ADR-0083: Compare operands as the Java values legacy reads, and a number by value](20261024-authz-agent-adr-0083-operands-as-java-values.md):
-  the comparisons it makes false, which R1 names, and ADR-0083 R13, which says where a list is refused; item 9 makes
-  such a list a failed value.
+  the comparisons it makes false, which ADR-0098 R1 names, ADR-0083 R11, whose failed results item 8 includes,
+  ADR-0083 R14, which decides a comparison over an absent attribute that item 8 leaves out, and ADR-0083 R13, which says
+  where a list is refused; item 9 makes such a list a failed value.
 - [authz-agent-ADR-0090: Read the legacy configuration export through one strict reader](20261025-authz-agent-adr-0090-one-strict-reader-for-the-legacy-export.md):
   its rule 2, the PIPs and policy sets it isolates, whose values are unknown values here.
 - [authz-agent-ADR-0097: Answer as legacy access-control, and depart from it only to narrow access or by a recorded decision](20261107-authz-agent-adr-0097-departures-from-legacy.md):
@@ -26,7 +27,7 @@ vlsi
   departures that allow more, and this record's R19 item 2, an exception to ADR-0097 R3.
 - [authz-agent-ADR-0099: Answer check/filter with exactly the rows that a check of each row would allow](20261107-authz-agent-adr-0099-filter-as-a-check-of-each-row.md):
   the attributes of a resource in a filter, which are unknown values of this record, and the terms unknown target and
-  node that can deny, which R11 uses.
+  node that can deny, which R11 uses, and ADR-0099 R6, the PIPs that the agent does not call for an anonymous subject.
 - [authz-agent-ADR-0100: Reject a tenant's candidate snapshot whole when it holds a form the agent cannot evaluate](20261107-authz-agent-adr-0100-forms-the-agent-cannot-evaluate.md):
   ADR-0100 R4, a policy set that legacy never evaluates, ADR-0100 R10, a node that a pattern that does not compile
   isolates, and ADR-0100 R13, a node that blank text isolates.
@@ -78,11 +79,13 @@ it, answer 200, and read each value from its source at most once per request and
   6. a value of a PIP that ADR-0090 rule 2 isolates;
   7. the decision of a policy set that ADR-0090 rule 2 isolates, or of a policy or a policy set that ADR-0100 R10 or
      R13 isolates;
-  8. the result of a comparison on which legacy fails with an exception, over a value that the source returned
-     normally or an attribute of the resource, such as `IS EMPTY` or `IS NOT EMPTY` over a PIP body `null`, or an
-     operator that legacy cannot apply to an attribute of the resource that is `null`. The result of a comparison in the
-     condition of a rule is such a value too where the comparison reads a key of the permission scope and R21 gives it
-     no scope;
+  8. the result of a comparison on which legacy fails with an exception that drops its decision for the resource, over a
+     value that the source returned normally or an attribute of the resource, such as `IS EMPTY` or `IS NOT EMPTY` over
+     a PIP body `null`, or an operator that legacy cannot apply to an attribute of the resource that is `null`, and the
+     result that ADR-0083 R11 makes a failed value. A comparison at which legacy ends only the rule is not such a value:
+     one over an absent attribute, which ADR-0083 R14 decides, or `MATCH` over a number or a boolean. The result of a
+     comparison in the condition of a rule is such a value too where the comparison reads a key of the permission scope
+     and R21 gives it no scope;
   9. a value over a limit of R20, or a list that ADR-0083 R13 refuses, which a source other than the permission scope
      service returned or the tenant's MAPPING tables grant as the subject's permissions.
 - **Failed value**: an unknown value of item 1, 2, 6, 8, or 9 of the list above. Items 4, 5, and 7 are unknown values
@@ -95,7 +98,8 @@ it, answer 200, and read each value from its source at most once per request and
 
 - **R1** (`translate`). A condition is evaluated in Kleene's three-valued logic. A comparison with an unknown value is
   unknown, `AND` is false when any operand is false, and `OR` is true when any operand is true. A comparison that
-  ADR-0083 R12 makes false is false, also where an operand or its result would otherwise be an unknown value.
+  ADR-0083 R12 or ADR-0083 R14 makes false is false, also where an operand or its result would otherwise be an unknown
+  value.
 - **R2** (`translate`). A resource is allowed only if it is allowed for every value that each unknown value could take.
   Otherwise it is denied. R11 and R23 deny some resources that this rule alone would allow.
 - **R21** (`translate`). A comparison that reads `subject.permissionScope.<key>` at a node that no set with `iterate`
@@ -303,11 +307,11 @@ A set that legacy never evaluates, an isolated set, and `subject allowed` over a
 are a nested decision that is unknown, so R2 decides them: a resource is allowed only where the answer does not depend
 on that decision.
 
-A comparison on which legacy throws, such as `IS EMPTY` over a PIP body `null`, drops the decision of the resource in
-legacy as a failed PIP does, although the source answered normally. Reading it as `false` would make a DENY rule over it
+Legacy drops the decision of the resource at some comparisons, such as `IS EMPTY` over a PIP body `null`, as it does for
+a failed PIP, although the source answered normally. Reading such a comparison as `false` would make a DENY rule over it
 inapplicable and open access that legacy denies, so the owner decided on 2026-11-10 that its result is a failed value
-(item 8), and R11 denies through it. ADR-0083 gives the reason why its R12 makes one kind of such a comparison false
-instead.
+(item 8), and R11 denies through it. ADR-0083 gives the reasons for the comparisons that ADR-0083 R12 and ADR-0083 R14
+make false.
 
 Legacy throws on a read of the permission scope before any `iterate` has loaded it, and in a target the exception makes
 the node not applicable, as the golden `r14-scope-outside-iterate-in-a-rule-target-deny` and its neighbors record.
@@ -339,22 +343,23 @@ into a URL, and where it ends the URL and the `sub` holds `#` or `?`, the golden
 by the text before that character (`r28subj-user-04-url`, `r28subj-user-05-url`), which is a defect of legacy, not a
 behavior to keep. The owner decided on 2026-11-30 that `${subject.id}` is the only placeholder of a URL, and that its
 value passes an allowlist of the unreserved characters of RFC 3986. For such a value, writing it as is and
-percent-encoding it give the same bytes, so the agent sends what legacy sends wherever it calls. A list of refused
-characters would let through `;`, which servers read as the end of a path segment, and `+` and `=` in a query. An empty
-value leaves the segment out, `.` and `..` move the path, and a value right after `%` completes an escape such as `%2F`,
-so each names another resource. A URL that `java.net.URI` does not parse names no resource, and legacy makes no call for
-the braces of `r34gaps-url-with-double-braces`. The refusals are new behavior that ADR-0097 R6 requires a rule for
-(R16). The permission scope service and the entitlements service take the subject in their path, so the same allowlist
-protects them. In the path to User Management, legacy looks up the user `parity` for the `userId` `parity?63` or
-`parity#63` (`r63ob-encoding`), and so decides for another user than the one the request names (R24). A subject without
-an identifier has no scope and no entitlements to read, and the owner decided on 2026-12-01 that the agent does not ask
-for the scope or the entitlements of a subject called `null`. Reading the answer of the entitlements service as an empty
-list would grant what a condition allows to a user with no entitlements (R18). The entitlements service stores the
-entitlements of users, so a call for a service or an anonymous subject would send an identifier that names no user, and
-an outage of the service would deny a subject that legacy decides without it (R18). A redirect to another host or port
-would send the call, and the agent token with it, where the configuration did not point, and one from `http` to `https`
-changes the server that answers; limiting the number of redirects ends a loop. The owner decided on 2026-12-02 that this
-holds for the entitlements service too, where legacy follows such a redirect (R17).
+percent-encoding it give the same bytes, so the agent sends what legacy sends wherever it calls. The owner decided on
+2026-12-22 not to widen that allowlist. A list of refused characters would let through `;`, which servers read as the
+end of a path segment, and `+` and `=` in a query. An empty value leaves the segment out, `.` and `..` move the path,
+and a value right after `%` completes an escape such as `%2F`, so each names another resource. A URL that `java.net.URI`
+does not parse names no resource, and legacy makes no call for the braces of `r34gaps-url-with-double-braces`. The
+refusals are new behavior that ADR-0097 R6 requires a rule for (R16). The permission scope service and the entitlements
+service take the subject in their path, so the same allowlist protects them. In the path to User Management, legacy
+looks up the user `parity` for the `userId` `parity?63` or `parity#63` (`r63ob-encoding`), and so decides for another
+user than the one the request names (R24). A subject without an identifier has no scope and no entitlements to read, and
+the owner decided on 2026-12-01 that the agent does not ask for the scope or the entitlements of a subject called
+`null`. Reading the answer of the entitlements service as an empty list would grant what a condition allows to a user
+with no entitlements (R18). The entitlements service stores the entitlements of users, so a call for a service or an
+anonymous subject would send an identifier that names no user, and an outage of the service would deny a subject that
+legacy decides without it (R18). A redirect to another host or port would send the call, and the agent token with it,
+where the configuration did not point, and one from `http` to `https` changes the server that answers; limiting the
+number of redirects ends a loop. The owner decided on 2026-12-02 that this holds for the entitlements service too, where
+legacy follows such a redirect (R17).
 
 One decision request has to fit the memory and the time of one decision. The agent holds every answer of a request until
 the request ends, decoded, and builds one pass of every iterate for each policy of the permission scope, so a source
@@ -431,7 +436,13 @@ Negative:
 - A `subject.id` that is empty (`g75-url-sub-empty`), or that holds a character outside the set of R16, such as the `:`
   of an id that an identity provider builds from several parts, makes the permission scope, the entitlements, and each
   PIP whose URL holds `${subject.id}` fail (R16, R18). A `userId` with such a character makes the User Management lookup
-  fail, also where legacy finds the user, as with `parity+63` (R24). The owner expects no such id.
+  fail, also where legacy finds the user, as with `parity+63` (R24).
+- A request whose subject comes from a Kubernetes service account token has a source failure of the permission scope
+  (R16, R18). As in legacy, such a token without `Incoming-Token` gives one of two subjects. Without
+  `Authorization-Type: anonymous`, the subject has the type `SERVICE` and a `subject.id` of `null`, so each PIP whose
+  URL holds `${subject.id}` has a source failure too. With `Authorization-Type: anonymous`, it has the type `ANONYMOUS`,
+  and its `subject.id` is the whole `sub`, such as `system:serviceaccount:ns:app`, whose `:` R16 refuses; ADR-0099 R6
+  names the PIPs that the agent does not call for it. No golden records either subject.
 - A resource that one rule allows is denied when the condition of another applicable rule depends on a failed source
   (R11), as in legacy under `PERMIT_UNLESS_DENY` and `DENY_OVERRIDES`.
 
