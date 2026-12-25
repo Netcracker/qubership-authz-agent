@@ -92,7 +92,8 @@ status of `/health`.
 A tenant without a snapshot has nothing that could allow a request, so the answer is a denial in every case. One rule
 covers the three reasons a tenant can lack a snapshot, because a caller cannot tell them apart and the answer is the
 same (R1). Answering at once keeps a request from holding a connection for as long as the pull takes, and the status
-stays 200, so a caller does not retry a request that the next pull may not fix either (R1). The reason tells an
+stays 200, so a caller does not retry a request that the next pull may not fix either (R1). While the first pull runs,
+the 503 of `/ready` keeps traffic away from the agent, so that case needs no answer of its own (R1). The reason tells an
 operator who reads a denial that no policy was evaluated (R2).
 
 A default tenant whose name is not translated yet gets the 503 of ADR-0093 R22 instead, because that window has one
@@ -105,7 +106,8 @@ probe that failed would restart every Pod and stop the other tenants as well (R4
 and ADR-0093 decides when it waits. The message of `/ready` tells the operator what it waits for, and it names tenants,
 so it stays on the internal listener, as ADR-0100 R6 keeps the public `/health` free of names (R5). The internal
 `/health` shows the state of every tenant after the agent becomes ready, when `/ready` no longer reports it (R6), and a
-measurement lets an operator alert on a tenant that is denied everything (R7).
+measurement lets an operator alert on a tenant that is denied everything (R7). Together they are enough for now, so this
+record adds no readiness endpoint for each tenant.
 
 ### Alternatives considered
 
@@ -134,10 +136,3 @@ Follow-ups:
   instead of pointing at R18.
 - The release notes of #205 state that the default `AUTHZ_TENANT_MANAGER_URL` keeps an installation without
   tenant-manager not ready until the variable is set empty.
-
-## Open points
-
-- **O1.** Whether a tenant without a snapshot gets the denial of R1 or 503, so that a client retries while the first
-  pull runs. The owner of the policy decision code (`vlsi`) decides. The point affects R1.
-- **O3.** Whether the agent needs a readiness endpoint for each tenant, and which members of the internal `/health`
-  describe a tenant. The owner of the policy decision code (`vlsi`) decides. The point affects R5 and R6.
