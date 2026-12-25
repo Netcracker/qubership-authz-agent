@@ -39,6 +39,10 @@ const checkFamilyRepresentatives = "check-family 400/401/403 is identical across
 // corresponding server paths.
 const filterBadRequest = "Filter fixtures use readable claims and values within the size and lookup limits."
 
+// filterBodyTooLarge justifies the 413 of check/filter, which depends on the
+// bytes on the wire alone.
+const filterBodyTooLarge = "check/filter decodes no body, so only an uncompressed body over 4 MiB gets 413, and the agent may close the connection before the client has sent it. Covered by TestBothPortsAnswerABodyOverMaxRequestBodyWith413 in components/authz-agent."
+
 // defaultTenantUnresolved justifies the 503 of every check route. The agent
 // answers it only while tenant-manager has not resolved AUTHZ_DEFAULT_TENANT,
 // and the harness's tenant-manager emulator resolves it before the suite
@@ -79,6 +83,8 @@ var reachabilityWhitelist = map[responseTriple]string{
 	{Method: "POST", Path: "/access/v2/check/filter", Status: 400}:                   filterBadRequest,
 	{Method: "POST", Path: "/access/v2/check/filter", Status: 401}:                   checkFamilyRepresentatives,
 	{Method: "POST", Path: "/access/v2/check/filter", Status: 403}:                   checkFamilyRepresentatives,
+	{Method: "POST", Path: "/access/v1/check/filter", Status: 413}:                   filterBodyTooLarge,
+	{Method: "POST", Path: "/access/v2/check/filter", Status: 413}:                   filterBodyTooLarge,
 
 	// 503 of every check route: needs a default tenant tenant-manager has
 	// not resolved.

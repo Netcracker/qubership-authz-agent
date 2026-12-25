@@ -25,7 +25,8 @@ import (
 func (s *RuntimeSuite) TestRequestBodyLimit() {
 	s.Step("check.body_over_4_mib.413", func() {
 		// A small wire body lets the client finish writing before the
-		// server sends 413 and closes the connection.
+		// server sends 413 and closes the connection. check/filter reads no
+		// body, so the agent does not decode one there.
 		var body bytes.Buffer
 		w := gzip.NewWriter(&body)
 		_, err := w.Write(bytes.Repeat([]byte(" "), (4<<20)+1))
@@ -37,10 +38,8 @@ func (s *RuntimeSuite) TestRequestBodyLimit() {
 			"/access/v1/check/resource",
 			"/access/v1/check/resource/bulk",
 			"/access/v1/check/resource/bulk/operations",
-			"/access/v1/check/filter",
 			"/access/v2/check/resource",
 			"/access/v2/check/resource/bulk/operations",
-			"/access/v2/check/filter",
 			"/preview/v1/check/resource/bulk/operations",
 			"/preview/v2/check/resource/bulk/operations",
 		} {
