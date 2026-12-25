@@ -25,22 +25,25 @@ vlsi
 - [authz-agent-ADR-0095: Refuse a check request before policy evaluation](20261029-authz-agent-adr-0095-refuse-before-policy-evaluation.md):
   the refusals that come before the answer of R1, and ADR-0095 R5, which uses R1.
 - [authz-agent-ADR-0097: Answer as legacy access-control, and depart from it only to narrow access or by a recorded decision](20261107-authz-agent-adr-0097-departures-from-legacy.md):
-  ADR-0097 R1, the legacy answer, which no golden records for a tenant without policies.
+  ADR-0097 R1, the legacy answer, which R1 here gives for a tenant that the policy data does not name.
 - [authz-agent-ADR-0100: Reject a tenant's candidate snapshot whole when it holds a form the agent cannot evaluate](20261107-authz-agent-adr-0100-forms-the-agent-cannot-evaluate.md):
   the candidate snapshot, a candidate rejected at the first pull, and ADR-0100 R6, what the public `/health` returns.
 
 ## Context
 
 The agent decides a request with the snapshot of the tenant of the decision. A tenant can have no snapshot for three
-reasons: the policy data does not name it, its candidate snapshot was rejected at the first pull after the start, or the
-first pull after the start has not finished. ADR-0093 R16 answers the first case and ADR-0093 R18 the second, in
-different words, and no rule answers the third.
+reasons: the policy data does not name it, every candidate snapshot it has had since the start was rejected, or no pull
+since the start has succeeded. ADR-0093 R16 answers the first case. ADR-0093 R18 answers the second in different words,
+and only for a candidate rejected at the first pull after the start. No rule answers the third.
 
 The default tenant has a window of its own. Until tenant-manager translates its name (ADR-0093 R11), the agent does not
 know the key of its policy data. That window comes from the agent's start rather than from the policy data, and
 ADR-0093, which owns the default tenant and its translation, answers the requests that fall into it.
 
-The goldens of the parity suite do not record how legacy answers for a tenant without policies.
+Legacy answers a request for a tenant that it does not know with 200 and denies every resource: `false` on
+`check/resource` (`tenant/t6-unknown-tenant-id`), `DENY` on `check/filter` (`g72-unknown-tenant-filter`), and an empty
+list for each operation on bulk operations (`g72-unknown-tenant-bulk-v2`). A rejected candidate snapshot and the time
+before the first pull that succeeds are states of the agent alone, so no golden records them.
 
 Readiness and health are separate probes. In #205 `/ready` answers 503 until the first pull is accepted for every tenant
 the policy source names and until the default tenant is translated, and `/health` answers 200 while the trusted
@@ -55,11 +58,15 @@ status of `/health`.
 
 ### Terms
 
-- **Tenant without a snapshot**: a tenant of the decision for which the agent has no published snapshot, because the
-  policy data does not name the tenant, because its candidate snapshot was rejected at the first pull after the start,
-  or because the first pull after the start has not finished. A tenant that keeps an earlier snapshot after a rejected
-  candidate (ADR-0093 R21) has a snapshot. While ADR-0093 R22 answers the requests that need the default tenant, that
-  tenant is not a tenant without a snapshot, because the agent cannot yet tell which snapshot is its own.
+- **Tenant without a snapshot**: a tenant of the decision for which the agent has no published snapshot, whatever the
+  reason. Examples are a tenant that the policy data does not name, a tenant whose every candidate snapshot since the
+  start was rejected, and any tenant while no pull since the start has succeeded, because the first is still running or
+  each one failed. It does not matter which pull was the first to name the tenant. A tenant that keeps an earlier
+  snapshot after a rejected candidate (ADR-0093 R21) has a snapshot. While ADR-0093 R22 answers the requests that need
+  the default tenant, that tenant is not a tenant without a snapshot, because the agent cannot yet tell which snapshot
+  is its own.
+- **A pull succeeds** when the agent has read the policy data of the policy source, whether or not it then rejects the
+  candidate snapshot of a tenant.
 
 ### Rules
 
@@ -68,19 +75,20 @@ status of `/health`.
 - **R1** (`handler`). A request that passes the checks of ADR-0095 and whose tenant of the decision is a tenant without
   a snapshot gets status 200 and a denial of every resource, without waiting for a snapshot:
   1. `check/resource` answers `false`;
-  2. each item of a bulk check answers `false`;
+  2. `check/resource/bulk` answers an empty list, because it lists the ids of the items it allows;
   3. bulk operations answer empty lists;
   4. `check/filter` answers `DENY`.
 - **R2** (`handler`). The denial reason of each resource that R1 denies is `no policies are published for tenant
   <tenant>`, with the tenant of the decision in place of `<tenant>`, so that a log or a trace tells it from a policy
-  denial.
+  denial. The exceptions are ADR-0095 R18 and ADR-0095 R20: a request that one of them answers gets the denial reason
+  that rule states.
 
 #### Readiness and health
 
 - **R4** (`startup`). The `/health` of the internal listener, like the public `/health`, is liveness under ADR-0091
   R18: its status does not change for a tenant without a snapshot or for a default tenant whose name is not translated
   yet, and it lists the tenants only in its body under R6.
-- **R5** (`startup`). While no pull after the start has finished, the 503 of `/ready` names that reason, besides the
+- **R5** (`startup`). While no pull since the start has succeeded, the 503 of `/ready` names that reason, besides the
   conditions of ADR-0091 R17. `/ready` is served on the internal listener only.
 - **R6** (`snapshot`). The `/health` of the internal listener lists each tenant that the policy source names, with
   whether it has a published snapshot. ADR-0100 R2 adds the reason of a rejected candidate.
@@ -92,8 +100,8 @@ status of `/health`.
 A tenant without a snapshot has nothing that could allow a request, so the answer is a denial in every case. One rule
 covers the three reasons a tenant can lack a snapshot, because a caller cannot tell them apart and the answer is the
 same (R1). Answering at once keeps a request from holding a connection for as long as the pull takes, and the status
-stays 200, so a caller does not retry a request that the next pull may not fix either (R1). While the first pull runs,
-the 503 of `/ready` keeps traffic away from the agent, so that case needs no answer of its own (R1). The reason tells an
+stays 200, so a caller does not retry a request that the next pull may not fix either (R1). Until a pull succeeds, the
+503 of `/ready` keeps traffic away from the agent, so that case needs no answer of its own (R1). The reason tells an
 operator who reads a denial that no policy was evaluated (R2).
 
 A default tenant whose name is not translated yet gets the 503 of ADR-0093 R22 instead, because that window has one
@@ -123,9 +131,9 @@ record adds no readiness endpoint for each tenant.
 
 Negative:
 
-- A request in the window between the start and the first accepted pull is denied, where a request after it can be
-  allowed. A client that calls the agent before it is ready, such as through a Service that does not wait for
-  readiness, gets denials during that window.
+- A request in the window between the start and the first pull that gives the tenant a snapshot is denied, where a
+  request after it can be allowed. A client that calls the agent before it is ready, such as through a Service that does
+  not wait for readiness, gets denials during that window.
 
 Follow-ups:
 

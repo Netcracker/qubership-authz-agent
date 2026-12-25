@@ -33,6 +33,8 @@ kichasov
   ADR-0094 R14, R16 to R18, and R25, the refusals of a Kubernetes token.
 - [authz-agent-ADR-0097: Answer as legacy access-control, and depart from it only to narrow access or by a recorded decision](20261107-authz-agent-adr-0097-departures-from-legacy.md):
   ADR-0097 R6, under which R19 and R21 add checks that legacy does not make.
+- [authz-agent-ADR-0098: Treat a value the agent could not read as unknown, and read each value once per request](20261107-authz-agent-adr-0098-unknown-values-and-source-calls.md):
+  the unknown value that a failed User Management lookup gives, which the implementation notes name.
 - [authz-agent-ADR-0099: Answer check/filter with exactly the rows that a check of each row would allow](20261107-authz-agent-adr-0099-filter-as-a-check-of-each-row.md):
   ADR-0099 R1, which R18 keeps for a request whose `Incoming-Token` failed, and the unknown target that its Terms
   define, which a target over the roles of a token that R19 refuses would be.
@@ -183,8 +185,9 @@ and the reason code in the audit and a metric.
 
 Adds no requirement. Under R19, the roles of a token that reaches policy evaluation are missing, `null`, or a list
 without a `null`, a list, or an object among its elements. The translator may therefore leave every other form out of
-the values that `subject.roles` can take, and build no branch in which a target over the roles is an unknown target, as
-ADR-0099 Terms define it.
+the values that `subject.roles` can take from a token. On a request with `userId` the roles come from User Management.
+Where that lookup fails, they are an unknown value of ADR-0098, and a target over them is an unknown target, as ADR-0099
+Terms define it, so the translator still needs a branch for it.
 
 ### Justification
 
