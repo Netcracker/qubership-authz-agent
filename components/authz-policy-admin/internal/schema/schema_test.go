@@ -57,6 +57,7 @@ func TestMigrations_RunAgainChangeNothing(t *testing.T) {
 		`INSERT INTO policy_sets (tenant, id, status, type, domain, document)
 		 VALUES ('t', '11111111-1111-1111-1111-111111111111', 'ACTIVE', 'SIMPLIFIED', 'billing', '{"x": 1}')`,
 		`INSERT INTO pips (tenant, name, domain, document) VALUES ('t', 'p', 'billing', '{"name": "p"}')`,
+		`UPDATE admin_state SET snapshot_revision = 3 WHERE id = 1`,
 		`UPDATE collection_state SET revision = 3, last_modified = '2026-01-01T00:00:00Z' WHERE collection = 'pips'`,
 	} {
 		if _, err := conn.Exec(context.Background(), s); err != nil {
@@ -97,7 +98,7 @@ func TestMigrations_StartWithAnEmptyModel(t *testing.T) {
 	for query, want := range map[string]string{
 		`SELECT count(*)::text FROM policy_sets`:                                                          "0",
 		`SELECT count(*)::text FROM pips`:                                                                 "0",
-		`SELECT string_agg(id::text, ',') FROM admin_state`:                                               "1",
+		`SELECT string_agg(id::text || ':' || snapshot_revision::text, ',') FROM admin_state`:             "1:0",
 		`SELECT string_agg(collection || ':' || revision, ',' ORDER BY collection) FROM collection_state`: "pips:0,policySets:0",
 	} {
 		var got string
@@ -143,13 +144,52 @@ func TestMigration_LeavesNothingWhenAStatementFails(t *testing.T) {
 	}
 }
 
+// ADR-0109 R6: key text columns compare by UTF-8 byte equality (COLLATE "C")
+// regardless of the database default collation.
+func TestMigrations_KeyColumnsUseByteOrderCollation(t *testing.T) {
+	config := pgtest.Database(t)
+	fence := &pgstart.Fence{}
+	if err := pgstart.Run(context.Background(), pgstart.Config{
+		Open:         pgstart.OpenWith(config, fence, nil),
+		Fence:        fence,
+		LockKey:      1,
+		LockWait:     10 * time.Second,
+		LockPoll:     50 * time.Millisecond,
+		CheckTimeout: 5 * time.Second,
+		Migrations:   Migrations(),
+	}); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	conn := pgtest.Connect(t, config)
+	for _, col := range []struct{ table, column string }{
+		{"policy_sets", "tenant"},
+		{"policy_sets", "domain"},
+		{"pips", "tenant"},
+		{"pips", "name"},
+		{"pips", "domain"},
+		{"collection_state", "collection"},
+	} {
+		var got string
+		err := conn.QueryRow(context.Background(), `SELECT coalesce(collation_name, '')
+			FROM information_schema.columns
+			WHERE table_schema = 'public' AND table_name = $1 AND column_name = $2`,
+			col.table, col.column).Scan(&got)
+		if err != nil {
+			t.Fatalf("read collation of %s.%s: %v", col.table, col.column, err)
+		}
+		if got != "C" {
+			t.Errorf("collation of %s.%s = %q, want %q", col.table, col.column, got, "C")
+		}
+	}
+}
+
 // state renders the columns, constraints, and indexes of the public schema
 // and the rows of the tables of the stub store.
 func state(t *testing.T, conn *pgx.Conn) string {
 	t.Helper()
 	var b strings.Builder
 	for _, q := range []string{
-		`SELECT table_name, column_name, data_type, is_nullable, column_default
+		`SELECT table_name, column_name, data_type, is_nullable, column_default, coalesce(collation_name, '')
 		 FROM information_schema.columns WHERE table_schema = 'public' ORDER BY 1, 2`,
 		`SELECT conrelid::regclass::text, conname, pg_get_constraintdef(oid)
 		 FROM pg_constraint WHERE connamespace = 'public'::regnamespace ORDER BY 1, 2`,
@@ -158,7 +198,7 @@ func state(t *testing.T, conn *pgx.Conn) string {
 		`SELECT id, revision FROM stub_state ORDER BY 1`,
 		`SELECT tenant, id::text, status, type, domain, document::text FROM policy_sets ORDER BY 1, 2`,
 		`SELECT tenant, name, domain, document::text FROM pips ORDER BY 1, 2`,
-		`SELECT id FROM admin_state ORDER BY 1`,
+		`SELECT id, snapshot_revision FROM admin_state ORDER BY 1`,
 		`SELECT collection, revision, last_modified::text FROM collection_state ORDER BY 1`,
 	} {
 		rows, err := conn.Query(context.Background(), q)

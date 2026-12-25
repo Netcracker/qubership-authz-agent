@@ -94,6 +94,16 @@ type refusal struct {
 
 func (r *refusal) Error() string { return fmt.Sprintf("%d errors", len(r.errs)) }
 
+// snapshotRevisionKey carries a per-transaction flag through ctx so that
+// [bumpRevision] advances admin_state.snapshot_revision at most once per
+// modifying write transaction even when the transaction changes several
+// collections (ADR-0110 R15).
+type snapshotRevisionKey struct{}
+
+type snapshotRevisionState struct {
+	bumped bool
+}
+
 // write runs fn in a transaction that holds the lock of the writes. It
 // returns the errors of a [refusal] that fn returns, with the transaction
 // rolled back.
@@ -106,7 +116,8 @@ func (s *store) write(ctx context.Context, fn func(ctx context.Context, tx *sql.
 		if _, err := tx.Tx.ExecContext(ctx, `SELECT 1 FROM admin_state WHERE id = 1 FOR UPDATE`); err != nil {
 			return fmt.Errorf("locking admin_state: %w", err)
 		}
-		return fn(ctx, tx.Tx)
+		txCtx := context.WithValue(ctx, snapshotRevisionKey{}, &snapshotRevisionState{})
+		return fn(txCtx, tx.Tx)
 	})
 	var r *refusal
 	if errors.As(err, &r) {
@@ -115,14 +126,25 @@ func (s *store) write(ctx context.Context, fn func(ctx context.Context, tx *sql.
 	return nil, err
 }
 
-// bumpRevision raises the revision of collection and sets its time to the
-// time of the call. clock_timestamp, not now: now is the start of the
-// transaction, and a write that waited longer for the lock would record a time
-// before the write it waited for.
+// bumpRevision raises the revision of collection, sets its time to the time
+// of the call, and advances admin_state.snapshot_revision once per write
+// transaction (ADR-0110 R15). clock_timestamp, not now: now is the start of
+// the transaction, and a write that waited longer for the lock would record a
+// time before the write it waited for.
 func bumpRevision(ctx context.Context, tx *sql.Tx, collection string) error {
 	if _, err := tx.ExecContext(ctx, `UPDATE collection_state SET revision = revision + 1,
 		last_modified = clock_timestamp() WHERE collection = $1`, collection); err != nil {
 		return fmt.Errorf("raising the revision of %s: %w", collection, err)
+	}
+	state, _ := ctx.Value(snapshotRevisionKey{}).(*snapshotRevisionState)
+	if state == nil || !state.bumped {
+		if _, err := tx.ExecContext(ctx, `UPDATE admin_state SET snapshot_revision = snapshot_revision + 1
+			WHERE id = 1`); err != nil {
+			return fmt.Errorf("raising the global snapshot revision: %w", err)
+		}
+		if state != nil {
+			state.bumped = true
+		}
 	}
 	return nil
 }

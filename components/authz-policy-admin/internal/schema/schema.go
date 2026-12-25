@@ -43,40 +43,45 @@ var stubTables = migration{
 	},
 }
 
-// modelTables creates the tables of the stored model (ADR-0109 R4, R5, R7):
-// policy_sets holds each top-level policy set of a tenant as one jsonb
-// document, with its status, type, and domain beside it for the queries;
-// pips holds each PIP declaration of a tenant; the one row of admin_state is
-// the lock that orders the writes; and collection_state holds, for policySets
-// and pips, a revision and the time of the last write that changed the
-// collection. The tables of the stub store stay until a later migration
+// modelTables creates the tables of the stored model (ADR-0109 R4, R5, R6,
+// R7; ADR-0110 R15): policy_sets holds each top-level policy set of a tenant
+// as one jsonb document, with its status, type, and domain beside it for the
+// queries; pips holds each PIP declaration of a tenant; the one row of
+// admin_state is the lock that orders the writes and holds the global
+// snapshot_revision; and collection_state holds, for policySets and pips, a
+// revision and the time of the last write that changed the collection. Key
+// text columns use COLLATE "C" so equality and ordering depend only on UTF-8
+// byte values. The tables of the stub store stay until a later migration
 // removes them (ADR-0109 R16).
 var modelTables = migration{
 	name: "20261208000001_policy_admin_model",
 	statements: []string{
 		`CREATE TABLE IF NOT EXISTS policy_sets (
-			tenant text NOT NULL,
+			tenant text COLLATE "C" NOT NULL,
 			id uuid NOT NULL,
 			status text NOT NULL,
 			type text NOT NULL,
-			domain text NULL,
+			domain text COLLATE "C" NULL,
 			document jsonb NOT NULL,
 			PRIMARY KEY (tenant, id)
 		)`,
 		`CREATE INDEX IF NOT EXISTS policy_sets_by_status ON policy_sets (tenant, status, id)`,
 		`CREATE INDEX IF NOT EXISTS policy_sets_by_domain ON policy_sets (tenant, domain, type, status, id)`,
 		`CREATE TABLE IF NOT EXISTS pips (
-			tenant text NOT NULL,
-			name text NOT NULL,
-			domain text NULL,
+			tenant text COLLATE "C" NOT NULL,
+			name text COLLATE "C" NOT NULL,
+			domain text COLLATE "C" NULL,
 			document jsonb NOT NULL,
 			PRIMARY KEY (tenant, name)
 		)`,
 		`CREATE INDEX IF NOT EXISTS pips_by_domain ON pips (tenant, domain, name)`,
-		`CREATE TABLE IF NOT EXISTS admin_state (id integer PRIMARY KEY CHECK (id = 1))`,
-		`INSERT INTO admin_state (id) VALUES (1) ON CONFLICT DO NOTHING`,
+		`CREATE TABLE IF NOT EXISTS admin_state (
+			id integer PRIMARY KEY CHECK (id = 1),
+			snapshot_revision bigint NOT NULL DEFAULT 0
+		)`,
+		`INSERT INTO admin_state (id, snapshot_revision) VALUES (1, 0) ON CONFLICT DO NOTHING`,
 		`CREATE TABLE IF NOT EXISTS collection_state (
-			collection text PRIMARY KEY,
+			collection text COLLATE "C" PRIMARY KEY,
 			revision bigint NOT NULL,
 			last_modified timestamptz NOT NULL
 		)`,
