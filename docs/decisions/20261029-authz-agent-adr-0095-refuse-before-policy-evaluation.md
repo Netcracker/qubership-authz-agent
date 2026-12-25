@@ -32,7 +32,7 @@ kichasov
 - [authz-agent-ADR-0094: Accept Kubernetes service account tokens from the namespaces of the installation](20261029-authz-agent-adr-0094-kubernetes-service-account-tokens.md):
   ADR-0094 R14, R16 to R18, and R25, the refusals of a Kubernetes token.
 - [authz-agent-ADR-0097: Answer as legacy access-control, and depart from it only to narrow access or by a recorded decision](20261107-authz-agent-adr-0097-departures-from-legacy.md):
-  ADR-0097 R6, under which R19 adds a check that legacy does not make.
+  ADR-0097 R6, under which R19 and R21 add checks that legacy does not make.
 - [authz-agent-ADR-0099: Answer check/filter with exactly the rows that a check of each row would allow](20261107-authz-agent-adr-0099-filter-as-a-check-of-each-row.md):
   ADR-0099 R1, which R18 keeps for a request whose `Incoming-Token` failed, and the unknown target that its Terms
   define, which a target over the roles of a token that R19 refuses would be.
@@ -57,6 +57,15 @@ or an object, or a list with a `null`, a list, or an object among its elements, 
 target over the roles of a token with a string or a `null` element a value that is neither true nor false, so it has to
 prepare that case on every target that names roles, whether or not such a token ever arrives.
 
+Policies read the identifier of the subject from the claim `sub`, which RFC 7519 defines as a string. Legacy evaluates
+the policies for an `Incoming-Token` whose `sub` is a list or a number. For a list, `subject.id` and `subject.name` are
+`null`, and the role that the token holds does not match, although the token also holds a name. A condition that tests
+`subject.roles IS EMPTY` then denies, even where the other operand of its `OR` is true
+(`check-resource-v1-outcome/regular/ic72-sub-array/`). For a number, the name and the roles are read, and `subject.id`
+is not `null` (`ic72-sub-number/`). With an absent `sub` or one that is `null`, only `subject.id` is `null`
+(`ic72-sub-absent/`, `ic72-sub-null/`). No golden records a `sub` that is a boolean or an object, or a token in
+`Authorization` whose `sub` is not a string.
+
 ## Decision
 
 We will run the checks of a request in one order before policy evaluation, and refuse a request there with an empty body
@@ -72,8 +81,9 @@ and the reason code in the audit and a metric.
 #### The steps before policy evaluation
 
 - **R1** (`handler`). The agent runs these steps in this order:
-  1. Read and verify the token in `Authorization`: ADR-0092 R1, the checks of ADR-0091, ADR-0094, and ADR-0104, and R19.
-  2. Verify the token in `Incoming-Token`: the checks of ADR-0091, ADR-0094, and ADR-0104, and R19.
+  1. Read and verify the token in `Authorization`: ADR-0092 R1, the checks of ADR-0091, ADR-0094, and ADR-0104, R19, and
+     R21.
+  2. Verify the token in `Incoming-Token`: the checks of ADR-0091, ADR-0094, and ADR-0104, R19, and R21.
   3. Take the tenant of the decision (ADR-0093 R1) and log a mismatch (ADR-0093 R8).
   4. Compare a caller that is not M2M with that tenant (ADR-0092 R4, R5).
   5. Refuse a request that ADR-0093 R22 item 2 names, and evaluate the policies of that tenant for every other one.
@@ -103,6 +113,15 @@ and the reason code in the audit and a metric.
   this check. A token in `Authorization` that fails it is refused under R2, and a request whose `Incoming-Token` fails
   it gets the denial of R18. Legacy refuses only an `Incoming-Token` whose claim is a string, and evaluates the policies
   for every other token that fails this check: for these tokens the check is new behavior under ADR-0097 R6.
+
+#### The subject of a token
+
+- **R21** (`verify`, `handler`). A token in `Authorization` or in `Incoming-Token` fails with `TOKEN_SUBJECT_INVALID`
+  when its claim `sub` is a number, a boolean, a list, or an object. A missing claim and a claim whose value is `null`
+  pass this check; ADR-0094 R16 still refuses a Kubernetes token with either. A token in `Authorization` that fails it
+  is refused under R2, and a request whose `Incoming-Token` fails it gets the denial of R18. Legacy evaluates the
+  policies for an `Incoming-Token` whose `sub` is a list or a number, and no golden records the other tokens that fail
+  this check. The check is a narrowing departure under ADR-0097 R6.
 
 #### Refusals
 
@@ -142,7 +161,7 @@ and the reason code in the audit and a metric.
   | 401 | `TOKEN_EXP_MISSING`, `TOKEN_EXPIRED`, `TOKEN_NOT_YET_VALID` | ADR-0091 R44, R45 |
   | 401 | `TOKEN_IAT_MISSING`, `TOKEN_IAT_INVALID` | ADR-0091 R46, R47, R48 |
   | 401 | `TOKEN_NAMESPACE_NOT_ALLOWED` | ADR-0094 R25 |
-  | 401 | `TOKEN_SUBJECT_INVALID` | ADR-0094 R16 |
+  | 401 | `TOKEN_SUBJECT_INVALID` | ADR-0094 R16; R21 |
   | 401 | `TOKEN_ROLES_INVALID` | R19 |
   | 403 | `CALLER_TENANT_MISMATCH` | ADR-0092 R4; R20 |
   | 503 | `TOKEN_KEYS_UNAVAILABLE` | ADR-0091 R23, R37, R38, for either header |
@@ -194,6 +213,13 @@ nothing that legacy denies. The measurement keeps a claim that is a number, a bo
 object among the elements, so refusing these forms gains no speed. The owner chose to refuse them so that the roles
 reach policy evaluation only as a flat list, as Keycloak issues them.
 
+RFC 7519 defines `sub` as a string, so a number, a boolean, a list, or an object there makes the token malformed, and
+one rule for all four is simpler to predict than a separate result for each. Evaluating these tokens as legacy does
+would also drop the roles of a token whose `sub` is a list, so a DENY rule over a role that the token holds would not
+apply, and legacy allows the resource there (`ic72-sub-array/roles-contain-reader-deny`). A refused request gets no
+resource, so R21 allows nothing that legacy denies. A token whose `sub` is missing or `null` names no subject but still
+states its other claims, and legacy reads them, so it passes (R21).
+
 ### Alternatives considered
 
 - **A1. Carry `reasonCode` in the response body.** Rejected by R6: a caller gains nothing it can act on, and the error
@@ -217,6 +243,9 @@ reach policy evaluation only as a flat list, as Keycloak issues them.
 
 - **A8. Read a `tenant-id` that is not a string as an absent claim.** Rejected by R20: the request would then choose the
   tenant of a user whose token holds one.
+- **A9. Evaluate a token whose `sub` is a list as a subject without an identifier, a name, or roles, and one whose `sub`
+  is a number with its name and roles, as legacy does.** Rejected by R21: both tokens are malformed, and a DENY rule
+  over a role that the token holds would not apply to the first.
 
 ## Consequences
 
@@ -234,7 +263,9 @@ Negative:
   the request denied (R19), where legacy evaluates the policies. The golden
   `check-resource-v1-outcome/regular/ts69-scalar-roles/token-accepted.json` records the legacy answer for a string in
   `Authorization`.
-
+- A token in either header whose `sub` is a number, a boolean, a list, or an object is refused, or the request denied
+  (R21). Legacy evaluates the policies for a list and a number in `Incoming-Token`, and a rule for subjects without an
+  identifier allows a token whose `sub` is a list (`check-resource-v1-outcome/regular/ic72-sub-array/id-is-null-a-n`).
 - A user whose token holds a `tenant-id` that is not a string is denied everything until the issuer is fixed, whatever
   tenant the request names (R20).
 

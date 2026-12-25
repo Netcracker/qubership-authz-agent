@@ -23,7 +23,8 @@ vlsi
 - [authz-agent-ADR-0093: Take the tenant of a decision from the verified user token, then from the request](20261029-authz-agent-adr-0093-tenant-of-a-decision.md):
   its Negative consequences, a departure without a numbered rule.
 - [authz-agent-ADR-0095: Refuse a check request before policy evaluation](20261029-authz-agent-adr-0095-refuse-before-policy-evaluation.md):
-  ADR-0095 R19, a check of the roles claim that legacy does not make, a narrowing departure under R6.
+  ADR-0095 R19 and R21, checks of the claims `realm_access.roles` and `sub` that legacy does not make, narrowing
+  departures under R6.
 - [authz-agent-ADR-0098: Treat a value the agent could not read as unknown, and read each value once per request](20261107-authz-agent-adr-0098-unknown-values-and-source-calls.md):
   the departure for a failed source, and ADR-0098 R19 item 2, an exception to R3.
 - [authz-agent-ADR-0099: Answer check/filter with exactly the rows that a check of each row would allow](20261107-authz-agent-adr-0099-filter-as-a-check-of-each-row.md):
