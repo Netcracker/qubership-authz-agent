@@ -43,10 +43,10 @@ The chart assembles the agent Pod as this one container.
 | `AUTHZ_JWKS_HTTP_TIMEOUT` | `5` | No | Seconds per discovery or JWKS request, at least `1` |
 | `AUTHZ_JWKS_HTTP_RETRIES` | `3` | No | Attempts per request, from `1` to `100` |
 | `AUTHZ_TRUSTED_PROVIDERS_RELOAD_INTERVAL` | `30` | No | Seconds between checks of the file for a change; `0` never reloads |
-| `AUTHZ_TENANT_MANAGER_URL` | empty | No | Base URL of tenant-manager. When discovery for a trusted provider fails, the agent looks up the last path segment of its issuer as a tenant display name and retries discovery under the realm name that tenant-manager returns. Empty disables the lookup, so a provider whose issuer ends in a tenant display name does not bootstrap, and its discovery failure ends with `if '<segment>' is a tenant display name, set AUTHZ_TENANT_MANAGER_URL to the address of tenant-manager so that the agent can look up its realm name`. The chart sets it from its `AUTHZ_TENANT_MANAGER_URL` value, `http://tenant-manager:8080` by default. With lookup enabled, the agent also resolves `AUTHZ_DEFAULT_TENANT` and answers 503 on `/ready` until it succeeds. With lookup disabled, it uses the display name as the ID |
+| `AUTHZ_TENANT_MANAGER_URL` | empty | No | Base URL of tenant-manager. When discovery for a trusted provider fails, the agent looks up the last path segment of its issuer as a tenant display name and retries discovery under the realm name that tenant-manager returns. Empty disables the lookup, so a provider whose issuer ends in a tenant display name does not bootstrap, and its discovery failure ends with `if '<segment>' is a tenant display name, set AUTHZ_TENANT_MANAGER_URL to the address of tenant-manager so that the agent can look up its realm name`. The chart sets it from its `AUTHZ_TENANT_MANAGER_URL` value, `http://tenant-manager:8080` by default. With lookup enabled, the agent also resolves `AUTHZ_DEFAULT_TENANT`, in a request that carries the token that `M2M_AUTH_MODE` chooses, and answers 503 on `/ready` until it succeeds. With lookup disabled, it uses the display name as the ID |
 | `AUTHZ_PAP_CLIENT_SOURCE_URL` | empty | No | Base URL of the policy source; empty disables the pull |
 | `AUTHZ_PAP_CLIENT_PULL_INTERVAL` | `30` | No | Seconds between pulls; `0` disables the pull |
-| `AUTHZ_DEFAULT_TENANT` | `default` | No | Display name of the tenant a check request is decided in when it names none in the `tenant_id` parameter or the `Tenant` header ([The tenant of a request](#the-tenant-of-a-request)); resolved to the tenant ID through `AUTHZ_TENANT_MANAGER_URL`. White space around the name is ignored. An empty name stops the start |
+| `AUTHZ_DEFAULT_TENANT` | `default` | No | Display name of the tenant a check request is decided in when it names none in the `tenant_id` parameter or the `Tenant` header ([The tenant of a request](#the-tenant-of-a-request)); resolved to the tenant ID through `AUTHZ_TENANT_MANAGER_URL`. Any name is accepted, such as `North West`. White space around it is ignored, and an empty name stops the start |
 | `AUTHZ_PIP_TIMEOUT` | `2` | No | Seconds a policy waits for one call of a PIP, at least `1`; a call that takes longer is a failed PIP, as is a response whose status is other than 200 ([Status codes and redirects of a PIP](#status-codes-and-redirects-of-a-pip)), whose body exceeds the limit of a PIP response or would take the answers of the decision request past their memory limit ([Limits](#limits)), or whose body is not empty and is not one JSON value, such as an HTML page or truncated JSON. A request may wait for several calls in turn: [How long a request waits for a PIP](#how-long-a-request-waits-for-a-pip) |
 | `AUTHZ_ENTITLEMENTS_URL` | empty | No | Base URL of the entitlements service, which a condition on `subject.entitledResources` calls with a GET of `/api/v3/user-entitlements/user/<subject id>` and the tenant of the decision in the `Tenant` header, once per decision request, within `AUTHZ_PIP_TIMEOUT` and without retries. Empty makes such a condition's operand fail, and the item is denied; the `debug` line of the decision gives the reason `PIP resolution failed: subject.entitledResources` |
 | `M2M_AUTH_MODE` | `legacy` | No | `legacy`, `hybrid`, or `k8s`. Chooses the token that the agent sends ([ADR-0096](../../docs/decisions/20261105-authz-agent-adr-0096-token-the-agent-sends.md) R2); in `hybrid` the agent logs its choice at the start (R21) |
@@ -130,7 +130,7 @@ carries the `status` of the answer. The tenant is the value of the `tenant_id` p
 the default tenant. The line holds no claim, no other header, and no value of the resource.
 
 A request refused because its caller may not name the tenant, or because the default tenant has no ID yet, writes this
-line instead:
+line instead, with an empty `tenant` where the request names none and the default tenant has no ID yet:
 
 ```text
 request refused path=/access/v1/check/resource tenant=default status=403 reason=CALLER_TENANT_MISMATCH
@@ -169,20 +169,19 @@ the source names a snapshot, then 200 `{"status":"ready"}`. The 503 reason is `n
 load. With `AUTHZ_TENANT_MANAGER_URL` set, `/ready` also waits until tenant-manager resolves `AUTHZ_DEFAULT_TENANT` to
 its tenant ID, with the reason `default tenant "<name>" not resolved via tenant-manager yet`; the `debug` line of a
 check request refused for want of that ID names the same state by the reason code `DEFAULT_TENANT_NOT_TRANSLATED`. The
-agent retries the lookup after 1, 2, 4, 8, and then every 10 seconds. It logs one warning for each of the first 16 ways
-the lookup fails, such as a refused connection or an HTTP 404, and each further way at `debug`. When the lookup switches
-back to a way of failing it has already warned of, it logs that at `debug`; a failure the same as the previous one logs
-nothing. Once the name resolves, it logs at info how many attempts failed and how long they took. The reason names each
-unmet condition, separated by semicolons. `GET /health` does not wait for tenant-manager. Until tenant-manager resolves
-the name, every check route answers 503 with an empty body and `Retry-After: 60` to a request that needs the ID of the
-default tenant: one that names no tenant by `tenant_id` or `Tenant`, and one whose token in `Authorization` is not an
-M2M token and has no non-empty `tenant-id` claim, whichever tenant the request names. The policy data held under the
-name is never used for such a request. A request that names its tenant, from an M2M caller or from a caller whose
-`tenant-id` claim names that tenant, is decided as usual. Once ready, the service stays ready: a pull that fails later,
-or a later load that rejects a tenant, keeps the published snapshots and both verdicts. An empty
-`AUTHZ_PAP_CLIENT_SOURCE_URL` or an `AUTHZ_PAP_CLIENT_PULL_INTERVAL` of `0` disables the pull, and `/ready` then answers
-200 as soon as the trusted providers meet the bootstrap rules and the default tenant is resolved, with no policies
-loaded.
+agent sends the lookup with its own token, so it is not ready while it has no valid token either. It retries the lookup
+after 1, 2, 4, 8, and then every 10 seconds, and logs a warning with the cause for each failed attempt, such as a
+refused connection, an HTTP 404, or `m2m token: no token yet`. Once the name resolves, it logs `default tenant:
+tenant-manager translates "<name>" to "<ID>"` at info. The reason names each unmet condition, separated by semicolons.
+`GET /health` does not wait for tenant-manager. Until tenant-manager resolves the name, every check route answers 503
+with an empty body and `Retry-After: 60` to a request that needs the ID of the default tenant: one that names no tenant
+by `tenant_id` or `Tenant`, and one whose token in `Authorization` is not an M2M token and has no non-empty `tenant-id`
+claim, whichever tenant the request names. The policy data held under the name is never used for such a request. A
+request that names its tenant, from an M2M caller or from a caller whose `tenant-id` claim names that tenant, is decided
+as usual. Once ready, the service stays ready: a pull that fails later, or a later load that rejects a tenant, keeps the
+published snapshots and both verdicts. An empty `AUTHZ_PAP_CLIENT_SOURCE_URL` or an `AUTHZ_PAP_CLIENT_PULL_INTERVAL` of
+`0` disables the pull, and `/ready` then answers 200 as soon as the trusted providers meet the bootstrap rules and the
+default tenant is resolved, with no policies loaded.
 
 `GET /health` on the public port gives the same status, 200 `healthy` or 503 `unhealthy`, and counts the tenants
 instead of naming them: `tenants`, `served` (with a published snapshot), `rejected` (whose latest candidate was
@@ -293,11 +292,14 @@ that resolving the `Location` drops. The error reads as in:
 fetch pips: http://policy-admin:8080/access/v3/config/pips answered 302 with a redirect to https://policy-admin:8443, which is not followed: another scheme; set AUTHZ_PAP_CLIENT_SOURCE_URL to a base url whose routes answer without a redirect
 ```
 
-A lookup names its route, the name it looks up, and `AUTHZ_TENANT_MANAGER_URL`:
+A lookup of a realm names its route, the name it looks up, and `AUTHZ_TENANT_MANAGER_URL`:
 
 ```text
 http://tenant-manager:8080/api/v4/tenant-manager/registration/tenants?dns=acme answered 302 with a redirect to http://other:8080, which is not followed: another host; set AUTHZ_TENANT_MANAGER_URL to a base url whose routes answer without a redirect
 ```
+
+The warning about the default tenant ends in `set the tenant-manager URL to a base URL whose routes answer without a
+redirect`, which is the same setting.
 
 A fetch or a lookup that fails otherwise names the url that failed, shown by the same rule. Where that url is hidden,
 the error names only the kind of failure, such as `connection refused` or `the host name did not resolve`, since the
@@ -607,9 +609,10 @@ body of a response bounds one answer, and the memory of one request bounds how m
 | Body of one response of the policy source, `policySets` or `pips` | 32 MiB | The pull fails, and every tenant keeps its snapshot: [The size of a policy source response](#the-size-of-a-policy-source-response) | `components/authz-agent/internal/pull.maxSourceBody` |
 | Wait for one response of the policy source | 30 s | The pull fails, and every tenant keeps its snapshot | `components/authz-agent/internal/pull.DefaultHTTPTimeout` |
 | Time a stopping agent waits for the requests in flight, on both ports together | 10 s | The connection of a request still running is closed without an answer: [How long a request waits for a PIP](#how-long-a-request-waits-for-a-pip) | `components/authz-agent.shutdownTimeout` |
-| Wait for one lookup of `AUTHZ_DEFAULT_TENANT` in tenant-manager | 10 s | The lookup fails and is retried, and `/ready` answers 503 until one succeeds | `components/authz-agent.defaultTenantLookupTimeout` |
-| 200 answer of tenant-manager to the lookup of `AUTHZ_DEFAULT_TENANT` | 4096 bytes | A longer 200 answer is not a tenant ID, and `/ready` answers 503 until a lookup succeeds | `components/authz-agent/internal/tenantmanager.maxAnswer` |
-| Tenant ID that tenant-manager answers to the lookup of `AUTHZ_DEFAULT_TENANT` | 128 bytes | The answer is not a tenant ID, and `/ready` answers 503 until a lookup succeeds | `components/authz-agent/internal/tenantmanager.maxIDLength` |
+| Wait for one attempt to translate `AUTHZ_DEFAULT_TENANT` in tenant-manager, the wait for the agent's first token included | 5 s | The attempt fails and is retried, and `/ready` answers 503 until one succeeds | `internal/tenant.requestTimeout` |
+| Pause between two attempts to translate `AUTHZ_DEFAULT_TENANT` | 10 s | The pause starts at 1 s and doubles after each failed attempt up to this value | `internal/tenant.maxRetryDelay` |
+| 200 answer of tenant-manager to the lookup of `AUTHZ_DEFAULT_TENANT` | 1024 bytes | A longer answer is not a tenant ID, and `/ready` answers 503 until an attempt succeeds | `internal/tenant.maxResponseBytes` |
+| Tenant ID that tenant-manager answers for `AUTHZ_DEFAULT_TENANT` | 128 bytes | A longer ID fails the attempt, and `/ready` answers 503 until one succeeds | `internal/tenant.maxIDBytes` |
 
 **Text the agent cuts, and warnings it limits.** These limits bound what a response, a reason, or the log quotes, and
 how often the agent warns. Nothing fails over them.
@@ -628,7 +631,6 @@ how often the agent warns. Nothing fails over them.
 | Time between two warnings of one PIP that fails the same way | 60 s | The warning waits for the first call after the interval | `internal/regobuiltins.recordInterval` |
 | Time between two warnings of one tenant about a filter over its size limit | 60 s | The warning waits for the first such filter after the interval; the counter still counts | `components/authz-agent/internal/snapshot.filterWarnInterval` |
 | Ways of failing of one PIP that get an interval of their own | 8 | The further ways share one interval | `internal/regobuiltins.maxWays` |
-| Ways a failing lookup of `AUTHZ_DEFAULT_TENANT` is warned of | 16 | A new way of failing logs at `debug` instead of a warning | `components/authz-agent.maxWarnedStates` |
 
 A value with two or more limits lists them in the order of their constants, separated by `;`.
 
@@ -639,7 +641,8 @@ policy source response.
 Two kinds of limit stay outside the tables. The request line and the headers of a request to either port fit in 10240
 bytes, the default of the server library, which `HTTP_BUFFER_HEADER_MAX_SIZE` changes; a longer header is answered 431.
 The calls to the trusted providers wait `AUTHZ_JWKS_HTTP_TIMEOUT` and make `AUTHZ_JWKS_HTTP_RETRIES` attempts
-([Configuration](#configuration)); their other limits, and those of the call for the M2M token, are not listed here.
+([Configuration](#configuration)); their other limits, those of the realm lookups in tenant-manager included, and those
+of the call for the M2M token, are not listed here.
 
 ### The size of a policy source response
 

@@ -86,7 +86,7 @@ AUTHZ_POLICY_ADMIN_DATA_DIR: /var/lib/authz-policy-admin
 # The default `default` matches an agent whose AUTHZ_TENANT_MANAGER_URL is
 # empty. An agent with tenant-manager (the agent chart's default) resolves its
 # AUTHZ_DEFAULT_TENANT to an ID and logs it at start:
-#   default tenant: AUTHZ_DEFAULT_TENANT "default" resolved to "<ID>" via tenant-manager
+#   default tenant: tenant-manager translates "default" to "<ID>"
 # Set this key to that <ID>. When the two differ, the agent denies every check
 # request that names no tenant, while the same request naming the tenant
 # `default` is decided by the uploaded policies. Changing this key moves nothing

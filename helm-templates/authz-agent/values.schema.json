@@ -551,7 +551,7 @@
       "$id": "#/properties/AUTHZ_TENANT_MANAGER_URL",
       "type": "string",
       "title": "The AUTHZ_TENANT_MANAGER_URL schema",
-      "description": "Address of tenant-manager, used to resolve to a tenant ID a realm named by its tenant display name once discovery for that name has failed, and AUTHZ_DEFAULT_TENANT. Until AUTHZ_DEFAULT_TENANT is resolved, /ready answers 503, and so does a check request that names no tenant or whose caller is not an M2M client and has no non-empty tenant-id claim. Empty disables both lookups and uses the display name as the ID; set it empty where the namespace has no tenant-manager. Otherwise an http or https URL with no user, query, or fragment, in the characters RFC 3986 allows; the agent also checks its host, its port, and its percent-escapes when it starts",
+      "description": "Address of tenant-manager, used to resolve to a tenant ID a realm named by its tenant display name once discovery for that name has failed, and AUTHZ_DEFAULT_TENANT. AUTHZ_DEFAULT_TENANT is resolved in a request with the token that M2M_AUTH_MODE chooses. Until it is resolved, /ready answers 503, and so does a check request that names no tenant or whose caller is not an M2M client and has no non-empty tenant-id claim. Empty disables both lookups and uses the display name as the ID; set it empty where the namespace has no tenant-manager. Otherwise an http or https URL with no user, query, or fragment, in the characters RFC 3986 allows; the agent also checks its host, its port, and its percent-escapes when it starts",
       "default": "http://tenant-manager:8080",
       "examples": [
         "http://tenant-manager:8080"
@@ -634,7 +634,7 @@
       "$id": "#/properties/AUTHZ_DEFAULT_TENANT",
       "type": "string",
       "title": "The AUTHZ_DEFAULT_TENANT schema",
-      "description": "Display name of the tenant a check request is decided in when it names none; tenant-manager resolves it to the tenant ID",
+      "description": "Display name of the tenant a check request is decided in when it names none; tenant-manager resolves it to the tenant ID. The agent does not start with it empty",
       "default": "default",
       "examples": [
         "default"

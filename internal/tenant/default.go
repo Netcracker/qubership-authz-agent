@@ -46,14 +46,20 @@ const lookupPath = "/api/v4/tenant-manager/registration/tenants"
 
 // maxResponseBytes bounds the response body of tenant-manager, which is one
 // identifier.
+//
+// The Limits section of components/authz-agent/README.md lists this limit.
 const maxResponseBytes = 1024
 
 // maxIDBytes bounds the identifier that tenant-manager returns, in bytes.
+//
+// The Limits section of components/authz-agent/README.md lists this limit.
 const maxIDBytes = 128
 
 // requestTimeout bounds one attempt to translate the name, from the request to
-// the end of the response, with the redirects it follows and any wait of
-// [Config.Transport] for a token.
+// the end of the response, with the redirects it follows and the wait
+// for the first token of [Config.Tokens].
+//
+// The Limits section of components/authz-agent/README.md lists this limit.
 const requestTimeout = 5 * time.Second
 
 // firstRetryDelay is the pause after the first failed attempt. Each later
@@ -62,6 +68,8 @@ const firstRetryDelay = time.Second
 
 // maxRetryDelay is the longest pause between two attempts to translate the
 // name.
+//
+// The Limits section of components/authz-agent/README.md lists this limit.
 const maxRetryDelay = 10 * time.Second
 
 // idShape holds the characters of [validID].
@@ -93,6 +101,14 @@ func (discard) Warnf(string, ...any) {
 	// The message is dropped: Config.Log is nil.
 }
 
+// Tokens supplies the bearer token that the service sends. Ready is closed at
+// the first token. An error of Bearer, such as for a token that has expired,
+// fails the attempt before it sends a request.
+type Tokens interface {
+	Bearer() (string, error)
+	Ready() <-chan struct{}
+}
+
 // Config describes the default tenant of a deployment.
 type Config struct {
 	// Name is the name of the default tenant, [DefaultName] when empty or
@@ -104,11 +120,11 @@ type Config struct {
 	// around it is ignored. When it is empty or blank, the key is Name as given
 	// (ADR-0093 R14).
 	ManagerURL string
-	// Transport sends the request to tenant-manager, and it is where the
-	// service adds its own token: it gets no request to another scheme, host,
-	// or port than those of ManagerURL. An error from it, such as no token
-	// yet, fails the attempt, so the service stays not ready until the token
-	// comes. Nil means [http.DefaultTransport].
+	// Tokens supplies the token of each request to tenant-manager. A request
+	// that follows a redirect carries it too, and goes only to the scheme, the
+	// host, and the port of ManagerURL. Nil sends no token.
+	Tokens Tokens
+	// Transport sends the requests; nil means [http.DefaultTransport].
 	Transport http.RoundTripper
 	// Log receives the diagnostics; nil discards them.
 	Log Logger
@@ -121,6 +137,7 @@ type Default struct {
 	// endpoint is the translation request, "" without tenant-manager.
 	endpoint string
 	client   *httpclient.Client
+	tokens   Tokens
 	log      Logger
 	// key holds the key once it is known, and ready is closed when key is
 	// stored.
@@ -136,7 +153,7 @@ func NewDefault(cfg Config) (*Default, error) {
 	if name == "" {
 		name = DefaultName
 	}
-	d := &Default{name: name, log: cfg.Log, ready: make(chan struct{})}
+	d := &Default{name: name, log: cfg.Log, tokens: cfg.Tokens, ready: make(chan struct{})}
 	if d.log == nil {
 		d.log = discard{}
 	}
@@ -221,17 +238,40 @@ func (d *Default) Run(ctx context.Context) {
 	}
 }
 
+// bearer returns the token of the next request, "" without [Config.Tokens]. It
+// waits for the first token until ctx ends.
+func (d *Default) bearer(ctx context.Context) (string, error) {
+	if d.tokens == nil {
+		return "", nil
+	}
+	select {
+	case <-d.tokens.Ready():
+	case <-ctx.Done():
+	}
+	return d.tokens.Bearer()
+}
+
 // translate asks tenant-manager for the key once. It follows a redirect that
 // [httpclient.Check] admits, which keeps the scheme, the host, and the port. It
-// fails when the request fails, when a redirect is refused, when the status is
-// not 200, when the body is longer than maxResponseBytes, and when the body,
-// white space around it trimmed, does not have the form of an identifier.
+// fails when there is no token to send, when the request fails, when a redirect
+// is refused, when the status is not 200, when the body is longer than
+// maxResponseBytes, and when the body, white space around it trimmed, does not
+// have the form of an identifier.
 func (d *Default) translate(ctx context.Context) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
+	defer cancel()
+	token, err := d.bearer(ctx)
+	if err != nil {
+		return "", fmt.Errorf("tenant-manager: no token to present: %w", err)
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, d.endpoint, nil)
 	if err != nil {
 		return "", err
 	}
 	req.Header.Set("Accept", "text/plain")
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
 	resp, at, err := httpclient.Do(d.client, req)
 	if refused, ok := errors.AsType[*httpclient.RedirectError](err); ok {
 		return "", fmt.Errorf("tenant-manager: %s; set the tenant-manager URL to a base URL whose routes answer without a redirect", refused.Text(sent))

@@ -34,6 +34,7 @@ import (
 	"authz-agent/components/authz-agent/internal/pull"
 	"authz-agent/components/authz-agent/internal/urltext"
 	"authz-agent/internal/regobuiltins"
+	"authz-agent/internal/tenant"
 )
 
 // config is what the service needs to start. Every value that a setting
@@ -57,9 +58,9 @@ type config struct {
 	M2M m2m.Config
 	// Mode is the value of M2M_AUTH_MODE, one of authModes.
 	Mode string
-	// DefaultTenant is the display name of the tenant a check request is
-	// decided in when it names none; tenant-manager resolves it to the
-	// tenant's ID.
+	// DefaultTenant is the name of the tenant a check request is decided in
+	// when it names none. The tenant-manager at Authn.TenantManagerURL
+	// translates it to the tenant's ID; with an empty URL it is the ID.
 	DefaultTenant string
 	// PIPTimeout bounds one call of a PIP the generated policies make.
 	PIPTimeout time.Duration
@@ -177,7 +178,7 @@ func (s *settings) config(tokenFile string) config {
 			TokenFile:        tokenFile,
 			WatchInterval:    m2m.DefaultWatchInterval,
 		},
-		DefaultTenant:   s.name("AUTHZ_DEFAULT_TENANT", "default", "a tenant display name"),
+		DefaultTenant:   s.name("AUTHZ_DEFAULT_TENANT", tenant.DefaultName, "a tenant display name"),
 		PIPTimeout:      s.seconds("AUTHZ_PIP_TIMEOUT", 1, regobuiltins.DefaultTimeout),
 		EntitlementsURL: s.httpURL("AUTHZ_ENTITLEMENTS_URL"),
 	}

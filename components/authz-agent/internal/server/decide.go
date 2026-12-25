@@ -138,11 +138,11 @@ func (s *Server) failed(c *fiber.Ctx, what, tenant string, err error) error {
 // admission token, with its authError; a failed evaluation, with 500; or a
 // [refusal].
 //
-// While tenant-manager has not resolved the name of the default tenant, a
-// request that names no tenant, and a caller that is not M2M and has no
-// non-empty tenant-id claim ([hasTenantClaim]), need the ID of the default
-// tenant, so
-// they get [defaultTenantNotTranslated] before [callerMayReach] is asked.
+// While tenant-manager has not resolved the name of the default tenant, so
+// that [Options.DefaultTenant] returns "", a request that names no tenant, and
+// a caller that is not M2M and has no non-empty tenant-id claim
+// ([hasTenantClaim]), need the ID of the default tenant, so they get
+// [defaultTenantNotTranslated] before [callerMayReach] is asked.
 // Such a caller gets it even when the request names another tenant, which
 // [callerMayReach] would compare with the ID.
 func (s *Server) admit(c *fiber.Ctx) (input, admission map[string]any, answered func() error) {
@@ -153,10 +153,13 @@ func (s *Server) admit(c *fiber.Ctx) (input, admission map[string]any, answered 
 		s.opts.Log.ErrorC(ctx, "admission failed: %v", err)
 		return nil, nil, func() error { return opaError(c, http.StatusInternalServerError, "internal_error", err.Error()) }
 	}
-	// The flag is read before the tenant: a name resolved in between then
-	// refuses the request rather than deciding it under the display name.
-	unresolved := s.opts.DefaultTenantResolved != nil && !s.opts.DefaultTenantResolved()
-	tenant, named := s.tenant(c)
+	// One read serves the whole request: the ID can become known at any
+	// moment, and the checks below have to agree on whether it is.
+	defaultTenant, unresolved := s.defaultTenant()
+	tenant, named := requestTenant(c)
+	if !named {
+		tenant = defaultTenant
+	}
 	input["tenant"] = tenant
 	if raw, refused := admission["authError"]; refused {
 		status, body, _ := legacy.AuthError(map[string]any{"authError": raw})
@@ -167,7 +170,7 @@ func (s *Server) admit(c *fiber.Ctx) (input, admission map[string]any, answered 
 	if unresolved && (!named || hasCaller && !m2mToken(claims) && !hasTenantClaim(claims)) {
 		return nil, nil, func() error { return s.reject(c, defaultTenantNotTranslated, tenant) }
 	}
-	if hasCaller && !callerMayReach(claims, tenant, s.defaultTenant()) {
+	if hasCaller && !callerMayReach(claims, tenant, defaultTenant) {
 		return nil, nil, func() error { return s.reject(c, callerTenantMismatch, tenant) }
 	}
 	return input, admission, nil
@@ -255,12 +258,15 @@ func m2mToken(claims map[string]any) bool {
 	return false
 }
 
-// defaultTenant is the default tenant, or "" without one.
-func (s *Server) defaultTenant() string {
-	if s.opts.DefaultTenant != nil {
-		return s.opts.DefaultTenant()
+// defaultTenant returns the ID of the default tenant. id is "" where
+// unresolved is set, because the ID is not known yet, and where the server has
+// no default tenant.
+func (s *Server) defaultTenant() (id string, unresolved bool) {
+	if s.opts.DefaultTenant == nil {
+		return "", false
 	}
-	return ""
+	id = s.opts.DefaultTenant()
+	return id, id == ""
 }
 
 // log reports a decision at debug: the tenant and the outcome, which the
@@ -344,22 +350,21 @@ func (s *Server) admission(ctx context.Context, input map[string]any) (map[strin
 	return m, nil
 }
 
-// tenant is the tenant a request is decided in: the query parameter
-// tenant_id, else the header Tenant, else the default tenant. A repeated
+// requestTenant returns the tenant the request names: the query parameter
+// tenant_id, else the header Tenant. named is false, and tenant "", where it
+// names none, and the request is then decided in the default tenant. A repeated
 // parameter or header has its last value, as the header has in a HEADER PIP.
 // An empty source is skipped; any other value is the tenant as received, so a query
 // parameter with a space around the name is another tenant than the name.
-// HTTP strips the spaces around a header value before it gets here. named
-// reports that the request named the tenant rather than leaving it to the
-// default.
-func (s *Server) tenant(c *fiber.Ctx) (tenant string, named bool) {
+// HTTP strips the spaces around a header value before it gets here.
+func requestTenant(c *fiber.Ctx) (tenant string, named bool) {
 	if t := lastQuery(c, tenantParameter); t != "" {
 		return t, true
 	}
 	if t := legacy.Header(c.GetReqHeaders(), tenantHeader); t != "" {
 		return t, true
 	}
-	return s.defaultTenant(), false
+	return "", false
 }
 
 // subject is the [snapshot.Subject] of the admitted request c in tenant,

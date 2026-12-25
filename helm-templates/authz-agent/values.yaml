@@ -241,8 +241,10 @@ trustedProviders:
 # tenant-manager also resolves AUTHZ_DEFAULT_TENANT to its tenant ID. Until it
 # does, `/ready` answers 503, and so does a check request that needs the default
 # tenant: one that names no tenant, and one whose caller is not an M2M client
-# and has no non-empty `tenant-id` claim. The agent keeps retrying in the
-# background.
+# and has no non-empty `tenant-id` claim. That request carries the token
+# M2M_AUTH_MODE chooses, so the agent is not ready without a valid token either.
+# The agent keeps retrying in the background and logs a warning for each failed
+# attempt.
 #
 # Empty disables both lookups: the display name is then used as the tenant ID.
 # Set it empty in a namespace with no tenant-manager, or the agent never becomes

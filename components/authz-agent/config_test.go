@@ -333,6 +333,8 @@ func TestLoadConfig_ReadsAnAcceptedValue(t *testing.T) {
 			func(c config) any { return c.PIPTimeout }, 9223372036 * time.Second},
 		{"a default tenant with white space around it", "AUTHZ_DEFAULT_TENANT", " acme ",
 			func(c config) any { return c.DefaultTenant }, "acme"},
+		{"a default tenant with a space inside", "AUTHZ_DEFAULT_TENANT", "North West",
+			func(c config) any { return c.DefaultTenant }, "North West"},
 		{"an entitlements URL", "AUTHZ_ENTITLEMENTS_URL", "https://ent",
 			func(c config) any { return c.EntitlementsURL }, "https://ent"},
 		{"the minimum of a count", "AUTHZ_JWKS_HTTP_RETRIES", "1",

@@ -133,15 +133,20 @@ func main() {
 		Entitlements: cfg.EntitlementsURL,
 	}, table, logger)
 	cfg.Pull.Snapshots = snapshots
-	tenant := newDefaultTenant(cfg.DefaultTenant, cfg.Authn.TenantManagerURL, logger)
+	defaultTenant, err := newDefaultTenant(cfg, tokens, logger)
+	if err != nil {
+		logStop("configuration of AUTHZ_TENANT_MANAGER_URL: %v", err)
+		os.Exit(1)
+	}
 	puller := newPuller(ctx, cfg.Pull, tokens)
 	opts := server.Options{
-		Log:                   logger,
-		PullNow:               puller.PullNow,
-		Health:                func() server.Report { return report(providers, puller, snapshots, tenant) },
-		Snapshots:             snapshots,
-		DefaultTenant:         tenant.Get,
-		DefaultTenantResolved: func() bool { return tenant.Unresolved() == "" },
+		Log:     logger,
+		PullNow: puller.PullNow,
+		Health: func() server.Report {
+			return report(providers, puller, snapshots, unresolvedTenant(cfg.DefaultTenant, defaultTenant))
+		},
+		Snapshots:     snapshots,
+		DefaultTenant: defaultTenant.ID,
 	}
 
 	internal, err := fiberserver.New(internalConfig()).WithPrometheus("/prometheus").Process()
@@ -160,7 +165,7 @@ func main() {
 	srv.RegisterPublic(public)
 
 	go puller.Run(ctx)
-	go tenant.Run(ctx, 10*time.Second)
+	go defaultTenant.Run(ctx)
 	if providers != nil {
 		go providers.Run(ctx)
 	}
@@ -293,11 +298,10 @@ func logStop(format string, args ...any) {
 
 // report composes the state of the loops: the trusted providers' outcome
 // under the bootstrap rules decides Healthy, and the policies' first load
-// decides Loaded, and the default tenant's lookup decides UnresolvedTenant;
-// the state of every tenant's snapshot goes along. providers may be nil;
-// puller, snapshots, and tenant may not.
+// decides Loaded; the state of every tenant's snapshot goes along, and so does
+// unresolvedTenant. providers may be nil; puller and snapshots may not.
 func report(providers *authn.Manager, puller *pull.Puller, snapshots *snapshot.Registry,
-	tenant *defaultTenant) server.Report {
+	unresolvedTenant string) server.Report {
 	r := server.Report{Healthy: true}
 	if providers != nil {
 		healthy, message, configError, details := authn.Evaluate(providers.Status())
@@ -309,6 +313,6 @@ func report(providers *authn.Manager, puller *pull.Puller, snapshots *snapshot.R
 	r.Loaded, r.Waiting = status.PoliciesLoaded, status.Waiting
 	h := snapshots.Health()
 	r.Snapshots = &h
-	r.UnresolvedTenant = tenant.Unresolved()
+	r.UnresolvedTenant = unresolvedTenant
 	return r
 }

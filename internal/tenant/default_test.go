@@ -29,8 +29,6 @@ import (
 	"testing/iotest"
 	"testing/synctest"
 	"time"
-
-	"authz-agent/internal/token/outbound"
 )
 
 const (
@@ -416,7 +414,6 @@ func TestDefault_RetriesAfterAnAnswerThatGivesNoIdentifier(t *testing.T) {
 		{"part of the identifier beside HTTP 206", reply{status: http.StatusPartialContent, body: uuid[:8]}},
 		{"status 300", reply{status: http.StatusMultipleChoices, body: uuid}},
 		{"status below 200", reply{status: http.StatusSwitchingProtocols, body: uuid}},
-		{"no token yet", reply{err: outbound.ErrNoToken}},
 		{"no connection", reply{err: errors.New("connection refused")}},
 		{"answer cut short", reply{status: http.StatusOK, body: uuid, bodyErr: errors.New("connection reset")}},
 		{"empty answer", reply{status: http.StatusOK}},

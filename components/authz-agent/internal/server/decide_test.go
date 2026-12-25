@@ -177,8 +177,8 @@ func TestTheDebugLineOfARequestRefusedBeforeItsPoliciesGivesTheStatus(t *testing
 		{"a caller of another tenant", "of-b", "?tenant_id=a", Options{Snapshots: reg}, http.StatusForbidden,
 			"tenant=a status=403 reason=CALLER_TENANT_MISMATCH"},
 		{"a default tenant without its ID", "ok", "",
-			Options{Snapshots: reg, DefaultTenant: func() string { return "a" }, DefaultTenantResolved: func() bool { return false }},
-			http.StatusServiceUnavailable, "tenant=a status=503 reason=DEFAULT_TENANT_NOT_TRANSLATED"},
+			Options{Snapshots: reg, DefaultTenant: func() string { return "" }},
+			http.StatusServiceUnavailable, "tenant= status=503 reason=DEFAULT_TENANT_NOT_TRANSLATED"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			reported := &levels{}
@@ -200,33 +200,28 @@ func TestTheDebugLineOfARequestRefusedBeforeItsPoliciesGivesTheStatus(t *testing
 func TestATenantOfTheRequestCannotBreakALineOfTheLog(t *testing.T) {
 	const doc = `{"type":"doc","operation":"read","resource":{}}`
 	reg := registry(t, `{"policySets": [`+tenantSet("a", "true")+`]}`)
-	untranslated := Options{Snapshots: reg, DefaultTenantResolved: func() bool { return false },
-		DefaultTenant: func() string { return "a\nb" }}
 	for _, tc := range []struct {
-		name, path string
-		opts       Options
-		want       string
+		name, token, path, want string
 	}{
-		{"a check with a line feed", "/access/v1/check/resource?tenant_id=x%0Ay", Options{Snapshots: reg},
+		{"a check with a line feed", "ok", "/access/v1/check/resource?tenant_id=x%0Ay",
 			`debug: decision path=authorize tenant=x\ny decisions=1 denied=1 reason="no policies are published for tenant x\ny"`},
-		{"a check with a carriage return, an escape sequence, a line separator, and a byte that is not UTF-8",
-			"/access/v1/check/resource?tenant_id=x%0D%1B[1m%E2%80%A8%FF", Options{Snapshots: reg},
+		{"a check with a carriage return, an escape sequence, a line separator, and a byte that is not UTF-8", "ok",
+			"/access/v1/check/resource?tenant_id=x%0D%1B[1m%E2%80%A8%FF",
 			`debug: decision path=authorize tenant=x\r\x1b[1m\u2028\xff decisions=1 denied=1 ` +
 				`reason="no policies are published for tenant x\r\x1b[1m\u2028\xff"`},
-		{"a check with an accented letter, a quote, a backslash, and a replacement character",
-			"/access/v1/check/resource?tenant_id=%C3%A9%22%5C%EF%BF%BD", Options{Snapshots: reg},
+		{"a check with an accented letter, a quote, a backslash, and a replacement character", "ok",
+			"/access/v1/check/resource?tenant_id=%C3%A9%22%5C%EF%BF%BD",
 			`debug: decision path=authorize tenant=é"\� decisions=1 denied=1 ` +
 				`reason="no policies are published for tenant é\"\\�"`},
-		{"a request refused before policy evaluation", "/access/v1/check/resource", untranslated,
-			`debug: request refused path=/access/v1/check/resource tenant=a\nb status=503 reason=DEFAULT_TENANT_NOT_TRANSLATED`},
+		{"a request refused before policy evaluation", "of-b", "/access/v1/check/resource?tenant_id=a%0Ab",
+			`debug: request refused path=/access/v1/check/resource tenant=a\nb status=403 reason=CALLER_TENANT_MISMATCH`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			reported := &levels{}
-			tc.opts.Log = reported
-			app := newPublicAppOver(t, map[string]string{"internals.rego": admissionStub}, tc.opts)
+			app := newPublicAppOver(t, map[string]string{"internals.rego": admissionStub}, Options{Snapshots: reg, Log: reported})
 
 			call(t, app, http.MethodPost, tc.path, doc,
-				map[string]string{"Authorization": "Bearer m2m", "Incoming-Token": "Bearer ok"})
+				map[string]string{"Authorization": "Bearer m2m", "Incoming-Token": "Bearer " + tc.token})
 
 			if want := []string{tc.want}; !slices.Equal(reported.lines, want) {
 				t.Errorf("lines = %q, want %q", reported.lines, want)
@@ -411,7 +406,12 @@ func TestDecide_ACallerWithoutATenantClaimGets503UntilTheDefaultTenantIsResolved
 	reg := registry(t, `{"policySets": [`+tenantSet("a", "true")+`,`+tenantSet("b", "true")+`]}`)
 	resolved := false
 	app := newPublicAppOver(t, map[string]string{"internals.rego": callerStub}, Options{Snapshots: reg,
-		DefaultTenant: func() string { return "a" }, DefaultTenantResolved: func() bool { return resolved }})
+		DefaultTenant: func() string {
+			if resolved {
+				return "a"
+			}
+			return ""
+		}})
 	const body = `{"type":"doc","operation":"read","resource":{}}`
 	for _, tc := range []struct {
 		name, token, tenant string
@@ -583,7 +583,12 @@ func TestDecide_TheDefaultTenantIsRefusedUntilItsNameIsResolved(t *testing.T) {
 	reg := registry(t, `{"policySets": [`+tenantSet("default", "true")+`]}`)
 	resolved := false
 	app := newPublicAppOver(t, map[string]string{"internals.rego": callerStub}, Options{Snapshots: reg,
-		DefaultTenant: func() string { return "default" }, DefaultTenantResolved: func() bool { return resolved }})
+		DefaultTenant: func() string {
+			if resolved {
+				return "default"
+			}
+			return ""
+		}})
 	m2m := map[string]string{"Authorization": "Bearer PARITY_ROLE_M2M"}
 	const (
 		read       = `{"type":"doc","operation":"read"}`
@@ -632,21 +637,23 @@ func TestDecide_TheDefaultTenantIsRefusedUntilItsNameIsResolved(t *testing.T) {
 	}
 }
 
-// tenant-manager resolves the name while the request reads the default
-// tenant: the request was admitted as unresolved, so it is refused rather
-// than decided in the policy data held under the display name.
+// A caller without a tenant claim needs the default tenant twice: as the
+// tenant of the request and as the only tenant the caller may ask about. Both
+// have to come from one read, whichever moment tenant-manager answers.
 func TestDecide_ARequestThatSawTheNameUnresolvedIsRefusedWhenItResolvesMidway(t *testing.T) {
 	reg := registry(t, `{"policySets": [`+tenantSet("default", "true")+`]}`)
-	resolved := false
+	reads := 0
 	app := newPublicAppOver(t, map[string]string{"internals.rego": callerStub}, Options{Snapshots: reg,
 		DefaultTenant: func() string {
-			resolved = true
+			reads++
+			if reads == 1 {
+				return ""
+			}
 			return "default"
-		},
-		DefaultTenantResolved: func() bool { return resolved }})
+		}})
 	const path = "/access/v1/check/resource"
 	code, got, header := callForHeaders(t, app, http.MethodPost, path, `{"type":"doc","operation":"read"}`,
-		map[string]string{"Authorization": "Bearer PARITY_ROLE_M2M"})
+		map[string]string{"Authorization": "Bearer PARITY_NONE"})
 	if code != 503 || got != "" || header.Get("Retry-After") != "60" {
 		t.Errorf("POST %s = %d %q Retry-After %q, want 503 \"\" Retry-After \"60\"",
 			path, code, got, header.Get("Retry-After"))

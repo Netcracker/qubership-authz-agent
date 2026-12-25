@@ -13,7 +13,7 @@
 // limitations under the License.
 
 // Package tenantmanager resolves a tenant's display name to its ID through
-// tenant-manager. The callers differ only in how they retry and cache.
+// tenant-manager. The agent resolves the realm of a trusted provider with it.
 package tenantmanager
 
 import (
@@ -43,14 +43,10 @@ const LookupPath = "/api/v4/tenant-manager/registration/tenants"
 var id = regexp.MustCompile(`^[A-Za-z0-9._-]{1,` + strconv.Itoa(maxIDLength) + `}$`)
 
 // maxIDLength is the most bytes of an ID that [Lookup] accepts.
-//
-// The Limits section of components/authz-agent/README.md lists this limit.
 const maxIDLength = 128
 
 // maxAnswer is the most bytes a 200 answer of tenant-manager may have; a
 // longer one is no ID, whatever its first bytes hold.
-//
-// The Limits section of components/authz-agent/README.md lists this limit.
 const maxAnswer = 4096
 
 // ValidID reports whether s has the shape [Lookup] accepts for an ID: 1 to
