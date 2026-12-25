@@ -1099,7 +1099,9 @@ paths:
         sent in one request (`LIMIT_EXCEEDED`). Duplicate IDs within the body
         or colliding (for added or changed obligations) with another domain of
         the same tenant answer `400 DUPLICATE_ELEMENT`. Subset removals receive
-        the ADR-0112 R17 exemption.
+        the ADR-0112 R17 exemption for tenant and installation byte limits;
+        duplicate IDs within the body and growth of the `v3_obligations`
+        collection response past 24 MiB are not exempted.
       parameters:
         - $ref: '#/components/parameters/ObligationDomainName'
         - $ref: '#/components/parameters/TenantID'

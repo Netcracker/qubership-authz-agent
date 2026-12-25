@@ -244,7 +244,8 @@ POST   /access/v1/permissions/assign
   non-UUID `id` values, and duplicate `id` values within the body or across domains of the same tenant answer `400`.
   Obligations count toward tenant and installation stored bytes (`MaxTenantBytes`, `MaxTotalBytes`) and the `24 MiB`
   `v3_obligations` collection response limit, and do not count toward element limits. Subset removals receive the
-  ADR-0112 R17 exemption.
+  ADR-0112 R17 exemption for tenant and installation byte limits; duplicate IDs within the body and growth of the
+  `v3_obligations` response past 24 MiB are not exempted.
 - `GET /access/v1/permissions/list` extracts and aggregates all permissions referenced through `subject.permissions`
   across `ACTIVE` top-level policy sets of the tenant (`IN`/`NOT IN`, `CONTAINS`/`NOT CONTAINS`,
   `CONTAINS ANY`/`NOT CONTAINS ANY`), inheriting `deprecated` down the tree and combining multiple references with
