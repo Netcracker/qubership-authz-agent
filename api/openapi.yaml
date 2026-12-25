@@ -850,7 +850,8 @@ components:
         line of the agent gives the reason code, such as `TOKEN_EXPIRED`.
 
         A refused `Incoming-Token` is no 401: the answer is 200 and denies
-        every resource of the request.
+        every resource of the request, unless the request gets a 403 or a
+        503.
       headers:
         WWW-Authenticate:
           description: |
@@ -903,7 +904,10 @@ components:
         of the token in `Authorization`, which is checked all the same.
         Without this header, or with an empty value, the token in
         `Authorization` is the subject's. When this token is refused, the
-        answer is 200 and denies every resource of the request.
+        answer is 200 and denies every resource of the request. The 403 and
+        the 503 of the operation take precedence: a caller that may not ask
+        about the tenant of the request gets 403 whether this token is
+        accepted or refused.
       schema:
         type: string
     AuthorizationTypeHeader:

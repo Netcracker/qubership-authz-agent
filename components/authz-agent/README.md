@@ -79,13 +79,14 @@ is in use. The agent then stops when it opens its listeners. The line names the 
 public listener on AUTHZ_PUBLIC_ADDR="0.0.0.0:8080": listen tcp 0.0.0.0:8080: bind: address already in use
 ```
 
-The agent and the base image's entrypoint read these files at fixed paths, and the deployment puts them there:
+The agent and the base image's entrypoint read these files, and the deployment puts them at these paths:
 
 | Path | What |
 | --- | --- |
 | `/etc/authz/providers` | The provider files, each named `*.json`, which name the providers whose tokens the agent accepts: [The tokens the agent accepts](#the-tokens-the-agent-accepts). The agent reads them at the start alone, and a directory without a usable provider stops the start |
 | `/etc/topology/data` | The topology of a composite, whose namespaces the agent accepts Kubernetes tokens from besides its own. The agent reads it every 20 seconds while the provider `kubernetes` is configured, and needs no such file: without a readable one it accepts its own namespace alone and logs a warning |
 | `/var/run/secrets/tokens/netcracker/token` | The token that the agent sends in `k8s`, and in `hybrid` when a file is present here at the start (ADR-0096 R2): the projected token for the audience `netcracker`, which the chart mounts here. The agent reads it again every 15 seconds (R22) |
+| `/var/run/secrets/tokens/kubernetes/token` | The token that the agent sends to the API server when it loads the keys of the provider `kubernetes`. The path is `jwksBearerTokenFile` of the provider file, and this one is what the chart writes there and mounts, unless `trustedProviders.kubernetes.jwksAuthentication` is `none`. The agent reads the file before each load of the keys, and one that is missing or empty at the start stops the start |
 | `/tmp/cert` | Private CA certificates in `.crt`, `.cer`, and `.pem` files, added to the system trust store by the base image's entrypoint when the container starts; see [Trusting a private CA](#trusting-a-private-ca) |
 
 The base image's entrypoint also reads `SIGTERM_EXIT_DELAY` (default `10`, not read by the agent and not set by the

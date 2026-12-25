@@ -6,8 +6,8 @@ executed as a Job inside that cluster. CI runs the same Makefile targets
 (`.github/workflows/integration-tests.yaml`), and the image CA check of [Related checks](#7-related-checks) after it
 builds the images.
 
-> Scope: runtime integration only. OPA contract tests, the chart render check, the image CA check, and the parity replay
-> are in [Related checks](#7-related-checks) at the end.
+> Scope: runtime integration only. The chart render check, the image CA check, and the parity replay are in
+> [Related checks](#7-related-checks) at the end.
 
 ---
 
