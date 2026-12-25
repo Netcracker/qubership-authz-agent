@@ -134,7 +134,11 @@ it, answer 200, and read each value from its source at most once per request and
      gets 200, and each resource whose conditions do not read that PIP gets its decision (R8);
   5. a target such as `subject.permissionScope.region IS EMPTY OR resource.a == 'y'`, outside an `iterate`, holds for a
      resource with `a` equal to `y`, so an ALLOW rule under it can allow, where legacy stops at the first operand and
-     does not apply the node (R21).
+     does not apply the node (R21);
+  6. for a subject of the type `SERVICE` or `ANONYMOUS`, a condition over `subject.entitledResources` can hold through
+     another operand of an `OR` or through a `NOT`, such as `subject.entitledResources.of('doc').as('owner') CONTAINS
+     resource.id OR subject.type == 'SERVICE'`, so an ALLOW rule with it can allow, where legacy stops at the
+     entitlements and does not apply the rule (R18).
 
 #### Telemetry
 
@@ -186,15 +190,17 @@ it, answer 200, and read each value from its source at most once per request and
 - **R18** (`client`). The call that reads the permission scope and the call to the entitlements service put the value of
   `subject.id` into their path, and that value has to meet R16 as the value of `${subject.id}` does. The entitlements
   service is called for a subject of the type `USER` only. For `SERVICE` and `ANONYMOUS` the agent makes no call,
-  whatever `subject.id` holds and whether or not the service is configured, which is not a source failure, and a rule
-  that reads `subject.entitledResources` does not apply, as in legacy (`SubjectEntitledResourcesDataProvider`); no
-  golden records it. The type of the subject does not affect the permission scope. Where `subject.id` is `null` or
-  absent, the agent makes neither the call that reads the permission scope nor, for a `USER`, the call to the
-  entitlements service, and the source has a source failure. Legacy puts the string `null` into the path: the permission
-  scope service then fails, and the entitlements service answers with no entitlements, which legacy reads as an empty
-  list. The check is new behavior under ADR-0097 R6. For the entitlements of a `USER` it is a narrowing departure, which
-  allows nothing more under ADR-0097 R5: the agent denies where a condition over an empty list allows. For the
-  permission scope service legacy fails too, and R12 item 2 states the answer.
+  whatever `subject.id` holds and whether or not the service is configured. This is not a source failure: a comparison
+  that reads `subject.entitledResources` is false, and every other comparison of the condition keeps its value. A rule
+  whose condition is that comparison alone then does not apply, as in legacy (`SubjectEntitledResourcesDataProvider`),
+  and R12 item 6 states where the answers differ; no golden records either. The type of the subject does not affect the
+  permission scope. Where `subject.id` is `null` or absent, the agent makes neither the call that reads the permission
+  scope nor, for a `USER`, the call to the entitlements service, and the source has a source failure. Legacy puts the
+  string `null` into the path: the permission scope service then fails, and the entitlements service answers with no
+  entitlements, which legacy reads as an empty list. The check is new behavior under ADR-0097 R6. For the entitlements
+  of a `USER` it is a narrowing departure, which allows nothing more under ADR-0097 R5: the agent denies where a
+  condition over an empty list allows. For the permission scope service legacy fails too, and R12 item 2 states the
+  answer.
 - **R19** (`client`, `translate`). A response with status 200 of a PIP, the permission scope service, or the
   entitlements service that exceeds a limit of the agent is a source failure. No setting changes the limits. The goldens
   do not record the legacy answer to such a response. The limits are:
