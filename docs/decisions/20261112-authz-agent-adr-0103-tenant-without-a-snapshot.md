@@ -23,8 +23,7 @@ vlsi
   request that needs the default tenant before the translation, and readiness (ADR-0093 R17, R19, R21). R1 here
   replaces ADR-0093 R16 and R18.
 - [authz-agent-ADR-0095: Refuse a check request before policy evaluation](20261029-authz-agent-adr-0095-refuse-before-policy-evaluation.md):
-  the refusals that come before the answer of R1, and ADR-0095 R5, which gives the same answer by citing ADR-0093 R16
-  and R18.
+  the refusals that come before the answer of R1, and ADR-0095 R5, which uses R1.
 - [authz-agent-ADR-0097: Answer as legacy access-control, and depart from it only to narrow access or by a recorded decision](20261107-authz-agent-adr-0097-departures-from-legacy.md):
   ADR-0097 R1, the legacy answer, which no golden records for a tenant without policies.
 - [authz-agent-ADR-0100: Reject a tenant's candidate snapshot whole when it holds a form the agent cannot evaluate](20261107-authz-agent-adr-0100-forms-the-agent-cannot-evaluate.md):
@@ -59,9 +58,8 @@ status of `/health`.
 - **Tenant without a snapshot**: a tenant of the decision for which the agent has no published snapshot, because the
   policy data does not name the tenant, because its candidate snapshot was rejected at the first pull after the start,
   or because the first pull after the start has not finished. A tenant that keeps an earlier snapshot after a rejected
-  candidate (ADR-0093 R21) has a snapshot. While `AUTHZ_TENANT_MANAGER_URL` holds an address and the agent has not
-  yet translated the name of the default tenant (ADR-0093 R11), the default tenant is not a tenant without a snapshot,
-  because the agent cannot yet tell which snapshot is its own.
+  candidate (ADR-0093 R21) has a snapshot. While ADR-0093 R22 answers the requests that need the default tenant, that
+  tenant is not a tenant without a snapshot, because the agent cannot yet tell which snapshot is its own.
 
 ### Rules
 
@@ -133,7 +131,7 @@ Follow-ups:
   which counts the tenants R7 names, and has no measurement for the wait on tenant-manager that ADR-0093 R12 asks for.
 - When this record is accepted, ADR-0093 gains a line under Related ADRs that names R16 and R18 as replaced, and its
   R19 and R20 name their tenant, a tenant whose candidate snapshot was rejected at the first pull after the start,
-  instead of pointing at R18. ADR-0095 gains a line that ADR-0103 R1 replaces the citation in its R5.
+  instead of pointing at R18.
 - The release notes of #205 state that the default `AUTHZ_TENANT_MANAGER_URL` keeps an installation without
   tenant-manager not ready until the variable is set empty.
 

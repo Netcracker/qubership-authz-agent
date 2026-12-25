@@ -37,7 +37,7 @@ kichasov
   ADR-0099 R1, which R18 keeps for a request whose `Incoming-Token` failed, and the unknown target that its Terms
   define, which a target over the roles of a token that R19 refuses would be.
 - [authz-agent-ADR-0103: Deny every request of a tenant without a published snapshot, and keep readiness on /ready](20261112-authz-agent-adr-0103-tenant-without-a-snapshot.md):
-  ADR-0103 R1, the denial of every resource on each check route, which R18 and R20 use.
+  ADR-0103 R1, the denial of every resource on each check route, which R5, R18, and R20 use.
 - [authz-agent-ADR-0104: Describe the two trusted providers in a fixed directory of provider files](20261123-authz-agent-adr-0104-trusted-provider-files.md):
   ADR-0104 R21 and R26, the refusals of a token by its issuer and of an identity-provider token by its audience, and
   ADR-0104 R30, the `iss` that the log line of a refusal with `TOKEN_ISSUER_UNKNOWN` names.
@@ -78,16 +78,15 @@ and the reason code in the audit and a metric.
   4. Compare a caller that is not M2M with that tenant (ADR-0092 R4, R5).
   5. Choose the policies of that tenant and evaluate them.
 - **R2** (`handler`). A refusal in step 1 is a 401, or a 503 for `TOKEN_KEYS_UNAVAILABLE`.
-- **R3** (`handler`). A failure in step 2 does not end the request, and policy evaluation gets the reason code of the
-  failure. The exception is `TOKEN_KEYS_UNAVAILABLE`, which ends the request with a 503, because the tenant of step 3
-  cannot be known.
-- **R18** (`handler`). A request whose `Incoming-Token` failed in step 2 with a reason code other than
-  `TOKEN_KEYS_UNAVAILABLE` gets status 200 and the denial of every resource of ADR-0103 R1, whatever the policies of its
-  tenant allow. This holds on every check route of ADR-0092, `check/filter` and the bulk routes included.
+- **R3** (`handler`). A failure in step 2 does not end the request: R18 gives its answer in step 5. The exception is
+  `TOKEN_KEYS_UNAVAILABLE`, which ends the request with a 503, because the tenant of step 3 cannot be known.
+- **R18** (`handler`). In step 5, a request whose `Incoming-Token` failed in step 2 with a reason code other than
+  `TOKEN_KEYS_UNAVAILABLE` gets, instead of policy evaluation, status 200 and the denial of every resource of ADR-0103
+  R1, with the reason code as the denial reason. This holds on every check route of ADR-0092, `check/filter` and the
+  bulk routes included.
 - **R4** (`handler`). A refusal in step 4 is a 403, or a 503 for `DEFAULT_TENANT_NOT_TRANSLATED` of ADR-0093 R22.
-- **R5** (`handler`). In step 5 a tenant without data or with a rejected snapshot gets the deny of ADR-0093 R16 or R18
-  from Go. The exception is a request that ADR-0093 R22 refuses in step 5 with a 503 for
-  `DEFAULT_TENANT_NOT_TRANSLATED`.
+- **R5** (`handler`). In step 5 a tenant without a snapshot, as ADR-0103 defines it, gets the denial of ADR-0103 R1. The
+  exception is a request that ADR-0093 R22 refuses in step 5 with a 503 for `DEFAULT_TENANT_NOT_TRANSLATED`.
 
 - **R20** (`handler`). A claim `tenant-id` that is a number, a boolean, a list, or an object is a non-empty claim that
   names a tenant equal to no other tenant, the default tenant included, and equal to no key of the policy data. A claim
@@ -230,7 +229,8 @@ Negative:
   loaded.
 - A request whose `Incoming-Token` fails a check gets a denial on every check route (R18), where legacy access-control
   reads the claims of any token that decodes and decides by them. The goldens
-  `check-resource-v1-outcome/regular/it72-signed/`, `it72-alg-none/`, and `it72-expired/` record the legacy answer.
+  `check-resource-v1-outcome/regular/it72-signed/`, `it72-alg-none/`, `it72-expired/`, `it72-future/`, and
+  `it72-foreign-iss/` record the legacy answer.
 - A token in `Authorization` whose `realm_access.roles` is a string, and a token in either header whose claim is a
   number, a boolean, or an object, or a list with a `null`, a list, or an object among its elements, are refused, or
   the request denied (R19), where legacy evaluates the policies. The golden
