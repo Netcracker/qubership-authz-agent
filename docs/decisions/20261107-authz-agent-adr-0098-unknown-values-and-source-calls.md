@@ -17,8 +17,8 @@ vlsi
 #### Related ADRs
 
 - [authz-agent-ADR-0083: Compare operands as the Java values legacy reads, and a number by value](20261024-authz-agent-adr-0083-operands-as-java-values.md):
-  the comparisons it makes false, which item 8 of the unknown values leaves out, and ADR-0083 R13, the lookup limit
-  over which item 9 makes a list a failed value.
+  the comparisons it makes false, which item 8 of the unknown values leaves out, and ADR-0083 R13, which says where a
+  list is refused; item 9 makes such a list a failed value.
 - [authz-agent-ADR-0090: Read the legacy configuration export through one strict reader](20261025-authz-agent-adr-0090-one-strict-reader-for-the-legacy-export.md):
   its rule 2, the PIPs and policy sets it isolates, whose values are unknown values here.
 - [authz-agent-ADR-0097: Answer as legacy access-control, and depart from it only to narrow access or by a recorded decision](20261107-authz-agent-adr-0097-departures-from-legacy.md):
@@ -81,8 +81,8 @@ it, answer 200, and read each value from its source at most once per request and
      operator that legacy cannot apply to an attribute of the resource that is `null`. A comparison under `<`, `<=`,
      `>`, or `>=` with a number or a boolean that a GENERAL PIP returned is not an unknown value of this item:
      ADR-0083 R12 decides it;
-  9. a value over a limit of R20, or a list over the lookup limit of ADR-0083 R13, which a source other than the
-     permission scope service returned or the tenant's MAPPING tables grant as the subject's permissions.
+  9. a value over a limit of R20, or a list that ADR-0083 R13 refuses, which a source other than the permission scope
+     service returned or the tenant's MAPPING tables grant as the subject's permissions.
 - **Failed value**: an unknown value of item 1, 2, 6, 8, or 9 of the list above. Items 4, 5, and 7 are unknown values
   that are not failed values: R2 alone decides a resource that depends on them.
 - **Key**: a source together with the request it sends: the URL, the method, the headers, and the body.
@@ -147,9 +147,9 @@ it, answer 200, and read each value from its source at most once per request and
   where the outcome is success or the kind of failure, one outcome per call. A second counter counts, by the tenant, the
   source, and the reason, the values that the agent read from a successful call, or that the tenant's MAPPING tables
   grant under the source `subject.permissions`, and then refused: a record over the limit of R19 item 2, a value over a
-  limit of R20, or a list over the lookup limit of ADR-0083 R13. The rate of failed calls of a source is computable from
-  the first counter, and the share of its successful calls whose value was refused from the two together. Together they
-  answer how often a source fails.
+  limit of R20, or a list that ADR-0083 R13 refuses. The rate of failed calls of a source is computable from the first
+  counter, and the share of its successful calls whose value was refused from the two together. Together they answer how
+  often a source fails.
 
 #### Reading a source
 
@@ -157,10 +157,9 @@ it, answer 200, and read each value from its source at most once per request and
   reads as an error is a source failure. A class that legacy reads as a value is a source failure only where the
   contract of the source shows that the class means a failure: a golden of the source, a recorded answer of a released
   version of it, or an answer of the team that owns it. R15, R17, and R19 are the exceptions: each makes a response a
-  source failure without such a contract. R20 and ADR-0083 R13 depart from the first sentence too: a value in
-  a response with status 200 that is over a limit of R20, or a list over the lookup limit of ADR-0083 R13, is a failed
-  value of item 9, not a source failure, except in an answer of the permission scope service, which R20 makes a source
-  failure.
+  source failure without such a contract. R20 and ADR-0083 R13 depart from the first sentence too: a value in a response
+  with status 200 that is over a limit of R20, or a list that ADR-0083 R13 refuses, is a failed value of item 9, not a
+  source failure, except in an answer of the permission scope service, which R20 makes a source failure.
 - **R6** (`client`). A 404 from the permission scope service is a source failure. Legacy reads it as an empty scope.
 - **R15** (`client`). A GENERAL PIP response is a value only when its status is 200. A response with status 200 whose
   body is not empty and is not one JSON value, such as plain text, an HTML page, or a truncated document, is a source
@@ -212,9 +211,9 @@ it, answer 200, and read each value from its source at most once per request and
   4. an answer of the permission scope service with more than 10000 policies.
 - **R20** (`translate`). A value that a condition reads, which a source returned or the tenant's MAPPING tables grant
   as the subject's permissions, is a failed value of item 9 when it is over one of these limits. A value of a pass of
-  the permission scope over one of them, or over the lookup limit of ADR-0083 R13, is instead a source failure of the
-  permission scope service for the decision request, so every iterate over the scope fails. No setting changes the
-  limits. The goldens do not record the legacy answer to such a value. The limits are:
+  the permission scope that is over one of them, or a list of a pass that ADR-0083 R13 refuses, is instead a source
+  failure of the permission scope service for the decision request, so every iterate over the scope fails. No setting
+  changes the limits. The goldens do not record the legacy answer to such a value. The limits are:
   1. more than 10000 elements, counting the elements of its lists and the members of its objects at every level of
      nesting;
   2. a string, a member key, or a number longer than 65536 bytes;

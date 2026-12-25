@@ -23,8 +23,8 @@ is reviewed.
 - [authz-agent-ADR-0097: Answer as legacy access-control, and depart from it only to narrow access or by a recorded decision](20261107-authz-agent-adr-0097-departures-from-legacy.md):
   ADR-0097 R3 and R5, under which R12 departs from legacy.
 - [authz-agent-ADR-0098: Treat a value the agent could not read as unknown, and read each value once per request](20261107-authz-agent-adr-0098-unknown-values-and-source-calls.md):
-  the unknown values, which R12 leaves to ADR-0098 R1, and item 9 of them, the lists from a source or the MAPPING
-  tables that are over the limit of R13.
+  the unknown values, which R12 leaves to ADR-0098 R1, item 9 of them, the lists from a source or the MAPPING tables
+  that R13 refuses, and ADR-0098 R20, which states what such a list does in the permission scope.
 
 ## Context
 
@@ -133,13 +133,24 @@ that number alone.
   condition ADR-0098 R1 settles as true without the comparison, such as `resource.amount <= subject.limit OR
   resource.a == 'y'` with `a` equal to `y`, allows a resource that legacy denies, and this departure allows more under
   ADR-0097 R5.
-- **R13** (`translate`). Where a list holds elements that are equal under this record and written differently, such as
-  the numbers `"1"`, `"1.0"`, and `"01"` written as strings, or a list and a string with the same text, so that looking
-  a value up among its elements would take more than 16 steps, the agent does not look a value up in the list. A list
-  that the request carries, in its body, its token, or its headers, fails the request with 400 and a message that starts
-  with `a list holds too many elements that are equal and written differently`. A list that a source returns, or that
-  the tenant's MAPPING tables grant as the subject's permissions, is a failed value of ADR-0098 (item 9 of its unknown
-  values), and ADR-0098 R20 states the answer for one in the permission scope. Legacy evaluates such a list.
+- **R13** (`translate`). A **crowded list** holds elements that are written differently and can all equal one value
+  under this record, such as the numbers `"1"`, `"1.0"`, and `"01"` written as strings, or a list and a string with the
+  same text, so many of them that looking that value up among the elements takes more than 16 steps. Sixteen strings
+  that spell one number make a list crowded, and 15 do not. A repeated element counts once, and so do two strings that
+  differ only in case. The agent refuses a crowded list on the left of `IS SUBSET` or `IS NOT SUBSET` where the value on
+  the right can change while the list stays the same. A value can change with the item of a bulk request, with the
+  operation, and with the pass of the permission scope; the operands of the condition decide it, not the number of
+  items, operations, or passes that a request has. The refusal depends on where the list comes from:
+  1. a list that the request carries, in its body, its token, or its headers, fails the request with 400 and a message
+     that starts with the operand and names the elements that equal one value;
+  2. a list that a pass of the permission scope holds is a source failure of the permission scope service, as ADR-0098
+     R20 states;
+  3. a list that another source returns, or that the tenant's MAPPING tables grant as the subject's permissions, is a
+     failed value of ADR-0098 (item 9 of its unknown values). Where the call of the source depends on the resource, the
+     value of that call alone is failed.
+
+  The agent compares a crowded list in every other place: on the right of the operator, under another operator, and
+  with a value that is the same wherever the list is the same. Legacy evaluates a crowded list everywhere.
 
 ### Justification
 
@@ -163,10 +174,12 @@ that number alone.
   strings therefore keep the legacy gap where `"5.0" <= "5"` and `"5.0" >= "5"` hold and `"5.0" == "5"` does not.
 - Falling back to text for a string `new BigDecimal` refuses was rejected. It differs from the strict rule only for
   `1e400 == 'Infinity'`, which holds in legacy because `Double.toString` prints an overflow as `Infinity`.
-- A request is untrusted input, so the cost of evaluating it has to stay linear in its size. Equal elements written
-  in many ways make one lookup visit each spelling, and a request built of them would cost the square of its size. A
-  list whose equal elements are written the same way stays below the limit, and the owner accepted the 400 for the
-  rest on 2026-12-01 (R13).
+- A request and the answers of sources are untrusted input, so the cost of evaluating them has to stay linear in their
+  size. `IS SUBSET` looks for each element of the left list on the right. Where one list on the left meets many values,
+  each of them short, the agent looks the elements of each value up in the list instead, and equal elements written in
+  many ways make one lookup visit each spelling: the cost would be the number of spellings times the number of values.
+  A single comparison, a list on the right, and the other operators have no such product. A list whose equal elements
+  are written the same way is not crowded, so a client that writes each value in one way never gets the 400 (R13).
 - A list whose repeats differ only in how a number is written holds one value for a policy author, and keying the
   repeats by value keeps a serializer that prints `5` as `5.0` from changing the decision. The owner chose that key
   (R11).
@@ -180,6 +193,8 @@ that number alone.
 
 ## Consequences
 
+- A request whose resource holds a crowded list gets 400 where a condition compares that list by `IS SUBSET` with the
+  operation or with the permission scope. Legacy evaluates such a request (R13).
 - These pairs are equal: `5.50` and `5.5`, `5`, `5.0`, and `5e0`, `05` and `5` in a list literal, `"5.0"` and `5`,
   `{"a": 1}` and `{"a": 1.0}`, `[1]` and `[1.0]`, `[1, 2]` and `[2, 1]`, `[1, 1]` and `[1]`, and `0.0` and `-0.0`.
 - These pairs differ: `{"a": 1}` and `{"a": "1"}`, and `["X"]` and `["x"]`, because a list or an object compares each
