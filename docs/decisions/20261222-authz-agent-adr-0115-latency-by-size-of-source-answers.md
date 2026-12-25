@@ -50,15 +50,16 @@ answer of more than 1200 entries.
 
 - **Entry**: one element of the list that a PIP or the entitlements service returns, one permission that the tenant's
   MAPPING tables grant to the subject, or one policy in the answer of the permission scope service.
-- **Decision time**: the time from the moment the agent has read the body of a request to the moment it starts to write
-  the answer, without the time in which the request only waits for the answers of sources.
+- **Decision time**: the median, over repeated runs of a request on two CPUs, of the time from the moment the agent has
+  read the body of the request to the moment it starts to write the answer, without the time in which the request only
+  waits for the answers of sources.
 - **Bulk request**: a request to `check/resource/bulk` or `check/resource/bulk/operations`. Every other decision request
   is a **single request**.
 - **Regular request**: a request with at most 50 items, counted as ADR-0097 R12 counts them, where each condition reads
-  at most two PIPs, and each source gives at most 50 entries. In a single request, a MAPPING PIP may give up to 1200
-  entries.
-- **Large request**: a request with at most 50 items, where each source gives at most 1200 entries, and that is not a
-  regular request.
+  at most two PIPs, each source gives at most 50 entries, and no resource holds a list of more than 50 elements. In a
+  single request, a MAPPING PIP may give up to 1200 entries.
+- **Large request**: a request with at most 50 items, where each source gives at most 1200 entries and no resource holds
+  a list of more than 50 elements, and that is not a regular request.
 
 ### Rules
 
@@ -76,7 +77,12 @@ every size to 5 ms would spend work on those cases and delay the release, so the
 the target for them (R2). The 50 ms cover the slowest single check in the table of the Context, a permission scope of
 1200 policies with nine IDs each.
 
-The agent does not control how long a source takes to answer, so the target leaves that wait out.
+The agent does not control how long a source takes to answer, so the target leaves that wait out. The median on two CPUs
+is what the table of the Context reports, and a benchmark repeats it without a load-test stand (R1, R2).
+
+The targets follow the entries that sources return. The caller sends a list in the resource, and a condition that
+compares it with a source answer reads both, so a request with a long one gets no target (R3) instead of a size class of
+its own.
 
 The owner does not want to hold a merge, or to spend much work, on rare cases (R4). A simple fix is still worth making
 at once.
@@ -99,12 +105,6 @@ Negative:
 - A request over more than 1200 entries can take any time that the limits on its input allow.
 - A bulk request whose `iterate` compares the permission scope with the resource of the item takes 16 ms for 50 items
   and 32 policies, over R1 (#421).
-- A `check/resource/bulk/operations` request that compares a resource list of 1200 elements with a source answer of the
-  same size, such as `resource.b IS SUBSET subject.g`, takes 146 ms for 50 operations, over R2.
-
-## Open points
-
-- **O1.** The machine and the statistic for R1 and R2, such as the median on two CPUs, which the table of the Context
-  uses, or a 95th percentile in the load test. The owner (`vlsi`) decides. The point affects R1 and R2.
-- **O2.** Whether a long list in the resource itself counts as entries, or leaves the request without a target. The owner
-  (`vlsi`) decides. The point affects R1, R2, and R3.
+- A request with a list of more than 50 elements in a resource can take longer than R2 gives a large request, and has no
+  target (R3). A `check/resource/bulk/operations` request that compares a resource list of 1200 elements with a source
+  answer of the same size, such as `resource.b IS SUBSET subject.g`, takes 146 ms for 50 operations.
