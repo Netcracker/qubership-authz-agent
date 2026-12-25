@@ -164,19 +164,15 @@ it, answer 200, and read each value from its source at most once per request and
   has at least one byte and is not one JSON value, such as plain text, an HTML page, or a truncated document, is a
   source failure, where legacy reads it as `null`. A response with status 200 and a body of zero bytes is the value
   `null`. A response with any other 2xx status, such as 204, is a source failure, whatever its body.
-- **R16** (`client`). The only placeholder that gets a value in the URL of a PIP call is `${subject.id}`, in the path or
-  the query. Its value goes in as written, and has to be a non-empty string of the characters `A`–`Z`, `a`–`z`, `0`–`9`,
-  `.`, `_`, `~`, and `-` that is not `.` or `..`. Where the URL holds any other placeholder, a placeholder outside its
-  path and its query, a `${subject.id}` right after `%` or after `%` and one hexadecimal digit, or a value outside that
-  set, the agent makes no call, the PIP has a source failure, and a log record names the PIP and the placeholder, the
-  first character it refuses, or that the value is empty, `.`, or `..`. Legacy calls such a URL, and with a `sub` that
-  ends in `#` or `?` it calls another resource (`r28subj-user-04-url`, `r28subj-user-05-url`). A value right after `%`
-  would complete an escape such as `%2E` or `%2F` and name another segment or path than the one the URL writes, and
-  legacy calls such a URL with the value put in. A URL whose scheme is not `http` or `https`, or that names no host, is
-  a source failure on every call, and so is a URL that holds a space, `"`, `<`, `>`, `\`, `^`, `` ` ``, `{`, `|`, or
-  `}`, or a second `#`, the characters for which legacy fails a call before it is made. Where the URL itself is refused,
-  by its scheme, its host, its characters, or a placeholder, the tenant still loads, and the internal `/health` names
-  the PIP among the failures of the load.
+- **R16** (`client`, `snapshot`). The only placeholder that gets a value in the URL of a PIP call is `${subject.id}`, in
+  the path or the query. Its value goes in as written, and has to be a non-empty string of the characters `A`–`Z`,
+  `a`–`z`, `0`–`9`, `.`, `_`, `~`, and `-` that is not `.` or `..`. Where the URL holds any other placeholder, a
+  placeholder outside its path and its query, a `${subject.id}` right after `%` or after `%` and one hexadecimal digit,
+  or a value outside that set, the agent makes no call, the PIP has a source failure, and a log record, written once per
+  PIP and kind of refusal, names the PIP and the placeholder, the first character it refuses, or that the value is
+  empty, `.`, or `..`. A URL that is not an absolute `http` or `https` URL with a host, or that `java.net.URI` does not
+  parse, such as one that holds a space or `{`, is a source failure on every call. Where the URL itself is refused, the
+  tenant still loads, and the internal `/health` names the PIP and the reason among the failures of the load.
 - **R17** (`client`). Every outgoing request of the agent, a call to a source, the pull from the policy source, and the
   lookup in tenant-manager, follows a redirect only to the scheme, host, and port of the URL it was sent to, and follows
   a limited number of redirects. A redirect to another scheme, host, or port, including from `http` to `https` on port
@@ -317,22 +313,24 @@ so it stays `null`. Every other 2xx status is a failure, as in legacy, so a PIP 
 
 A value with `/`, `?`, `#`, or `&` changes which resource a PIP call reads: it adds a path segment, starts a query or a
 fragment, or adds a parameter, and the call goes there with the agent token. Legacy substitutes only `${subject.id}`
-into a URL, and the goldens show it calling another resource for a `sub` that ends in `#` or `?`, which is a defect of
-legacy, not a behavior to keep. The owner decided on 2026-11-30 that `${subject.id}` is the only placeholder of a URL,
-and that its value passes an allowlist of the unreserved characters of RFC 3986. For such a value, writing it as is and
+into a URL, and where it ends the URL and the `sub` holds `#` or `?`, the goldens show legacy calling the resource named
+by the text before that character (`r28subj-user-04-url`, `r28subj-user-05-url`), which is a defect of legacy, not a
+behavior to keep. The owner decided on 2026-11-30 that `${subject.id}` is the only placeholder of a URL, and that its
+value passes an allowlist of the unreserved characters of RFC 3986. For such a value, writing it as is and
 percent-encoding it give the same bytes, so the agent sends what legacy sends wherever it calls. A list of refused
-characters would let through `;`, which servers read as the end of a path segment, and `+` and `=` in a query. A segment
-`.` or `..` moves the path to another resource. The refusals are new behavior that ADR-0097 R6 requires a rule for
-(R16). The permission scope service and the entitlements service take the subject in their path, so the same allowlist
-protects them. A subject without an identifier has no scope and no entitlements to read, and the owner decided on
-2026-12-01 that the agent does not ask for the scope or the entitlements of a subject called `null`. Reading the answer
-of the entitlements service as an empty list would grant what a condition allows to a user with no entitlements (R18).
-The entitlements service stores the entitlements of users, so a call for a service or an anonymous subject would send an
-identifier that names no user, and an outage of the service would deny a subject that legacy decides without it (R18). A
-redirect to another host or port would send the call, and the agent token with it, where the configuration did not
-point, and one from `http` to `https` changes the server that answers; limiting the number of redirects ends a loop. The
-owner decided on 2026-12-02 that this holds for the entitlements service too, where legacy follows such a redirect
-(R17).
+characters would let through `;`, which servers read as the end of a path segment, and `+` and `=` in a query. An empty
+value leaves the segment out, `.` and `..` move the path, and a value right after `%` completes an escape such as `%2F`,
+so each names another resource. Legacy fails a call to a URL that `java.net.URI` does not parse before it makes the
+call. The refusals are new behavior that ADR-0097 R6 requires a rule for (R16). The permission scope service and the
+entitlements service take the subject in their path, so the same allowlist protects them. A subject without an
+identifier has no scope and no entitlements to read, and the owner decided on 2026-12-01 that the agent does not ask for
+the scope or the entitlements of a subject called `null`. Reading the answer of the entitlements service as an empty
+list would grant what a condition allows to a user with no entitlements (R18). The entitlements service stores the
+entitlements of users, so a call for a service or an anonymous subject would send an identifier that names no user, and
+an outage of the service would deny a subject that legacy decides without it (R18). A redirect to another host or port
+would send the call, and the agent token with it, where the configuration did not point, and one from `http` to `https`
+changes the server that answers; limiting the number of redirects ends a loop. The owner decided on 2026-12-02 that this
+holds for the entitlements service too, where legacy follows such a redirect (R17).
 
 One decision request has to fit the memory and the time of one decision. The agent holds every answer of a request until
 the request ends, decoded, and builds one pass of every iterate for each policy of the permission scope, so a source
@@ -404,9 +402,9 @@ Negative:
 - A request for one resource type can check a value or call a source that only a rule for another type needs, where that
   rule names its type in the condition. An attribute of the resource over a limit then refuses the request (R22).
 - A failed permission scope service can deny a request that every node below the `iterate` excludes (R23).
-- A `subject.id` with a character outside the set of R16, such as the `:` of an id that an identity provider builds from
-  several parts, makes the permission scope, the entitlements, and each PIP whose URL holds `${subject.id}` fail (R16,
-  R18). The owner expects no such id.
+- A `subject.id` that is empty (`g75-url-sub-empty`), or that holds a character outside the set of R16, such as the `:`
+  of an id that an identity provider builds from several parts, makes the permission scope, the entitlements, and each
+  PIP whose URL holds `${subject.id}` fail (R16, R18). The owner expects no such id.
 - A resource that one rule allows is denied when the condition of another applicable rule depends on a failed source
   (R11), as in legacy under `PERMIT_UNLESS_DENY` and `DENY_OVERRIDES`.
 
@@ -414,7 +412,6 @@ Follow-ups:
 
 - #205 denies a resource whose failure was read only in a target with the reason `no policy of the tenant allows the
   operation on the resource`, where R4 names the failed source.
-
 
 ## Open points
 
