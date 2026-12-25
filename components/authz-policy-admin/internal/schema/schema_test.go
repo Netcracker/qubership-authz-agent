@@ -918,6 +918,8 @@ func TestMigrations_KeyColumnsUseByteOrderCollation(t *testing.T) {
 		{"pips", "tenant"},
 		{"pips", "name"},
 		{"pips", "domain"},
+		{"obligations", "tenant"},
+		{"obligations", "domain"},
 		{"collection_state", "collection"},
 		{"collection_sizes", "form"},
 		{"tenant_collection_sizes", "tenant"},

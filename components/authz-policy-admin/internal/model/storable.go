@@ -291,7 +291,7 @@ func checkObligationsStorable(body []byte, numberLimit int) []Error {
 		return count <= maxObligationUploadEntries
 	})
 	if !isArray {
-		if text := firstProblem(body, numberLimit); text != "" {
+		if text := firstProblem(body, nil, numberLimit); text != "" {
 			return []Error{{Code: FormatInvalid, Record: -1, Text: text}}
 		}
 		return nil
@@ -304,7 +304,7 @@ func checkObligationsStorable(body []byte, numberLimit int) []Error {
 	var errs []Error
 	idx := 0
 	scanJSONArrayElements(body, func(elem []byte) bool {
-		if text := firstProblem(elem, numberLimit); text != "" {
+		if text := firstProblem(elem, nil, numberLimit); text != "" {
 			element := ""
 			if members, ok := object(elem); ok {
 				element = importIDElement(members, "id")

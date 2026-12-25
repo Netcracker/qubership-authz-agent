@@ -749,12 +749,12 @@ func (p *v3ObligationsPlan) prepareFieldSetsAndHeavyBitsets() {
 			j = jEnd
 		}
 
-		if hasWild && (len(p.allConcreteRTs) == 0 || excCount < len(p.allConcreteRTs)) {
-			if !wildReadFull && len(wildRead) > 0 {
-				wildReadSolo++
+		if hasWild {
+			if !wildReadFull && len(wildRead) > 0 && wildReadSolo == 0 && wildReadCombined == 0 {
+				wildReadSolo = 1
 			}
-			if !wildWriteFull && len(wildWrite) > 0 {
-				wildWriteSolo++
+			if !wildWriteFull && len(wildWrite) > 0 && wildWriteSolo == 0 && wildWriteCombined == 0 {
+				wildWriteSolo = 1
 			}
 		}
 
@@ -3071,6 +3071,10 @@ func (p *v3ObligationsPlan) measure(shouldStop func(itemBytes, itemCount int64) 
 	baseTenant := v3OblFixedTemplateBytes + int64(len(p.tenantJSON))
 	syntheticAllLen := jsonEncodedLen("all")
 	numConcrete := len(p.allConcreteRTs)
+	allPos := 0
+	for allPos < numConcrete && p.rtTable[p.allConcreteRTs[allPos]] < "all" {
+		allPos++
+	}
 
 	wildReadState := roleWildOpState{
 		wildScratch:     p.roleWildReadScratch,
@@ -3191,7 +3195,7 @@ func (p *v3ObligationsPlan) measure(shouldStop func(itemBytes, itemCount int64) 
 			j = jEnd
 		}
 
-		hasWildOnly := hasWild && (numConcrete == 0 || k < numConcrete)
+		hasWildOnly := hasWild
 		needWildRead := hasWild && !wildReadFull && len(wildReadSets) > 0 && (hasWildOnly || anyConcNotReadFull)
 		needWildWrite := hasWild && !wildWriteFull && len(wildWriteSets) > 0 && (hasWildOnly || anyConcNotWriteFull)
 
@@ -3207,15 +3211,16 @@ func (p *v3ObligationsPlan) measure(shouldStop func(itemBytes, itemCount int64) 
 			resetWildOp(&wildWriteState, wildWriteFull, concWriteHasHeavy)
 		}
 
-		// Wildcard-only tenant: emit one synthetic "all" item.
-		if numConcrete == 0 {
-			if hasWild {
-				itemBytes += roleBase + syntheticAllLen + boolJSONLen(wildReadFull) + wildReadBytes + boolJSONLen(wildWriteFull) + wildWriteBytes
-				itemCount++
-				if shouldStop != nil && shouldStop(itemBytes, itemCount) {
-					return itemBytes, itemCount, true, nil
-				}
+		// Every role with wildcard obligations always retains its "all" item
+		// alongside any concrete resource types (ADR-0110 R3).
+		if hasWild {
+			itemBytes += roleBase + syntheticAllLen + boolJSONLen(wildReadFull) + wildReadBytes + boolJSONLen(wildWriteFull) + wildWriteBytes
+			itemCount++
+			if shouldStop != nil && shouldStop(itemBytes, itemCount) {
+				return itemBytes, itemCount, true, nil
 			}
+		}
+		if numConcrete == 0 {
 			continue
 		}
 
@@ -3281,6 +3286,10 @@ func (p *v3ObligationsPlan) build(maxBytes int64) ([][]byte, int64, int64, bool,
 	baseTenant := v3OblFixedTemplateBytes + int64(len(p.tenantJSON))
 	syntheticAllLen := jsonEncodedLen("all")
 	numConcrete := len(p.allConcreteRTs)
+	allPos := 0
+	for allPos < numConcrete && p.rtTable[p.allConcreteRTs[allPos]] < "all" {
+		allPos++
+	}
 
 	wildReadState := roleWildOpState{
 		wildScratch:     p.roleWildReadScratch,
@@ -3520,7 +3529,7 @@ func (p *v3ObligationsPlan) build(maxBytes int64) ([][]byte, int64, int64, bool,
 			j = jEnd
 		}
 
-		hasWildOnly := hasWild && (numConcrete == 0 || k < numConcrete)
+		hasWildOnly := hasWild
 		needWildRead := hasWild && !wildReadFull && len(wildReadSets) > 0 && (hasWildOnly || anyConcNotReadFull)
 		needWildWrite := hasWild && !wildWriteFull && len(wildWriteSets) > 0 && (hasWildOnly || anyConcNotWriteFull)
 
@@ -3575,7 +3584,17 @@ func (p *v3ObligationsPlan) build(maxBytes int64) ([][]byte, int64, int64, bool,
 			continue
 		}
 
-		// Linear merge of concrete RTs (0..numConcrete-1) with exception groups.
+		allEmitted := !hasWild
+		emitAllIfDue := func(beforeRank int) (bool, error) {
+			if allEmitted || beforeRank < allPos {
+				return false, nil
+			}
+			allEmitted = true
+			proj := roleBase + syntheticAllLen + boolJSONLen(wildReadFull) + wildReadBytes + boolJSONLen(wildWriteFull) + wildWriteBytes
+			return emitItem(roleName, "all", wildReadFull, nil, wildWriteFull, nil, proj)
+		}
+
+		// Linear merge of concrete RTs (0..numConcrete-1), "all" at allPos, and exception groups.
 		nextWildRT := 0
 		emitWildUpTo := func(limit int) (bool, error) {
 			if !hasWild {
@@ -3584,6 +3603,9 @@ func (p *v3ObligationsPlan) build(maxBytes int64) ([][]byte, int64, int64, bool,
 			}
 			perWild := roleBase + boolJSONLen(wildReadFull) + wildReadBytes + boolJSONLen(wildWriteFull) + wildWriteBytes
 			for nextWildRT < limit {
+				if exceeded, err := emitAllIfDue(nextWildRT); err != nil || exceeded {
+					return exceeded, err
+				}
 				rtID := p.allConcreteRTs[nextWildRT]
 				proj := perWild + p.rtJSONLen[rtID]
 				exceeded, err := emitItem(roleName, p.rtTable[rtID], wildReadFull, nil, wildWriteFull, nil, proj)
@@ -3609,6 +3631,11 @@ func (p *v3ObligationsPlan) build(maxBytes int64) ([][]byte, int64, int64, bool,
 				return nil, 0, 0, false, err
 			}
 			if exceeded {
+				return nil, itemBytes, itemCount, true, nil
+			}
+			if exceeded, err := emitAllIfDue(rtRank); err != nil {
+				return nil, 0, 0, false, err
+			} else if exceeded {
 				return nil, itemBytes, itemCount, true, nil
 			}
 			nextWildRT = rtRank + 1
@@ -3654,6 +3681,11 @@ func (p *v3ObligationsPlan) build(maxBytes int64) ([][]byte, int64, int64, bool,
 			return nil, 0, 0, false, err
 		}
 		if exceeded {
+			return nil, itemBytes, itemCount, true, nil
+		}
+		if exceeded, err := emitAllIfDue(numConcrete); err != nil {
+			return nil, 0, 0, false, err
+		} else if exceeded {
 			return nil, itemBytes, itemCount, true, nil
 		}
 	}

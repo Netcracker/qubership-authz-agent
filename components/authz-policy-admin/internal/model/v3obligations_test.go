@@ -130,8 +130,8 @@ func TestV3Obligations_FixedTemplateAndSemantics(t *testing.T) {
 		},
 	})
 	items, _, _ = assertV3Parity(t, "tenant-x", [][]byte{doc1, doc2}, false, 0)
-	if len(items) != 4 {
-		t.Fatalf("merged items = %d, want 4 (2 roles x 2 concrete RTs)", len(items))
+	if len(items) != 6 {
+		t.Fatalf("merged items = %d, want 6 (2 roles x (2 concrete RTs + all))", len(items))
 	}
 	var decoded []V3RoleObligation
 	for _, it := range items {
@@ -141,15 +141,44 @@ func TestV3Obligations_FixedTemplateAndSemantics(t *testing.T) {
 		}
 		decoded = append(decoded, v)
 	}
-	// Order: (R1, Invoice), (R1, Order), (R2, Invoice), (R2, Order)
+	// UTF-8 byte order: (R1, Invoice), (R1, Order), (R1, all), (R2, Invoice), (R2, Order), (R2, all).
 	if decoded[0].Role != "R1" || decoded[0].ResourceType != "Invoice" || !decoded[0].Read.Whitelist.FullAccess || len(decoded[0].Read.Whitelist.Fields) != 0 {
 		t.Errorf("decoded[0] = %+v", decoded[0])
 	}
 	if decoded[1].Role != "R1" || decoded[1].ResourceType != "Order" || !decoded[1].Read.Whitelist.FullAccess || len(decoded[1].Read.Whitelist.Fields) != 0 || !slices.Equal(decoded[1].Write.Whitelist.Fields, []string{"a", "c"}) {
 		t.Errorf("decoded[1] = %+v", decoded[1])
 	}
-	if decoded[2].Role != "R2" || decoded[2].ResourceType != "Invoice" || !decoded[2].Read.Whitelist.FullAccess || !decoded[2].Write.Whitelist.FullAccess {
+	if decoded[2].Role != "R1" || decoded[2].ResourceType != "all" || !decoded[2].Read.Whitelist.FullAccess || len(decoded[2].Write.Whitelist.Fields) != 0 {
 		t.Errorf("decoded[2] = %+v", decoded[2])
+	}
+	if decoded[3].Role != "R2" || decoded[3].ResourceType != "Invoice" || !decoded[3].Read.Whitelist.FullAccess || !decoded[3].Write.Whitelist.FullAccess {
+		t.Errorf("decoded[3] = %+v", decoded[3])
+	}
+	if decoded[4].Role != "R2" || decoded[4].ResourceType != "Order" || !decoded[4].Read.Whitelist.FullAccess || decoded[4].Write.Whitelist.FullAccess {
+		t.Errorf("decoded[4] = %+v", decoded[4])
+	}
+	if decoded[5].Role != "R2" || decoded[5].ResourceType != "all" || !decoded[5].Read.Whitelist.FullAccess || decoded[5].Write.Whitelist.FullAccess {
+		t.Errorf("decoded[5] = %+v", decoded[5])
+	}
+	// Verify "all" sorts strictly in UTF-8 byte order between uppercase concrete RTs and lowercase concrete RTs > "all".
+	doc3 := mustEncodeObs(t, []Obligation{{
+		ID: "55555555-5555-4555-8555-555555555555", Domain: "d3", Component: "c",
+		ResourceType: "zebra", Roles: []string{"R1"},
+		FieldPolicyOperation: "WRITE", FieldPolicyType: "WHITELIST", Fields: []string{"z"},
+	}})
+	itemsWithZebra, _, _ := assertV3Parity(t, "tenant-x", [][]byte{doc1, doc2, doc3}, false, 0)
+	var r1RTs []string
+	for _, it := range itemsWithZebra {
+		var v V3RoleObligation
+		if err := json.Unmarshal(it, &v); err != nil {
+			t.Fatalf("unmarshal zebra: %v", err)
+		}
+		if v.Role == "R1" {
+			r1RTs = append(r1RTs, v.ResourceType)
+		}
+	}
+	if !slices.Equal(r1RTs, []string{"Invoice", "Order", "all", "zebra"}) {
+		t.Errorf("R1 resourceType order = %v, want [Invoice Order all zebra]", r1RTs)
 	}
 }
 
@@ -314,7 +343,7 @@ func TestV3Obligations_ScaleAndBounds(t *testing.T) {
 		if err != nil || exceeded {
 			t.Fatalf("MeasureTenantV3Obligations(R17) = (%d, %d, %v, %v)", b, c, exceeded, err)
 		}
-		wantCount := int64(5000*2000 + 2000)
+		wantCount := int64(5000*(2000+1) + 2000)
 		if c != wantCount || b < 1<<30 {
 			t.Fatalf("R17 measure = (%d bytes, %d items), want >= 1 GiB and %d items", b, c, wantCount)
 		}
@@ -382,7 +411,7 @@ func TestV3Obligations_ScaleAndBounds(t *testing.T) {
 			{ID: "3", Domain: "d", Component: "c", ResourceType: "OnlyRT", Roles: roles, FieldPolicyOperation: "READ", FieldPolicyType: "FULL_ACCESS", Fields: []string{}},
 		})
 		b, c, exceeded, err := MeasureTenantV3Obligations("t", [][]byte{maskedDoc}, true, nil)
-		if err != nil || exceeded || c != 50000 || b <= 0 {
+		if err != nil || exceeded || c != 100000 || b <= 0 {
 			t.Fatalf("MeasureTenantV3Obligations(50k masked) = (%d, %d, %v, %v)", b, c, exceeded, err)
 		}
 		// Exact parity on smaller masked set + partially masked set (2 concrete RTs: RT1 FULL_ACCESS, RT2 WHITELIST).
@@ -399,8 +428,8 @@ func TestV3Obligations_ScaleAndBounds(t *testing.T) {
 			{ID: "3", Domain: "d", Component: "c", ResourceType: "RT2", Roles: []string{"R1"}, FieldPolicyOperation: "READ", FieldPolicyType: "WHITELIST", Fields: []string{"c2"}},
 		})
 		items, _, _ := assertV3Parity(t, "t", [][]byte{partialMasked}, false, 0)
-		if len(items) != 2 {
-			t.Fatalf("partialMasked items = %d, want 2", len(items))
+		if len(items) != 3 {
+			t.Fatalf("partialMasked items = %d, want 3 (RT1, RT2, all)", len(items))
 		}
 		var rt2 V3RoleObligation
 		if err := json.Unmarshal(items[1], &rt2); err != nil {
@@ -429,7 +458,7 @@ func TestV3Obligations_ScaleAndBounds(t *testing.T) {
 		}
 		doc := mustEncodeObs(t, obs)
 		b, c, exceeded, err := MeasureTenantV3Obligations("t", [][]byte{doc}, true, nil)
-		if err != nil || exceeded || c != 2000 || b <= 0 {
+		if err != nil || exceeded || c != 2001 || b <= 0 {
 			t.Fatalf("MeasureTenantV3Obligations(2k wild x 2k conc) = (%d, %d, %v, %v)", b, c, exceeded, err)
 		}
 
@@ -563,7 +592,7 @@ func TestV3Obligations_ScaleAndBounds(t *testing.T) {
 			t.Fatalf("plan = (heavy=%d, exc=%v, err=%v), want >= 1 heavy set", len(pBig.heavySetIDs), excBig, errBig)
 		}
 		b, c, exceeded, err := pBig.measure(nil)
-		if err != nil || exceeded || c != 100001 || b <= 0 {
+		if err != nil || exceeded || c != 150001 || b <= 0 {
 			t.Fatalf("50k partial-mask = (%d, %d, %v, %v)", b, c, exceeded, err)
 		}
 		// Exact parity on masked & unmasked (negative control) variants where the wildcard READ set
@@ -623,7 +652,7 @@ func TestV3Obligations_ScaleAndBounds(t *testing.T) {
 		}
 		doc := mustEncodeObs(t, obs)
 		b, c, exceeded, err := MeasureTenantV3Obligations("t", [][]byte{doc}, true, nil)
-		if err != nil || exceeded || c != 10000 || b <= 0 {
+		if err != nil || exceeded || c != 10001 || b <= 0 {
 			t.Fatalf("10k x 10k = (%d, %d, %v, %v)", b, c, exceeded, err)
 		}
 
@@ -934,8 +963,8 @@ func TestV3Obligations_ScaleAndBounds(t *testing.T) {
 		}
 		doc := mustEncodeObs(t, obs)
 		items, _, count := assertV3Parity(t, "t", [][]byte{doc}, false, 0)
-		if count != 2000 || len(items) != 2000 {
-			t.Fatalf("builder items = (%d, %d), want 2000", len(items), count)
+		if count != 2001 || len(items) != 2001 {
+			t.Fatalf("builder items = (%d, %d), want 2001", len(items), count)
 		}
 		var first V3RoleObligation
 		if err := json.Unmarshal(items[0], &first); err != nil {
@@ -1005,11 +1034,13 @@ func TestV3Obligations_WildcardCacheAndUniformRuns(t *testing.T) {
 			t.Fatalf("disjoint heavy sets = %d, want %d", len(pDisj.heavySetIDs), nWild+1)
 		}
 		gotBytes, gotCount, excM, errM := pDisj.measure(nil)
-		if errM != nil || excM || gotCount != nConcRT {
-			t.Fatalf("disjoint measure = (%d, %d, %v, %v), want count %d", gotBytes, gotCount, excM, errM, nConcRT)
+		if errM != nil || excM || gotCount != nConcRT+1 {
+			t.Fatalf("disjoint measure = (%d, %d, %v, %v), want count %d", gotBytes, gotCount, excM, errM, nConcRT+1)
 		}
 		all22 := slices.Concat(conc4, base18)
 		slices.Sort(all22)
+		sortedBase18 := slices.Clone(base18)
+		slices.Sort(sortedBase18)
 		var wantDisjBytes int64
 		for i := range nConcRT {
 			raw, _ := encode(V3RoleObligation{
@@ -1021,6 +1052,14 @@ func TestV3Obligations_WildcardCacheAndUniformRuns(t *testing.T) {
 			})
 			wantDisjBytes += int64(len(raw))
 		}
+		rawAll, _ := encode(V3RoleObligation{
+			ResourceType: "all",
+			Read:         V3FieldPolicy{Whitelist: V3Whitelist{FullAccess: false, Fields: sortedBase18}},
+			Write:        V3FieldPolicy{Whitelist: V3Whitelist{FullAccess: false, Fields: []string{}}},
+			TenantID:     "t",
+			Role:         "R1",
+		})
+		wantDisjBytes += int64(len(rawAll))
 		if gotBytes != wantDisjBytes {
 			t.Errorf("disjoint bytes = %d, want %d", gotBytes, wantDisjBytes)
 		}
@@ -1444,8 +1483,8 @@ func TestV3Obligations_WildcardCacheAndUniformRuns(t *testing.T) {
 			t.Fatalf("full plan = (exc=%v, err=%v)", fullPlanExc, fullPlanErr)
 		}
 		items, builtBytes, count, builtExc, builtErr := pFull.build(0)
-		if builtErr != nil || builtExc || count != nRT || len(items) != nRT {
-			t.Fatalf("p.build(0) = (items=%d, count=%d, exc=%v, err=%v), want %d", len(items), count, builtExc, builtErr, nRT)
+		if builtErr != nil || builtExc || count != nRT+1 || len(items) != nRT+1 {
+			t.Fatalf("p.build(0) = (items=%d, count=%d, exc=%v, err=%v), want %d", len(items), count, builtExc, builtErr, nRT+1)
 		}
 		if pFull.wildMaterializations != 1 {
 			t.Errorf("wildMaterializations = %d, want 1 across %d emitted items", pFull.wildMaterializations, nRT)
@@ -1486,15 +1525,15 @@ func TestV3Obligations_WildcardCacheAndUniformRuns(t *testing.T) {
 			t.Fatalf("cross-role plan: %v", errCross)
 		}
 		crossItems, crossBytes, crossCount, _, errCrossB := pCross.build(0)
-		if errCrossB != nil || crossCount != 2 || len(crossItems) != 2 {
-			t.Fatalf("cross-role build = (items=%d, count=%d, err=%v)", len(crossItems), crossCount, errCrossB)
+		if errCrossB != nil || crossCount != 4 || len(crossItems) != 4 {
+			t.Fatalf("cross-role build = (items=%d, count=%d, err=%v), want 4", len(crossItems), crossCount, errCrossB)
 		}
 		if pCross.wildMaterializations != 1 {
 			t.Errorf("cross-role wildMaterializations = %d, want 1 (shared across R1 and R2)", pCross.wildMaterializations)
 		}
 		var r1Item, r2Item V3RoleObligation
 		_ = json.Unmarshal(crossItems[0], &r1Item)
-		_ = json.Unmarshal(crossItems[1], &r2Item)
+		_ = json.Unmarshal(crossItems[2], &r2Item)
 		if !slices.Equal(r1Item.Read.Whitelist.Fields, wantItem0) {
 			t.Errorf("R1 merged READ fields = %v, want %v", r1Item.Read.Whitelist.Fields, wantItem0)
 		}
@@ -1607,14 +1646,16 @@ func TestV3Obligations_OverlapAndLightUnionCaching(t *testing.T) {
 			t.Fatalf("heavy sets = %d, want %d (singletons must stay light)", len(p.heavySetIDs), nHeavy)
 		}
 		gotBytes, gotCount, excM, errM := p.measure(nil)
-		if errM != nil || excM || gotCount != nConc {
-			t.Fatalf("measure = (%d, %d, %v, %v), want count %d", gotBytes, gotCount, excM, errM, nConc)
+		if errM != nil || excM || gotCount != nConc+1 {
+			t.Fatalf("measure = (%d, %d, %v, %v), want count %d", gotBytes, gotCount, excM, errM, nConc+1)
 		}
-		// Exact byte count per item: 20,000 heavy fields (each "h0000_0" = 9 bytes + 1 comma = 10 slots)
+		// Exact byte count per concrete item: 20,000 heavy fields (each "h0000_0" = 9 bytes + 1 comma = 10 slots)
 		// + 1 concrete field ("x00000" = 8 bytes + 1 comma = 9 slots) -> totalSlots = 200,009 -> fieldsBytes = 200,008.
 		// Fixed template (136) + "t" (3) + "R1" (4) + "RT_00000" (10) + false (5) + false (5) + 200,008 = 200,171.
+		// Plus one "all" item with "all" (5) and 20,000 heavy fields (fieldsBytes = 199,999).
 		const wantPerItem = v3OblFixedTemplateBytes + 3 + 4 + 10 + 5 + 5 + int64(nHeavy*5*10+9-1)
-		if wantTotal := int64(nConc) * wantPerItem; gotBytes != wantTotal {
+		const wantAllItem = v3OblFixedTemplateBytes + 3 + 4 + 5 + 5 + 5 + int64(nHeavy*5*10-1)
+		if wantTotal := int64(nConc)*wantPerItem + wantAllItem; gotBytes != wantTotal {
 			t.Errorf("bytes = %d, want %d", gotBytes, wantTotal)
 		}
 		if p.wildLightUniqueChecks != nHeavy {
@@ -1714,8 +1755,8 @@ func TestV3Obligations_OverlapAndLightUnionCaching(t *testing.T) {
 		if len(p.heavySetIDs) != 0 {
 			t.Fatalf("heavySetIDs = %d, want 0", len(p.heavySetIDs))
 		}
-		if _, gotCount, excM, errM := p.measure(nil); errM != nil || excM || gotCount != nRoles {
-			t.Fatalf("measure = (count=%d, exc=%v, err=%v), want %d", gotCount, excM, errM, nRoles)
+		if _, gotCount, excM, errM := p.measure(nil); errM != nil || excM || gotCount != 2*nRoles {
+			t.Fatalf("measure = (count=%d, exc=%v, err=%v), want %d", gotCount, excM, errM, 2*nRoles)
 		}
 		if len(p.wildOnlySlotLenCache) != 1 || p.wildOnlyCacheHits != nRoles-1 {
 			t.Errorf("wildOnlySlotLenCache=(len=%d, hits=%d), want (1, %d) (roles 1..254 must hit wildcard READ cache despite concrete WRITE)",
@@ -1795,7 +1836,7 @@ func TestV3Obligations_OverlapAndLightUnionCaching(t *testing.T) {
 			t.Fatalf("wild+conc plan: %v", errWC)
 		}
 		wcMeasBytes, wcMeasCount, _, errWCM := pWC.measure(nil)
-		if errWCM != nil || wcMeasCount != nRoles {
+		if errWCM != nil || wcMeasCount != 2*nRoles {
 			t.Fatalf("wild+conc measure = (%d, %d, %v)", wcMeasBytes, wcMeasCount, errWCM)
 		}
 		if len(pWC.wildOnlySlotLenCache) != 1 || pWC.wildOnlyCacheHits != nRoles-1 {
@@ -1901,11 +1942,12 @@ func TestV3Obligations_OverlapAndLightUnionCaching(t *testing.T) {
 		// -> fieldsBytes = 9,750*8 - 1 = 77,999.
 		// Fixed template (136) + "t" (3) + "R1" (4) + "RT_00000" (10) + false (5) + true (4) + 77,999 = 78,161.
 		gotBytes, gotCount, excM, errM := p.measure(nil)
-		if errM != nil || excM || gotCount != nConc {
-			t.Fatalf("measure = (%d, %d, %v, %v), want count %d", gotBytes, gotCount, excM, errM, nConc)
+		if errM != nil || excM || gotCount != nConc+1 {
+			t.Fatalf("measure = (%d, %d, %v, %v), want count %d", gotBytes, gotCount, excM, errM, nConc+1)
 		}
 		const wantPerItem = v3OblFixedTemplateBytes + 3 + 4 + 10 + 5 + 4 + int64(nComps*65*8-1)
-		if wantTotal := int64(nConc) * wantPerItem; gotBytes != wantTotal {
+		const wantAllItem = v3OblFixedTemplateBytes + 3 + 4 + 5 + 5 + 5 + int64(nComps*65*8-1)
+		if wantTotal := int64(nConc)*wantPerItem + wantAllItem; gotBytes != wantTotal {
 			t.Errorf("bytes = %d, want %d", gotBytes, wantTotal)
 		}
 
@@ -1973,8 +2015,8 @@ func TestV3Obligations_ComboTagAndDuplicateSetReuse(t *testing.T) {
 			t.Fatalf("heavySetIDs = %d, want 0", len(p.heavySetIDs))
 		}
 		measBytes, measCount, excM, errM := p.measure(nil)
-		if errM != nil || excM || measCount != nConc {
-			t.Fatalf("measure = (%d, %d, %v, %v), want count %d", measBytes, measCount, excM, errM, nConc)
+		if errM != nil || excM || measCount != nConc+1 {
+			t.Fatalf("measure = (%d, %d, %v, %v), want count %d", measBytes, measCount, excM, errM, nConc+1)
 		}
 		if p.excLightCacheHits != nConc-1 {
 			t.Errorf("excLightCacheHits = %d, want %d", p.excLightCacheHits, nConc-1)
@@ -2054,8 +2096,8 @@ func TestV3Obligations_ComboTagAndDuplicateSetReuse(t *testing.T) {
 		if len(p.heavySetIDs) != 0 {
 			t.Fatalf("heavySetIDs = %d, want 0", len(p.heavySetIDs))
 		}
-		if _, gotCount, excM, errM := p.measure(nil); errM != nil || excM || gotCount != nRoles {
-			t.Fatalf("measure = (count=%d, exc=%v, err=%v), want %d", gotCount, excM, errM, nRoles)
+		if _, gotCount, excM, errM := p.measure(nil); errM != nil || excM || gotCount != 2*nRoles {
+			t.Fatalf("measure = (count=%d, exc=%v, err=%v), want %d", gotCount, excM, errM, 2*nRoles)
 		}
 		if len(p.wildOnlySlotLenCache) != 1 || p.wildOnlyCacheHits != nRoles-1 {
 			t.Errorf("wildOnlySlotLenCache=(len=%d, hits=%d), want (1, %d)",

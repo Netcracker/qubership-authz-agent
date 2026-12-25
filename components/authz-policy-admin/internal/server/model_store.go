@@ -417,11 +417,11 @@ func readObligationsUsageRaw(ctx context.Context, tx *sql.Tx, tenant string) (us
 		if err := rows.Scan(&accounted, &doc); err != nil {
 			return validate.Usage{}, 0, fmt.Errorf("reading the obligations: %w", err)
 		}
-		canon, err := model.Canonical(doc)
+		sz, err := model.MeasurementBytes(doc)
 		if err != nil {
-			return validate.Usage{}, 0, fmt.Errorf("reading an obligation document: %w", err)
+			return validate.Usage{}, 0, fmt.Errorf("measuring an obligation document: %w", err)
 		}
-		usage.Bytes += int64(len(canon))
+		usage.Bytes += sz
 		accountedSum += accounted
 	}
 	if err := rows.Err(); err != nil {

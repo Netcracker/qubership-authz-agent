@@ -468,8 +468,8 @@ var obligationsTable = migration{
 	name: "20261221000001_obligations_table",
 	statements: []string{
 		`CREATE TABLE IF NOT EXISTS obligations (
-			tenant text NOT NULL,
-			domain text NOT NULL,
+			tenant text COLLATE "C" NOT NULL,
+			domain text COLLATE "C" NOT NULL,
 			document jsonb NOT NULL,
 			accounted_bytes bigint NOT NULL DEFAULT 0,
 			PRIMARY KEY (tenant, domain)
