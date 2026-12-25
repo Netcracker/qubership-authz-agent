@@ -18,6 +18,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -25,6 +26,7 @@ import (
 	"github.com/open-policy-agent/opa/v1/ast"
 
 	"authz-agent/internal/jsonvalue"
+	"authz-agent/internal/policyir"
 	"authz-agent/internal/regogen/spectables"
 )
 
@@ -390,6 +392,9 @@ func TestTheErrorOfAValueTooBigToLookUpNamesItsEqualElements(t *testing.T) {
 			`the value of subject.t, whose elements ["a","b","c","d","e"], ["a, b","c","d","e"], ["a","b, c","d","e"], ["a, b, c","d","e"], and 12 more compare equal to one value: `},
 		{"a long spelling", "subject.t IS SUBSET resource.a", list(`"`+long+`"`, maxLookup),
 			`the value of subject.t, whose elements "0.00000000000000000…00000000000000000e0", "0.00000000000000000…00000000000000000e1", `},
+		{"spellings of as many bytes as one is listed with", "subject.t IS SUBSET resource.a",
+			list(`"0.0000000000000000000000000000000000e%d"`, maxLookup),
+			`the value of subject.t, whose elements "0.0000000000000000000000000000000000e0", "0.0000000000000000000000000000000000e1", `},
 		{"repeats of one spelling first", "subject.t IS SUBSET resource.a", list(`"0e%d"`, maxLookup, `"0"`, `"0"`, `"0"`, `"0"`, `"0"`),
 			`the value of subject.t, whose elements "0", "0e0", "0e1", "0e2", and 13 more compare equal to one value: `},
 		{"repeats of one number first", "subject.t IS SUBSET resource.a", list(`"0e%d"`, maxLookup, `0`, `0`, `0`, `0`, `0`),
@@ -784,5 +789,191 @@ func TestAClassOutsideTheDomainOfABodyOperandFailsTheRequest(t *testing.T) {
 					tc.name, err, tc.wantErr)
 			}
 		})
+	}
+}
+
+// A comparison of two literals is answered from records that literalRecord
+// builds. For these values, the fields compared here are the ones a reference to
+// the same value reads.
+func TestALiteralRecordHoldsWhatAReferenceToItsValueReads(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		operand policyir.Operand
+	}{
+		{"a string of two segments", policyir.String{Value: "a/b"}},
+		{"an empty string", policyir.String{Value: ""}},
+		{"a string that reads as a number", policyir.String{Value: "05"}},
+		{"a number", policyir.Number{Text: "5"}},
+		{"a boolean", policyir.Bool{Value: true}},
+		{"a list of strings", policyir.List{Items: []policyir.Literal{policyir.String{Value: "A"}, policyir.String{Value: "b"}}}},
+		{"a list of numbers", policyir.List{Items: []policyir.Literal{policyir.Number{Text: "1"}, policyir.Number{Text: "2"}}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			l, err := literal(tc.operand)
+			if err != nil {
+				t.Fatalf("literal(%v): %v", tc.operand, err)
+			}
+			read := record((&Ref{}).whole(), Resolved{State: spectables.StateValue, Value: l.value})
+
+			got := literalRecord(l)
+
+			for field, v := range map[string][2]any{
+				"State":       {got.State, read.State},
+				"Class":       {got.Class, read.Class},
+				"Key":         {got.Key, read.Key},
+				"ValueKey":    {got.ValueKey, read.ValueKey},
+				"MatchKey":    {got.MatchKey, read.MatchKey},
+				"ElementKeys": {got.ElementKeys, read.ElementKeys},
+				"Length":      {got.Length, read.Length},
+				"Text":        {got.Text, read.Text},
+				"Segments":    {got.Segments, read.Segments},
+				"Number":      {got.Number, read.Number},
+			} {
+				if literalField, referenceField := fmt.Sprintf("%v", deref(v[0])), fmt.Sprintf("%v", deref(v[1])); literalField != referenceField {
+					t.Errorf("literalRecord(%v).%s = %s, want %s, as a reference reads it", tc.operand, field, literalField, referenceField)
+				}
+			}
+		})
+	}
+}
+
+// deref returns what the pointer v points to, "none" for a nil one, and v
+// itself where it is no pointer.
+func deref(v any) any {
+	r := reflect.ValueOf(v)
+	if r.Kind() != reflect.Pointer {
+		return v
+	}
+	if r.IsNil() {
+		return "none"
+	}
+	return r.Elem().Interface()
+}
+
+// A value over a limit reads as the failure of the source that gave it, and
+// the reason of the denial names that source: a PIP by its name, the
+// entitlements service, or subject.permissions.
+func TestAValueTooBigFailsTheSourceThatGaveIt(t *testing.T) {
+	big := resolved(t, "VALUE", `"`+strings.Repeat("v", maxTextBytes+1)+`"`)
+	for _, tc := range []struct {
+		name string
+		ref  Ref
+		want string
+	}{
+		{"a GENERAL PIP", Ref{ID: "r0", pip: &policyir.PIP{Name: "subject.g"}}, "subject.g"},
+		{"the entitlements service", Ref{ID: "r0", ent: &policyir.Entitled{}}, entitlementsPIP},
+		{"the mapping tables", Ref{ID: "subject.permissions", Kind: spectables.KindSubjPermissions}, "subject.permissions"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			in := &Input{refused: &refusals{}}
+
+			rec, err := in.projectRecord(tc.ref.whole(), big)
+
+			if err != nil || rec.State != string(spectables.StateError) {
+				t.Fatalf("projectRecord(%s) = state %s, error %v; want state ERROR and no error", tc.name, rec.State, err)
+			}
+			if got := in.FailedSources(); !slices.Equal(got, []string{tc.want}) {
+				t.Errorf("FailedSources() = %q, want %q", got, []string{tc.want})
+			}
+		})
+	}
+}
+
+// The roles of a request, which a simplified policy reads as strings, are
+// held to the limits of the list that a condition reads them as.
+func TestTheRolesOfARequestAreHeldToTheLimitsOfTheirList(t *testing.T) {
+	role := strings.Repeat("r", recordLimits.text)
+	full := slices.Repeat([]string{role}, recordLimits.total/recordLimits.text)
+	for _, tc := range []struct {
+		name  string
+		roles []string
+		want  overLimit
+	}{
+		{"no role", nil, withinLimits},
+		{"as many roles as the limit", slices.Repeat([]string{"r"}, recordLimits.elements), withinLimits},
+		{"one role over the limit", slices.Repeat([]string{"r"}, recordLimits.elements+1), overElements},
+		{"a role of as many bytes as the limit", []string{role}, withinLimits},
+		{"a role one byte over the limit", []string{role + "r"}, overText},
+		{"as many bytes in all as the limit", full, withinLimits},
+		{"one byte in all over the limit", append(slices.Clone(full), "r"), overTotal},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			list := make([]jsonvalue.Value, len(tc.roles))
+			for i, r := range tc.roles {
+				list[i] = r
+			}
+
+			got, asList := overRoleLimits(tc.roles), overLimits(list, recordLimits)
+
+			if got != tc.want || asList != tc.want {
+				t.Errorf("overRoleLimits = %v, overLimits of the list = %v, want both %v", got, asList, tc.want)
+			}
+		})
+	}
+}
+
+// A pass of the permission scope that lacks a value an iterate reads, or
+// holds one in a state outside its domain, fails the projection, also where
+// the other value of the pass is read.
+func TestProjectFailsOnAPassWithOneBadValueOfTwo(t *testing.T) {
+	m, err := Generate(iterateTree(t, "DENY_UNLESS_PERMIT",
+		"subject.permissionScope.domain CONTAINS resource.domain AND subject.permissionScope.region CONTAINS resource.region"),
+		table(t), DefaultOptions())
+	if err != nil {
+		t.Fatalf("Generate: %v", err)
+	}
+	body, err := ReadBody([]byte(`{"operation": "read", "type": "doc", "resource": {"domain": "d", "region": "r"}}`))
+	if err != nil {
+		t.Fatalf("ReadBody: %v", err)
+	}
+	keys := []string{`["subj","permissionScope.domain"]`, `["subj","permissionScope.region"]`}
+	for i, bad := range keys {
+		good := keys[1-i]
+		for _, tc := range []struct {
+			name string
+			pass map[string]Resolved
+			want error
+			says string
+		}{
+			{"no value of " + bad, map[string]Resolved{good: resolved(t, "VALUE", `["d"]`)}, nil, "no resolved value of " + bad},
+			{"a state outside the domain of " + bad, map[string]Resolved{good: resolved(t, "VALUE", `["d"]`),
+				bad: {State: "NO_SUCH_STATE"}}, errOutsideDomain, "is in state NO_SUCH_STATE"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				req := Request{Body: body, Values: map[string]Resolved{}, Scope: &Scope{Passes: []map[string]Resolved{tc.pass}}}
+				m.Resolve(body, req.Values)
+
+				_, err := Project(m, req)
+
+				if err == nil || !strings.Contains(err.Error(), tc.says) || !strings.Contains(err.Error(), "in pass 0") ||
+					tc.want != nil && !errors.Is(err, tc.want) {
+					t.Errorf("Project: %v, want an error of pass 0 that says %q and wraps %v", err, tc.says, tc.want)
+				}
+			})
+		}
+	}
+}
+
+// A request that carries its permission scope is projected over that scope,
+// and LoadScope, which supplies a missing one, is not called.
+func TestProjectLoadsNoScopeWhereTheRequestCarriesOne(t *testing.T) {
+	m, err := Generate(iterateTree(t, "DENY_UNLESS_PERMIT",
+		"subject.permissionScope.domain CONTAINS resource.domain"), table(t), DefaultOptions())
+	if err != nil {
+		t.Fatalf("Generate: %v", err)
+	}
+	body, err := ReadBody([]byte(`{"operation": "read", "type": "doc", "resource": {"domain": "d"}}`))
+	if err != nil {
+		t.Fatalf("ReadBody: %v", err)
+	}
+	loads := 0
+	req := Request{Body: body, Values: map[string]Resolved{}, Scope: &Scope{},
+		LoadScope: func() *Scope { loads++; return &Scope{Failed: true} }}
+	m.Resolve(body, req.Values)
+
+	in, err := Project(m, req)
+
+	if err != nil || loads != 0 || in.ScopeFailed {
+		t.Errorf("Project = error %v, %d calls of LoadScope; want no error, no call, and a scope that did not fail", err, loads)
 	}
 }
