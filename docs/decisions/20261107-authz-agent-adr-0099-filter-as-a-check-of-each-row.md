@@ -206,10 +206,10 @@ combining algorithms, restated for rows (R2).
 
 The attributes of a resource are unknown when the filter is built, which is the case ADR-0098 R1 handles. The part of a
 condition that reads the subject is known, so a rule whose subject part is false gives nothing, and the predicate
-describes the part that reads the resource (R3). A condition that a failed value leaves unknown is decided by ADR-0098
-R11, because a predicate cannot describe the value that failed (R3). A tree that allows every row answers `ALLOW`, where
-legacy sometimes writes `USE_FILTER_CONDITION` with every predicate `null`, which an application cannot add to a query
-(R4).
+describes the part that reads the resource (R3). A condition that a failed value leaves unknown is decided by
+ADR-0098 R11, because a predicate cannot describe the value that failed (R3). A tree that allows every row answers
+`ALLOW`, where legacy sometimes writes `USE_FILTER_CONDITION` with every predicate `null`, which an application cannot
+add to a query (R4).
 
 The filter must never admit a row that `check/resource` denies, so where a dialect cannot express the exact set, the
 agent gives a smaller one (R5). A placeholder without a value would leave a predicate that matches the wrong rows (R6).

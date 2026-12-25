@@ -86,9 +86,9 @@ status of `/health`.
 
 #### Readiness and health
 
-- **R4** (`startup`). The `/health` of the internal listener, like the public `/health`, is liveness under ADR-0091
-  R18: its status does not change for a tenant without a snapshot or for a default tenant whose name is not translated
-  yet, and it lists the tenants only in its body under R6.
+- **R4** (`startup`). The `/health` of the internal listener, like the public `/health`, is liveness under
+  ADR-0091 R18: its status does not change for a tenant without a snapshot or for a default tenant whose name is not
+  translated yet, and it lists the tenants only in its body under R6.
 - **R5** (`startup`). While no pull since the start has succeeded, the 503 of `/ready` names that reason, besides the
   conditions of ADR-0091 R17. `/ready` is served on the internal listener only.
 - **R6** (`snapshot`). The `/health` of the internal listener lists each tenant that the policy source names, with
