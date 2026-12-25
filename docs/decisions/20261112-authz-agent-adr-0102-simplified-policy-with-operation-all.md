@@ -118,9 +118,7 @@ Negative:
 Follow-ups:
 
 - `docs/plans/20260330-load-testing-preparation-plan.md` cites ADR-0040, a record that is not in `docs/decisions/`, for
-  the fast path that A1 rejects. The plan needs a line that this record replaces it. On #205,
-  `test/svt/profiler/README.md` and the fixtures `test/svt/profiler/wildcard-*/data.json` still describe wildcard
-  access under ADR-0040.
+  the fast path that A1 rejects. The plan needs a line that this record replaces it.
 - A parity case of the global policy on an operation other than `READ`, and on a resource type that a policy of
   another role names, would record R3 beyond the one golden that records it now.
 - Issue #89 also names a policy set uploaded in the regular form and marked `"type": "SIMPLIFIED"`, whose rule target

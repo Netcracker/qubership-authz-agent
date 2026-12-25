@@ -98,8 +98,8 @@ case:
 - If an ADR rule allows the departure: add an entry to
   `accepted_divergences.go` whose `Decision` names that rule (ADR-0097 R8),
   and mark it as allowing more if the agent allows what the golden denies
-  (ADR-0097 R9). A
-  legacy bug that allows access is kept until a rule names it (ADR-0097 R1).
+  (ADR-0097 R9). Until an entry has a field for that mark, say so in its
+  `Reason`. A legacy bug that allows access is kept until a rule names it (ADR-0097 R1).
 - If the difference is a defect of the agent that an open issue reports and
   the agent allows nothing the golden denies: add an entry to the list of
   known defects that names the issue (ADR-0097 R11). The change that fixes

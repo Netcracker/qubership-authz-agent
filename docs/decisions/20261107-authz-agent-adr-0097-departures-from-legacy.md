@@ -16,6 +16,8 @@ vlsi
 
 #### Related ADRs
 
+- [authz-agent-ADR-0082: Evaluate jsonPath with our own Go package instead of a third-party library](20261023-authz-agent-adr-0082-own-jsonpath-evaluator.md):
+  its first Negative table, departures without a numbered rule.
 - [authz-agent-ADR-0083: Compare operands as the Java values legacy reads, and a number by value](20261024-authz-agent-adr-0083-operands-as-java-values.md):
   how the agent reproduces a legacy comparison.
 - [authz-agent-ADR-0090: Read the legacy configuration export through one strict reader](20261025-authz-agent-adr-0090-one-strict-reader-for-the-legacy-export.md):
@@ -259,8 +261,9 @@ Follow-ups:
 - The substitution of `${subject.isM2M}` in `requestAttributes`, which legacy does not perform, is a decision of the
   owner without a record. It needs an ADR rule under R6.
 - The checks that R8, R9, and R11 describe need a change of the suite.
-- Two records depart from legacy without a numbered rule that names the departure, so their parity entries have no rule
-  to cite under R8: ADR-0093, whose first Negative bullet turns `tenant-claim/tc7-claim-in-the-end-user-token` from
-  `false` to `true`, and ADR-0083, which compares a number with a string by value and a list with its text in document
-  order. Each needs a numbered rule that names the departure, as ADR-0083 R12 does for an order operator over a value
-  that a GENERAL PIP returned.
+- Three records depart from legacy without a numbered rule that names the departure, so their parity entries have no
+  rule to cite under R8: ADR-0082, whose first Negative table lists the bugs of Jayway 2.9.0 that the agent does not
+  repeat, some of which allow more, such as `=~` over a missing member in the condition of a DENY rule; ADR-0093, whose
+  first Negative bullet turns `tenant-claim/tc7-claim-in-the-end-user-token` from `false` to `true`; and ADR-0083, which
+  compares a number with a string by value and a list with its text in document order. Each needs a numbered rule that
+  names the departure, as ADR-0083 R12 does for an order operator over a value that a GENERAL PIP returned.

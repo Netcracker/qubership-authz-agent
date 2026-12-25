@@ -23,8 +23,8 @@ vlsi
   ADR-0093 R19 and R21, readiness, and the snapshot a tenant keeps after its candidate is rejected.
 - [authz-agent-ADR-0097: Answer as legacy access-control, and depart from it only to narrow access or by a recorded decision](20261107-authz-agent-adr-0097-departures-from-legacy.md):
   ADR-0097 R1, the legacy answer that a partial evaluation would break, ADR-0097 R4, under which R12 names the
-  departures of a pattern that does not compile, and ADR-0097 R5, under which R7, R12, R13, and R14 name the
-  departures that allow more.
+  departures of a pattern that does not compile, and ADR-0097 R5, under which R7, R12, and R13 name the departures that
+  allow more.
 - [authz-agent-ADR-0098: Treat a value the agent could not read as unknown, and read each value once per request](20261107-authz-agent-adr-0098-unknown-values-and-source-calls.md):
   the unknown values that a policy set legacy never evaluates gives, and item 7 of its unknown values, the decision of a
   node that R10 or R13 isolates.

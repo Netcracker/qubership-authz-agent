@@ -30,7 +30,7 @@ A rule names the layer where its check runs, or several layers, in parentheses:
 | `chart` | The Helm chart and its values schema | `helm-templates/authz-agent` |
 | `image` | The image of the agent and its entrypoint | `build/authz-agent` |
 | `container` | The Compose example, the page for running the agent without Kubernetes, and the links to that page | `deploy/docker`, and the links to `deploy/docker/README.md` in `README.md` and `components/authz-agent/README.md` |
-| `translate` | The translation of a tenant's policy data into the module that decides its requests | `internal/policyir`, `internal/regobuiltins`, and `internal/regogen` (added by PR #205) |
+| `translate` | The translation of a tenant's policy data into the module that decides its requests | `internal/legacyvalue`, `internal/policyir`, `internal/regobuiltins`, and `internal/regogen` (added by PR #205) |
 | `snapshot` | Building, publishing, and rejecting a tenant's snapshot, and its state in `/health` | `components/authz-agent/internal/snapshot` (added by PR #205) |
 | `parity` | The parity suite, its goldens, and the departures it accepts | `test/parity` |
 | `docs` | The documentation of a release | `docs/`, the `README.md` of each component |
