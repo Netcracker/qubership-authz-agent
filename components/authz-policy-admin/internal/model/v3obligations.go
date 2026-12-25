@@ -3461,10 +3461,6 @@ func (p *v3ObligationsPlan) measure(shouldStop func(itemBytes, itemCount int64) 
 	baseTenant := v3OblFixedTemplateBytes + int64(len(p.tenantJSON))
 	syntheticAllLen := jsonEncodedLen("all")
 	numConcrete := len(p.allConcreteRTs)
-	allPos := 0
-	for allPos < numConcrete && p.rtTable[p.allConcreteRTs[allPos]] < "all" {
-		allPos++
-	}
 
 	wildReadState := roleWildOpState{
 		wildScratch:     p.roleWildReadScratch,

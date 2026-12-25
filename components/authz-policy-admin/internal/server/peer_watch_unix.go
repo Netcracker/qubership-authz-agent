@@ -63,7 +63,7 @@ func watchPeerDisconnect(conn net.Conn) (<-chan struct{}, func()) {
 				}
 				return true
 			}
-			if recvErr == syscall.EAGAIN || recvErr == syscall.EWOULDBLOCK {
+			if recvErr == syscall.EAGAIN || recvErr == syscall.EWOULDBLOCK || recvErr == syscall.EINTR {
 				return false
 			}
 			disconnected = true

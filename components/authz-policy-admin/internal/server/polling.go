@@ -1047,7 +1047,7 @@ func (s *Server) handleV3Polling(c fiber.Ctx) error {
 		return refused(c, "the timeout parameter is refused", []model.Error{{
 			Code:   model.FormatInvalid,
 			Record: -1,
-			Text:   "the query parameter timeout must be a base-10 integer",
+			Text:   "the query parameter timeout must appear at most once and be a base-10 integer",
 		}})
 	}
 

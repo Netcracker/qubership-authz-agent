@@ -1,6 +1,6 @@
 HTTP 400
-Content-Length: 146
+Content-Length: 170
 Content-Type: application/json; charset=utf-8
 X-Request-Id: <id>
 
-{"message":"the timeout parameter is refused","errors":[{"code":"FORMAT_INVALID","text":"the query parameter timeout must be a base-10 integer"}]}
+{"message":"the timeout parameter is refused","errors":[{"code":"FORMAT_INVALID","text":"the query parameter timeout must appear at most once and be a base-10 integer"}]}

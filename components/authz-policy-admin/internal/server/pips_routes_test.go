@@ -596,6 +596,18 @@ func TestPIPs_R20RefusesBreakingDependenciesOnDeleteAndImport(t *testing.T) {
 	assertAdminCountersMatchStored(t, config)
 }
 
+func TestPIPs_R20SparseRowWithoutJSONNameRefusesDelete(t *testing.T) {
+	config := migratedDatabase(t)
+	mux := serverOn(t, config, discardLog{})
+
+	exec(t, config, `INSERT INTO pips (tenant, name, domain, document) VALUES
+		('acme', 'subject.hdr', 'base', '{"pipType":"HEADER","header":"X-Hdr"}'),
+		('acme', 'subject.gen', 'billing', '{"pipType":"GENERAL","url":"http://pip/g","requestAttributes":{"h":"${subject.hdr}"}}')`)
+
+	refusedWith(t, request(t, mux, http.MethodDelete, pipDeleteBase+"subject.hdr", ""), "PIP_NOT_DECLARED subject.gen")
+	refusedWith(t, request(t, mux, http.MethodDelete, pipsPath+"base", ""), "PIP_NOT_DECLARED subject.gen")
+}
+
 func TestPIPs_PostAndDeleteDomainPIPsLifecycle(t *testing.T) {
 	config := migratedDatabase(t)
 	mux := serverOn(t, config, discardLog{})

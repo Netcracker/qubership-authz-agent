@@ -121,6 +121,68 @@ func TestBuildTenantV3ObligationsSnapshot_MergeSpellingAndWildcardRules(t *testi
 	}
 }
 
+func TestBuildTenantV3ObligationsSnapshot_AllInsertPosBoundaries(t *testing.T) {
+	cases := []struct {
+		name         string
+		doc          string
+		wantRTs      []string
+		wantAllPos   int
+		wantItemCnt  int64
+	}{
+		{
+			name: "all_at_start_with_wildcard_only_and_rank0_override",
+			doc: `[
+				{"component":"c","resourceType":"all","roles":["R_OVR","R_WILD"],"fieldPolicyOperation":"READ","fieldPolicyType":"WHITELIST","fields":["common"]},
+				{"component":"c","resourceType":"billing","roles":["R_OVR"],"fieldPolicyOperation":"READ","fieldPolicyType":"WHITELIST","fields":["bill"]},
+				{"component":"c","resourceType":"zebra","roles":["R_ZEBRA"],"fieldPolicyOperation":"WRITE","fieldPolicyType":"WHITELIST","fields":["z"]}
+			]`,
+			wantRTs:     []string{"billing", "zebra"},
+			wantAllPos:  0,
+			wantItemCnt: 7,
+		},
+		{
+			name: "all_in_middle_between_uppercase_and_lowercase_concrete_RTs",
+			doc: `[
+				{"component":"c","resourceType":"all","roles":["R_OVR","R_WILD"],"fieldPolicyOperation":"READ","fieldPolicyType":"WHITELIST","fields":["common"]},
+				{"component":"c","resourceType":"Invoice","roles":["R_OVR"],"fieldPolicyOperation":"READ","fieldPolicyType":"WHITELIST","fields":["inv"]},
+				{"component":"c","resourceType":"zebra","roles":["R_OVR"],"fieldPolicyOperation":"WRITE","fieldPolicyType":"WHITELIST","fields":["z"]}
+			]`,
+			wantRTs:     []string{"Invoice", "zebra"},
+			wantAllPos:  1,
+			wantItemCnt: 6,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			raw := [][]byte{[]byte(tc.doc)}
+			snap, err := BuildTenantV3ObligationsSnapshot("t1", raw, false, 24<<20)
+			if err != nil {
+				t.Fatalf("BuildTenantV3ObligationsSnapshot = %v", err)
+			}
+			if !slices.Equal(snap.ConcreteRTs, tc.wantRTs) {
+				t.Errorf("ConcreteRTs = %v, want %v", snap.ConcreteRTs, tc.wantRTs)
+			}
+			if snap.AllInsertPos != tc.wantAllPos {
+				t.Errorf("AllInsertPos = %d, want %d", snap.AllInsertPos, tc.wantAllPos)
+			}
+			if snap.UnfilteredItemCount != tc.wantItemCnt {
+				t.Errorf("UnfilteredItemCount = %d, want %d", snap.UnfilteredItemCount, tc.wantItemCnt)
+			}
+			items, itemBytes, itemCount, _, err := BuildTenantV3Obligations("t1", raw, false, 0)
+			if err != nil {
+				t.Fatalf("BuildTenantV3Obligations = %v", err)
+			}
+			if itemCount != snap.UnfilteredItemCount || itemBytes != snap.UnfilteredItemBytes {
+				t.Errorf("snapshot (items=%d, bytes=%d) != Build (items=%d, bytes=%d)",
+					snap.UnfilteredItemCount, snap.UnfilteredItemBytes, itemCount, itemBytes)
+			}
+			if int64(len(items)) != tc.wantItemCnt {
+				t.Errorf("len(items) = %d, want %d", len(items), tc.wantItemCnt)
+			}
+		})
+	}
+}
+
 func TestBuildTenantV3ObligationsSnapshot_CachedWildcardPlusConcreteOverrideAndZeroCap(t *testing.T) {
 	doc := []byte(`[
 		{"component":"c","resourceType":"all","roles":["ROLE_X"],"fieldPolicyOperation":"READ","fieldPolicyType":"WHITELIST","fields":["w1","w2"]},

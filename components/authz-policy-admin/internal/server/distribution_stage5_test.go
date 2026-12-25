@@ -30,6 +30,7 @@ import (
 	"net/url"
 	"reflect"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -2307,5 +2308,70 @@ func TestDistributionStage5_SnapshotHeadersAndFilteredLimits(t *testing.T) {
 		if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), `"code":"LIMIT_EXCEEDED"`) {
 			t.Errorf("GET %s over MaxCollectionBytes = %d %s, want 400 LIMIT_EXCEEDED", p, rec.Code, rec.Body)
 		}
+	}
+}
+
+func TestV3Obligations_UnfilteredAllInsertPosStartAndMiddleStreaming(t *testing.T) {
+	cases := []struct {
+		name       string
+		body       string
+		wantOvrRTs []string
+		wantWild   []string
+	}{
+		{
+			name: "all_at_start_before_lowercase_concrete_RTs",
+			body: `[
+				{"component":"c","resourceType":"all","roles":["R_OVR","R_WILD"],"fieldPolicyOperation":"READ","fieldPolicyType":"WHITELIST","fields":["common"]},
+				{"component":"c","resourceType":"billing","roles":["R_OVR"],"fieldPolicyOperation":"READ","fieldPolicyType":"WHITELIST","fields":["bill"]},
+				{"component":"c","resourceType":"zebra","roles":["R_ZEBRA"],"fieldPolicyOperation":"WRITE","fieldPolicyType":"WHITELIST","fields":["z"]}
+			]`,
+			wantOvrRTs: []string{"all", "billing", "zebra"},
+			wantWild:   []string{"all", "billing", "zebra"},
+		},
+		{
+			name: "all_in_middle_between_uppercase_and_lowercase_concrete_RTs",
+			body: `[
+				{"component":"c","resourceType":"all","roles":["R_OVR","R_WILD"],"fieldPolicyOperation":"READ","fieldPolicyType":"WHITELIST","fields":["common"]},
+				{"component":"c","resourceType":"Invoice","roles":["R_OVR"],"fieldPolicyOperation":"READ","fieldPolicyType":"WHITELIST","fields":["inv"]},
+				{"component":"c","resourceType":"zebra","roles":["R_OVR"],"fieldPolicyOperation":"WRITE","fieldPolicyType":"WHITELIST","fields":["z"]}
+			]`,
+			wantOvrRTs: []string{"Invoice", "all", "zebra"},
+			wantWild:   []string{"Invoice", "all", "zebra"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			config := migratedDatabase(t)
+			mux := serverOn(t, config, discardLog{})
+
+			if rec := request(t, mux, http.MethodPut, obligationsBase+"d1", tc.body); rec.Code != http.StatusOK {
+				t.Fatalf("PUT obligations = %d %s", rec.Code, rec.Body)
+			}
+			rec := request(t, mux, http.MethodGet, v3ObligationsPath, "")
+			if rec.Code != http.StatusOK {
+				t.Fatalf("GET obligations = %d %s", rec.Code, rec.Body)
+			}
+			var env struct {
+				Obligations []model.V3RoleObligation `json:"obligations"`
+			}
+			if err := json.Unmarshal(rec.Body.Bytes(), &env); err != nil {
+				t.Fatalf("unmarshal streamed obligations: %v (body=%s)", err, rec.Body)
+			}
+			var ovrRTs, wildRTs []string
+			for _, it := range env.Obligations {
+				switch it.Role {
+				case "R_OVR":
+					ovrRTs = append(ovrRTs, it.ResourceType)
+				case "R_WILD":
+					wildRTs = append(wildRTs, it.ResourceType)
+				}
+			}
+			if !slices.Equal(ovrRTs, tc.wantOvrRTs) {
+				t.Errorf("R_OVR resourceType order = %v, want %v", ovrRTs, tc.wantOvrRTs)
+			}
+			if !slices.Equal(wildRTs, tc.wantWild) {
+				t.Errorf("R_WILD resourceType order = %v, want %v", wildRTs, tc.wantWild)
+			}
+		})
 	}
 }
