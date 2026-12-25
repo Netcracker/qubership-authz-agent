@@ -23,9 +23,11 @@ kichasov
   the checks of a token, each with its reason code, and ADR-0091 R23 and R38, the code of a token whose key is not
   found.
 - [authz-agent-ADR-0092: Accept any verified token in Authorization and limit a caller that is not M2M to its tenant](20261029-authz-agent-adr-0092-tokens-in-authorization.md):
-  ADR-0092 R1 and R2, the refusals of a missing or wrong token, and ADR-0092 R4, a caller outside its tenant.
+  ADR-0092 R1 and R2, the refusals of a missing or wrong token, and ADR-0092 R4, a caller outside its tenant, which R20
+  applies to a claim that is not a string.
 - [authz-agent-ADR-0093: Take the tenant of a decision from the verified user token, then from the request](20261029-authz-agent-adr-0093-tenant-of-a-decision.md):
-  ADR-0093 R1, the tenant that the steps of this record compare with, and ADR-0093 R22, the 503 in steps 4 and 5
+  ADR-0093 R1, the tenant that the steps of this record compare with and that R20 selects from a claim that is not a
+  string, and ADR-0093 R22, the 503 in steps 4 and 5
   before the default tenant is translated.
 - [authz-agent-ADR-0094: Accept Kubernetes service account tokens from the namespaces of the installation](20261029-authz-agent-adr-0094-kubernetes-service-account-tokens.md):
   ADR-0094 R14, R16 to R18, and R25, the refusals of a Kubernetes token.
@@ -35,7 +37,7 @@ kichasov
   ADR-0099 R1, which R18 keeps for a request whose `Incoming-Token` failed, and the unknown target that its Terms
   define, which a target over the roles of a token that R19 refuses would be.
 - [authz-agent-ADR-0103: Deny every request of a tenant without a published snapshot, and keep readiness on /ready](20261112-authz-agent-adr-0103-tenant-without-a-snapshot.md):
-  ADR-0103 R1, the denial of every resource on each check route, which R18 uses.
+  ADR-0103 R1, the denial of every resource on each check route, which R18 and R20 use.
 - [authz-agent-ADR-0104: Describe the two trusted providers in a fixed directory of provider files](20261123-authz-agent-adr-0104-trusted-provider-files.md):
   ADR-0104 R21 and R26, the refusals of a token by its issuer and of an identity-provider token by its audience, and
   ADR-0104 R30, the `iss` that the log line of a refusal with `TOKEN_ISSUER_UNKNOWN` names.
@@ -87,6 +89,15 @@ and the reason code in the audit and a metric.
   from Go. The exception is a request that ADR-0093 R22 refuses in step 5 with a 503 for
   `DEFAULT_TENANT_NOT_TRANSLATED`.
 
+- **R20** (`handler`). A claim `tenant-id` that is a number, a boolean, a list, or an object is a non-empty claim that
+  names a tenant equal to no other tenant, the default tenant included, and equal to no key of the policy data. A claim
+  that is `null` counts as absent. Two results follow:
+  1. where the claim of the `Incoming-Token` selects the tenant of the decision under ADR-0093 R1 item 1, a request that
+     step 4 does not refuse gets status 200 and the denial of every resource of ADR-0103 R1, whatever `tenant_id`, the
+     `Tenant` header, and the policies hold, and the denial reason says that the claim is not a string;
+  2. a caller that is not M2M gets the 403 of ADR-0092 R4 with `CALLER_TENANT_MISMATCH` where its own claim or the claim
+     of item 1 has such a value, also where both tokens hold the same value.
+
 #### The roles of a token
 
 - **R19** (`verify`, `handler`). A token in `Authorization` or in `Incoming-Token` fails with `TOKEN_ROLES_INVALID` when
@@ -136,7 +147,7 @@ and the reason code in the audit and a metric.
   | 401 | `TOKEN_NAMESPACE_NOT_ALLOWED` | ADR-0094 R25 |
   | 401 | `TOKEN_SUBJECT_INVALID` | ADR-0094 R16 |
   | 401 | `TOKEN_ROLES_INVALID` | R19 |
-  | 403 | `CALLER_TENANT_MISMATCH` | ADR-0092 R4 |
+  | 403 | `CALLER_TENANT_MISMATCH` | ADR-0092 R4; R20 |
   | 503 | `TOKEN_KEYS_UNAVAILABLE` | ADR-0091 R23, R37, R38, for either header |
   | 503 | `DEFAULT_TENANT_NOT_TRANSLATED` | ADR-0093 R22 |
 
@@ -166,6 +177,11 @@ A user token that fails a check names no user the agent can trust, so no route m
 One denial on every check route keeps `check/filter` from admitting a row that `check/resource` denies for the same
 request, which ADR-0099 R1 requires. The denial takes the forms of ADR-0103 R1, so a caller sees no answer it does not
 already handle.
+
+A `tenant-id` that is not a string states a tenant the agent cannot read. Reading it as an absent claim would move the
+decision to the tenant that the request names or to the default tenant, and reading the number `1` as the text `1` could
+reach a tenant that the issuer did not name. Two such values are not compared, because neither names a tenant that the
+caller could belong to (R20).
 
 A string, a number, a boolean, or an object in `realm_access.roles`, or a `null`, a list, or an object among its
 elements, comes from a token that Keycloak did not issue in that form, such as one built by hand or by a broken protocol
@@ -202,6 +218,9 @@ reach policy evaluation only as a flat list, as Keycloak issues them.
   its elements, as legacy does.** Rejected by R19: every target that names roles would keep a branch for the unknown
   case, at the cost that the Justification measures, for tokens that Keycloak does not issue.
 
+- **A8. Read a `tenant-id` that is not a string as an absent claim.** Rejected by R20: the request would then choose the
+  tenant of a user whose token holds one.
+
 ## Consequences
 
 Negative:
@@ -217,6 +236,9 @@ Negative:
   the request denied (R19), where legacy evaluates the policies. The golden
   `check-resource-v1-outcome/regular/ts69-scalar-roles/token-accepted.json` records the legacy answer for a string in
   `Authorization`.
+
+- A user whose token holds a `tenant-id` that is not a string is denied everything until the issuer is fixed, whatever
+  tenant the request names (R20).
 
 Follow-ups:
 
