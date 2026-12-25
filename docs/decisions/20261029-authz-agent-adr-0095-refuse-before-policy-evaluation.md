@@ -32,7 +32,8 @@ kichasov
 - [authz-agent-ADR-0094: Accept Kubernetes service account tokens from the namespaces of the installation](20261029-authz-agent-adr-0094-kubernetes-service-account-tokens.md):
   ADR-0094 R14, R16 to R18, and R25, the refusals of a Kubernetes token.
 - [authz-agent-ADR-0097: Answer as legacy access-control, and depart from it only to narrow access or by a recorded decision](20261107-authz-agent-adr-0097-departures-from-legacy.md):
-  ADR-0097 R6, under which R19 and R21 add checks that legacy does not make.
+  ADR-0097 R6, under which R19 and R21 add checks that legacy does not make, and ADR-0097 R12, ADR-0097 R13, and
+  ADR-0097 R14, the refusals of a body that come after the check of the token in `Authorization` (ADR-0095 R22).
 - [authz-agent-ADR-0098: Treat a value the agent could not read as unknown, and read each value once per request](20261107-authz-agent-adr-0098-unknown-values-and-source-calls.md):
   the unknown value that a failed User Management lookup gives, which the implementation notes name.
 - [authz-agent-ADR-0099: Answer check/filter with exactly the rows that a check of each row would allow](20261107-authz-agent-adr-0099-filter-as-a-check-of-each-row.md):
@@ -101,6 +102,10 @@ and the reason code in the audit and a metric.
   4. Compare a caller that is not M2M with that tenant (ADR-0092 R4, R5).
   5. Refuse a request that ADR-0093 R22 item 2 names, and evaluate the policies of that tenant for every other one.
 - **R2** (`handler`). A refusal in step 1 is a 401, or a 503 for `TOKEN_KEYS_UNAVAILABLE`.
+- **R22** (`handler`). The agent finishes step 1 of R1 before it parses the body of the request. A request that step 1
+  refuses gets the refusal of R2 whatever its body holds, also a body that ADR-0097 R12, ADR-0097 R13, or ADR-0097 R14
+  refuses. The exception is a body that the HTTP server refuses for its size before the handler runs. O1 asks where the
+  refusal of the body stands among the steps after step 1.
 - **R3** (`handler`). A failure in step 2 does not end the request: R18 gives its answer in step 5. The exception is
   `TOKEN_KEYS_UNAVAILABLE`, which ends the request with a 503, because the tenant of step 3 cannot be known.
 - **R18** (`handler`). In step 5, a request that is not refused and whose `Incoming-Token` failed in step 2 with a
@@ -192,7 +197,8 @@ Terms define it, so the translator still needs a branch for it.
 ### Justification
 
 The order of the steps follows what each needs: the tenant depends on the verified `Incoming-Token`, and the check of a
-caller depends on the tenant (R1).
+caller depends on the tenant (R1). The owner decided on 2026-12-26 that the token in `Authorization` comes before the
+body, so the agent parses no body of a caller whose token it did not verify (R22).
 
 An empty body gives a caller nothing to build on and nothing to format twice (R6). The reason stays where an operator
 looks, under the `X-Request-Id` (R9, R10).
@@ -286,3 +292,14 @@ Negative:
 Follow-ups:
 
 - When this record is accepted, the status of ADR-0080 names the statement it supersedes.
+
+## Open points
+
+- **O1.** What a request gets whose token in `Authorization` passes step 1 of R1, whose body ADR-0097 R12, ADR-0097 R13,
+  or ADR-0097 R14 refuses, and which a later step answers without evaluating a policy: with the 503 of R3, the 403 or
+  the 503 of R4, the 503 of ADR-0093 R22 in step 5, or the denial of every resource that R18, R20, or, for a tenant
+  without a snapshot, R5 gives. The answers under consideration: the 400 of the body, because the agent parses it right
+  after step 1; or the answer of the later step, because the agent parses the body only for policy evaluation. Under the
+  second answer a denial of every resource still needs a body the agent can read on bulk operations, because ADR-0103 R1
+  answers them with a list for each operation. The owner of the policy decision code (`vlsi`) decides. The point affects
+  R1, R3, R4, R5, R18, R20, R22, ADR-0093 R22, and ADR-0103 R1.
