@@ -143,22 +143,22 @@ func TestV3Obligations_FixedTemplateAndSemantics(t *testing.T) {
 	}
 	// UTF-8 byte order: (R1, Invoice), (R1, Order), (R1, all), (R2, Invoice), (R2, Order), (R2, all).
 	if decoded[0].Role != "R1" || decoded[0].ResourceType != "Invoice" || !decoded[0].Read.Whitelist.FullAccess || len(decoded[0].Read.Whitelist.Fields) != 0 {
-		t.Errorf("decoded[0] = %+v", decoded[0])
+		t.Errorf("decoded[0] = %+v, want R1 Invoice Read FullAccess with empty fields", decoded[0])
 	}
 	if decoded[1].Role != "R1" || decoded[1].ResourceType != "Order" || !decoded[1].Read.Whitelist.FullAccess || len(decoded[1].Read.Whitelist.Fields) != 0 || !slices.Equal(decoded[1].Write.Whitelist.Fields, []string{"a", "c"}) {
-		t.Errorf("decoded[1] = %+v", decoded[1])
+		t.Errorf("decoded[1] = %+v, want R1 Order Read FullAccess and Write [a c]", decoded[1])
 	}
 	if decoded[2].Role != "R1" || decoded[2].ResourceType != "all" || !decoded[2].Read.Whitelist.FullAccess || len(decoded[2].Write.Whitelist.Fields) != 0 {
-		t.Errorf("decoded[2] = %+v", decoded[2])
+		t.Errorf("decoded[2] = %+v, want R1 all Read FullAccess and empty Write", decoded[2])
 	}
 	if decoded[3].Role != "R2" || decoded[3].ResourceType != "Invoice" || !decoded[3].Read.Whitelist.FullAccess || !decoded[3].Write.Whitelist.FullAccess {
-		t.Errorf("decoded[3] = %+v", decoded[3])
+		t.Errorf("decoded[3] = %+v, want R2 Invoice Read+Write FullAccess", decoded[3])
 	}
 	if decoded[4].Role != "R2" || decoded[4].ResourceType != "Order" || !decoded[4].Read.Whitelist.FullAccess || decoded[4].Write.Whitelist.FullAccess {
-		t.Errorf("decoded[4] = %+v", decoded[4])
+		t.Errorf("decoded[4] = %+v, want R2 Order Read+Write FullAccess", decoded[4])
 	}
 	if decoded[5].Role != "R2" || decoded[5].ResourceType != "all" || !decoded[5].Read.Whitelist.FullAccess || decoded[5].Write.Whitelist.FullAccess {
-		t.Errorf("decoded[5] = %+v", decoded[5])
+		t.Errorf("decoded[5] = %+v, want R2 all Read+Write FullAccess", decoded[5])
 	}
 	// Verify "all" sorts strictly in UTF-8 byte order between uppercase concrete RTs and lowercase concrete RTs > "all".
 	doc3 := mustEncodeObs(t, []Obligation{{
@@ -179,6 +179,59 @@ func TestV3Obligations_FixedTemplateAndSemantics(t *testing.T) {
 	}
 	if !slices.Equal(r1RTs, []string{"Invoice", "Order", "all", "zebra"}) {
 		t.Errorf("R1 resourceType order = %v, want [Invoice Order all zebra]", r1RTs)
+	}
+}
+
+func TestV3Obligations_WildcardAllAtStartOfOrder(t *testing.T) {
+	// Every concrete resourceType sorts after "all" in UTF-8 byte order (allPos == 0).
+	// R_OVR overrides rank-0 concrete RT "billing"; R_WILD has only wildcard obligations.
+	doc := mustEncodeObs(t, []Obligation{
+		{
+			ID: "10000000-0000-4000-8000-000000000001", Domain: "d1", Component: "c",
+			ResourceType: "all", Roles: []string{"R_OVR", "R_WILD"},
+			FieldPolicyOperation: "READ", FieldPolicyType: "WHITELIST", Fields: []string{"common"},
+		},
+		{
+			ID: "10000000-0000-4000-8000-000000000002", Domain: "d1", Component: "c",
+			ResourceType: "billing", Roles: []string{"R_OVR"},
+			FieldPolicyOperation: "READ", FieldPolicyType: "WHITELIST", Fields: []string{"bill"},
+		},
+		{
+			ID: "10000000-0000-4000-8000-000000000003", Domain: "d1", Component: "c",
+			ResourceType: "zebra", Roles: []string{"R_ZEBRA"},
+			FieldPolicyOperation: "WRITE", FieldPolicyType: "WHITELIST", Fields: []string{"z"},
+		},
+	})
+	items, _, _ := assertV3Parity(t, "tenant-all-first", [][]byte{doc}, false, 0)
+	if len(items) != 7 {
+		t.Fatalf("items count = %d, want 7 (R_OVR: 3, R_WILD: 3, R_ZEBRA: 1)", len(items))
+	}
+	var ovrRTs, wildRTs []string
+	var ovrBillingFields []string
+	for _, raw := range items {
+		var v V3RoleObligation
+		if err := json.Unmarshal(raw, &v); err != nil {
+			t.Fatalf("unmarshal: %v", err)
+		}
+		switch v.Role {
+		case "R_OVR":
+			ovrRTs = append(ovrRTs, v.ResourceType)
+			if v.ResourceType == "billing" {
+				ovrBillingFields = v.Read.Whitelist.Fields
+			}
+		case "R_WILD":
+			wildRTs = append(wildRTs, v.ResourceType)
+		}
+	}
+	wantOrder := []string{"all", "billing", "zebra"}
+	if !slices.Equal(ovrRTs, wantOrder) {
+		t.Errorf("R_OVR resourceType order = %v, want %v", ovrRTs, wantOrder)
+	}
+	if !slices.Equal(wildRTs, wantOrder) {
+		t.Errorf("R_WILD resourceType order = %v, want %v", wildRTs, wantOrder)
+	}
+	if !slices.Equal(ovrBillingFields, []string{"bill", "common"}) {
+		t.Errorf("R_OVR billing read fields = %v, want [bill common]", ovrBillingFields)
 	}
 }
 

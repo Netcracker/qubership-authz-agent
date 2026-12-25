@@ -141,10 +141,12 @@ paths:
         grows the tenant or installation past its element or stored-size limits
         (`LIMIT_EXCEEDED`), or grows the v3 or v4 `policySets` response past 24
         MiB (25165824 bytes, `LIMIT_EXCEEDED`). A PUT that only removes
-        elements is not refused by reader, PIP-reference, duplicate,
-        expression, depth, tenant-size, installation, or collection-response
-        limits. A PUT that leaves the stored values as they are changes neither
-        the revision nor the `lastModificationTimestamp` of the collection.
+        elements is not refused by reader, PIP-reference, stored-duplicate,
+        expression, depth, tenant-size, or installation limits; duplicate IDs
+        within the request body and growth of a distribution response past 24
+        MiB are still refused. A PUT that leaves the stored values as they are
+        changes neither the revision nor the `lastModificationTimestamp` of the
+        collection.
 
         A body over 10 MiB (10485760 bytes) answers 413, and a body with a
         `Content-Encoding` other than `identity` or a `Content-Type` other
@@ -204,11 +206,16 @@ paths:
         the rules of `UploadedPIP`, when two declarations share a name, when a
         name is declared in another domain of the tenant or with no domain,
         when a written declaration fails reader or semantic validation, when
-        the write grows the tenant or installation past its element or
-        stored-size limits (`LIMIT_EXCEEDED`), or when the write grows the v3
-        `pips` response past 24 MiB (25165824 bytes, `LIMIT_EXCEEDED`). A PUT
-        that only removes declarations is not refused by reader, semantic,
-        duplicate, tenant-size, installation, or v3 collection-response limits.
+        removing or changing the `pipType` of a `HEADER` or `TOKEN`
+        declaration breaks a reference from another remaining PIP declaration
+        (`PIP_NOT_DECLARED` or `FORMAT_INVALID`), when the write grows the
+        tenant or installation past its element or stored-size limits
+        (`LIMIT_EXCEEDED`), or when the write grows the v3 `pips` response past
+        24 MiB (25165824 bytes, `LIMIT_EXCEEDED`). A PUT that only removes
+        declarations is not refused by reader, semantic, stored-duplicate,
+        tenant-size, or installation limits; duplicate names in the request
+        body, broken inter-PIP dependencies on remaining declarations, and
+        growth of a distribution response past 24 MiB are still refused.
         Removing or replacing a PIP declaration is never refused because an
         unchanged stored policy set reads it. A PUT that leaves the stored
         values as they are changes neither the revision nor the
@@ -373,12 +380,12 @@ paths:
 
         A write whose every change across both `domainPolicies` and
         `domainPIPs` only removes elements is not refused by reader,
-        PIP-reference, semantic, duplicate, expression, depth, tenant-size,
-        installation, or collection-response limits (request-format rules still
-        apply; policy-set writes enforce the 24 MiB limit on both v3 and v4
-        `policySets` responses, and PIP writes enforce it on the v3 `pips`
-        response). A write that leaves stored values unchanged bumps neither
-        collection revision.
+        policy-to-PIP reference, semantic, stored-duplicate, expression, depth,
+        tenant-size, or installation limits; request-format rules, duplicate
+        IDs or names within the request body, broken inter-PIP dependencies on
+        remaining declarations, and growth of a distribution response past 24
+        MiB (on v3 and v4 `policySets` and v3 `pips`) still apply. A write that
+        leaves stored values unchanged bumps neither collection revision.
 
         A body over 10 MiB (10485760 bytes) answers 413, and a body with a
         `Content-Encoding` other than `identity` or a `Content-Type` other
@@ -441,10 +448,13 @@ paths:
         or stored-size limits (`LIMIT_EXCEEDED`), or grows the v3 or v4
         `policySets` response past 24 MiB (25165824 bytes, `LIMIT_EXCEEDED`). A
         write whose every change removes elements or sets the status of a
-        policy set to a value other than `ACTIVE` is not refused by reader,
-        PIP-reference, duplicate, expression, depth, tenant-size, installation,
-        or collection-response limits. A write that leaves the stored values as
-        they are changes neither the database nor the `lastModificationTimestamp`.
+        top-level policy set to a value other than `ACTIVE` is not refused by
+        reader, PIP-reference, stored-duplicate, expression, depth,
+        tenant-size, or installation limits; duplicate IDs within the request
+        body, status changes on nested policy sets, and growth of a
+        distribution response past 24 MiB are not exempted. A write that leaves
+        the stored values as they are changes neither the database nor the
+        `lastModificationTimestamp`.
 
         A body over 10 MiB (10485760 bytes) answers 413, and a body with a
         `Content-Encoding` other than `identity` or a `Content-Type` other
@@ -603,11 +613,12 @@ paths:
         Status changes follow the lifecycle `DRAFT <-> INACTIVE <-> ACTIVE <->
         ARCHIVED`, with `DRAFT -> INACTIVE` requiring at least one direct
         policy holding at least one rule. A patch that changes no field is a
-        no-op and bumps no revision. A status-only change to a non-`ACTIVE`
-        status qualifies for the ADR-0112 R17 deactivation exemption. Writes
-        affecting an `ACTIVE` top-level set enforce tenant, installation, and
-        24 MiB v3 and v4 `policySets` collection-response size limits
-        (`LIMIT_EXCEEDED`).
+        no-op and bumps no revision. A status-only change on a top-level policy
+        set to a non-`ACTIVE` status qualifies for the ADR-0112 R17
+        deactivation exemption; status changes on nested policy sets do not.
+        Writes affecting an `ACTIVE` top-level set enforce tenant,
+        installation, and 24 MiB v3 and v4 `policySets` collection-response
+        size limits (`LIMIT_EXCEEDED`).
 
         A body over 10 MiB (10485760 bytes) answers 413, and a body with a
         `Content-Encoding` other than `identity` or a `Content-Type` other
@@ -945,14 +956,19 @@ paths:
         rules of `UploadedPIP`, when two elements share a `name`
         (`DUPLICATE_ELEMENT`), when an added or changed declaration fails
         reader or semantic PIP validation against the declarations in the body,
-        grows the tenant or installation past its element or stored-size limits
-        (`LIMIT_EXCEEDED`), or grows the v3 `pips` response past 24 MiB
-        (25165824 bytes, `LIMIT_EXCEEDED`). A write that only removes
+        when removing or changing the `pipType` of a `HEADER` or `TOKEN`
+        declaration breaks a reference from another remaining PIP declaration
+        (`PIP_NOT_DECLARED` or `FORMAT_INVALID`), when the write grows the
+        tenant or installation past its element or stored-size limits
+        (`LIMIT_EXCEEDED`), or when the write grows the v3 `pips` response past
+        24 MiB (25165824 bytes, `LIMIT_EXCEEDED`). A write that only removes
         declarations (including `[]`) is not refused by reader, semantic,
-        tenant-size, installation, or v3 collection-response limits. Removing
-        or replacing a PIP declaration is never refused because an unchanged
-        stored policy set reads it. A write that leaves the stored values as
-        they are changes neither the database nor the v3
+        stored-duplicate, tenant-size, or installation limits; duplicate names
+        within the request body, broken inter-PIP dependencies on remaining
+        declarations, and growth of a distribution response past 24 MiB are
+        still refused. Removing or replacing a PIP declaration is never refused
+        because an unchanged stored policy set reads it. A write that leaves
+        the stored values as they are changes neither the database nor the v3
         `lastModificationTimestamp`.
 
         A body over 10 MiB (10485760 bytes) answers 413, and a body with a
@@ -1256,7 +1272,9 @@ paths:
         sent in one request (`LIMIT_EXCEEDED`). Duplicate IDs within the body
         or colliding (for added or changed obligations) with another domain of
         the same tenant answer `400 DUPLICATE_ELEMENT`. Subset removals receive
-        the ADR-0112 R17 exemption.
+        the ADR-0112 R17 exemption for tenant and installation byte limits;
+        duplicate IDs within the body and growth of the `v3_obligations`
+        collection response past 24 MiB are not exempted.
       parameters:
         - $ref: '#/components/parameters/ObligationDomainName'
         - $ref: '#/components/parameters/TenantID'

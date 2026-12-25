@@ -110,9 +110,11 @@ declarations before policy sets that reference them. A write is refused when:
   or 64 MiB stored JSON, or grows the v3 or v4 `policySets` response or the v3 `pips` response past 24 MiB (25165824
   bytes) (`LIMIT_EXCEEDED`).
 
-A `PUT` that only removes elements is not refused by content, duplicate, tenant-size, installation, or
-collection-response limits. Removing or replacing a PIP declaration is never refused because an unchanged stored policy
-set reads it.
+A `PUT` that only removes elements is not refused by reader, policy-to-PIP reference, stored-duplicate, expression,
+depth, tenant-size, or installation limits. Duplicate IDs or names within the request body, broken inter-PIP
+dependencies from remaining declarations to a removed or retyped `HEADER` or `TOKEN` declaration, and growth of a
+distribution response past 24 MiB are still refused. Removing or replacing a PIP declaration is never refused because an
+unchanged stored policy set reads it.
 
 A domain `PUT` or `POST` body is at most 10 MiB, is read as sent, with no `Content-Encoding`, and needs `Content-Type`
 `application/json`; anything else answers 415. Every error answers a JSON object with a `message` and an `errors`
@@ -172,8 +174,8 @@ PATCH  /access/v1/policySets/{id}/archive
   non-`SIMPLIFIED` policy set (top-level or nested). Absent or `null` fields and `"name": ""` leave stored values
   unchanged; `"target": ""` or whitespace-only answers 400 `FORMAT_INVALID`. Status transitions follow
   `DRAFT <-> INACTIVE <-> ACTIVE <-> ARCHIVED`, with `DRAFT -> INACTIVE` requiring at least one direct policy holding at
-  least one rule. A no-op patch changes neither the database nor v3 revisions; a status-only change to a non-`ACTIVE`
-  status receives the ADR-0112 R17 exemption.
+  least one rule. A no-op patch changes neither the database nor v3 revisions; a status-only change on a top-level
+  policy set to a non-`ACTIVE` status receives the ADR-0112 R17 exemption.
 - `POST /access/v1/policySets/{id}` appends a new child `DEFAULT` policy set (without child `policies` or `policySets`)
   under parent `{id}` and answers 200 with the created child. A non-UUID `{id}` answers 404; a valid UUID absent from
   the tenant answers 400 with `errors: []`; a `SIMPLIFIED` parent or ancestor answers 400 `FORMAT_INVALID`.
@@ -186,8 +188,10 @@ PATCH  /access/v1/policySets/{id}/archive
 
 All write validation rules and limits of [`api/openapi.yaml`](api/openapi.yaml) apply to
 `POST /access/v1/config/import` and `/access/v1/policySets*`.
-A write whose every change removes elements or sets a policy set's status to a value other than `ACTIVE` is not refused
-by content, duplicate, tenant-size, installation, or collection-response limits.
+A write whose every change removes elements or sets the status of a top-level policy set to a value other than `ACTIVE`
+is not refused by reader, PIP-reference, stored-duplicate, expression, depth, tenant-size, or installation limits;
+duplicate IDs within the request body, status changes on nested policy sets, and growth of a distribution response past
+24 MiB are not exempted.
 
 ### PIP API (northbound, for tenant-wide PIP declarations)
 
@@ -212,9 +216,11 @@ DELETE /access/v1/pip/delete/{name}
 - `PUT /access/v1/pip/replaceAll` atomically replaces every PIP declaration of the tenant with the body (keeping stored
   unknown keys for matching names, without inheriting `productMapping`), and answers 200 with the stored declarations in
   request order, without `tenantId`. A write that only removes declarations (including `[]`) is not refused by reader,
-  semantic, tenant-size, installation, or v3 collection-response limits.
+  semantic, stored-duplicate, tenant-size, or installation limits; duplicate names within the request body, broken
+  inter-PIP dependencies on remaining declarations, and growth of a distribution response past 24 MiB are still refused.
 - `DELETE /access/v1/pip/delete/{name}` removes the named PIP declaration from the tenant (leaving other tenants and
-  policy sets untouched) and answers 200 with no body whether or not it existed.
+  policy sets untouched) and answers 200 with no body whether or not it existed, or 400 when removing a `HEADER` or
+  `TOKEN` declaration breaks a reference from another remaining PIP declaration of the tenant.
 
 All PIP format, uniqueness, reader, semantic, and limit rules of [`api/openapi.yaml`](api/openapi.yaml) apply to
 `POST /access/v1/pip/import` and `PUT /access/v1/pip/replaceAll`. Removing or replacing a PIP declaration is never
@@ -238,7 +244,8 @@ POST   /access/v1/permissions/assign
   non-UUID `id` values, and duplicate `id` values within the body or across domains of the same tenant answer `400`.
   Obligations count toward tenant and installation stored bytes (`MaxTenantBytes`, `MaxTotalBytes`) and the `24 MiB`
   `v3_obligations` collection response limit, and do not count toward element limits. Subset removals receive the
-  ADR-0112 R17 exemption.
+  ADR-0112 R17 exemption for tenant and installation byte limits; duplicate IDs within the body and growth of the
+  `v3_obligations` response past 24 MiB are not exempted.
 - `GET /access/v1/permissions/list` extracts and aggregates all permissions referenced through `subject.permissions`
   across `ACTIVE` top-level policy sets of the tenant (`IN`/`NOT IN`, `CONTAINS`/`NOT CONTAINS`,
   `CONTAINS ANY`/`NOT CONTAINS ANY`), inheriting `deprecated` down the tree and combining multiple references with
@@ -272,10 +279,12 @@ versions (`1`, `2`, `3`, and `4`).
 
 - `GET /access/v3/config/policySets` and `GET /access/v4/config/policySets` return the `ACTIVE` top-level policy sets of
   every tenant (each with `tenantId` at every depth and non-nil `policySets` arrays) wrapped in `{hash,
-  lastModificationTimestamp, policySets}`. `v3` rewrites positive and negated M2M predicates into role form; `v4`
-  returns every stored `target` and `condition` unchanged. Both share the same `hash` and `lastModificationTimestamp`.
+  lastModificationTimestamp, policySets}`. `v3` rewrites positive and negated M2M predicates into role form (and answers
+  `503 Service Unavailable` if an active policy set carries an M2M expression with no role-form equivalent); `v4`
+  returns every stored `target` and `condition` unchanged and continues to answer `200`. Both share the same `hash` and
+  `lastModificationTimestamp`.
 - `GET /access/v1/config/export/all/active` returns the same v3 role-form `ACTIVE` policy sets as a bare JSON array with
-  no envelope.
+  no envelope (and answers `503 Service Unavailable` under the same role-form failure condition as v3).
 - `GET /access/v3/config/pips` returns the PIP declarations of every tenant wrapped in `{hash,
   lastModificationTimestamp, pips}`, merging each tenant's `MAPPING` declarations that carry a non-empty
   `productMapping` or a `customMapping` into one `subject.permissions` entry with no `domain` (and omitting `MAPPING`
@@ -285,17 +294,20 @@ versions (`1`, `2`, `3`, and `4`).
   lastModificationTimestamp, obligations}`. Concrete resource types are matched case-insensitively across domains and
   roles of each tenant using the lexicographically smallest UTF-8 stored spelling; operation `ALL` expands to both
   `READ` and `WRITE`; `FULL_ACCESS` dominates `WHITELIST`; wildcard (`all`) obligations expand into every concrete
-  resource type of the tenant when concrete types exist, or emit `"all"` when the tenant has none.
+  resource type of the tenant and also retain an `"all"` entry in UTF-8 byte order alongside concrete types.
 
 Each v3/v4 collection envelope carries a 64-character lowercase SHA-256 hex `hash` computed from the collection's
-distributed content (independent of route version and `resource_types`) and `lastModificationTimestamp`, the time of the
-last write that changed the collection. Each replica caches one immutable snapshot per collection and checks the
-committed collection revision in PostgreSQL on every request, so every replica serves the same committed state and
-answers `503 Service Unavailable` when the database cannot be read.
+distributed content (independent of route version and `resource_types`), `lastModificationTimestamp`, the time of the
+last write that changed the collection, and an `X-Authz-Snapshot` header holding the committed snapshot vector. Each
+replica caches one immutable snapshot per collection and checks the committed collection revision in PostgreSQL on every
+request, so every replica serves the same committed state and answers `503 Service Unavailable` when the database cannot
+be read.
 
 `GET /access/v3/config/policySets`, `GET /access/v4/config/policySets`, `GET /access/v1/config/export/all/active`, and
 `GET /access/v3/config/obligations` accept an optional `resource_types` query parameter containing comma-separated
-resource type names (ignoring empty values; absent, blank, or containing `*` disables filtering):
+resource type names (ignoring empty values, capped at 1000 non-empty entries, else `400 LIMIT_EXCEEDED`; absent, blank,
+or containing `*` disables filtering). If any filtered response exceeds 24 MiB (25165824 bytes), the route answers
+`400 LIMIT_EXCEEDED`:
 
 - On policy-set routes, filtering omits a top-level policy set only when its `target` parses and every disjunct
   restricts `resourceType` through exact case-insensitive membership constraints (`=`, `==`, `EQUALS`, `!=`,
