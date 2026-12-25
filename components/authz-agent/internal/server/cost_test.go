@@ -110,7 +110,7 @@ func TestBulkOperations_TheCostOfAnItemDoesNotGrowWithItsOperations(t *testing.T
 	}
 }
 
-// The admission policies read no resource, so a check of a resource of
+// The admission reads no resource, so a check of a resource of
 // about 1 MiB allocates at most twice what decoding the resource
 // once allocates.
 func TestCheckResource_TheAdmissionDoesNotCopyTheResource(t *testing.T) {

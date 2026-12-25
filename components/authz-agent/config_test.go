@@ -121,8 +121,8 @@ func TestLoadConfig_EnvironmentOnly(t *testing.T) {
 
 // TestLoadConfig_LoopsOnTheServicesOwn: on its own the service takes its
 // files from their default paths and leaves the address of every service
-// it calls empty, which keeps the policy pull and the realm lookup off;
-// each key of the loops is read from its variable.
+// it calls empty, which keeps the policy pull off and makes the name of
+// the default tenant its ID; each key of the loops is read from its variable.
 func TestLoadConfig_LoopsOnTheServicesOwn(t *testing.T) {
 	cfg := mustLoad(t, map[string]string{})
 	if cfg.Namespace != "" || cfg.TenantManagerURL != "" {

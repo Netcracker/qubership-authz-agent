@@ -40,7 +40,7 @@ const LegacyAPIVersion = `{"specs":[{"specRootUrl":"/access","major":3,"minor":0
 // the same request.
 //
 // A line about a decision carries its outcome and not its input, which holds
-// the caller's token and claims.
+// the claims of the subject.
 type Logger interface {
 	DebugC(ctx context.Context, format string, args ...any)
 	WarnC(ctx context.Context, format string, args ...any)

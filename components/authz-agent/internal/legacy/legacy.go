@@ -14,12 +14,12 @@
 
 // Package legacy translates between the routes of the legacy check API
 // and the canonical authorize decision. Each route's
-// body and headers become the input the policies evaluate, and the decision
-// becomes the response shape of that route, as the Lua filters of the Envoy
-// container did before the service took the routes over.
+// body and headers become the resources and the headers of the decision, and
+// the decision becomes the response shape of that route.
 //
-// The Check functions parse a request and return its resources; [Input]
-// reads the tokens and headers into the input of the admission policies; the
+// The Check functions parse a request and return its resources;
+// [RequestHeaders] returns the headers that policies and PIPs may read;
+// [Header] and [IncomingToken] read one header, such as a token; the
 // Response functions shape the decision. A request the legacy API refuses
 // before any policy runs comes back as a *RequestError.
 package legacy
@@ -658,11 +658,11 @@ func uniqueIDs(ids []json.RawMessage) *RequestError {
 	return nil
 }
 
-// skipHeaders are the request headers left out of input.requestHeaders: the
-// pseudo-headers of HTTP/2, the framing and proxy headers, the tokens the
-// input carries in their own fields, and the one the agent itself uses for
-// the request id. Host, Content-Type, and Accept-Encoding stay, because a
-// HEADER PIP over them reads them in legacy as any other header.
+// skipHeaders are the request headers that [RequestHeaders] leaves out: the
+// pseudo-headers of HTTP/2, the framing and proxy headers, the two that
+// carry the tokens, and the one the agent itself uses for the request id.
+// Host, Content-Type, and Accept-Encoding stay, because a HEADER PIP over
+// them reads them in legacy as any other header.
 var skipHeaders = map[string]bool{
 	":authority": true, ":path": true, ":method": true, ":scheme": true, ":status": true, ":protocol": true,
 	"content-length": true, "transfer-encoding": true, "connection": true, "x-forwarded-for": true, "x-forwarded-proto": true,

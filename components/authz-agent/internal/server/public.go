@@ -54,11 +54,11 @@ func (s *Server) RegisterPublic(app *fiber.App, verifier tokenVerifier) {
 	app.Use(s.notFound)
 }
 
-// requestID gives a request without an X-Request-Id one, as Envoy did, so
-// input.requestId always carries an id. The propagated context built an id
-// of its own from the same missing header, so the generated id replaces it
-// and the response header it was propagated into: the input, the log lines,
-// and the response of one request carry one id.
+// requestID gives a request without an X-Request-Id one, as Envoy did. The
+// propagated context built an id of its own from the same missing header, so
+// the generated id replaces it and the response header it was propagated
+// into: the calls to PIPs, the log lines, and the response of one request
+// carry one id.
 func (s *Server) requestID(c *fiber.Ctx) error {
 	if c.Get(fiber.HeaderXRequestID) != "" {
 		return c.Next()
