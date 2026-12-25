@@ -216,7 +216,7 @@ func (c *cond) tWithSubject(subj dnf) dnf {
 		}
 		return dnfFalse
 	}
-	c.g.read[c.owner.condition] = true
+	c.markRead()
 	ts := make([]dnf, len(c.groups))
 	for i, grp := range c.groups {
 		ts[i] = c.groupedT(grp, subj)

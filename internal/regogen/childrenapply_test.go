@@ -208,9 +208,7 @@ func (d *childTree) excluded() string {
 
 // The calls stay out of the comparison: the order of the expressions in a body
 // decides which of the sources in the input an evaluation still calls once the
-// answer is known, and the added set may change that order. So does the request
-// of a source that the other sets name: the generator leaves out a read that
-// changes no answer, and the added set can make it keep that read.
+// answer is known, and the added set may change that order.
 func TestARandomSetThatCannotApplyLeavesTheDecisionsUnchanged(t *testing.T) {
 	const trees, workers = 160, 8
 	seed := rand.Uint64()
@@ -220,33 +218,192 @@ func TestARandomSetThatCannotApplyLeavesTheDecisionsUnchanged(t *testing.T) {
 		seen := m.answer(t, mode, r)
 		return inappSeen{answers: seen.answers[:len(seen.answers)-1], prepared: seen.prepared}
 	}
+	check := func(t *testing.T, seed uint64, i int) {
+		d := &childTree{Rand: rand.New(rand.NewPCG(seed, uint64(i)))}
+		base := []string{d.set(), d.set(), childBase()[2]}
+		added := d.excluded()
+		without, with := inappLoad(t, base), inappLoad(t, slices.Insert(slices.Clone(base), d.IntN(3), added))
+		changes := map[string]string{}
+		for _, mode := range inappModes {
+			want, got := decided(without, mode), decided(with, mode)
+			for k, v := range inappDiffer(want, got) {
+				changes[mode+" | "+k] = v
+			}
+		}
+		for _, k := range slices.Sorted(maps.Keys(changes)) {
+			t.Errorf("seed %d, tree %d: %s: %s\nthe sets:\n%s\nthe added set:\n%s", seed, i, k, changes[k],
+				strings.Join(base, "\n"), added)
+		}
+	}
+	t.Run("a failed target for another operation", func(t *testing.T) {
+		check(t, 1880611463607302703, 125)
+	})
 	for w := range workers {
 		t.Run(fmt.Sprint(w), func(t *testing.T) {
 			t.Parallel()
 			for i := w; i < trees; i += workers {
-				d := &childTree{Rand: rand.New(rand.NewPCG(seed, uint64(i)))}
-				base := []string{d.set(), d.set(), childBase()[2]}
-				added := d.excluded()
-				without, with := inappLoad(t, base), inappLoad(t, slices.Insert(slices.Clone(base), d.IntN(3), added))
-				changes := map[string]string{}
-				named := strings.Join(base, "\n")
-				for _, mode := range inappModes {
-					want, got := decided(without, mode), decided(with, mode)
-					for _, prepared := range slices.Concat(want.prepared, got.prepared) {
-						maps.DeleteFunc(prepared, func(k, _ string) bool {
-							source, ok := strings.CutPrefix(k, `pip_requests["`)
-							return ok && strings.Contains(named, strings.TrimSuffix(source, `"]`))
-						})
-					}
-					for k, v := range inappDiffer(want, got) {
-						changes[mode+" | "+k] = v
-					}
-				}
-				for _, k := range slices.Sorted(maps.Keys(changes)) {
-					t.Errorf("seed %d, tree %d: %s: %s\nthe sets:\n%s\nthe added set:\n%s", seed, i, k, changes[k],
-						strings.Join(base, "\n"), added)
-				}
+				check(t, seed, i)
 			}
 		})
+	}
+}
+
+// childReadPolicy permits read even without its ALLOW rule. Only the count
+// of failed targets can need that rule's target.
+func childReadPolicy() string {
+	return inappPolicy("read", "operation == 'read'", inappPUD,
+		inappRule("allow", "subject.bad == 'z' OR resource.a == 'q'", "true", "ALLOW"))
+}
+
+func TestAWritePolicyLeavesTheTargetsOfReadOutOfTheInput(t *testing.T) {
+	write := map[string]string{
+		"write below a source": inappSet("s2", "true", inappDO, inappPolicy("write", "subject.h == 'f'", inappPO,
+			inappRule("writeOnly", "operation == 'write'", "true", "ALLOW"))),
+	}
+	for _, target := range []string{"operation == 'write'", "operation == 'write' AND subject.h == 'f'"} {
+		for _, access := range []string{"allowed", "denied"} {
+			write[target+", "+access] = inappAllow("s2", target, "subject "+access+" 'read' on resource")
+		}
+	}
+	for _, tc := range []struct{ name, decision, base string }{
+		{"read always permitted", "allow", inappSet("s1", "true", inappDO, childReadPolicy())},
+		{"read never permitted", "deny", inappSet("s1", "true", inappPO, inappPolicy("read", "operation == 'read'", inappPO,
+			inappRule("deny", "resource.a == 'x'", "true", "DENY")))},
+		{"read permitted beside a denial", "allow", inappSet("s1", "true", inappPO,
+			inappPolicy("yes", "operation == 'read'", inappPO, inappRule("y", "true", "true", "ALLOW")),
+			inappPolicy("read", "operation == 'read'", inappPO, inappRule("deny", "resource.a == 'x'", "true", "DENY")))},
+	} {
+		without := inappLoad(t, []string{tc.base})
+		for name, added := range write {
+			t.Run(tc.name+", "+name, func(t *testing.T) {
+				with := inappLoad(t, []string{tc.base, added})
+				for _, size := range []int{1, 65537} {
+					item := inappItem(t, "read", `{"a":"`+strings.Repeat("x", size)+`"}`)
+					r := inappRequest{claims: inappClaims, items: []Body{item}}
+					for _, mode := range []string{inappCheck, inappBulk, inappOperations} {
+						want, got := without.answer(t, mode, r), with.answer(t, mode, r)
+						if want.answers[0] != tc.decision {
+							t.Errorf("%s with %d bytes before adding write = %s, want %s", mode, size, want.answers[0], tc.decision)
+						}
+						for k, v := range inappDiffer(want, got) {
+							t.Errorf("%s with %d bytes after adding write, %s: %s", mode, size, k, v)
+						}
+					}
+				}
+			})
+		}
+	}
+}
+
+// The missing PIP leaves one DENY target unknown. If resource.a does
+// not settle the ALLOW target, the failure of subject.bad leaves a second
+// target unknown and the agent must refuse ask.
+func TestASecondFailedTargetLeavesSubjectDeniedUnknown(t *testing.T) {
+	deny := inappSet("s2", "operation == 'read'", inappDO, inappPolicy("p2", "true", inappDO,
+		inappRule("r2", "subject.missing == 'x'", "true", "DENY")))
+	read := inappSet("s4", "true", inappDO, childReadPolicy(),
+		inappPolicy("deny", "operation == 'read'", inappDO, inappRule("always", "true", "true", "DENY")))
+	m := inappLoad(t, []string{deny, childBase()[2], read})
+	for _, tc := range []struct {
+		a, want string
+		calls   int
+	}{{"x", "unknown, sources []", 1}, {"q", "allow", 0}} {
+		r := inappRequest{claims: inappClaims, items: []Body{inappItem(t, "ask", `{"a":"`+tc.a+`"}`)}}
+		for _, mode := range []string{inappCheck, inappBulk, inappOperations} {
+			got := m.answer(t, mode, r)
+			if got.answers[0] != tc.want {
+				t.Errorf("%s asking whether read is denied with a=%q = %s, want %s", mode, tc.a, got.answers[0], tc.want)
+			}
+			if calls := got.calls["/bad"]; calls != tc.calls {
+				t.Errorf("%s with a=%q called subject.bad %d times, want %d", mode, tc.a, calls, tc.calls)
+			}
+		}
+	}
+}
+
+func TestCountingFailedTargetsForWriteKeepsTheFieldsOfRead(t *testing.T) {
+	write := inappAllow("s1", "operation == 'write' AND subject.bad == 'x'", "true")
+	ask := inappAllow("s2", "operation == 'ask'", "subject denied 'write' on resource")
+	read := inappSimplified("s3", "resource.a == 'x'")
+	m := inappLoad(t, []string{write, ask, read})
+	r := inappRequest{claims: inappClaims, items: []Body{inappItem(t, "read", `{"a":"x"}`)}}
+	for _, mode := range []string{inappCheck, inappBulk, inappOperations} {
+		if got := m.answer(t, mode, r).answers[0]; got != "allow" {
+			t.Errorf("%s read with a=x = %s, want allow", mode, got)
+		}
+	}
+}
+
+// A decision may read the same condition as the count of failed targets,
+// even on a request for which that count cannot matter.
+func TestRandomDecisionsAgreeWithEveryFieldOfTheModule(t *testing.T) {
+	seed := rand.Uint64()
+	for i := range 12 {
+		d := &childTree{Rand: rand.New(rand.NewPCG(seed, uint64(i)))}
+		write := inappAllow("write", "operation == 'write' AND subject.bad == 'x'", "true")
+		// Preparing the whole input loads the scope, so the iterate must
+		// apply to every operation if the calls are to agree.
+		pass := inappIterate(inappAllow("pass", "true", "subject.permissionScope.k CONTAINS 'v2' OR resource.b == 'v1'"))
+		set := d.set()
+		if i%3 == 0 {
+			// Only write can have a failed target. A read needs its own
+			// fields even when the count cannot affect it.
+			set = inappNested(inappSet("other", "operation == 'write'", inappDO), set)
+		}
+		sets := []string{set, pass, inappSimplified("simple", "resource.c == 'x'"), write}
+		// A copy for another operation may already have read the fields
+		// of the main decision. Exercise the same reads without a copy.
+		if i%4 != 0 {
+			access := []string{"allowed", "denied"}[i%2]
+			sets = append(sets, inappAllow("ask", "operation == 'ask'", "subject "+access+" 'read' on resource"))
+		}
+		d.Shuffle(len(sets), func(i, j int) { sets[i], sets[j] = sets[j], sets[i] })
+		items := []Body{inappItem(t, "read", `{"a":"x","b":"z","c":"x"}`), inappItem(t, "ask", `{"a":"y","b":"z"}`),
+			inappItem(t, "write", `{"a":"x"}`), inappItem(t, "list", `{"b":"v1"}`)}
+		for range 2 {
+			m := inappLoad(t, sets)
+			name := fmt.Sprintf("seed %d, tree %d, sets %s", seed, i, strings.Join(sets, "\n"))
+			for range len(items) {
+				inappSameAsWhole(t, m, inappRequest{claims: inappClaims, items: items}, name)
+				items = append(items[1:], items[0])
+			}
+			slices.Reverse(sets)
+		}
+	}
+}
+
+// Permuting sets alone cannot put the count before the ordinary flags
+// of the same root. Use the same flag in both orders, through a pass
+// and its children, so that the second use finds a saved body.
+func TestAFlagKeepsItsReadsInEitherOrder(t *testing.T) {
+	tree := iterateTree(t, inappDUP, "subject.permissionScope.k == 'x'")
+	for _, f := range []nodeFlag{surePermit, mayPermit} {
+		for _, first := range []bool{true, false} {
+			g, err := newGen(tree, table(t), agentOptions())
+			if err != nil {
+				t.Fatal(err)
+			}
+			tops, err := g.tops()
+			if err != nil {
+				t.Fatal(err)
+			}
+			var passes []string
+			for i, counting := range []bool{first, !first} {
+				g.forFailedDenial = counting
+				if _, err := g.flag(tops[0], f); err != nil {
+					t.Fatal(err)
+				}
+				if i == 0 {
+					passes = slices.Clone(g.sharedPasses)
+				} else if !slices.Equal(passes, g.sharedPasses) {
+					t.Errorf("using %s twice changed the shared passes from %v to %v", f, passes, g.sharedPasses)
+				}
+			}
+			for c, ordinary := range g.read {
+				if !ordinary {
+					t.Errorf("%s with count first %t lost the read of %s", f, first, condText(c))
+				}
+			}
+		}
 	}
 }

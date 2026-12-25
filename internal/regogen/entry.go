@@ -152,9 +152,10 @@ type guardEval struct {
 }
 
 // readSets returns what the module reads for the pair p alone: whatever the
-// request, by the type, by the operation, and by both. A set may be nil. The
-// decision of p also needs what [keyReads.closure] adds.
-func (ks *keyReads) readSets(x *readIndex, p keyPair) [4]*readSet {
+// request, by the type, by the operation, and by both. The last four sets
+// hold the extra reads where a target over a failed source may deny for p.
+// A set may be nil. [keyReads.closure] adds the reads of other operations.
+func (ks *keyReads) readSets(x *readIndex, p keyPair) [8]*readSet {
 	e := &guardEval{ks: ks, pair: p}
 	for i, parts := range []keyParts{partType, partOperation} {
 		if !p[i].done {
@@ -166,7 +167,15 @@ func (ks *keyReads) readSets(x *readIndex, p keyPair) [4]*readSet {
 		both = x.matching(allKeyParts, p, e)
 		ks.pairs[p] = both
 	}
-	return [4]*readSet{x.always, p[0].selected, p[1].selected, both}
+	sets := [8]*readSet{x.always, p[0].selected, p[1].selected, both}
+	if slices.ContainsFunc(sets[:4], func(s *readSet) bool { return s != nil && s.failedDenial }) {
+		for i, s := range sets[:4] {
+			if s != nil {
+				sets[i+4] = s.forFailedDenial
+			}
+		}
+	}
+	return sets
 }
 
 // closure returns what the module reads for the decisions of pairs and for the

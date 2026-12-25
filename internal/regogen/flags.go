@@ -112,7 +112,3 @@ func (f nodeFlag) of(o outcome) nodeFlag {
 	f.out = o
 	return f
 }
-
-// decisionFlags are the flags of a decision for another operation that a
-// subject allowed or denied leaf reads.
-var decisionFlags = []nodeFlag{surePermit, mayDeny, mayPermit, sureDeny, onFailedRail, mayPermitSkipFailed}

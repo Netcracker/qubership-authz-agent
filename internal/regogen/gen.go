@@ -308,15 +308,18 @@ type gen struct {
 	order     []string
 	memo      map[string]string
 	counters  map[string]int
-	anyBodies map[string]dnf
+	anyBodies map[string]anyBody
 	condMemo  map[string]*cond
 	// outsides holds [gen.outside] of each reference, in a pass and out of one.
 	outsides map[outsideKey]outsideRead
 	// applies holds [gen.childrenApply] of each node.
 	applies map[*node]dnf
-	// read holds the conditions of which the generator took a rail; the module
-	// reads no operand of another one.
+	// read holds the conditions whose rails the generator took. A false
+	// entry means only the cases under [gen.failedDenialBelow] read it.
 	read map[*policyir.Condition]bool
+	// forFailedDenial marks reads needed only where a node may deny
+	// under a target over a failed source ([regions.permit], [regions.deny]).
+	forFailedDenial bool
 
 	fixedOp    *string
 	fixedDepth int
@@ -522,7 +525,7 @@ func Generate(tree *policyir.Tree, tab *spectables.Table, opt Options) (*Module,
 func newGen(tree *policyir.Tree, tab *spectables.Table, opt Options) (*gen, error) {
 	g := &gen{taken: map[*policyir.Condition][]dnf{}, targets: map[*policyir.Condition][][]leafRails{},
 		groupUses: map[groupOwner]map[string]bool{}, operands: map[*policyir.Condition][]*side{}, tab: tab, tree: tree, opt: opt, refs: map[string]*Ref{}, vars: map[string]string{}, rules: map[string]dnf{}, classes: map[string]int{}, bounds: map[boundKey]ruleBound{}, factors: map[string]bool{}, elements: map[string][]string{},
-		memo: map[string]string{}, counters: map[string]int{}, anyBodies: map[string]dnf{},
+		memo: map[string]string{}, counters: map[string]int{}, anyBodies: map[string]anyBody{},
 		condMemo: map[string]*cond{}, outsides: map[outsideKey]outsideRead{}, applies: map[*node]dnf{}, read: map[*policyir.Condition]bool{}, decNames: map[string]string{}, decRoots: map[string]*node{},
 		groups: map[string]Group{}, groupIDs: map[string]string{}, factorIDs: map[string]int{},
 		params: map[string]bool{}, uncertainMemo: map[*node]bool{}, failsMemo: map[*node]bool{},
@@ -577,6 +580,8 @@ func (r regions) permit() (dnf, error) {
 	if err != nil || !r.g.failedDenialBelow(r.root) {
 		return failed, err
 	}
+	r.g.forFailedDenial = true
+	defer func() { r.g.forFailedDenial = false }()
 	skip, err := r.read(mayPermitSkipFailed)
 	if err != nil {
 		return nil, err
@@ -591,6 +596,8 @@ func (r regions) deny() (dnf, error) {
 	if !r.g.failedDenialBelow(r.root) {
 		return dnfFalse, nil
 	}
+	r.g.forFailedDenial = true
+	defer func() { r.g.forFailedDenial = false }()
 	lo, err := r.read(mayDeny)
 	if err != nil {
 		return nil, err
@@ -602,18 +609,25 @@ func (r regions) deny() (dnf, error) {
 	return r.g.product(lo, r.g.refRule(known, prefixAnd, true)), nil
 }
 
-// decRegions returns the regions of the copy name, whose flags it reads
-// through the rules [gen.decisions] writes ([gen.decFlag]).
+// decRegions builds only the flags the decision for another operation
+// reads. As in [Generate], a permit or a failure at the root is one
+// at any child. The root has no target of its own to make it unknown.
 func (g *gen) decRegions(name string) regions {
-	return regions{g: g, root: g.decRoots[name], read: func(f nodeFlag) (dnf, error) {
-		if r := g.decFlag(name, f); r != "" {
-			return ruleRef(r, false), nil
+	root := g.decRoots[name]
+	return regions{g: g, root: root, read: func(f nodeFlag) (dnf, error) {
+		rule := g.decFlag(name, f)
+		if rule == "" {
+			return dnfFalse, nil
 		}
-		return dnfFalse, nil
+		body, err := g.anyKid(root, f, false)
+		if err != nil {
+			return nil, err
+		}
+		return ruleRef(g.rule(rule, body), false), nil
 	}}
 }
 
-// decFlag returns the rule of [decisionFlags] that flag f of the copy name
+// decFlag returns the rule that flag f of the copy name
 // reads, or "" where f is false whatever the request: onFailedRail where no
 // value of the copy may fail. mayPermit of a copy no unknown value reaches is
 // its surePermit.
@@ -625,7 +639,9 @@ func (g *gen) decFlag(name string, f nodeFlag) string {
 	case f == mayPermit && !g.uncertain(root):
 		f = surePermit
 	}
-	return name + "_" + f.String()
+	rule := name + "_" + f.String()
+	g.light[rule] = true
+	return rule
 }
 
 // ruleRef is a reference to rule r, or its negation.
@@ -641,15 +657,19 @@ func ruleRef(r string, neg bool) dnf {
 // operation that a subject allowed or denied leaf reads.
 func (g *gen) decisions() error {
 	for _, name := range g.decOrder {
-		root := g.decRoots[name]
-		for _, f := range decisionFlags {
-			body, err := g.flagBody(root, f)
-			if err != nil {
+		r := g.decRegions(name)
+		if _, err := r.read(surePermit); err != nil {
+			return err
+		}
+		if g.uncertain(r.root) {
+			if _, err := r.read(mayPermit); err != nil {
 				return err
 			}
-			g.rule(name+"_"+f.String(), body)
 		}
-		body, err := g.decRegions(name).permit()
+		if r.decided() {
+			continue
+		}
+		body, err := r.permit()
 		if err != nil {
 			return err
 		}
@@ -1332,9 +1352,6 @@ func (g *gen) access(a policyir.Access) (leafRails, error) {
 	if !ok {
 		name = fmt.Sprintf("dec_%s_%d", escapeID(a.Operation), depth)
 		g.decNames[key] = name
-		for _, f := range decisionFlags {
-			g.light[name+"_"+f.String()] = true
-		}
 		g.light[name+"_unknown"] = true
 		g.decOrder = append(g.decOrder, name)
 		savedOp, savedDepth, savedCopy, savedUnder := g.fixedOp, g.fixedDepth, g.copyPrefix, g.underFailed
@@ -1729,10 +1746,14 @@ func (g *gen) failedDenialBelow(n *node) bool {
 	if u, ok := g.failedDenialMemo[n]; ok {
 		return u
 	}
-	u := n.tgt != nil && n.tgt.fails && n.kind != kindSimplified && (n.kind != kindRule || n.effect == "DENY") ||
-		slices.ContainsFunc(n.kids, g.failedDenialBelow)
+	u := n.failedDenial() || slices.ContainsFunc(n.kids, g.failedDenialBelow)
 	g.failedDenialMemo[n] = u
 	return u
+}
+
+// failedDenial reports whether n may deny under a target over a failed source.
+func (n *node) failedDenial() bool {
+	return n.tgt != nil && n.tgt.fails && n.kind != kindSimplified && (n.kind != kindRule || n.effect == "DENY")
 }
 
 // uncertain reports whether the lo and hi bounds of n can differ: n or a node
@@ -1830,6 +1851,7 @@ func (c *cond) T() dnf {
 		}
 		return dnfFalse
 	}
+	c.markRead()
 	if !c.done {
 		c.build()
 	}
@@ -1846,6 +1868,7 @@ func (c *cond) F() dnf {
 		}
 		return dnfTrue
 	}
+	c.markRead()
 	if !c.done {
 		c.build()
 	}
@@ -1853,8 +1876,13 @@ func (c *cond) F() dnf {
 	return c.f
 }
 
+// markRead records whether any use of c is independent of failed targets.
+func (c *cond) markRead() {
+	g, o := c.g, c.owner.condition
+	g.read[o] = g.read[o] || !g.forFailedDenial
+}
+
 func (c *cond) build() {
-	c.g.read[c.owner.condition] = true
 	c.done = true
 	g := c.g
 	ts := make([]dnf, len(c.groups))
@@ -1914,6 +1942,7 @@ func (c *cond) notFalse(r failedReading) dnf {
 		// no leaf has a failed rail, so the readings agree
 		r = failedNotFalse
 	}
+	c.markRead()
 	if c.notFDone[r] {
 		return c.nf[r]
 	}
@@ -2004,7 +2033,6 @@ func (c *cond) decidedWithoutFailure() dnf {
 // share one group of their true rails, as [cond.groupedT] does.
 func (c *cond) notFRails(failed bool) dnf {
 	g := c.g
-	g.read[c.owner.condition] = true
 	ds := make([]dnf, len(c.groups))
 	for i, grp := range c.groups {
 		var sub, fs []dnf
@@ -2090,7 +2118,7 @@ func (c *cond) failedU() dnf {
 		return dnfFalse
 	}
 	g := c.g
-	g.read[c.owner.condition] = true
+	c.markRead()
 	// a factor of more than one clause is read through a rule, so the product
 	// grows with the number of factors, not with their clauses
 	one := func(d dnf) dnf {
@@ -2598,6 +2626,14 @@ func (g *gen) ruleDependsOnUnknown(t, c *cond) dnf {
 	return union(q...)
 }
 
+// An anyBody holds the clauses of [gen.anyKid] or [gen.anyPass] and
+// the value of [gen.forFailedDenial] when built. The first ordinary
+// use must also record the reads of the children.
+type anyBody struct {
+	dnf
+	forFailedDenial bool
+}
+
 // anyKid returns the clauses of "some child of n has flag f",
 // inlined when positive in the flat form, or a reference to its rule; for an
 // iterate node, whose children are its passes, always a reference (anyPass).
@@ -2606,7 +2642,7 @@ func (g *gen) anyKid(n *node, f nodeFlag, negate bool) (dnf, error) {
 		return g.anyPass(n, f, negate)
 	}
 	name := n.id + "_any_" + f.String()
-	if _, ok := g.anyBodies[name]; !ok {
+	if b, ok := g.anyBodies[name]; !ok || b.forFailedDenial && !g.forFailedDenial {
 		ds := make([]dnf, len(n.kids))
 		for i, k := range n.kids {
 			d, err := g.flag(k, f)
@@ -2617,9 +2653,9 @@ func (g *gen) anyKid(n *node, f nodeFlag, negate bool) (dnf, error) {
 		}
 		body := union(ds...)
 		g.rule(name, body)
-		g.anyBodies[name] = body
+		g.anyBodies[name] = anyBody{body, g.forFailedDenial}
 	}
-	body := g.anyBodies[name]
+	body := g.anyBodies[name].dnf
 	ref := dnf{{{cls: clsCheck, text: g.call(name), rule: name}}}
 	if negate {
 		if body.isFalse() {

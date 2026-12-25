@@ -243,6 +243,11 @@ type predicateID struct{ set, policy, rule string }
 // A readSet is what the conditions of some nodes read: the operands in the
 // order of [Module.Refs], and the rest as sorted sets.
 type readSet struct {
+	// forFailedDenial holds the reads marked by [gen.forFailedDenial].
+	forFailedDenial *readSet
+	// failedDenial reports whether a node in this set may deny under
+	// a target over a failed source.
+	failedDenial   bool
 	refs           []Read
 	access         []string
 	placeholders   []string
@@ -262,13 +267,15 @@ func (a *readSet) union(b *readSet) *readSet {
 		return a
 	}
 	out := &readSet{
-		refs:         make([]Read, 0, len(a.refs)+len(b.refs)),
-		access:       sortedUnion(a.access, b.access),
-		placeholders: sortedUnion(a.placeholders, b.placeholders),
-		iterate:      a.iterate || b.iterate,
-		roles:        a.roles || b.roles,
-		groups:       slices.Concat(a.groups, b.groups),
-		failing:      sortedUnion(a.failing, b.failing),
+		forFailedDenial: a.forFailedDenial.union(b.forFailedDenial),
+		failedDenial:    a.failedDenial || b.failedDenial,
+		refs:            make([]Read, 0, len(a.refs)+len(b.refs)),
+		access:          sortedUnion(a.access, b.access),
+		placeholders:    sortedUnion(a.placeholders, b.placeholders),
+		iterate:         a.iterate || b.iterate,
+		roles:           a.roles || b.roles,
+		groups:          slices.Concat(a.groups, b.groups),
+		failing:         sortedUnion(a.failing, b.failing),
 	}
 	x, y := a.refs, b.refs
 	for len(x) > 0 && len(y) > 0 {
@@ -386,6 +393,8 @@ func (x *readIndex) matching(parts keyParts, p keyPair, e *guardEval) *readSet {
 
 // readSetBuilder collects a readSet from conditions that repeat operands.
 type readSetBuilder struct {
+	forFailedDenial      *readSetBuilder
+	failedDenial         bool
 	refs                 map[*Ref]Read
 	access, placeholders map[string]bool
 	iterate, roles       bool
@@ -421,6 +430,10 @@ func (b *readSetBuilder) build(m *Module) *readSet {
 	}
 	s := &readSet{access: slices.Sorted(maps.Keys(b.access)), placeholders: slices.Sorted(maps.Keys(b.placeholders)),
 		iterate: b.iterate, roles: b.roles}
+	s.failedDenial = b.failedDenial
+	if b.forFailedDenial != nil {
+		s.forFailedDenial = b.forFailedDenial.build(m)
+	}
 	slices.Sort(b.failing)
 	s.failing = slices.Compact(b.failing)
 	for _, r := range b.refs {
@@ -492,8 +505,15 @@ func (g *gen) readIndex(m *Module, tops []*node) *readIndex {
 	}
 	add := func(dst *readSetBuilder, c *policyir.Condition) {
 		dst.failing = append(dst.failing, g.condFailing[c]...)
-		if !g.read[c] {
+		independent, ok := g.read[c]
+		if !ok {
 			return
+		}
+		if !independent {
+			if dst.forFailedDenial == nil {
+				dst.forFailedDenial = &readSetBuilder{}
+			}
+			dst = dst.forFailedDenial
 		}
 		addGroups(dst, groupOwner{condition: c})
 		for _, side := range g.operands[c] {
@@ -552,6 +572,7 @@ func (g *gen) readIndex(m *Module, tops []*node) *readIndex {
 		})
 		if len(applies) > 0 {
 			dst := at(applies)
+			dst.failedDenial = dst.failedDenial || n.failedDenial()
 			add(dst, n.tgt.owner.condition)
 			if n.failing != "" {
 				dst.failing = append(dst.failing, n.failing)
