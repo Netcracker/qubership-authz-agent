@@ -25,7 +25,7 @@ A rule names the layer where its check runs, or several layers, in parentheses:
 | `namespaces` | The topology file and the allowed namespaces | `internal/token/namespaces` |
 | `handler` | Each request before policy evaluation, and the responses of the check routes | `components/authz-agent/internal/server`, `api/openapi.yaml` |
 | `startup` | Settings read at start, readiness, and liveness | `components/authz-agent/internal/` packages, `components/authz-agent/main.go` and `config.go`, and the `## Configuration` section of `components/authz-agent/README.md` |
-| `client` | Outgoing calls, the policy pull, and the agent's token | `components/authz-agent/internal/{m2m,pull}`, `internal/pips` |
+| `client` | Outgoing calls, the policy pull, and the agent's token | `components/authz-agent/internal/pull`, `internal/token/m2m`, `internal/pips` |
 | `policy` | The policies and the input they read | `policies/` |
 | `chart` | The Helm chart and its values schema | `helm-templates/authz-agent` |
 | `image` | The image of the agent and its entrypoint | `build/authz-agent` |

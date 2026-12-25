@@ -40,9 +40,9 @@ import (
 
 	"authz-agent/components/authz-agent/internal/authn"
 	"authz-agent/components/authz-agent/internal/engine"
-	"authz-agent/components/authz-agent/internal/m2m"
 	"authz-agent/components/authz-agent/internal/pull"
 	"authz-agent/components/authz-agent/internal/server"
+	"authz-agent/internal/token/m2m"
 	"authz-agent/policies"
 )
 

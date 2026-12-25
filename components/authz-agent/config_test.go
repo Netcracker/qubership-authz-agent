@@ -26,9 +26,9 @@ import (
 	"time"
 
 	"authz-agent/components/authz-agent/internal/authn"
-	"authz-agent/components/authz-agent/internal/m2m"
 	"authz-agent/components/authz-agent/internal/pull"
 	"authz-agent/internal/pips"
+	"authz-agent/internal/token/m2m"
 )
 
 // environ turns values into the entries of an environment, NAME=value, in the

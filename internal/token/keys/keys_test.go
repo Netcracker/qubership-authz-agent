@@ -18,14 +18,18 @@ import (
 	"context"
 	"crypto/elliptic"
 	"crypto/tls"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/lestrrat-go/jwx/v3/jwk"
@@ -840,4 +844,387 @@ func TestLookup_RefusesAnIssuerNoProviderHasByteForByte(t *testing.T) {
 			t.Errorf("Lookup(issuer %q) error = %v, want %v", iss, err, ErrIssuerUnknown)
 		}
 	}
+}
+
+func TestSet_UnmetListsOnlyRequiredUnloadedSourcesSortedByID(t *testing.T) {
+	k8sIdP := newIdP(t, ecJWK(t, "k1", nil))
+	k8sIdP.setStatus(http.StatusServiceUnavailable)
+	var realmMu sync.Mutex
+	realmKeys := map[string][]json.RawMessage{
+		"cloud-common": {ecJWK(t, "cc1", nil)},
+		"beta":         nil,
+	}
+	realmSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		realmMu.Lock()
+		defer realmMu.Unlock()
+		for name, ks := range realmKeys {
+			if strings.HasSuffix(r.URL.Path, "/"+name+"/certs") {
+				if ks == nil {
+					w.WriteHeader(http.StatusServiceUnavailable)
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(map[string]any{"keys": ks})
+				return
+			}
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	t.Cleanup(realmSrv.Close)
+
+	k8sProv := kubernetesOf(k8sIdP)
+	cfg := Config{Providers: []Provider{
+		{
+			ID:              IdentityProviderID,
+			Type:            Realms,
+			IssuerTemplate:  realmSrv.URL + "/realms/{realm}",
+			JWKSURI:         realmSrv.URL + "/realms/{realm}/certs",
+			ReadinessRealms: []string{"cloud-common", "beta"},
+			Audience:        Audience{Mode: Ignore},
+		},
+		k8sProv,
+	}}
+	set := mustNew(t, cfg, testOptions())
+	serveKubernetes(set, k8sIdP.srv)
+
+	// Trigger an on-demand non-required realm load so we verify it never appears in Unmet.
+	_, _ = set.LookupOrReload(t.Context(), Query{Issuer: realmSrv.URL + "/realms/extra", KID: "missing"})
+
+	sourceIDs := func(srcs []Source) []string {
+		out := make([]string, len(srcs))
+		for i, s := range srcs {
+			out[i] = s.ID()
+		}
+		return out
+	}
+
+	if got, want := sourceIDs(set.Unmet()), []string{KubernetesID, "realm/beta", "realm/cloud-common"}; !slices.Equal(got, want) {
+		t.Fatalf("Unmet() before refresh = %q, want %q", got, want)
+	}
+
+	// Refresh loads cloud-common while kubernetes and beta remain unavailable.
+	_ = set.Refresh(t.Context())
+	if got, want := sourceIDs(set.Unmet()), []string{KubernetesID, "realm/beta"}; !slices.Equal(got, want) {
+		t.Fatalf("Unmet() after partial load = %q, want %q", got, want)
+	}
+
+	// Make kubernetes and beta available; Unmet becomes nil and stays nil even after a later reload removes keys.
+	k8sIdP.setStatus(0)
+	realmMu.Lock()
+	realmKeys["beta"] = []json.RawMessage{ecJWK(t, "b1", nil)}
+	realmMu.Unlock()
+	if err := set.Refresh(t.Context()); err != nil {
+		t.Fatalf("Refresh() after recovery error = %v", err)
+	}
+	if got := set.Unmet(); got != nil {
+		t.Fatalf("Unmet() after all required sources loaded = %v, want nil", got)
+	}
+	// Publish a valid empty JWKS ({"keys":[]}) so source.reload actually removes k1.
+	k8sIdP.publish([]json.RawMessage{}...)
+	if err := set.Refresh(t.Context()); err == nil || !strings.Contains(err.Error(), "no usable signing key") {
+		t.Fatalf("Refresh() after empty JWKS error = %v, want no usable signing key", err)
+	}
+	if _, err := set.Lookup(Query{Issuer: k8sProv.Issuer, KID: "k1"}); !errors.Is(err, ErrKeyUnknown) {
+		t.Fatalf("Lookup(k1) after empty JWKS error = %v, want %v", err, ErrKeyUnknown)
+	}
+	if got := set.Unmet(); got != nil {
+		t.Errorf("Unmet() after later reload removed keys = %v, want nil", got)
+	}
+}
+
+func TestSet_UnmetReturnsIndependentProviderSnapshots(t *testing.T) {
+	const bearerToken = "expected-k8s-bearer-token"
+	tokenPath := writeFile(t, "k8s-token", bearerToken)
+
+	k8sKey := ecJWK(t, "k1", nil)
+	k8sSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if got := r.Header.Get("Authorization"); got != "Bearer "+bearerToken {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"keys": []json.RawMessage{k8sKey}})
+	}))
+	t.Cleanup(k8sSrv.Close)
+
+	realmKey := ecJWK(t, "r1", nil)
+	realmSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"keys": []json.RawMessage{realmKey}})
+	}))
+	t.Cleanup(realmSrv.Close)
+
+	cfg := Config{Providers: []Provider{
+		{
+			ID:              IdentityProviderID,
+			Type:            Realms,
+			IssuerTemplate:  realmSrv.URL + "/realms/{realm}",
+			JWKSURI:         realmSrv.URL + "/realms/{realm}/certs",
+			ReadinessRealms: []string{"cloud-common"},
+			Audience:        Audience{Mode: MatchAny, Values: []string{"account"}},
+		},
+		{
+			ID:                  KubernetesID,
+			Type:                Single,
+			Issuer:              "https://kubernetes.default.svc",
+			JWKSURI:             "https://kubernetes.default.svc/openid/v1/jwks",
+			JWKSBearerTokenFile: tokenPath,
+		},
+	}}
+	set := mustNew(t, cfg, testOptions())
+	serveKubernetes(set, k8sSrv)
+
+	unmet := set.Unmet()
+	if len(unmet) != 2 {
+		t.Fatalf("Unmet() len = %d, want 2", len(unmet))
+	}
+	// Mutate every exposed field and slice on the returned snapshots.
+	unmet[0].Provider.ID = "mutated-k8s"
+	unmet[0].Provider.JWKSBearerTokenFile = "/nonexistent/mutated-token"
+	unmet[1].Provider.ID = "mutated-idp"
+	unmet[1].Provider.ReadinessRealms[0] = "mutated-realm"
+	unmet[1].Provider.Audience.Values[0] = "mutated-aud"
+
+	// Subsequent Unmet() must still report the original unmodified provider values.
+	unmetAgain := set.Unmet()
+	if len(unmetAgain) != 2 {
+		t.Fatalf("second Unmet() len = %d, want 2", len(unmetAgain))
+	}
+	if unmetAgain[0].Provider.ID != KubernetesID || unmetAgain[0].Provider.JWKSBearerTokenFile != tokenPath {
+		t.Errorf("second Unmet()[0].Provider = %+v, want unmodified ID=%q tokenPath=%q", unmetAgain[0].Provider, KubernetesID, tokenPath)
+	}
+	if unmetAgain[1].Provider.ID != IdentityProviderID ||
+		!slices.Equal(unmetAgain[1].Provider.ReadinessRealms, []string{"cloud-common"}) ||
+		!slices.Equal(unmetAgain[1].Provider.Audience.Values, []string{"account"}) {
+		t.Errorf("second Unmet()[1].Provider = %+v, want unmodified ReadinessRealms and Audience.Values", unmetAgain[1].Provider)
+	}
+
+	// Refresh must still authenticate with the original JWKSBearerTokenFile and load all keys.
+	if err := set.Refresh(t.Context()); err != nil {
+		t.Fatalf("Refresh() after mutating Unmet() snapshots error = %v", err)
+	}
+	if got := set.Unmet(); got != nil {
+		t.Errorf("Unmet() after Refresh() = %v, want nil", got)
+	}
+	if got := cloneProvider(nil); got != nil {
+		t.Errorf("cloneProvider(nil) = %v, want nil", got)
+	}
+}
+
+func compactUnsignedJWT(payload string) string {
+	hdr := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"RS256","kid":"k1"}`))
+	body := base64.RawURLEncoding.EncodeToString([]byte(payload))
+	return hdr + "." + body + ".c2ln"
+}
+
+func TestNew_WarnsOnJWKSBearerTokenIssuer(t *testing.T) {
+	const configuredIssuer = "https://kubernetes.default.svc.cluster.local"
+
+	loadProviderFile := func(t *testing.T, tokenContent string) (Config, string, string) {
+		t.Helper()
+		tokenPath := writeFile(t, "token", tokenContent)
+		dir := t.TempDir()
+		providerFile := filepath.Join(dir, "providers.json")
+		doc := map[string]any{
+			"providers": map[string]any{
+				KubernetesID: map[string]any{
+					"type":                "single",
+					"issuer":              configuredIssuer,
+					"jwksUri":             "https://kubernetes.default.svc/openid/v1/jwks",
+					"jwksBearerTokenFile": tokenPath,
+				},
+			},
+		}
+		raw, err := json.Marshal(doc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(providerFile, raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := ReadDir(dir)
+		if err != nil {
+			t.Fatalf("ReadDir() error = %v", err)
+		}
+		return cfg, providerFile, tokenPath
+	}
+
+	t.Run("matching issuer logs no warning", func(t *testing.T) {
+		cfg, _, _ := loadProviderFile(t, compactUnsignedJWT(`{"iss":"`+configuredIssuer+`"}`))
+		log := &warnRecorder{}
+		if _, err := New(cfg, Options{Log: log}); err != nil {
+			t.Fatalf("New() error = %v", err)
+		}
+		if len(log.warnings) != 0 {
+			t.Errorf("New() warnings = %q, want none", log.warnings)
+		}
+	})
+
+	t.Run("mismatched issuer logs provider file, token file, observed iss, and configured issuer without token text", func(t *testing.T) {
+		tok := compactUnsignedJWT(`{"iss":"https://other.cluster.local"}`)
+		cfg, providerFile, tokenPath := loadProviderFile(t, tok)
+		log := &warnRecorder{}
+		if _, err := New(cfg, Options{Log: log}); err != nil {
+			t.Fatalf("New() error = %v", err)
+		}
+		if len(log.warnings) != 1 {
+			t.Fatalf("New() warnings count = %d (%q), want 1", len(log.warnings), log.warnings)
+		}
+		msg := log.warnings[0]
+		for _, want := range []string{providerFile, tokenPath, "https://other.cluster.local", configuredIssuer} {
+			if !strings.Contains(msg, want) {
+				t.Errorf("warning %q does not contain %q", msg, want)
+			}
+		}
+		if strings.Contains(msg, tok) {
+			t.Errorf("warning %q leaked raw token text", msg)
+		}
+	})
+
+	t.Run("mismatched issuer with long common prefix preserves distinguishing suffix", func(t *testing.T) {
+		prefix := "https://kubernetes.default.svc.cluster.local/" + strings.Repeat("segment-", 30)
+		longConfigured := prefix + "configured-tail"
+		longObserved := prefix + "observed-tail"
+		tokenPath := writeFile(t, "token", compactUnsignedJWT(`{"iss":"`+longObserved+`"}`))
+		cfg := Config{Providers: []Provider{{
+			ID:                  KubernetesID,
+			Type:                Single,
+			Issuer:              longConfigured,
+			JWKSURI:             "https://kubernetes.default.svc/openid/v1/jwks",
+			JWKSBearerTokenFile: tokenPath,
+		}}}
+		log := &warnRecorder{}
+		if _, err := New(cfg, Options{Log: log}); err != nil {
+			t.Fatalf("New() error = %v", err)
+		}
+		if len(log.warnings) != 1 {
+			t.Fatalf("New() warnings count = %d (%q), want 1", len(log.warnings), log.warnings)
+		}
+		for _, want := range []string{longObserved, longConfigured, "observed-tail", "configured-tail"} {
+			if !strings.Contains(log.warnings[0], want) {
+				t.Errorf("warning %q does not contain %q", log.warnings[0], want)
+			}
+		}
+	})
+
+	compactUnsignedJWTBytes := func(payload []byte) string {
+		hdr := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"RS256","kid":"k1"}`))
+		body := base64.RawURLEncoding.EncodeToString(payload)
+		return hdr + "." + body + ".c2ln"
+	}
+
+	validOtherPayload := base64.RawURLEncoding.EncodeToString([]byte(`{"iss":"https://other.cluster.local"}`))
+	manyDots := strings.Repeat(".", 10000)
+
+	unreadableCases := []struct {
+		name  string
+		token string
+	}{
+		{"not a compact JWT", "opaque-secret-token"},
+		{"two-segment token with valid payload", "hdr." + validOtherPayload},
+		{"four-segment token with valid payload", "hdr." + validOtherPayload + ".sig.extra"},
+		{"many periods", manyDots},
+		{"invalid base64 payload", "hdr.@@@.sig"},
+		{"non-JSON payload", "hdr." + base64.RawURLEncoding.EncodeToString([]byte("not-json")) + ".sig"},
+		{"missing iss claim", compactUnsignedJWT(`{"sub":"system:serviceaccount:ns:sa"}`)},
+		{"null iss claim", compactUnsignedJWT(`{"iss":null}`)},
+		{"non-string iss claim", compactUnsignedJWT(`{"iss":123}`)},
+		{"invalid raw UTF-8 byte in iss", compactUnsignedJWTBytes(append(append([]byte(`{"iss":"https://bad`), 0xff), []byte(`.example"}`)...))},
+		{"lone high surrogate in iss", compactUnsignedJWT(`{"iss":"https://bad\uD800.example"}`)},
+		{"lowercase lone high surrogate in iss", compactUnsignedJWT(`{"iss":"https://bad\ud800.example"}`)},
+		{"lone low surrogate in iss", compactUnsignedJWT(`{"iss":"https://bad\uDC00.example"}`)},
+		{"reversed surrogate pair in iss", compactUnsignedJWT(`{"iss":"https://bad\uDC00\uD800.example"}`)},
+		{"two high surrogates in iss", compactUnsignedJWT(`{"iss":"https://bad\uD800\uD801.example"}`)},
+	}
+	for _, tc := range unreadableCases {
+		t.Run("unreadable issuer: "+tc.name, func(t *testing.T) {
+			cfg, providerFile, tokenPath := loadProviderFile(t, tc.token)
+			log := &warnRecorder{}
+			if _, err := New(cfg, Options{Log: log}); err != nil {
+				t.Fatalf("New() error = %v", err)
+			}
+			if len(log.warnings) != 1 {
+				t.Fatalf("New() warnings count = %d (%q), want 1", len(log.warnings), log.warnings)
+			}
+			msg := log.warnings[0]
+			for _, want := range []string{providerFile, tokenPath, "no readable iss", configuredIssuer} {
+				if !strings.Contains(msg, want) {
+					t.Errorf("warning %q does not contain %q", msg, want)
+				}
+			}
+			if strings.Contains(msg, tc.token) {
+				t.Errorf("warning %q leaked raw token text", msg)
+			}
+		})
+	}
+
+	validUnicodeCases := []struct {
+		name    string
+		payload []byte
+		decoded string
+	}{
+		{"escaped U+FFFD", []byte(`{"iss":"https://ok\uFFFD.example"}`), "https://ok\uFFFD.example"},
+		{"literal UTF-8 U+FFFD", append(append([]byte(`{"iss":"https://ok`), []byte("\xef\xbf\xbd")...), []byte(`.example"}`)...), "https://ok\uFFFD.example"},
+		{"valid surrogate pair", []byte(`{"iss":"https://ok\uD83D\uDE00.example"}`), "https://ok\U0001F600.example"},
+		{"escaped backslash before uD800", []byte(`{"iss":"https://ok.example/a\\uD800"}`), `https://ok.example/a\uD800`},
+	}
+	for _, tc := range validUnicodeCases {
+		t.Run("valid unicode issuer: "+tc.name, func(t *testing.T) {
+			tok := compactUnsignedJWTBytes(tc.payload)
+			gotIss, ok := unverifiedTokenIssuer(tok)
+			if !ok || gotIss != tc.decoded {
+				t.Fatalf("unverifiedTokenIssuer() = (%q, %v), want (%q, true)", gotIss, ok, tc.decoded)
+			}
+
+			tokenPath := writeFile(t, "token", tok)
+			mismatchCfg := Config{Providers: []Provider{{
+				ID:                  KubernetesID,
+				Type:                Single,
+				Issuer:              configuredIssuer,
+				JWKSURI:             "https://kubernetes.default.svc/openid/v1/jwks",
+				JWKSBearerTokenFile: tokenPath,
+			}}}
+			mismatchLog := &warnRecorder{}
+			if _, err := New(mismatchCfg, Options{Log: mismatchLog}); err != nil {
+				t.Fatalf("New(mismatch) error = %v", err)
+			}
+			if len(mismatchLog.warnings) != 1 {
+				t.Fatalf("mismatching valid unicode issuer warnings = %d (%q), want 1", len(mismatchLog.warnings), mismatchLog.warnings)
+			}
+			if strings.Contains(mismatchLog.warnings[0], "no readable iss") {
+				t.Errorf("valid unicode issuer treated as unreadable: %q", mismatchLog.warnings[0])
+			}
+			if !strings.Contains(mismatchLog.warnings[0], fmt.Sprintf("%q", tc.decoded)) {
+				t.Errorf("mismatch warning %q missing decoded issuer %q", mismatchLog.warnings[0], tc.decoded)
+			}
+		})
+	}
+
+	t.Run("nil logger does not panic on mismatched or unreadable token", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			tok  string
+		}{
+			{"unreadable token", "opaque-secret-token"},
+			{"mismatched issuer", compactUnsignedJWT(`{"iss":"https://other.cluster.local"}`)},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				cfg, _, _ := loadProviderFile(t, tc.tok)
+				if _, err := New(cfg, Options{}); err != nil {
+					t.Fatalf("New() with nil Log error = %v", err)
+				}
+			})
+		}
+	})
+
+	t.Run("many periods scan allocates zero bytes", func(t *testing.T) {
+		allocs := testing.AllocsPerRun(100, func() {
+			if iss, ok := unverifiedTokenIssuer(manyDots); ok || iss != "" {
+				t.Fatalf("unverifiedTokenIssuer(manyDots) = (%q, %v), want (\"\", false)", iss, ok)
+			}
+		})
+		if allocs != 0 {
+			t.Errorf("unverifiedTokenIssuer(10000 dots) allocs = %v, want 0", allocs)
+		}
+	})
 }

@@ -34,6 +34,8 @@ package keys
 
 import (
 	"context"
+	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math/rand/v2"
@@ -44,6 +46,8 @@ import (
 	"time"
 
 	"github.com/lestrrat-go/jwx/v3/jwk"
+
+	"authz-agent/internal/token/jsonstr"
 )
 
 // Defaults of [Options].
@@ -319,20 +323,24 @@ func (t *trusted) loadLimitReason() string {
 // New returns a [Set] for cfg, with no keys loaded yet. It fails when cfg
 // breaks [Config.Validate], and when the file that the
 // [Provider.JWKSBearerTokenFile] of a provider names cannot be read or holds
-// only white space.
+// only white space. When a readable [Provider.JWKSBearerTokenFile] has no
+// readable iss claim or an iss that differs from [Provider.Issuer], New logs
+// one warning naming the provider and the token file (ADR-0104 R29).
 func New(cfg Config, opts Options) (*Set, error) {
 	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}
+	opts = opts.withDefaults()
 	for _, p := range cfg.Providers {
 		if p.JWKSBearerTokenFile == "" {
 			continue
 		}
-		if _, err := readToken(p.JWKSBearerTokenFile); err != nil {
+		token, err := readToken(p.JWKSBearerTokenFile)
+		if err != nil {
 			return nil, fmt.Errorf("%s: jwksBearerTokenFile: %w; mount the token for the API server at that path, or remove jwksBearerTokenFile where the API server serves its keys without a token", p.name(), err)
 		}
+		warnBearerTokenIssuer(opts.Log, p, token)
 	}
-	opts = opts.withDefaults()
 	s := &Set{
 		opts:     opts,
 		single:   make(map[string]*source, len(cfg.Providers)),
@@ -352,6 +360,48 @@ func New(cfg Config, opts Options) (*Set, error) {
 		}
 	}
 	return s, nil
+}
+
+// warnBearerTokenIssuer logs one startup warning when the unverified payload
+// of token has no readable string iss claim or an iss that differs byte for
+// byte from p.Issuer (ADR-0104 R29). It never logs token itself.
+func warnBearerTokenIssuer(log Logger, p Provider, token string) {
+	iss, ok := unverifiedTokenIssuer(token)
+	if !ok {
+		log.Warnf("trusted providers: %s: jwksBearerTokenFile %s has no readable iss claim (configured issuer %q)", p.name(), p.JWKSBearerTokenFile, p.Issuer)
+		return
+	}
+	if iss != p.Issuer {
+		log.Warnf("trusted providers: %s: jwksBearerTokenFile %s has iss %q, which differs from configured issuer %q", p.name(), p.JWKSBearerTokenFile, iss, p.Issuer)
+	}
+}
+
+// unverifiedTokenIssuer reads the string iss claim from the unverified payload
+// of a compact JWT without verifying its signature. Invalid UTF-8 bytes and
+// unpaired UTF-16 surrogate escapes are treated as unreadable rather than
+// silently coerced to U+FFFD (ADR-0104 R29).
+func unverifiedTokenIssuer(token string) (string, bool) {
+	_, rest, ok := strings.Cut(token, ".")
+	if !ok {
+		return "", false
+	}
+	payloadPart, sigPart, ok := strings.Cut(rest, ".")
+	if !ok || strings.ContainsRune(sigPart, '.') {
+		return "", false
+	}
+	payload, err := base64.RawURLEncoding.DecodeString(payloadPart)
+	if err != nil {
+		return "", false
+	}
+	var claims map[string]json.RawMessage
+	if err := json.Unmarshal(payload, &claims); err != nil {
+		return "", false
+	}
+	raw, ok := claims["iss"]
+	if !ok {
+		return "", false
+	}
+	return jsonstr.DecodeStrict(raw)
 }
 
 // newSource returns a source of the provider t that reads the keys of from at
@@ -396,6 +446,35 @@ func (s *Set) Ready() bool {
 		}
 	}
 	return true
+}
+
+// Unmet returns every required source that has not yet loaded a usable signing
+// key, ordered by [Source.ID]: each single provider and each realm of
+// [Provider.ReadinessRealms]. Each returned [Source] holds an independent copy
+// of its [Provider], so callers may mutate it without affecting live key loads.
+// It returns nil once [Set.Ready] reports true.
+func (s *Set) Unmet() []Source {
+	var unmet []Source
+	for _, src := range s.sources() {
+		if src.required && !src.loaded.Load() {
+			unmet = append(unmet, Source{
+				Provider: cloneProvider(src.fetcher.source.Provider),
+				Realm:    src.fetcher.source.Realm,
+			})
+		}
+	}
+	slices.SortFunc(unmet, func(a, b Source) int { return strings.Compare(a.ID(), b.ID()) })
+	return unmet
+}
+
+func cloneProvider(p *Provider) *Provider {
+	if p == nil {
+		return nil
+	}
+	cp := *p
+	cp.ReadinessRealms = slices.Clone(p.ReadinessRealms)
+	cp.Audience.Values = slices.Clone(p.Audience.Values)
+	return &cp
 }
 
 // sources returns every source of the Set at the time of the call.

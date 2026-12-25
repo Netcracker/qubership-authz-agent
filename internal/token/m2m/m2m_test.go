@@ -19,6 +19,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"net"
 	"net/http"
@@ -928,4 +929,75 @@ func TestJWTExpiry(t *testing.T) {
 			}
 		})
 	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestSource_NilStoreUpdatesInMemoryTokenAndReady(t *testing.T) {
+	t.Run("from client credentials", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			src := New(Config{
+				Origin:           FromClientCredentials,
+				TokenURL:         "https://idp.example/token",
+				ClientIDFile:     writeFile(t, "id", "svc"),
+				ClientSecretFile: writeFile(t, "secret", "pw"),
+			}, nil, quiet{})
+			src.client.Transport = roundTripFunc(func(*http.Request) (*http.Response, error) {
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     make(http.Header),
+					Body:       io.NopCloser(strings.NewReader(`{"access_token":"cc-tok","expires_in":300}`)),
+				}, nil
+			})
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			go src.Run(ctx)
+			synctest.Wait()
+
+			select {
+			case <-src.Ready():
+			default:
+				t.Fatal("src.Ready() is not closed after initial fetch")
+			}
+			if got := src.Token(); got != "cc-tok" {
+				t.Errorf("src.Token() = %q, want %q", got, "cc-tok")
+			}
+			cancel()
+			synctest.Wait()
+		})
+	})
+
+	t.Run("from file", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			file := writeFile(t, "token", "file-tok-1\n")
+			src := New(Config{
+				Origin:        FromFile,
+				TokenFile:     file,
+				WatchInterval: time.Second,
+			}, nil, quiet{})
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			go src.Run(ctx)
+			synctest.Wait()
+
+			select {
+			case <-src.Ready():
+			default:
+				t.Fatal("src.Ready() is not closed after initial file read")
+			}
+			if got := src.Token(); got != "file-tok-1" {
+				t.Errorf("src.Token() = %q, want %q", got, "file-tok-1")
+			}
+			overwrite(t, file, "file-tok-2\n")
+			time.Sleep(time.Second)
+			synctest.Wait()
+			if got := src.Token(); got != "file-tok-2" {
+				t.Errorf("src.Token() after rotation = %q, want %q", got, "file-tok-2")
+			}
+			cancel()
+			synctest.Wait()
+		})
+	})
 }

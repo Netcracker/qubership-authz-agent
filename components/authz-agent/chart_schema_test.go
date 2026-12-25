@@ -31,7 +31,7 @@ import (
 	"github.com/santhosh-tekuri/jsonschema/v6"
 	"go.yaml.in/yaml/v3"
 
-	"authz-agent/components/authz-agent/internal/m2m"
+	"authz-agent/internal/token/m2m"
 )
 
 // chartDir is the directory of the agent's chart.
