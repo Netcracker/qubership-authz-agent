@@ -217,6 +217,7 @@ func readAllPIPs(ctx context.Context, tx *sql.Tx, tenant string) ([]storedPIP, e
 		if err := json.Unmarshal(doc, &r.pip); err != nil {
 			return nil, fmt.Errorf("reading the PIP declaration %q: %w", r.name, err)
 		}
+		r.pip.Name = r.name
 		if r.canonical, err = model.Canonical(doc); err != nil {
 			return nil, fmt.Errorf("reading the PIP declaration %q: %w", r.name, err)
 		}

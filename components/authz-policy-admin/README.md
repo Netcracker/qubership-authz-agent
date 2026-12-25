@@ -171,9 +171,11 @@ DELETE /access/v1/pip/delete/{name}
 - `PUT /access/v1/pip/replaceAll` atomically replaces every PIP declaration of the tenant with the body (keeping stored
   unknown keys for matching names, without inheriting `productMapping`), and answers 200 with the stored declarations in
   request order, without `tenantId`. A write that only removes declarations (including `[]`) is not refused by reader,
-  semantic, tenant-size, or installation limits.
+  semantic, stored-duplicate, tenant-size, or installation limits; duplicate names within the request body and broken
+  inter-PIP dependencies on remaining declarations are still refused.
 - `DELETE /access/v1/pip/delete/{name}` removes the named PIP declaration from the tenant (leaving other tenants and
-  policy sets untouched) and answers 200 with no body whether or not it existed.
+  policy sets untouched) and answers 200 with no body whether or not it existed, or 400 when removing a `HEADER` or
+  `TOKEN` declaration breaks a reference from another remaining PIP declaration of the tenant.
 
 All PIP format, uniqueness, reader, semantic, and limit rules of [`api/openapi.yaml`](api/openapi.yaml) apply to
 `POST /access/v1/pip/import` and `PUT /access/v1/pip/replaceAll`. Removing or replacing a PIP declaration is never
