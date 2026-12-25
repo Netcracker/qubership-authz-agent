@@ -20,8 +20,9 @@ vlsi
   ADR-0097 R7, the text of an answer, ADR-0097 R5, the departures that allow more, which R8 here names, and the third
   defect of meaning.
 - [authz-agent-ADR-0098: Treat a value the agent could not read as unknown, and read each value once per request](20261107-authz-agent-adr-0098-unknown-values-and-source-calls.md):
-  ADR-0098 R1, the three-valued logic that R3 and R9 here use for the attributes of a resource, and ADR-0098 R11, the
-  denial of a resource whose rule depends on a failed source.
+  ADR-0098 R1, the three-valued logic that R3 and R9 here use for the attributes of a resource, ADR-0098 R11, the
+  denial of a resource whose rule depends on a failed source, and ADR-0098 R27, a comparison over a PIP that the agent
+  does not call.
 - [authz-agent-ADR-0100: Reject a tenant's candidate snapshot whole when it holds a form the agent cannot evaluate](20261107-authz-agent-adr-0100-forms-the-agent-cannot-evaluate.md):
   ADR-0100 R14, the load bound on the depth of nested sets.
 
@@ -137,7 +138,7 @@ predicate of each rule as its condition on the row, and narrow that set where a 
   In or below a rule, a policy, or a set whose target is false, the placeholder changes nothing, because that node gives
   no rows. In or below one whose target is an unknown target, R9 gives that node its rows. A placeholder of a GENERAL or
   FILTERED PIP that the agent does not call because the request names an anonymous subject is also a placeholder whose
-  value the agent could not read, although a condition in `check/resource` reads that PIP as absent.
+  value the agent could not read, although ADR-0098 R27 gives a comparison over that PIP a result.
 - **R12** (`translate`). The answer is `DENY` when the filter passes either of two bounds:
   1. Depth: the filter evaluates the children of a set deeper than level 8, where a set at the root of the tree is at
      level 1. A set counts when the filter evaluates its children: its target is true, or it is an unknown target that
