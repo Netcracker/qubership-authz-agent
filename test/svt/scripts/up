@@ -119,36 +119,9 @@ log "authz-agent healthy"
 # concatenated via jq before upload because the policy-admin endpoint
 # does a full replace (no append). Missing optional files are skipped
 # gracefully — existing test suites stay unaffected.
-log "uploading seed policies (base + mixed-flow + per-scenario, where present)..."
-SEED_POLICIES_BASE="${SVT_DIR}/common/compose/seed/svt-policies.json"
-SEED_POLICIES_MIXED="${SVT_DIR}/common/compose/seed/svt-mixed-flow-policies.json"
-SEED_POLICIES_PERSCENARIO="${SVT_DIR}/common/compose/seed/svt-per-scenario-policies.json"
-SEED_POLICY_SOURCES=("${SEED_POLICIES_BASE}")
-[ -f "${SEED_POLICIES_MIXED}" ] && SEED_POLICY_SOURCES+=("${SEED_POLICIES_MIXED}")
-[ -f "${SEED_POLICIES_PERSCENARIO}" ] && SEED_POLICY_SOURCES+=("${SEED_POLICIES_PERSCENARIO}")
-if [ "${#SEED_POLICY_SOURCES[@]}" -eq 1 ]; then
-  MERGED_POLICIES=$(cat "${SEED_POLICIES_BASE}")
-else
-  MERGED_POLICIES=$(jq -s 'add' "${SEED_POLICY_SOURCES[@]}")
-fi
-HTTP_CODE=$(printf '%s' "${MERGED_POLICIES}" | curl -s -o /dev/null -w "%{http_code}" -X PUT \
-  -H "Content-Type: application/json" \
-  --data-binary @- \
-  "http://localhost:${SVT_AUTHZ_POLICY_ADMIN_PORT}/access/v1/simplifiedPolicies/domainPolicies/${SVT_AUTHZ_POLICY_ADMIN_DOMAIN}")
-
-if [ "${HTTP_CODE}" != "200" ]; then
-  log "ERROR: policy upload to authz-policy-admin failed (HTTP ${HTTP_CODE})"
-  exit 1
-fi
-log "policies seeded into authz-policy-admin"
-
 # ── seed PIPs (base + mixed-flow + per-scenario) ────────────────────────────
-# Required so that simplified-policy conditions referencing
-# subject.emailFromToken (and the mixed-flow subject.departmentFromToken,
-# the per-scenario subject.regionFromToken et al.) can be evaluated;
-# without these PIPs every RLS rule that gates on such claims
-# short-circuits to DENY and the JMeter load suite fails its
-# expectedDecision / expectedFilterResult assertions on every RLS row.
+# Seed PIPs before policies so write validation (ADR-0112 R2) finds every
+# subject.<pip> referenced by the seed policies.
 log "uploading seed PIPs (base + mixed-flow + per-scenario, where present)..."
 SEED_PIPS_BASE="${SVT_DIR}/common/compose/seed/svt-pips.json"
 SEED_PIPS_MIXED="${SVT_DIR}/common/compose/seed/svt-mixed-flow-pips.json"
@@ -171,6 +144,29 @@ if [ "${HTTP_CODE}" != "201" ]; then
   exit 1
 fi
 log "PIPs seeded into authz-policy-admin"
+
+log "uploading seed policies (base + mixed-flow + per-scenario, where present)..."
+SEED_POLICIES_BASE="${SVT_DIR}/common/compose/seed/svt-policies.json"
+SEED_POLICIES_MIXED="${SVT_DIR}/common/compose/seed/svt-mixed-flow-policies.json"
+SEED_POLICIES_PERSCENARIO="${SVT_DIR}/common/compose/seed/svt-per-scenario-policies.json"
+SEED_POLICY_SOURCES=("${SEED_POLICIES_BASE}")
+[ -f "${SEED_POLICIES_MIXED}" ] && SEED_POLICY_SOURCES+=("${SEED_POLICIES_MIXED}")
+[ -f "${SEED_POLICIES_PERSCENARIO}" ] && SEED_POLICY_SOURCES+=("${SEED_POLICIES_PERSCENARIO}")
+if [ "${#SEED_POLICY_SOURCES[@]}" -eq 1 ]; then
+  MERGED_POLICIES=$(cat "${SEED_POLICIES_BASE}")
+else
+  MERGED_POLICIES=$(jq -s 'add' "${SEED_POLICY_SOURCES[@]}")
+fi
+HTTP_CODE=$(printf '%s' "${MERGED_POLICIES}" | curl -s -o /dev/null -w "%{http_code}" -X PUT \
+  -H "Content-Type: application/json" \
+  --data-binary @- \
+  "http://localhost:${SVT_AUTHZ_POLICY_ADMIN_PORT}/access/v1/simplifiedPolicies/domainPolicies/${SVT_AUTHZ_POLICY_ADMIN_DOMAIN}")
+
+if [ "${HTTP_CODE}" != "200" ]; then
+  log "ERROR: policy upload to authz-policy-admin failed (HTTP ${HTTP_CODE})"
+  exit 1
+fi
+log "policies seeded into authz-policy-admin"
 
 # ── wait for pull loop to apply seeded data ──────────────────────────────────
 log "waiting ${SVT_PULL_WAIT_SECONDS}s for the pull loop to apply seeded policies + PIPs..."

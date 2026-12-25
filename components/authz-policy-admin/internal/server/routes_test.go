@@ -478,11 +478,11 @@ func TestPutPIPs_EmptiesTheDomain(t *testing.T) {
 	}
 }
 
-// A name of 256 characters of four bytes each, of a tenant of 128 bytes, is
+// A name of 256 ASCII identifier characters, of a tenant of 128 bytes, is
 // stored: the keys of pips take it.
 func TestPutPIPs_StoresTheLongestNameOfTheLongestTenant(t *testing.T) {
 	mux := newTestServer(t)
-	name := "subject." + strings.Repeat("\U0001F600", 248)
+	name := "subject." + strings.Repeat("a", 248)
 	rec := request(t, mux, http.MethodPut, pipsPath+"billing?tenant_id="+strings.Repeat("t", 128),
 		`[{"name":"`+name+`","pipType":"TOKEN","claim":"a"}]`)
 	if rec.Code != http.StatusCreated {
@@ -494,8 +494,10 @@ func TestPutPIPs_StoresTheLongestNameOfTheLongestTenant(t *testing.T) {
 // does, not as <, >, and &.
 func TestRoutes_WriteHTMLCharactersAsTheyAre(t *testing.T) {
 	mux := newTestServer(t)
-	request(t, mux, http.MethodPut, policiesPath+"billing",
-		`[{"component":"billing","resourceType":"Invoice","operation":"READ","roles":["ROLE_A"],"condition":"a < 1 && b > 2"}]`)
+	if rec := request(t, mux, http.MethodPut, policiesPath+"billing",
+		`[{"component":"billing","resourceType":"Invoice","operation":"READ","roles":["ROLE_A"],"condition":"resource.a < 1 AND resource.b > 2 AND resource.c == 'x&y'"}]`); rec.Code != http.StatusOK {
+		t.Fatalf("PUT = %d %s, want 200", rec.Code, rec.Body)
+	}
 	for _, rec := range []*httptest.ResponseRecorder{
 		request(t, mux, http.MethodGet, policiesPath+"billing", ""),
 		request(t, mux, http.MethodPut, policiesPath+"billing",
@@ -513,13 +515,13 @@ func TestRoutes_WriteHTMLCharactersAsTheyAre(t *testing.T) {
 func TestPutPIPs_NormalizesDefaultsAndEnforcesStrictTypes(t *testing.T) {
 	mux := newTestServer(t)
 	body := `[
-	  {"name":"subject.general","type":" JSON ","url":"http://pip/a","httpMethod":"POST","description":"dept lookup","deprecated":true},
+	  {"name":"subject.general","type":" JSON ","url":"http://pip/a","httpMethod":"POST","jsonPath":"$.x","description":"dept lookup","deprecated":true},
 	  {"name":"subject.token","pipType":"TOKEN","claim":"sub","httpMethod":"GET","cacheable":true},
-	  {"name":"subject.scope","pipType":"PERMISSION_SCOPE","url":"http://pip/s","cacheable":false,"httpMethod":"POST"}
+	  {"name":"subject.permissionScope","pipType":"PERMISSION_SCOPE","url":"http://pip/s","cacheable":false,"httpMethod":"POST"}
 	]`
 	put := request(t, mux, http.MethodPut, pipsPath+"billing", body)
-	want := `[{"name":"subject.general","pipType":"GENERAL","type":"JSON","domain":"billing","url":"http://pip/a","httpMethod":"POST","description":"dept lookup","deprecated":true,"cacheable":true},` +
-		`{"name":"subject.scope","pipType":"PERMISSION_SCOPE","type":"UUID","domain":"billing","url":"http://pip/s","cacheable":true,"cachePeriod":60},` +
+	want := `[{"name":"subject.general","pipType":"GENERAL","type":"JSON","domain":"billing","url":"http://pip/a","httpMethod":"POST","jsonPath":"$.x","description":"dept lookup","deprecated":true,"cacheable":true},` +
+		`{"name":"subject.permissionScope","pipType":"PERMISSION_SCOPE","type":"UUID","domain":"billing","url":"http://pip/s","cacheable":true,"cachePeriod":60},` +
 		`{"name":"subject.token","pipType":"TOKEN","type":"UUID","domain":"billing","claim":"sub","cacheable":false}]`
 	if put.Code != http.StatusCreated || put.Body.String() != want {
 		t.Errorf("PUT = %d %s, want 201 %s", put.Code, put.Body, want)
@@ -633,11 +635,11 @@ func TestPuts_NormalizeWhitespaceToSpaces(t *testing.T) {
 		}
 	}
 	if rec := request(t, mux, http.MethodPut, pipsPath+"billing",
-		`[{"name":"subject.ws","pipType":"GENERAL","description":"a\nb\tc","body":{"k\tn":"v\n1"}}]`); rec.Code != http.StatusCreated {
+		`[{"name":"subject.ws","pipType":"GENERAL","url":"http://pip/ws","description":"a\nb\tc","defaultValue":{"k\tn":"v\n1"}}]`); rec.Code != http.StatusCreated {
 		t.Fatalf("PUT pips = %d %s, want 201", rec.Code, rec.Body)
 	}
 	gotPIP := request(t, mux, http.MethodGet, pipsPath+"billing", "").Body.String()
-	if !strings.Contains(gotPIP, `"description":"a b c"`) || !strings.Contains(gotPIP, `"body":{"k\tn":"v 1"}`) {
+	if !strings.Contains(gotPIP, `"description":"a b c"`) || !strings.Contains(gotPIP, `"defaultValue":{"k\tn":"v 1"}`) {
 		t.Errorf("GET pips = %s, want normalized values and preserved key", gotPIP)
 	}
 }

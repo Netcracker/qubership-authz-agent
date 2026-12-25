@@ -304,6 +304,46 @@ func UploadPoliciesToDomain(authzPolicyAdminURL, domain string, policies []byte,
 	return nil
 }
 
+// DefaultE2EPIPs returns the JSON payload declaring every PIP referenced by
+// the runtime e2e simplified-policy fixtures.
+func DefaultE2EPIPs(pipStubInternalURL string) []byte {
+	return []byte(fmt.Sprintf(`[
+		{"name":"subject.allowedCustomers","url":"%s/api/v1/pip/allowed","requestAttributes":{"resourceType":"Customer"}},
+		{"name":"subject.brokenPip","url":"%s/nonexistent/path","requestAttributes":{"resourceType":"PIP_FAIL_TEST"}},
+		{"name":"subject.emailFromToken","pipType":"TOKEN","claim":"email"},
+		{"name":"subject.deptFromToken","pipType":"TOKEN","claim":"department","defaultValue":"unknown"}
+	]`, pipStubInternalURL, pipStubInternalURL))
+}
+
+// MergeE2EPIPs overlays overrides (a JSON array of PIP declarations) onto
+// [DefaultE2EPIPs], replacing declarations with matching names and appending
+// any new ones so every PIP referenced by the runtime fixtures stays declared.
+func MergeE2EPIPs(pipStubInternalURL string, overrides []byte) ([]byte, error) {
+	var base, over []map[string]any
+	if err := json.Unmarshal(DefaultE2EPIPs(pipStubInternalURL), &base); err != nil {
+		return nil, err
+	}
+	if err := json.Unmarshal(overrides, &over); err != nil {
+		return nil, err
+	}
+	byName := make(map[string]int, len(base))
+	for i, item := range base {
+		if name, _ := item["name"].(string); name != "" {
+			byName[name] = i
+		}
+	}
+	for _, item := range over {
+		name, _ := item["name"].(string)
+		if idx, exists := byName[name]; exists {
+			base[idx] = item
+		} else {
+			byName[name] = len(base)
+			base = append(base, item)
+		}
+	}
+	return json.Marshal(base)
+}
+
 // UploadPIPsToACStub sends simplified PIPs to the authz-policy-admin on access-control's
 // own upload path.
 func UploadPIPsToACStub(authzPolicyAdminURL string, pips []byte, requestID string) error {
