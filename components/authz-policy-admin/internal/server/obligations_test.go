@@ -470,8 +470,9 @@ func TestObligations_LimitsDriftReconciliationAndRollbackRestore(t *testing.T) {
 			t.Fatalf("refused wildcard write mutated DB:\ngot:\n%s\nwant:\n%s", got, before)
 		}
 
-		// Store oversized state by temporarily raising limit, then verify non-empty
-		// subset removal (including FULL_ACCESS removal) succeeds under lower limit.
+		// Store oversized state by temporarily raising limit, then verify:
+		// (1) dropping FULL_ACCESS (which expands v3 obligations past limit) is refused under ADR-0112 R13/R17;
+		// (2) dropping WHITELIST (which leaves v3 size <= before) succeeds under R17.
 		muxBig := serverWithLimits(t, config, validate.DefaultLimits)
 		overBody := `[
 			{"id":"44444444-4444-4444-8444-444444444444","component":"c","resourceType":"all","roles":["W0","W1","W2","W3","W4","W5","W6","W7","W8","W9"],"fieldPolicyOperation":"READ","fieldPolicyType":"WHITELIST","fields":["f1","f2","f3","f4"]},
@@ -480,10 +481,21 @@ func TestObligations_LimitsDriftReconciliationAndRollbackRestore(t *testing.T) {
 		if rec := do(t, muxBig, http.MethodPut, obligationsBase+"d2", overBody); rec.Code != http.StatusOK {
 			t.Fatalf("seed oversized d2 = %d %s", rec.Code, rec.Body)
 		}
-		// Subset removal drops the FULL_ACCESS obligation (R17 transition) under low limit.
-		shrinkBody := `[{"id":"44444444-4444-4444-8444-444444444444","component":"c","resourceType":"all","roles":["W0","W1","W2","W3","W4","W5","W6","W7","W8","W9"],"fieldPolicyOperation":"READ","fieldPolicyType":"WHITELIST","fields":["f1","f2","f3","f4"]}]`
-		if rec := do(t, mux, http.MethodPut, obligationsBase+"d2", shrinkBody); rec.Code != http.StatusOK {
-			t.Fatalf("R17 FULL_ACCESS removal = %d %s, want 200", rec.Code, rec.Body)
+		// Removing FULL_ACCESS exposes the field list and grows the v3 response past 2000 bytes -> refused.
+		expandBody := `[{"id":"44444444-4444-4444-8444-444444444444","component":"c","resourceType":"all","roles":["W0","W1","W2","W3","W4","W5","W6","W7","W8","W9"],"fieldPolicyOperation":"READ","fieldPolicyType":"WHITELIST","fields":["f1","f2","f3","f4"]}]`
+		if rec := do(t, mux, http.MethodPut, obligationsBase+"d2", expandBody); rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "LIMIT_EXCEEDED") {
+			t.Fatalf("R17 FULL_ACCESS removal expanding past MaxCollectionBytes = %d %s, want 400 LIMIT_EXCEEDED", rec.Code, rec.Body)
+		}
+		// Seed two WHITELIST obligations under muxBig, then verify R17 subset removal that shrinks v3 size succeeds under low limit.
+		twoWLBody := `[
+			{"id":"44444444-4444-4444-8444-444444444444","component":"c","resourceType":"all","roles":["W0","W1","W2","W3","W4","W5","W6","W7","W8","W9"],"fieldPolicyOperation":"READ","fieldPolicyType":"WHITELIST","fields":["f1","f2","f3","f4"]},
+			{"id":"55555555-5555-4555-8555-555555555555","component":"c","resourceType":"all","roles":["W0","W1","W2","W3","W4","W5","W6","W7","W8","W9"],"fieldPolicyOperation":"READ","fieldPolicyType":"WHITELIST","fields":["g1","g2"]}
+		]`
+		if rec := do(t, muxBig, http.MethodPut, obligationsBase+"d2", twoWLBody); rec.Code != http.StatusOK {
+			t.Fatalf("seed oversized two-whitelist d2 = %d %s", rec.Code, rec.Body)
+		}
+		if rec := do(t, mux, http.MethodPut, obligationsBase+"d2", expandBody); rec.Code != http.StatusOK {
+			t.Fatalf("R17 shrinking subset removal = %d %s, want 200", rec.Code, rec.Body)
 		}
 
 		// Verify both collection_sizes and tenant_collection_sizes match BuildTenantV3Obligations
@@ -762,8 +774,16 @@ func TestObligations_LimitsDriftReconciliationAndRollbackRestore(t *testing.T) {
 			t.Fatalf("seed masked r17exp = %d %s", rec.Code, rec.Body)
 		}
 		rawExpanded, _ := json.Marshal([]any{wlObs})
-		if rec := do(t, mux, http.MethodPut, obligationsBase+"r17exp", string(rawExpanded)); rec.Code != http.StatusOK {
-			t.Fatalf("R17 FULL_ACCESS removal on r17exp = %d %s, want 200", rec.Code, rec.Body)
+		// Under ADR-0112 R13/R17, removing FULL_ACCESS when it expands v3 obligations past 24 MiB is refused.
+		if rec := do(t, mux, http.MethodPut, obligationsBase+"r17exp", string(rawExpanded)); rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "LIMIT_EXCEEDED") {
+			t.Fatalf("R17 FULL_ACCESS removal expanding past 24 MiB = %d %s, want 400 LIMIT_EXCEEDED", rec.Code, rec.Body)
+		}
+		// Seed the >24 MiB pre-backup state using a raised collection limit to exercise the SQL backup/restore path.
+		bigLimits := validate.DefaultLimits
+		bigLimits.MaxCollectionBytes = 256 << 20
+		muxBig := serverWithLimits(t, config, bigLimits)
+		if rec := do(t, muxBig, http.MethodPut, obligationsBase+"r17exp", string(rawExpanded)); rec.Code != http.StatusOK {
+			t.Fatalf("seed >24 MiB r17exp = %d %s, want 200", rec.Code, rec.Body)
 		}
 
 		// Snapshot all obligations rows, collection_state, collection_sizes, tenant_collection_sizes, and admin_state.

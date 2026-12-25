@@ -18,6 +18,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"slices"
 	"strings"
@@ -169,39 +170,55 @@ func StampTenantV4(set *PolicySet, tenantJSON json.RawMessage) {
 // the v3 response shape (role form, tenantId on every set, policy, and rule,
 // and non-nil policySets array). When skipOversizedRewrite is true (used only
 // for already-refused candidate writes), expressions longer than
-// [MaxExprCharsForSizing] runes skip [roleform.ToRoleForm].
+// [MaxExprCharsForSizing] runes skip [roleform.ToRoleForm]. It returns an
+// error wrapping [roleform.ErrNoRoleForm] when an expression referencing
+// subject.isM2M or subject.serviceAccount has no role form (ADR-0110 R4, R13).
 func ExportPolicySetV3Bytes(canonDoc []byte, tenantJSON json.RawMessage, skipOversizedRewrite bool) ([]byte, error) {
 	var ps PolicySet
 	if err := json.Unmarshal(canonDoc, &ps); err != nil {
 		return nil, err
 	}
-	exportSetV3(&ps, tenantJSON, skipOversizedRewrite)
+	if err := exportSetV3(&ps, tenantJSON, skipOversizedRewrite); err != nil {
+		return nil, err
+	}
 	return encode(ps)
 }
 
-func roleFormV3(expr *string, skipOversized bool) *string {
+func roleFormV3(expr *string, skipOversized bool) (*string, error) {
 	if expr == nil {
-		return nil
+		return nil, nil
 	}
 	if skipOversized && utf8.RuneCountInString(*expr) > MaxExprCharsForSizing {
 		s := *expr
-		return &s
+		return &s, nil
 	}
-	served := roleform.ToRoleForm(*expr)
-	return &served
+	served, err := roleform.ToRoleForm(*expr)
+	if err != nil {
+		return nil, err
+	}
+	return &served, nil
 }
 
-func exportSetV3(set *PolicySet, id json.RawMessage, skipOversized bool) {
-	set.Target = roleFormV3(set.Target, skipOversized)
+func exportSetV3(set *PolicySet, id json.RawMessage, skipOversized bool) error {
+	var err error
+	if set.Target, err = roleFormV3(set.Target, skipOversized); err != nil {
+		return fmt.Errorf("policy set %s target: %w", set.PolicySetID, err)
+	}
 	set.Unknown = withTenantID(set.Unknown, id)
 	for i := range set.Policies {
 		p := &set.Policies[i]
-		p.Target = roleFormV3(p.Target, skipOversized)
+		if p.Target, err = roleFormV3(p.Target, skipOversized); err != nil {
+			return fmt.Errorf("policy %s target: %w", p.PolicyID, err)
+		}
 		p.Unknown = withTenantID(p.Unknown, id)
 		for j := range p.Rules {
 			r := &p.Rules[j]
-			r.Target = roleFormV3(r.Target, skipOversized)
-			r.Condition = roleFormV3(r.Condition, skipOversized)
+			if r.Target, err = roleFormV3(r.Target, skipOversized); err != nil {
+				return fmt.Errorf("rule %s target: %w", r.RuleID, err)
+			}
+			if r.Condition, err = roleFormV3(r.Condition, skipOversized); err != nil {
+				return fmt.Errorf("rule %s condition: %w", r.RuleID, err)
+			}
 			r.Unknown = withTenantID(r.Unknown, id)
 		}
 	}
@@ -209,8 +226,11 @@ func exportSetV3(set *PolicySet, id json.RawMessage, skipOversized bool) {
 		set.PolicySets = []PolicySet{}
 	}
 	for i := range set.PolicySets {
-		exportSetV3(&set.PolicySets[i], id, skipOversized)
+		if err := exportSetV3(&set.PolicySets[i], id, skipOversized); err != nil {
+			return err
+		}
 	}
+	return nil
 }
 
 func canonicalObjectMap(obj map[string]json.RawMessage) ([]byte, error) {

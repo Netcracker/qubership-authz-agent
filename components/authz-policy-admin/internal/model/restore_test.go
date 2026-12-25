@@ -346,7 +346,12 @@ func TestRestoreAndTheAgentReadEveryBuiltSubject(t *testing.T) {
 				if got := *again[0].Policies[0].Rules[0].Target; got != target {
 					t.Errorf("target built from the record restored from %q = %q, want the same", target, got)
 				}
-				got, warnings := agentRoles(t, roleform.ToRoleForm(target))
+				roleTarget, err := roleform.ToRoleForm(target)
+				if err != nil {
+					t.Errorf("roleform.ToRoleForm(%q) unexpected error: %v", target, err)
+					continue
+				}
+				got, warnings := agentRoles(t, roleTarget)
 				if want := recordRoles(r, s, m2m); !slices.Equal(got, want) || len(warnings) > 0 {
 					t.Errorf("agent roles of the role form of %q = %q (warnings %q), want %q", target, got, warnings, want)
 				}

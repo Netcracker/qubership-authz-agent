@@ -138,7 +138,8 @@ func TestCheckCollectionLimit(t *testing.T) {
 		{"at exact limit", 200, 500, false},
 		{"over limit without growth", 600, 600, false},
 		{"over limit while shrinking", 600, 550, false},
-		{"removalOnly skips collection limit even if bytes grew", 600, 650, true},
+		{"removalOnly over limit without growth", 600, 600, true},
+		{"removalOnly over limit while shrinking", 600, 550, true},
 	}
 	for _, c := range accept {
 		t.Run(c.name, func(t *testing.T) {
@@ -148,6 +149,13 @@ func TestCheckCollectionLimit(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("removalOnly still refuses growth past collection limit (ADR-0112 R17, R13)", func(t *testing.T) {
+		got := CheckCollectionLimit("obligations", 600, 650, lim, true)
+		if len(got) != 1 || got[0].Code != model.LimitExceeded {
+			t.Errorf("CheckCollectionLimit(600 -> 650, removalOnly=true) = %+v, want 1 LIMIT_EXCEEDED", got)
+		}
+	})
 
 	t.Run("one byte over limit while growing is refused", func(t *testing.T) {
 		got := CheckCollectionLimit("pips", 500, 501, lim, false)
@@ -167,8 +175,11 @@ func TestCheckVersionedCollectionLimit(t *testing.T) {
 	if got := CheckVersionedCollectionLimit("v4", "policySets", 200, 500, lim, false); len(got) != 0 {
 		t.Errorf("CheckVersionedCollectionLimit(v4, 200 -> 500) = %+v, want none", got)
 	}
-	if got := CheckVersionedCollectionLimit("v4", "policySets", 600, 650, lim, true); len(got) != 0 {
-		t.Errorf("CheckVersionedCollectionLimit(v4, removalOnly=true) = %+v, want none", got)
+	if got := CheckVersionedCollectionLimit("v4", "policySets", 600, 600, lim, true); len(got) != 0 {
+		t.Errorf("CheckVersionedCollectionLimit(v4, 600 -> 600, removalOnly=true) = %+v, want none", got)
+	}
+	if got := CheckVersionedCollectionLimit("v4", "policySets", 600, 650, lim, true); len(got) != 1 || got[0].Code != model.LimitExceeded {
+		t.Errorf("CheckVersionedCollectionLimit(v4, 600 -> 650, removalOnly=true) = %+v, want LIMIT_EXCEEDED", got)
 	}
 	got := CheckVersionedCollectionLimit("v4", "policySets", 500, 501, lim, false)
 	if len(got) != 1 {

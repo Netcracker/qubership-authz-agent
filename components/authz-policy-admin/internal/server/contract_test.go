@@ -225,6 +225,58 @@ func TestRoutesAnswerAsTheContractStates(t *testing.T) {
 		answerV3FromCorruptStore(t, c, answered)
 	})
 
+	t.Run("role-form-projection-failure", func(t *testing.T) {
+		config := migratedDatabase(t)
+		exec(t, config, `INSERT INTO policy_sets (tenant, id, status, type, domain, document) VALUES
+			('acme', '11111111-1111-1111-1111-111111111111', 'ACTIVE', 'SIMPLIFIED', 'billing',
+			 '{"policySetId":"11111111-1111-1111-1111-111111111111","name":"s","type":"SIMPLIFIED",`+
+			`"status":"ACTIVE","target":"subject.serviceAccount MATCH svc*","combiningAlgorithm":"DENY_UNLESS_PERMIT"}')`)
+		muxBroken := serverOn(t, config, discardLog{})
+		for _, p := range []string{v3PolicySetsPath, v1ActivePolicySetsPath} {
+			r := goldenRequest{method: http.MethodGet, path: p}
+			rec := send(muxBroken, r)
+			if rec.Code != http.StatusServiceUnavailable {
+				t.Errorf("GET %s with non-projectable M2M expression = %d %s, want 503", p, rec.Code, rec.Body)
+			}
+			if got, operation := c.check(t, r, rec); got != matches {
+				t.Errorf("GET %s %s, want it to be one that %s", p, got, matches)
+			} else {
+				answered[fmt.Sprintf("%s %d", operation, rec.Code)] = true
+			}
+		}
+		// v4 serves stored direct expressions without role-form projection (ADR-0110 R4).
+		rV4 := goldenRequest{method: http.MethodGet, path: v4PolicySetsPath}
+		recV4 := send(muxBroken, rV4)
+		if recV4.Code != http.StatusOK || !strings.Contains(recV4.Body.String(), "subject.serviceAccount MATCH svc*") {
+			t.Errorf("GET %s with non-projectable M2M expression = %d %s, want 200 with direct expression", v4PolicySetsPath, recV4.Code, recV4.Body)
+		}
+		if got, operation := c.check(t, rV4, recV4); got != matches {
+			t.Errorf("GET %s %s, want it to be one that %s", v4PolicySetsPath, got, matches)
+		} else {
+			answered[fmt.Sprintf("%s %d", operation, recV4.Code)] = true
+		}
+	})
+
+	t.Run("resource-types-filter-limit", func(t *testing.T) {
+		parts := make([]string, maxResourceTypesFilter+1)
+		for i := range parts {
+			parts[i] = fmt.Sprintf("T%d", i)
+		}
+		query := "?resource_types=" + strings.Join(parts, ",")
+		for _, p := range []string{v3PolicySetsPath, v4PolicySetsPath, v1ActivePolicySetsPath, v3ObligationsPath} {
+			r := goldenRequest{method: http.MethodGet, path: p + query}
+			rec := send(mux, r)
+			if rec.Code != http.StatusBadRequest {
+				t.Errorf("GET %s over resource_types limit = %d %s, want 400", p, rec.Code, rec.Body)
+			}
+			if got, operation := c.check(t, r, rec); got != matches {
+				t.Errorf("GET %s %s, want it to be one that %s", p, got, matches)
+			} else {
+				answered[fmt.Sprintf("%s %d", operation, rec.Code)] = true
+			}
+		}
+	})
+
 	for _, pair := range listedResponses(c.doc) {
 		if !answered[pair] {
 			t.Errorf("no request is answered with %s, which %s lists", pair, contractDocument)

@@ -17,6 +17,7 @@ package validate
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"regexp"
@@ -25,6 +26,7 @@ import (
 	"unicode/utf8"
 
 	"authz-agent/components/authz-policy-admin/internal/model"
+	"authz-agent/components/authz-policy-admin/internal/roleform"
 	"authz-agent/internal/policyir"
 )
 
@@ -124,9 +126,18 @@ func validatePolicySet(tenant string, tenantJSON json.RawMessage, s *model.Polic
 		}}
 	}
 
+	if iso := firstIsolated(s.PolicySetID, tree.Sets); iso != "" {
+		return []model.Error{{
+			Code:    model.ElementUnreadable,
+			Element: s.PolicySetID,
+			Record:  -1,
+			Text:    iso,
+		}}
+	}
+
 	var errs []model.Error
 	remainingFormErrs := maxFormErrorsPerSet
-	checkTreeSets(s.PolicySetID, tree.Sets, &errs, &remainingFormErrs)
+	checkAlwaysFails(s.PolicySetID, tree.Sets, &errs, &remainingFormErrs)
 	if remainingFormErrs > 0 {
 		tree.VisitUnsupported(maxUnsupportedLabelBytes, func(f policyir.Finding) bool {
 			errs = append(errs, model.Error{
@@ -138,6 +149,9 @@ func validatePolicySet(tenant string, tenantJSON json.RawMessage, s *model.Polic
 			remainingFormErrs--
 			return remainingFormErrs > 0
 		})
+	}
+	if remainingFormErrs > 0 {
+		checkRoleForm(s.PolicySetID, s, skipThreshold, &errs, &remainingFormErrs)
 	}
 
 	missing := map[string]struct{}{}
@@ -213,20 +227,23 @@ func replaceOversizedExprs(s *model.PolicySet, limit int) {
 	}
 }
 
-func checkTreeSets(rootID string, sets []*policyir.PolicySet, errs *[]model.Error, remainingFormErrs *int) {
+func firstIsolated(rootID string, sets []*policyir.PolicySet) string {
 	for _, ps := range sets {
 		if ps.Isolated != "" {
-			text := ps.Isolated
 			if ps.ID != "" && ps.ID != rootID {
-				text = fmt.Sprintf("nested policy set %s: %s", ps.ID, ps.Isolated)
+				return fmt.Sprintf("nested policy set %s: %s", ps.ID, ps.Isolated)
 			}
-			*errs = append(*errs, model.Error{
-				Code:    model.ElementUnreadable,
-				Element: rootID,
-				Record:  -1,
-				Text:    text,
-			})
+			return ps.Isolated
 		}
+		if nested := firstIsolated(rootID, ps.Sets); nested != "" {
+			return nested
+		}
+	}
+	return ""
+}
+
+func checkAlwaysFails(rootID string, sets []*policyir.PolicySet, errs *[]model.Error, remainingFormErrs *int) {
+	for _, ps := range sets {
 		if ps.AlwaysFails != "" && *remainingFormErrs > 0 {
 			text := ps.AlwaysFails
 			if ps.ID != "" && ps.ID != rootID {
@@ -240,7 +257,46 @@ func checkTreeSets(rootID string, sets []*policyir.PolicySet, errs *[]model.Erro
 			})
 			*remainingFormErrs--
 		}
-		checkTreeSets(rootID, ps.Sets, errs, remainingFormErrs)
+		checkAlwaysFails(rootID, ps.Sets, errs, remainingFormErrs)
+	}
+}
+
+func checkRoleForm(rootID string, s *model.PolicySet, skipThreshold int, errs *[]model.Error, remainingFormErrs *int) {
+	if *remainingFormErrs <= 0 {
+		return
+	}
+	checkExprRoleForm(rootID, "policy set "+s.PolicySetID+" target", s.Target, policyir.PlaceSetTarget, skipThreshold, errs, remainingFormErrs)
+	for i := range s.Policies {
+		p := &s.Policies[i]
+		checkExprRoleForm(rootID, "policy "+p.PolicyID+" target", p.Target, policyir.PlacePolicyTarget, skipThreshold, errs, remainingFormErrs)
+		for j := range p.Rules {
+			r := &p.Rules[j]
+			checkExprRoleForm(rootID, "rule "+r.RuleID+" target", r.Target, policyir.PlaceRuleTarget, skipThreshold, errs, remainingFormErrs)
+			checkExprRoleForm(rootID, "rule "+r.RuleID+" condition", r.Condition, policyir.PlaceRuleCondition, skipThreshold, errs, remainingFormErrs)
+		}
+	}
+	for i := range s.PolicySets {
+		checkRoleForm(rootID, &s.PolicySets[i], skipThreshold, errs, remainingFormErrs)
+	}
+}
+
+func checkExprRoleForm(rootID, where string, expr *string, place policyir.Place, skipThreshold int, errs *[]model.Error, remainingFormErrs *int) {
+	if *remainingFormErrs <= 0 || expr == nil || *expr == "" || isOversizedExpr(expr, skipThreshold) {
+		return
+	}
+	// If FromRegular already flagged the expression as a syntax error, do not
+	// emit a second FORM_NOT_EXECUTABLE for the same expression.
+	if _, err := policyir.ParseCondition(*expr, place, ""); err != nil {
+		return
+	}
+	if _, err := roleform.ToRoleForm(*expr); errors.Is(err, roleform.ErrNoRoleForm) {
+		*errs = append(*errs, model.Error{
+			Code:    model.FormNotExecutable,
+			Element: rootID,
+			Record:  -1,
+			Text:    fmt.Sprintf("%s: expression referencing subject.isM2M or subject.serviceAccount has no role form", where),
+		})
+		*remainingFormErrs--
 	}
 }
 

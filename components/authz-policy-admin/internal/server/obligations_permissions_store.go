@@ -49,6 +49,7 @@ func (s *store) putDomainObligations(ctx context.Context, tenant, domain string,
 		var oldOblUsage validate.Usage
 		var oldOblAccountedSum int64
 		var oldDomainCanon []byte
+		var oldDomainBytes int64
 		var oldDomainAccounted int64
 		oldDomainPresent := false
 		otherDomainDocs := make(map[string][]byte)
@@ -65,11 +66,16 @@ func (s *store) putDomainObligations(ctx context.Context, tenant, domain string,
 			if err != nil {
 				return fmt.Errorf("canonicalizing obligation row for domain %q: %w", dom, err)
 			}
-			oldOblUsage.Bytes += int64(len(canon))
+			sz, err := model.MeasurementBytes(rawDoc)
+			if err != nil {
+				return fmt.Errorf("measuring obligation row for domain %q: %w", dom, err)
+			}
+			oldOblUsage.Bytes += sz
 			oldOblAccountedSum += accounted
 			if dom == domain {
 				oldDomainPresent = true
 				oldDomainCanon = canon
+				oldDomainBytes = sz
 				oldDomainAccounted = accounted
 			} else {
 				otherDomainDocs[dom] = canon
@@ -114,7 +120,10 @@ func (s *store) putDomainObligations(ctx context.Context, tenant, domain string,
 			if err != nil {
 				return fmt.Errorf("canonicalizing obligations for domain %q: %w", domain, err)
 			}
-			newDomainBytes = int64(len(newDomainCanon))
+			newDomainBytes, err = model.MeasurementBytes(newDomainCanon)
+			if err != nil {
+				return fmt.Errorf("measuring obligations for domain %q: %w", domain, err)
+			}
 		}
 
 		// No-op check before duplicate/limit refusals.
@@ -130,7 +139,7 @@ func (s *store) putDomainObligations(ctx context.Context, tenant, domain string,
 			refused = append(refused, model.CheckObligationDuplicates(otherDomainDocs, written)...)
 		}
 
-		deltaTenantBytes := newDomainBytes - int64(len(oldDomainCanon))
+		deltaTenantBytes := newDomainBytes - oldDomainBytes
 		deltaAccountedBytes := newDomainBytes - oldDomainAccounted
 		tenantOblDrift := oldOblUsage.Bytes - oldOblAccountedSum
 		var deltaOblCount int64
@@ -238,11 +247,11 @@ func planTenantObligationsV3Size(
 	otherCount := beforeCol.itemCount - beforeTenantCol.itemCount
 	limitResp := max(limits.MaxCollectionBytes, beforeResp)
 
-	var shouldStop func(itemBytes, itemCount int64) bool
-	if !removalOnly {
-		shouldStop = func(itemBytes, itemCount int64) bool {
-			return v3ResponseBytes(collectionObligations, otherBytes+itemBytes, otherCount+itemCount) > limitResp
-		}
+	// Always enforce R13 collection response growth limit, even on removalOnly
+	// writes (for example, removing a FULL_ACCESS obligation that exposes a
+	// larger field list) (ADR-0112 R13, R17).
+	shouldStop := func(itemBytes, itemCount int64) bool {
+		return v3ResponseBytes(collectionObligations, otherBytes+itemBytes, otherCount+itemCount) > limitResp
 	}
 	itemBytes, itemCount, exceeded, err := model.MeasureTenantV3Obligations(tenant, afterDomainDocs, true, shouldStop)
 	if err != nil {
@@ -479,7 +488,11 @@ func (s *store) assignPermissions(ctx context.Context, tenant string, req model.
 				if err != nil {
 					return err
 				}
-				projectedDelta += int64(len(canonBase)) - int64(len(rawRow.canonical))
+				baseSize, err := model.MeasurementBytes(canonBase)
+				if err != nil {
+					return err
+				}
+				projectedDelta += baseSize - rawRow.size
 			}
 			if projectedDelta > 0 {
 				if beforeTenant.Bytes+projectedDelta > s.limits.MaxTenantBytes {
@@ -541,6 +554,7 @@ func (s *store) assignPermissions(ctx context.Context, tenant string, req model.
 			if err != nil {
 				return fmt.Errorf("canonicalizing the PIP declaration %q: %w", p.Name, err)
 			}
+			var docSize int64
 			if exceeded {
 				if !anyPIPExceeded {
 					clear(changedDocs)
@@ -548,15 +562,20 @@ func (s *store) assignPermissions(ctx context.Context, tenant string, req model.
 				}
 				anyPIPExceeded = true
 				remainingBuf = 0
+				docSize = totalBytes
 			} else {
 				changedDocs[i] = outDoc
 				changedByName[p.Name] = outDoc
 				remainingBuf -= totalBytes
+				docSize, err = model.MeasurementBytes(outDoc)
+				if err != nil {
+					return fmt.Errorf("measuring the PIP declaration %q: %w", p.Name, err)
+				}
 			}
 			if oldRow, existed := rawByName[p.Name]; existed {
-				changedBytesDelta += totalBytes - int64(len(oldRow.canonical))
+				changedBytesDelta += docSize - oldRow.size
 			} else {
-				changedBytesDelta += totalBytes
+				changedBytesDelta += docSize
 			}
 		}
 
