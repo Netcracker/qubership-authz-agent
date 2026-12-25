@@ -14,22 +14,31 @@
 
 // Package roleform rewrites M2M and service-account predicates in a target or
 // condition of a policy set: [ToStored] produces the stored form and
-// [ToRoleForm] produces the v3 role form (ADR-0110 R4, R13).
+// [ToRoleForm] produces the v3 role form (ADR-0110 R4, ADR-0110 R13).
 //
 // Both functions parse expressions with the ADR-0090 grammar via
 // [policyir.ParseConditionSpans] so text inside quoted string literals,
 // JSONPath brackets, and compound operators such as GREATER THAN OR EQUAL TO
-// is never split at connectives. Expressions that do not parse under ADR-0090
-// are returned unchanged.
+// is never split at connectives. Unparseable expressions that reference neither
+// subject.isM2M nor subject.serviceAccount are returned unchanged; expressions
+// referencing either attribute without a valid role projection return
+// [ErrNoRoleForm] from [ToRoleForm].
 package roleform
 
 import (
+	"errors"
+	"fmt"
 	"reflect"
 	"regexp"
 	"strings"
 
 	"authz-agent/internal/policyir"
 )
+
+// ErrNoRoleForm reports that an expression references subject.isM2M or
+// subject.serviceAccount in a form that has no role projection under
+// ADR-0110 R13.
+var ErrNoRoleForm = errors.New("expression has no role form under ADR-0110 R13")
 
 const (
 	orSep  = " OR "
@@ -160,21 +169,32 @@ func serviceAccountPair(name string) []emittedDisjunct {
 
 // ToRoleForm returns the expression that GET /access/v3/config/policySets and
 // GET /access/v1/config/export/all/active serve for the stored expression expr
-// under ADR-0110 R4 and R13.
+// under ADR-0110 R4 and ADR-0110 R13.
 //
-// Positive and negated M2M and service-account predicates covered by ADR-0110
-// R4 and R13 are rewritten wherever they appear in the parsed expression.
-// Within a disjunction, any standalone subject.roles CONTAINS term, or any
-// role inside a standalone subject.roles CONTAINS ANY list, is omitted when a
-// standalone positive rewrite in the same disjunction already covers that
-// role. Rewrites, pruning, and deduplication are applied only when the
-// resulting expression parses under ADR-0090 to the expected atoms without
-// altering untouched predicates, falling back to the unpruned form or
-// returning expr unchanged otherwise.
-func ToRoleForm(expr string) string {
+// Projectable positive and negated M2M and service-account predicates are
+// rewritten in place as single atomic predicates wherever they appear. Within a
+// disjunction, any standalone subject.roles CONTAINS term, or any role inside a
+// standalone subject.roles CONTAINS ANY list, is omitted when a standalone
+// positive rewrite in the same disjunction already covers that role and the
+// pruned form re-parses to the expected ADR-0090 atoms.
+//
+// If expr does not parse under ADR-0090 and references neither subject.isM2M
+// nor subject.serviceAccount, ToRoleForm returns expr unchanged with a nil
+// error. If expr references subject.isM2M or subject.serviceAccount in a form
+// with no valid role projection (including an unparseable expression containing
+// either attribute, an empty string literal alone or inside IN/NOT IN, or a
+// rewrite that cannot preserve the ADR-0090 AST), ToRoleForm returns an error
+// wrapping [ErrNoRoleForm].
+func ToRoleForm(expr string) (string, error) {
+	if expr == "" {
+		return "", nil
+	}
 	spans, err := policyir.ParseConditionSpans(expr, policyir.PlaceRuleCondition, "")
 	if err != nil {
-		return expr
+		if containsDirectM2MAttr(expr) {
+			return "", fmt.Errorf("%w: unparseable expression references direct M2M attribute", ErrNoRoleForm)
+		}
+		return expr, nil
 	}
 
 	type disjunctItem struct {
@@ -182,11 +202,13 @@ func ToRoleForm(expr string) string {
 		pruneSpan *policyir.AtomSpan
 	}
 
+	hasDirectM2M := false
 	covered := make(map[string]bool)
 	items := make([]disjunctItem, 0, len(spans))
 	for _, conj := range spans {
 		if len(conj) == 1 {
 			if text, atom, ok, roles := rewriteRoleAtom(conj[0]); ok {
+				hasDirectM2M = true
 				for _, r := range roles {
 					covered[r] = true
 				}
@@ -194,6 +216,9 @@ func ToRoleForm(expr string) string {
 					emitted: emittedDisjunct{text: text, atoms: []policyir.Atom{atom}},
 				})
 				continue
+			}
+			if atomReferencesDirectM2M(conj[0].Atom, conj[0].Text) {
+				return "", fmt.Errorf("%w: %s", ErrNoRoleForm, conj[0].Text)
 			}
 			sp := conj[0]
 			items = append(items, disjunctItem{pruneSpan: &sp})
@@ -203,8 +228,11 @@ func ToRoleForm(expr string) string {
 		atoms := make([]policyir.Atom, len(conj))
 		for i, sp := range conj {
 			if text, atom, ok, _ := rewriteRoleAtom(sp); ok {
+				hasDirectM2M = true
 				parts[i] = text
 				atoms[i] = atom
+			} else if atomReferencesDirectM2M(sp.Atom, sp.Text) {
+				return "", fmt.Errorf("%w: %s", ErrNoRoleForm, sp.Text)
 			} else {
 				parts[i] = sp.Text
 				atoms[i] = sp.Atom
@@ -232,12 +260,76 @@ func ToRoleForm(expr string) string {
 		out = append(out, item.emitted)
 	}
 	if candidate, ok := joinUniqueMatchingAST(out); ok {
-		return candidate
+		return candidate, nil
 	}
 	if candidate, ok := joinUniqueMatchingAST(unpruned); ok {
-		return candidate
+		return candidate, nil
 	}
-	return expr
+	if hasDirectM2M {
+		return "", fmt.Errorf("%w: rewritten expression does not preserve ADR-0090 AST", ErrNoRoleForm)
+	}
+	return expr, nil
+}
+
+func atomReferencesDirectM2M(atom policyir.Atom, rawText string) bool {
+	switch a := atom.(type) {
+	case policyir.IsM2M:
+		return true
+	case policyir.Compare:
+		if operandReferencesDirectM2M(a.Left) || operandReferencesDirectM2M(a.Right) {
+			return true
+		}
+		_, leftUnsupported := a.Left.(policyir.Unsupported)
+		_, rightUnsupported := a.Right.(policyir.Unsupported)
+		if leftUnsupported || rightUnsupported {
+			return containsDirectM2MAttr(rawText)
+		}
+		return false
+	case policyir.Unsupported:
+		return containsDirectM2MAttr(rawText)
+	default:
+		return false
+	}
+}
+
+func operandReferencesDirectM2M(op policyir.Operand) bool {
+	s, ok := op.(policyir.Subject)
+	return ok && (s.Attr == policyir.SubjectIsM2M || s.Attr == policyir.SubjectServiceAccount)
+}
+
+// containsDirectM2MAttr reports whether expr contains subject.isM2M or
+// subject.serviceAccount as an unquoted attribute token.
+func containsDirectM2MAttr(expr string) bool {
+	for i := 0; i < len(expr); {
+		if expr[i] == '\'' && (i == 0 || !isIdentByte(expr[i-1])) {
+			if closeIdx := strings.IndexByte(expr[i+1:], '\''); closeIdx >= 0 {
+				i += closeIdx + 2
+				continue
+			}
+			i++
+			continue
+		}
+		if i == 0 || !isAttrPrefixByte(expr[i-1]) {
+			for _, attr := range []string{isM2M, serviceAccount} {
+				if strings.HasPrefix(expr[i:], attr) {
+					end := i + len(attr)
+					if end == len(expr) || !isIdentByte(expr[end]) {
+						return true
+					}
+				}
+			}
+		}
+		i++
+	}
+	return false
+}
+
+func isIdentByte(c byte) bool {
+	return c == '_' || c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c >= '0' && c <= '9'
+}
+
+func isAttrPrefixByte(c byte) bool {
+	return isIdentByte(c) || c == '.' || c == '$'
 }
 
 // rewriteRoleAtom rewrites sp under ADR-0110 R4 and R13 when it is a
@@ -342,40 +434,36 @@ func rewriteServiceAccountCompare(cmp policyir.Compare) (text string, atom polic
 			return "", nil, false, nil
 		}
 		vals, matched := stringList(cmp.Right)
-		if !matched {
+		if !matched || len(vals) == 0 {
 			return "", nil, false, nil
 		}
-		nonEmpty := make([]string, 0, len(vals))
 		for _, v := range vals {
-			if v != "" {
-				nonEmpty = append(nonEmpty, v)
+			if v == "" {
+				return "", nil, false, nil
 			}
-		}
-		if len(nonEmpty) == 0 {
-			return "", nil, false, nil
 		}
 		if cmp.Op == policyir.OpIn {
-			roles := make([]string, len(nonEmpty))
-			for i, v := range nonEmpty {
+			roles := make([]string, len(vals))
+			for i, v := range vals {
 				roles[i] = rolePrefix + v
 			}
-			if len(nonEmpty) == 1 {
+			if len(vals) == 1 {
 				return rolesContains + "'" + roles[0] + "'",
 					roleAtom(policyir.OpContains, policyir.String{Value: roles[0]}),
 					true, roles
 			}
-			return rolesAny + quoteList(nonEmpty, rolePrefix),
-				roleAtom(policyir.OpContainsAny, stringListOperand(nonEmpty, rolePrefix)),
+			return rolesAny + quoteList(vals, rolePrefix),
+				roleAtom(policyir.OpContainsAny, stringListOperand(vals, rolePrefix)),
 				true, roles
 		}
-		if len(nonEmpty) == 1 {
-			role := rolePrefix + nonEmpty[0]
+		if len(vals) == 1 {
+			role := rolePrefix + vals[0]
 			return rolesNotContains + "'" + role + "'",
 				roleAtom(policyir.OpNotContains, policyir.String{Value: role}),
 				true, nil
 		}
-		return rolesNotAny + quoteList(nonEmpty, rolePrefix),
-			roleAtom(policyir.OpNotContainsAny, stringListOperand(nonEmpty, rolePrefix)),
+		return rolesNotAny + quoteList(vals, rolePrefix),
+			roleAtom(policyir.OpNotContainsAny, stringListOperand(vals, rolePrefix)),
 			true, nil
 	default:
 		return "", nil, false, nil

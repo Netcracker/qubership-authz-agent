@@ -18,6 +18,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"strings"
@@ -267,29 +269,57 @@ func withTenant(unknown map[string]json.RawMessage, id json.RawMessage) map[stri
 	return out
 }
 
+// roleFormError names the stored element and expression field that failed
+// role-form projection (ADR-0110 R4).
+type roleFormError struct {
+	element string
+	field   string
+	err     error
+}
+
+func (e *roleFormError) Error() string {
+	return fmt.Sprintf("element %q %s: %v", e.element, e.field, e.err)
+}
+
+func (e *roleFormError) Unwrap() error { return e.err }
+
 // roleForm returns expr as [roleform.ToRoleForm] serves it, or nil for nil.
-func roleForm(expr *string) *string {
+func roleForm(expr *string, element, field string) (*string, error) {
 	if expr == nil {
-		return nil
+		return nil, nil
 	}
-	served := roleform.ToRoleForm(*expr)
-	return &served
+	served, err := roleform.ToRoleForm(*expr)
+	if err != nil {
+		return nil, &roleFormError{element: element, field: field, err: err}
+	}
+	return &served, nil
 }
 
 // exportSet changes set, and every set, policy, and rule in it, to the form
 // the v3 export serves: targets and conditions in the role form, tenantId
-// set, and an empty list of policy sets where it has none.
-func exportSet(set *model.PolicySet, id json.RawMessage) {
-	set.Target = roleForm(set.Target)
+// set, and an empty list of policy sets where it has none. It returns an error
+// wrapping [roleform.ErrNoRoleForm] if any stored expression cannot be
+// projected into the role form (ADR-0110 R4).
+func exportSet(set *model.PolicySet, id json.RawMessage) error {
+	var err error
+	if set.Target, err = roleForm(set.Target, set.PolicySetID, "target"); err != nil {
+		return err
+	}
 	set.Unknown = withTenant(set.Unknown, id)
 	for i := range set.Policies {
 		p := &set.Policies[i]
-		p.Target = roleForm(p.Target)
+		if p.Target, err = roleForm(p.Target, p.PolicyID, "target"); err != nil {
+			return err
+		}
 		p.Unknown = withTenant(p.Unknown, id)
 		for j := range p.Rules {
 			r := &p.Rules[j]
-			r.Target = roleForm(r.Target)
-			r.Condition = roleForm(r.Condition)
+			if r.Target, err = roleForm(r.Target, r.RuleID, "target"); err != nil {
+				return err
+			}
+			if r.Condition, err = roleForm(r.Condition, r.RuleID, "condition"); err != nil {
+				return err
+			}
 			r.Unknown = withTenant(r.Unknown, id)
 		}
 	}
@@ -297,8 +327,11 @@ func exportSet(set *model.PolicySet, id json.RawMessage) {
 		set.PolicySets = []model.PolicySet{}
 	}
 	for i := range set.PolicySets {
-		exportSet(&set.PolicySets[i], id)
+		if err := exportSet(&set.PolicySets[i], id); err != nil {
+			return err
+		}
 	}
+	return nil
 }
 
 // handleV3PolicySets answers the ACTIVE top-level policy sets of every tenant.
@@ -319,7 +352,13 @@ func (s *Server) handleV3PolicySets(c fiber.Ctx) error {
 		if err != nil {
 			return s.internalError(c, err)
 		}
-		exportSet(&sets[i], id)
+		if err := exportSet(&sets[i], id); err != nil {
+			if errors.Is(err, roleform.ErrNoRoleForm) {
+				s.st.log.Errorf("GET /access/v3/config/policySets refused: tenant %q %v", d.tenant, err)
+				return refuse(c, http.StatusServiceUnavailable, "role-form projection failed for a stored expression")
+			}
+			return s.internalError(c, err)
+		}
 	}
 	items, err := encode(sets)
 	if err != nil {
