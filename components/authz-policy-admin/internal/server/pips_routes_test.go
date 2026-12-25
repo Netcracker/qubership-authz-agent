@@ -65,11 +65,11 @@ func actualStoredUsage(t *testing.T, config *pgx.ConnConfig) validate.Usage {
 		if err := json.Unmarshal(doc, &ps); err != nil {
 			t.Fatalf("unmarshal policy_set: %v", err)
 		}
-		canon, err := model.Canonical(doc)
+		sz, err := model.MeasurementBytes(doc)
 		if err != nil {
-			t.Fatalf("canonical policy_set: %v", err)
+			t.Fatalf("measure policy_set: %v", err)
 		}
-		u.Bytes += int64(len(canon))
+		u.Bytes += sz
 		u.Elements += int64(model.CountPolicySetElements(&ps))
 	}
 	rows.Close()
@@ -83,11 +83,11 @@ func actualStoredUsage(t *testing.T, config *pgx.ConnConfig) validate.Usage {
 		if err := rows.Scan(&doc); err != nil {
 			t.Fatalf("scan pips: %v", err)
 		}
-		canon, err := model.Canonical(doc)
+		sz, err := model.MeasurementBytes(doc)
 		if err != nil {
-			t.Fatalf("canonical pip: %v", err)
+			t.Fatalf("measure pip: %v", err)
 		}
-		u.Bytes += int64(len(canon))
+		u.Bytes += sz
 		u.Elements++
 	}
 	rows.Close()
@@ -537,21 +537,61 @@ func TestPIPs_ReplaceAllRemovalOnlyLimitsAndR3(t *testing.T) {
 	]`)
 	refusedWith(t, rec, "PIP_NOT_DECLARED subject.gen")
 
-	// Pure removal (keeping subject.gen byte-identical and dropping subject.hdr, even though both
-	// subject.gen and the stored policy set reference subject.hdr and tenant/total are over limits)
-	// succeeds under ADR-0112 R3 and R17.
+	// Removing subject.hdr while subject.gen remains referencing it is refused
+	// even on a removalOnly replaceAll (ADR-0112 R20, R17).
 	rec = request(t, mux, http.MethodPut, pipReplaceAllPath, `[
 		{"name":"subject.gen","pipType":"GENERAL","url":"http://pip/g","requestAttributes":{"h":"${subject.hdr}"},"domain":"d1"}
 	]`)
+	refusedWith(t, rec, "PIP_NOT_DECLARED subject.gen")
+
+	// Pure removal that preserves PIP-to-PIP dependencies (dropping subject.gen
+	// while keeping subject.hdr, even though stored policy sets reference them
+	// and tenant/total are over limits) succeeds under ADR-0112 R3 and R17.
+	rec = request(t, mux, http.MethodPut, pipReplaceAllPath, `[
+		{"name":"subject.hdr","pipType":"HEADER","header":"X-Hdr","domain":"d1"}
+	]`)
 	if rec.Code != http.StatusOK {
-		t.Fatalf("removalOnly replaceAll = %d %s, want 200", rec.Code, rec.Body)
+		t.Fatalf("removalOnly replaceAll keeping subject.hdr = %d %s, want 200", rec.Code, rec.Body)
 	}
 	assertAdminCountersMatchStored(t, config)
 
-	// Clearing all PIPs via [] is removalOnly and succeeds even over limits.
+	// Clearing all PIPs via [] (even while a policy set references subject.hdr)
+	// is removalOnly and succeeds under ADR-0112 R3 and R17.
 	rec = request(t, mux, http.MethodPut, pipReplaceAllPath, `[]`)
 	if rec.Code != http.StatusOK || rec.Body.String() != "[]" {
 		t.Fatalf("replaceAll [] = %d %s, want 200 []", rec.Code, rec.Body)
+	}
+	assertAdminCountersMatchStored(t, config)
+}
+
+func TestPIPs_R20RefusesBreakingDependenciesOnDeleteAndImport(t *testing.T) {
+	config := migratedDatabase(t)
+	mux := serverOn(t, config, discardLog{})
+
+	if rec := request(t, mux, http.MethodPost, pipImportPath, `[
+		{"name":"subject.hdr","pipType":"HEADER","header":"X-Hdr","domain":"base"},
+		{"name":"subject.gen","pipType":"GENERAL","url":"http://pip/g","domain":"billing","requestAttributes":{"h":"${subject.hdr}"}}
+	]`); rec.Code != http.StatusOK {
+		t.Fatalf("seed PIPs = %d %s", rec.Code, rec.Body)
+	}
+
+	// DELETE /access/v1/pip/delete/{name} refuses removing referenced HEADER PIP.
+	refusedWith(t, request(t, mux, http.MethodDelete, pipDeleteBase+"subject.hdr", ""), "PIP_NOT_DECLARED subject.gen")
+
+	// DELETE /access/v1/simplifiedPolicies/domainPIPs/{domain} refuses removing domain holding referenced HEADER PIP.
+	refusedWith(t, request(t, mux, http.MethodDelete, pipsPath+"base", ""), "PIP_NOT_DECLARED subject.gen")
+
+	// POST /access/v1/pip/import refuses re-typing referenced HEADER PIP to GENERAL.
+	refusedWith(t, request(t, mux, http.MethodPost, pipImportPath, `[
+		{"name":"subject.hdr","pipType":"GENERAL","url":"http://pip/h","domain":"base"}
+	]`), "FORMAT_INVALID subject.gen")
+
+	// Deleting the referencing PIP first allows deleting subject.hdr.
+	if rec := request(t, mux, http.MethodDelete, pipDeleteBase+"subject.gen", ""); rec.Code != http.StatusOK {
+		t.Fatalf("DELETE subject.gen = %d %s, want 200", rec.Code, rec.Body)
+	}
+	if rec := request(t, mux, http.MethodDelete, pipDeleteBase+"subject.hdr", ""); rec.Code != http.StatusOK {
+		t.Fatalf("DELETE subject.hdr after subject.gen removed = %d %s, want 200", rec.Code, rec.Body)
 	}
 	assertAdminCountersMatchStored(t, config)
 }

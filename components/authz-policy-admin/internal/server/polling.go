@@ -111,8 +111,8 @@ func (q *pollQuery) compare(current collectionHashes) (pollingResponse, bool) {
 
 // parsePollQuery scans a raw URI query string without populating fasthttp's
 // parsed query arguments. It keeps the first occurrence of each hash parameter,
-// validates every occurrence of timeout against ASCII base-10 integer syntax,
-// and computes the bounded hold duration from the first timeout occurrence.
+// rejects any repeated or non-integer timeout occurrence (ADR-0110 R10), and
+// computes the bounded hold duration from timeout.
 func parsePollQuery(raw []byte, maxHold time.Duration) (pollQuery, bool) {
 	q := pollQuery{hold: maxHold}
 	var seenPS, seenPIPs, seenObl, seenTimeout bool
@@ -160,14 +160,15 @@ func parsePollQuery(raw []byte, maxHold time.Duration) (pollQuery, bool) {
 				q.hasObligations = fits && n == v3HashHexLen
 			}
 		case "timeout":
+			if seenTimeout {
+				return pollQuery{}, false
+			}
+			seenTimeout = true
 			hold, valid := parsePollTimeout(rawVal, maxHold)
 			if !valid {
 				return pollQuery{}, false
 			}
-			if !seenTimeout {
-				seenTimeout = true
-				q.hold = hold
-			}
+			q.hold = hold
 		}
 	}
 	return q, true
@@ -739,62 +740,62 @@ func (s *Server) readCollectionRevisions(ctx context.Context) (collectionRevisio
 
 func (s *Server) buildPolicySetsSnapshotForPoll(ctx context.Context) (*policySetsSnapshot, int64, error) {
 	var (
-		rev  int64
+		vec  snapshotVector
 		last time.Time
 		docs []tenantDocument
 	)
 	if err := s.runOnPollDB(ctx, func(qctx context.Context, db *bun.DB) error {
 		var err error
-		rev, last, docs, err = s.st.exportedPolicySetsOnDB(qctx, db)
+		vec, last, docs, err = s.st.exportedPolicySetsOnDB(qctx, db)
 		return err
 	}); err != nil {
 		return nil, 0, wrapDBUnavailable(err)
 	}
-	snap, err := compilePolicySetsSnapshot(last, docs)
+	snap, err := compilePolicySetsSnapshot(vec, last, docs)
 	if err != nil {
 		return nil, 0, err
 	}
-	return snap, rev, nil
+	return snap, vec.policySets, nil
 }
 
 func (s *Server) buildPIPsSnapshotForPoll(ctx context.Context) (*pipsSnapshot, int64, error) {
 	var (
-		rev  int64
+		vec  snapshotVector
 		last time.Time
 		docs []tenantDocument
 	)
 	if err := s.runOnPollDB(ctx, func(qctx context.Context, db *bun.DB) error {
 		var err error
-		rev, last, docs, err = s.st.exportedPIPsOnDB(qctx, db)
+		vec, last, docs, err = s.st.exportedPIPsOnDB(qctx, db)
 		return err
 	}); err != nil {
 		return nil, 0, wrapDBUnavailable(err)
 	}
-	snap, err := compilePIPsSnapshot(last, docs)
+	snap, err := compilePIPsSnapshot(vec, last, docs)
 	if err != nil {
 		return nil, 0, err
 	}
-	return snap, rev, nil
+	return snap, vec.pips, nil
 }
 
 func (s *Server) buildObligationsSnapshotForPoll(ctx context.Context) (*obligationsSnapshot, int64, error) {
 	var (
-		rev  int64
+		vec  snapshotVector
 		last time.Time
 		docs []tenantDocument
 	)
 	if err := s.runOnPollDB(ctx, func(qctx context.Context, db *bun.DB) error {
 		var err error
-		rev, last, docs, err = s.st.exportedObligationsOnDB(qctx, db)
+		vec, last, docs, err = s.st.exportedObligationsOnDB(qctx, db)
 		return err
 	}); err != nil {
 		return nil, 0, wrapDBUnavailable(err)
 	}
-	snap, err := compileObligationsSnapshot(last, docs, s.obligationsPolicyPoolCap)
+	snap, err := compileObligationsSnapshot(vec, last, docs, s.obligationsPolicyPoolCap)
 	if err != nil {
 		return nil, 0, err
 	}
-	return snap, rev, nil
+	return snap, vec.obligations, nil
 }
 
 type allCollectionsFlight struct {
@@ -928,17 +929,17 @@ func (f *pollAllCollectionsFlight) runLeader(flight *allCollectionsFlight, build
 		completed = true
 		return
 	}
-	psSnap, err := compilePolicySetsSnapshot(raw.policySetsLast, raw.policySetsDocs)
+	psSnap, err := compilePolicySetsSnapshot(raw.vec, raw.policySetsLast, raw.policySetsDocs)
 	if err != nil {
 		completed = true
 		return
 	}
-	pipSnap, err := compilePIPsSnapshot(raw.pipsLast, raw.pipsDocs)
+	pipSnap, err := compilePIPsSnapshot(raw.vec, raw.pipsLast, raw.pipsDocs)
 	if err != nil {
 		completed = true
 		return
 	}
-	oblSnap, err := compileObligationsSnapshot(raw.obligationsLast, raw.obligationsDocs, s.obligationsPolicyPoolCap)
+	oblSnap, err := compileObligationsSnapshot(raw.vec, raw.obligationsLast, raw.obligationsDocs, s.obligationsPolicyPoolCap)
 	if err != nil {
 		completed = true
 		return
@@ -1074,6 +1075,9 @@ func (s *Server) handleV3Polling(c fiber.Ctx) error {
 	}
 	defer s.releasePollSlot()
 
+	peerClosed, stopPeerWatch := watchPeerDisconnect(c.RequestCtx().Conn())
+	defer stopPeerWatch()
+
 	endTimer := time.NewTimer(max(0, time.Until(holdEnd)))
 	defer endTimer.Stop()
 
@@ -1107,6 +1111,8 @@ func (s *Server) handleV3Polling(c fiber.Ctx) error {
 		case <-stopCh:
 			return answerShutdownNoContent(c)
 		case <-reqDone:
+			return answerShutdownNoContent(c)
+		case <-peerClosed:
 			return answerShutdownNoContent(c)
 		case <-warmCh:
 			warmCh = nil

@@ -1,6 +1,7 @@
 HTTP 200
 Content-Length: 744
 Content-Type: application/json; charset=utf-8
+X-Authz-Snapshot: rev=28; policySets=17; pips=9; obligations=3
 X-Request-Id: <id>
 
 {"hash":"1532608d01cb232b3f6762f0a884e6cfd286de6e1d5838e976da5aac7fcfd118","lastModificationTimestamp":"<timestamp>","obligations":[{"resourceType":"Invoice","read":{"whitelist":{"fullAccess":false,"fields":["amount","id"]}},"write":{"whitelist":{"fullAccess":false,"fields":[]}},"tenantId":"obl-perm","role":"ROLE_ADMIN"},{"resourceType":"Invoice","read":{"whitelist":{"fullAccess":false,"fields":["tenantId"]}},"write":{"whitelist":{"fullAccess":false,"fields":["tenantId"]}},"tenantId":"obl-perm","role":"ROLE_AUDITOR"},{"resourceType":"UnlistedType","read":{"whitelist":{"fullAccess":false,"fields":["tenantId"]}},"write":{"whitelist":{"fullAccess":false,"fields":["tenantId"]}},"tenantId":"obl-perm","role":"ROLE_AUDITOR"}]}

@@ -229,10 +229,10 @@ func TestModelStorePureHelpers(t *testing.T) {
 		t.Errorf("conflictRefusal.Error() = %q, want %q", cr.Error(), "1 conflict errors")
 	}
 
-	// rawPIPsUsage sums bytes across multiple rows and counts elements.
+	// rawPIPsUsage sums measurement bytes across multiple rows and counts elements.
 	u := rawPIPsUsage([]rawPIPRow{
-		{name: "a", canonical: []byte(`{"name":"a"}`)},
-		{name: "b", canonical: []byte(`{"name":"b","x":1}`)},
+		{name: "a", canonical: []byte(`{"name":"a"}`), size: int64(len(`{"name":"a"}`))},
+		{name: "b", canonical: []byte(`{"name":"b","x":1}`), size: int64(len(`{"name":"b","x":1}`))},
 	})
 	if u.Bytes != int64(len(`{"name":"a"}`)+len(`{"name":"b","x":1}`)) || u.Elements != 2 {
 		t.Errorf("rawPIPsUsage = %+v, want {Bytes:%d Elements:2}", u, len(`{"name":"a"}`)+len(`{"name":"b","x":1}`))

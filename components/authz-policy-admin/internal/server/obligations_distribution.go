@@ -19,6 +19,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"math"
 	"net/http"
@@ -49,6 +50,7 @@ var (
 // obligationsSnapshot is an immutable cached snapshot of the obligations
 // collection at one committed revision.
 type obligationsSnapshot struct {
+	vec          snapshotVector
 	lastModified time.Time
 	hash         string
 	tenants      []*model.TenantV3ObligationsSnapshot
@@ -60,18 +62,18 @@ type obligationsSnapshot struct {
 // framed SHA-256 hash directly during per-tenant snapshot construction so
 // hash-only fingerprints are never retained on the cached snapshot.
 func (s *Server) buildObligationsSnapshot(ctx context.Context) (*obligationsSnapshot, int64, error) {
-	rev, last, docs, err := s.st.exportedObligations(ctx)
+	vec, last, docs, err := s.st.exportedObligations(ctx)
 	if err != nil {
 		return nil, 0, wrapDBUnavailable(err)
 	}
-	snap, err := compileObligationsSnapshot(last, docs, s.obligationsPolicyPoolCap)
+	snap, err := compileObligationsSnapshot(vec, last, docs, s.obligationsPolicyPoolCap)
 	if err != nil {
 		return nil, 0, err
 	}
-	return snap, rev, nil
+	return snap, vec.obligations, nil
 }
 
-func compileObligationsSnapshot(last time.Time, docs []tenantDocument, policyPoolCap int64) (*obligationsSnapshot, error) {
+func compileObligationsSnapshot(vec snapshotVector, last time.Time, docs []tenantDocument, policyPoolCap int64) (*obligationsSnapshot, error) {
 	h := sha256.New()
 	_, _ = h.Write(obligationsHashHeader)
 	_, _ = h.Write([]byte{'['})
@@ -98,6 +100,7 @@ func compileObligationsSnapshot(last time.Time, docs []tenantDocument, policyPoo
 	}
 	_, _ = h.Write([]byte{']'})
 	return &obligationsSnapshot{
+		vec:          vec,
 		lastModified: last,
 		hash:         hex.EncodeToString(h.Sum(nil)),
 		tenants:      tenants,
@@ -309,6 +312,7 @@ type obligationsStreamReader struct {
 	roleIdx     int
 	ovPos       int
 	rtPos       int
+	allEmitted  bool
 
 	// Per-tenant filtered state (populated only when len(requested) > 0).
 	resolvedRTs []resolvedReqRT
@@ -584,6 +588,7 @@ func (r *obligationsStreamReader) advanceItem() (bool, error) {
 			r.roleIdx = 0
 			r.ovPos = 0
 			r.rtPos = 0
+			r.allEmitted = false
 			continue
 		}
 
@@ -659,19 +664,16 @@ func (r *obligationsStreamReader) advanceUnfiltered(ts *model.TenantV3Obligation
 			continue
 		}
 
-		if len(ts.ConcreteRTs) == 0 {
-			if r.rtPos == 0 {
-				r.rtPos = 1
-				r.setActiveItem(ts, role, jsonAllLiteral,
-					role.WildRead.FullAccess, role.WildRead.CachedID, role.WildRead.SourceIDs, nil,
-					role.WildWrite.FullAccess, role.WildWrite.CachedID, role.WildWrite.SourceIDs, nil,
-				)
-				return true
-			}
-			r.roleIdx++
-			r.rtPos = 0
-			r.ovPos = 0
-			continue
+		// Every role with wildcard obligations retains its "all" entry at
+		// ts.AllInsertPos in UTF-8 byte order alongside concrete RTs
+		// (ADR-0110 R3).
+		if !r.allEmitted && r.rtPos == ts.AllInsertPos {
+			r.allEmitted = true
+			r.setActiveItem(ts, role, jsonAllLiteral,
+				role.WildRead.FullAccess, role.WildRead.CachedID, role.WildRead.SourceIDs, nil,
+				role.WildWrite.FullAccess, role.WildWrite.CachedID, role.WildWrite.SourceIDs, nil,
+			)
+			return true
 		}
 
 		if r.rtPos < len(ts.ConcreteRTs) {
@@ -695,6 +697,7 @@ func (r *obligationsStreamReader) advanceUnfiltered(ts *model.TenantV3Obligation
 		r.roleIdx++
 		r.rtPos = 0
 		r.ovPos = 0
+		r.allEmitted = false
 	}
 	return false
 }
@@ -777,16 +780,25 @@ func effectiveWriteTimeout(c fiber.Ctx, fallback time.Duration) time.Duration {
 }
 
 // sendStream writes the exact-length streamed JSON response for requested onto
-// c, arming a bounded write deadline when writeTimeout > 0.
+// c, arming a bounded write deadline when writeTimeout > 0. When len(requested)
+// > 0 and maxFilteredBytes > 0 and the projected response exceeds
+// maxFilteredBytes, it aborts before writing headers and returns an error
+// wrapping [errFilteredResponseLimit] (ADR-0110 R16).
 func (s *obligationsSnapshot) sendStream(
 	c fiber.Ctx,
 	requested []requestedResourceType,
+	maxFilteredBytes int64,
+	snapshotHeader string,
 	writeTimeout time.Duration,
 	wrap func(io.ReadCloser) io.ReadCloser,
 ) error {
 	exactBytes, err := s.responseSize(requested, nil)
 	if err != nil {
 		return err
+	}
+	if len(requested) > 0 && maxFilteredBytes > 0 && exactBytes > maxFilteredBytes {
+		return fmt.Errorf("filtered v3 obligations response would be %d bytes, exceeding the limit of %d bytes: %w",
+			exactBytes, maxFilteredBytes, errFilteredResponseLimit)
 	}
 	reader, err := newObligationsStreamReader(s, requested, writeTimeout)
 	if err != nil {
@@ -798,6 +810,9 @@ func (s *obligationsSnapshot) sendStream(
 	}
 	if writeTimeout > 0 {
 		_ = c.RequestCtx().SetWriteDeadline(time.Now().Add(writeTimeout))
+	}
+	if snapshotHeader != "" {
+		c.Set(snapshotHeaderName, snapshotHeader)
 	}
 	c.Set(fiber.HeaderContentType, fiber.MIMEApplicationJSONCharsetUTF8)
 	c.Status(http.StatusOK)

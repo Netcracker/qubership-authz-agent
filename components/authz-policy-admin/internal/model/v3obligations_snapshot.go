@@ -246,6 +246,7 @@ type TenantV3ObligationsSnapshot struct {
 	ConcreteRTJSON       [][]byte
 	SumConcreteRTJSONLen int64
 	ConcreteRankByFolded map[string]int32
+	AllInsertPos         int
 
 	FieldSets       [][]string
 	CollapsedSlices [][]string
@@ -3337,15 +3338,23 @@ func (p *v3ObligationsPlan) buildSnapshot(
 		}
 	}
 
-	// Precompute exact unfiltered item byte/count totals once per tenant so
-	// unfiltered responseSize runs in O(tenants) without scanning wildcard roles.
+	// Precompute UTF-8 insertion position for "all" among ConcreteRTs, and
+	// exact unfiltered item byte/count totals once per tenant so unfiltered
+	// responseSize runs in O(tenants) without scanning wildcard roles. Every
+	// role with wildcard obligations always retains its "all" entry alongside
+	// concrete resource types (ADR-0110 R3).
+	allPos := 0
+	for allPos < len(snap.ConcreteRTs) && snap.ConcreteRTs[allPos] < "all" {
+		allPos++
+	}
+	snap.AllInsertPos = allPos
+
 	numConcrete := int64(len(snap.ConcreteRTs))
-	if numConcrete == 0 {
-		snap.UnfilteredItemCount = snap.WildRoleCount
-		snap.UnfilteredItemBytes = snap.SumWildFixedItemBytes + snap.WildRoleCount*int64(len(`"all"`))
-	} else {
-		snap.UnfilteredItemCount = snap.WildRoleCount * numConcrete
-		snap.UnfilteredItemBytes = numConcrete*snap.SumWildFixedItemBytes + snap.WildRoleCount*snap.SumConcreteRTJSONLen
+	snap.UnfilteredItemCount = snap.WildRoleCount
+	snap.UnfilteredItemBytes = snap.SumWildFixedItemBytes + snap.WildRoleCount*int64(len(`"all"`))
+	if numConcrete > 0 {
+		snap.UnfilteredItemCount += snap.WildRoleCount * numConcrete
+		snap.UnfilteredItemBytes += numConcrete*snap.SumWildFixedItemBytes + snap.WildRoleCount*snap.SumConcreteRTJSONLen
 		tenantBase := V3ObligationItemWrapperBytes + int64(len(snap.TenantJSON))
 		for rtRank, refs := range snap.OverridesByRTRank {
 			rtJSONLen := int64(len(snap.ConcreteRTJSON[rtRank]))

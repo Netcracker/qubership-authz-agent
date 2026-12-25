@@ -58,14 +58,154 @@ const (
 // error of [CheckStorable] carries; a longer path is cut and ends in "...".
 const maxPathText = 200
 
+// memberSpec describes the object members kept after ADR-0112 R6 discards
+// unknown members. A nil memberSpec marks a subtree discarded by R6: strings
+// and decoded object keys are still checked (ADR-0112 R18), while numbers
+// inside discarded members are ignored.
+type memberSpec struct {
+	anyChild bool
+	elem     *memberSpec
+	children map[string]*memberSpec
+}
+
+var (
+	anyMemberSpec = &memberSpec{anyChild: true}
+	policySpec    = &memberSpec{
+		children: map[string]*memberSpec{
+			"component":             anyMemberSpec,
+			"resourceType":          anyMemberSpec,
+			"operation":             anyMemberSpec,
+			"roles":                 anyMemberSpec,
+			"serviceAccounts":       anyMemberSpec,
+			"allowM2MAccess":        anyMemberSpec,
+			"condition":             anyMemberSpec,
+			"rsqlPredicate":         anyMemberSpec,
+			"predicates":            {children: map[string]*memberSpec{"mongodbPredicate": anyMemberSpec}},
+			"reason":                anyMemberSpec,
+			"applicableForFrontend": anyMemberSpec,
+			"id":                    anyMemberSpec,
+			"predicate":             anyMemberSpec,
+			"sqlPredicate":          anyMemberSpec,
+			"mongodbPredicate":      anyMemberSpec,
+		},
+	}
+	pipSpec = &memberSpec{
+		children: map[string]*memberSpec{
+			"name":              anyMemberSpec,
+			"pipType":           anyMemberSpec,
+			"type":              anyMemberSpec,
+			"domain":            anyMemberSpec,
+			"url":               anyMemberSpec,
+			"httpMethod":        anyMemberSpec,
+			"header":            anyMemberSpec,
+			"claim":             anyMemberSpec,
+			"beanName":          anyMemberSpec,
+			"jsonPath":          anyMemberSpec,
+			"resourceType":      anyMemberSpec,
+			"description":       anyMemberSpec,
+			"deprecated":        anyMemberSpec,
+			"defaultValue":      anyMemberSpec,
+			"headers":           anyMemberSpec,
+			"requestAttributes": anyMemberSpec,
+			"productMapping":    anyMemberSpec,
+			"customMapping":     anyMemberSpec,
+			"cacheable":         anyMemberSpec,
+			"cachePeriod":       anyMemberSpec,
+			"query":             anyMemberSpec,
+			"body":              anyMemberSpec,
+			"timeoutSeconds":    anyMemberSpec,
+			"response":          anyMemberSpec,
+		},
+	}
+	policySetSpec   *memberSpec
+	policyItemSpec  *memberSpec
+	ruleItemSpec    *memberSpec
+	iterateItemSpec = &memberSpec{
+		children: map[string]*memberSpec{
+			"foreach":            anyMemberSpec,
+			"combiningAlgorithm": anyMemberSpec,
+		},
+	}
+	customPredSpec = &memberSpec{
+		children: map[string]*memberSpec{
+			"predicate": anyMemberSpec,
+			"params":    anyMemberSpec,
+		},
+	}
+)
+
+func init() {
+	ruleItemSpec = &memberSpec{
+		children: map[string]*memberSpec{
+			"ruleId":           anyMemberSpec,
+			"name":             anyMemberSpec,
+			"ruleType":         anyMemberSpec,
+			"target":           anyMemberSpec,
+			"condition":        anyMemberSpec,
+			"effect":           anyMemberSpec,
+			"rsqlPredicate":    anyMemberSpec,
+			"sqlPredicate":     anyMemberSpec,
+			"mongodbPredicate": anyMemberSpec,
+			"predicate":        anyMemberSpec,
+			"customPredicate":  customPredSpec,
+		},
+	}
+	policyItemSpec = &memberSpec{
+		children: map[string]*memberSpec{
+			"policyId":           anyMemberSpec,
+			"name":               anyMemberSpec,
+			"target":             anyMemberSpec,
+			"combiningAlgorithm": anyMemberSpec,
+			"rules":              {elem: ruleItemSpec},
+		},
+	}
+	policySetSpec = &memberSpec{
+		children: map[string]*memberSpec{
+			"policySetId":        anyMemberSpec,
+			"name":               anyMemberSpec,
+			"type":               anyMemberSpec,
+			"domain":             anyMemberSpec,
+			"component":          anyMemberSpec,
+			"status":             anyMemberSpec,
+			"target":             anyMemberSpec,
+			"combiningAlgorithm": anyMemberSpec,
+			"iterate":            iterateItemSpec,
+			"policies":           {elem: policyItemSpec},
+			"externalId":         anyMemberSpec,
+		},
+	}
+	policySetSpec.children["policySets"] = &memberSpec{elem: policySetSpec}
+}
+
+func specForBodyKind(kind BodyKind) *memberSpec {
+	switch kind {
+	case PIPBody:
+		return pipSpec
+	case PolicySetBody:
+		return policySetSpec
+	default:
+		return policySpec
+	}
+}
+
+func (m *memberSpec) child(name string) *memberSpec {
+	if m == nil {
+		return nil
+	}
+	if m.anyChild {
+		return anyMemberSpec
+	}
+	return m.children[name]
+}
+
 // CheckStorable returns an error for each value of body that the database
-// cannot store as authz-policy-admin writes it (ADR-0112 R18): an object with
-// two members whose names are equal once their escapes are read, a string or a
-// member name with the escape \u0000 or with a \u escape of a surrogate that
-// is not part of a pair, a number outside the range of the PostgreSQL type
-// numeric, and a number whose form under [NumericText] is longer than
-// numberLimit characters. Every member is checked, also one that the reader of
-// the body drops.
+// cannot store as authz-policy-admin writes it (ADR-0112 R6, R18): across the
+// entire raw body (including unknown members), an object with two members whose
+// names are equal once their escapes are read, and a string or member name with
+// the escape \u0000 or with a \u escape of a surrogate that is not part of a
+// pair; and across stored values remaining after R6 discards unknown members, a
+// number outside the range of the PostgreSQL type numeric or whose form under
+// [NumericText] is longer than numberLimit characters.
 //
 // When body is a JSON array and kind is [PolicyBody], [PIPBody], or
 // [PolicySetBody], each element gets at most one error, for its first such
@@ -91,7 +231,7 @@ func CheckStorable(body []byte, kind BodyKind, numberLimit int) []Error {
 	}
 	switch kind {
 	case SinglePolicySetBody:
-		text := firstProblem(body, numberLimit)
+		text := firstProblem(body, policySetSpec, numberLimit)
 		if text == "" {
 			return nil
 		}
@@ -101,7 +241,7 @@ func CheckStorable(body []byte, kind BodyKind, numberLimit int) []Error {
 		}
 		return []Error{{Code: FormatInvalid, Element: element, Record: -1, Text: text}}
 	case ObjectBody:
-		if text := firstProblem(body, numberLimit); text != "" {
+		if text := firstProblem(body, nil, numberLimit); text != "" {
 			return []Error{{Code: FormatInvalid, Record: -1, Text: text}}
 		}
 		return nil
@@ -110,17 +250,18 @@ func CheckStorable(body []byte, kind BodyKind, numberLimit int) []Error {
 	case ObligationBody:
 		return checkObligationsStorable(body, numberLimit)
 	}
+	elemSpec := specForBodyKind(kind)
 	var elements []json.RawMessage
 	if b := strings.TrimLeft(string(body), " \t\r\n"); !strings.HasPrefix(b, "[") ||
 		json.Unmarshal(body, &elements) != nil {
-		if text := firstProblem(body, numberLimit); text != "" {
+		if text := firstProblem(body, nil, numberLimit); text != "" {
 			return []Error{{Code: FormatInvalid, Record: -1, Text: text}}
 		}
 		return nil
 	}
 	var errs []Error
 	for i, raw := range elements {
-		text := firstProblem(raw, numberLimit)
+		text := firstProblem(raw, elemSpec, numberLimit)
 		if text == "" {
 			continue
 		}
@@ -150,7 +291,7 @@ func checkObligationsStorable(body []byte, numberLimit int) []Error {
 		return count <= maxObligationUploadEntries
 	})
 	if !isArray {
-		if text := firstProblem(body, numberLimit); text != "" {
+		if text := firstProblem(body, nil, numberLimit); text != "" {
 			return []Error{{Code: FormatInvalid, Record: -1, Text: text}}
 		}
 		return nil
@@ -163,7 +304,7 @@ func checkObligationsStorable(body []byte, numberLimit int) []Error {
 	var errs []Error
 	idx := 0
 	scanJSONArrayElements(body, func(elem []byte) bool {
-		if text := firstProblem(elem, numberLimit); text != "" {
+		if text := firstProblem(elem, nil, numberLimit); text != "" {
 			element := ""
 			if members, ok := object(elem); ok {
 				element = importIDElement(members, "id")
@@ -185,7 +326,7 @@ func checkObligationsStorable(body []byte, numberLimit int) []Error {
 func checkAllDomainsStorable(body []byte, numberLimit int) []Error {
 	i := skipJSONSpace(body, 0)
 	if i >= len(body) || body[i] != '{' {
-		if text := firstProblem(body, numberLimit); text != "" {
+		if text := firstProblem(body, nil, numberLimit); text != "" {
 			return []Error{{Code: FormatInvalid, Record: -1, Text: text}}
 		}
 		return nil
@@ -238,7 +379,11 @@ func checkAllDomainsStorable(body []byte, numberLimit int) []Error {
 					return false
 				}
 				if !dup {
-					if text := firstProblem(elem, numberLimit); text != "" {
+					elemSpec := policySpec
+					if name == "domainPIPs" {
+						elemSpec = pipSpec
+					}
+					if text := firstProblem(elem, elemSpec, numberLimit); text != "" {
 						element := ""
 						if members, ok := object(elem); ok {
 							if name == "domainPIPs" {
@@ -265,7 +410,7 @@ func checkAllDomainsStorable(body []byte, numberLimit int) []Error {
 				return errs
 			}
 		} else if !hasTopErr {
-			addTopErr(firstProblemAt(val, numberLimit, "."+name))
+			addTopErr(firstProblemAt(val, nil, numberLimit, "."+name))
 		}
 
 		s.space()
@@ -508,25 +653,28 @@ type frame struct {
 	names map[string]struct{}
 	// index is the position of the current element of an array.
 	index int
+	// spec is the R6 retention spec for this container (nil when discarded).
+	spec *memberSpec
 }
 
 // scan reads one valid JSON value.
 type scan struct {
-	b     []byte
-	i     int
-	stack []frame
+	b           []byte
+	i           int
+	stack       []frame
+	currentSpec *memberSpec
 	// path holds one segment for each frame: ".name" or "[index]".
 	path []string
 }
 
 // firstProblem returns the text of the first value of b, a valid JSON value,
 // that [CheckStorable] refuses, or "" when it refuses none.
-func firstProblem(b []byte, numberLimit int) string {
-	return firstProblemAt(b, numberLimit, "")
+func firstProblem(b []byte, rootSpec *memberSpec, numberLimit int) string {
+	return firstProblemAt(b, rootSpec, numberLimit, "")
 }
 
-func firstProblemAt(b []byte, numberLimit int, prefix string) string {
-	s := scan{b: b}
+func firstProblemAt(b []byte, rootSpec *memberSpec, numberLimit int, prefix string) string {
+	s := scan{b: b, currentSpec: rootSpec}
 	if prefix != "" {
 		s.path = []string{prefix}
 	}
@@ -538,7 +686,16 @@ func firstProblemAt(b []byte, numberLimit int, prefix string) string {
 			switch s.b[s.i] {
 			case '[':
 				s.i++
-				s.stack = append(s.stack, frame{})
+				var childSpec *memberSpec
+				if s.currentSpec != nil {
+					if s.currentSpec.anyChild {
+						childSpec = anyMemberSpec
+					} else {
+						childSpec = s.currentSpec.elem
+					}
+				}
+				s.stack = append(s.stack, frame{spec: childSpec})
+				s.currentSpec = childSpec
 				s.path = append(s.path, "[0]")
 				s.space()
 				if s.b[s.i] == ']' {
@@ -549,7 +706,7 @@ func firstProblemAt(b []byte, numberLimit int, prefix string) string {
 				}
 			case '{':
 				s.i++
-				s.stack = append(s.stack, frame{object: true, names: map[string]struct{}{}})
+				s.stack = append(s.stack, frame{object: true, names: map[string]struct{}{}, spec: s.currentSpec})
 				s.path = append(s.path, "")
 				s.space()
 				if s.b[s.i] == '}' {
@@ -575,13 +732,15 @@ func firstProblemAt(b []byte, numberLimit int, prefix string) string {
 				for s.i < len(s.b) && strings.IndexByte("+-.0123456789eE", s.b[s.i]) >= 0 {
 					s.i++
 				}
-				n, ok := numericLength(string(s.b[start:s.i]))
-				switch {
-				case !ok:
-					return s.problem("the number is outside the range of the PostgreSQL type numeric")
-				case n > numberLimit:
-					return s.problem("the number takes " + strconv.Itoa(n) +
-						" characters in the form the database stores, more than " + strconv.Itoa(numberLimit))
+				if s.currentSpec != nil && len(s.stack) > 0 {
+					n, ok := numericLength(string(s.b[start:s.i]))
+					switch {
+					case !ok:
+						return s.problem("the number is outside the range of the PostgreSQL type numeric")
+					case n > numberLimit:
+						return s.problem("the number takes " + strconv.Itoa(n) +
+							" characters in the form the database stores, more than " + strconv.Itoa(numberLimit))
+					}
 				}
 			}
 			continue
@@ -603,6 +762,7 @@ func firstProblemAt(b []byte, numberLimit int, prefix string) string {
 			}
 		} else {
 			top.index++
+			s.currentSpec = top.spec
 			s.path[len(s.path)-1] = "[" + strconv.Itoa(top.index) + "]"
 		}
 		needValue = true
@@ -612,6 +772,11 @@ func firstProblemAt(b []byte, numberLimit int, prefix string) string {
 func (s *scan) pop() {
 	s.stack = s.stack[:len(s.stack)-1]
 	s.path = s.path[:len(s.path)-1]
+	if len(s.stack) > 0 {
+		s.currentSpec = s.stack[len(s.stack)-1].spec
+	} else {
+		s.currentSpec = nil
+	}
 }
 
 func (s *scan) space() {
@@ -628,11 +793,12 @@ func (s *scan) member() string {
 	if text := s.stringProblem(nul, lone, "the member name"); text != "" {
 		return text
 	}
-	names := s.stack[len(s.stack)-1].names
-	if _, seen := names[name]; seen {
+	top := &s.stack[len(s.stack)-1]
+	if _, seen := top.names[name]; seen {
 		return s.problem("the object has two members of this name")
 	}
-	names[name] = struct{}{}
+	top.names[name] = struct{}{}
+	s.currentSpec = top.spec.child(name)
 	s.space()
 	s.i++ // the colon
 	return ""
@@ -877,6 +1043,26 @@ func NumericText(text string) string {
 		b.WriteString(strings.Repeat("0", int(n.scale)-len(fraction)))
 	}
 	return b.String()
+}
+
+// MeasurementNumber returns text, a valid JSON number, in the plain decimal
+// form of ADR-0112 measurement form: no exponent, no leading zeros (other than
+// a single zero before a decimal point), no trailing fractional zeros, no
+// trailing decimal point, and "0" for zero.
+func MeasurementNumber(text string) string {
+	n, ok := readNumeric(text)
+	if !ok {
+		return text
+	}
+	if n.zero {
+		return "0"
+	}
+	plain := NumericText(text)
+	if strings.ContainsRune(plain, '.') {
+		plain = strings.TrimRight(plain, "0")
+		plain = strings.TrimRight(plain, ".")
+	}
+	return plain
 }
 
 // NumericNumbers returns data, a valid JSON text, with each number written as

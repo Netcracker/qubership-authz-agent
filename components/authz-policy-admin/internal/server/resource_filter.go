@@ -15,11 +15,18 @@
 package server
 
 import (
+	"errors"
 	"strings"
 
 	"authz-agent/internal/legacyvalue"
 	"authz-agent/internal/policyir"
 )
+
+// maxResourceTypesFilter is the maximum number of non-empty resource type
+// entries accepted in the resource_types query parameter (ADR-0110 R16).
+const maxResourceTypesFilter = 1000
+
+var errResourceTypesLimit = errors.New("resource_types exceeds limit")
 
 // requestedResourceType is one deduplicated resource_types query token keeping
 // its first requested spelling alongside its case-folded key (ADR-0110 R3).
@@ -30,57 +37,84 @@ type requestedResourceType struct {
 
 // parseResourceTypesOrdered parses the resource_types query parameter values
 // into an ordered slice deduplicated case-insensitively under
-// [legacyvalue.Fold], keeping the first requested spelling (ADR-0110 R2, R3).
-// It returns nil when filtering is disabled because no non-empty value was
-// supplied or any token is "*".
-func parseResourceTypesOrdered(values [][]byte) []requestedResourceType {
+// [legacyvalue.Fold], keeping the first requested spelling (ADR-0110 R2, R3,
+// R16). It returns (nil, nil) when filtering is disabled because no non-empty
+// value was supplied or any token is "*", and returns [errResourceTypesLimit]
+// when more than [maxResourceTypesFilter] non-empty entries are supplied.
+func parseResourceTypesOrdered(values [][]byte) ([]requestedResourceType, error) {
 	var out []requestedResourceType
 	var seen map[string]struct{}
+	count := 0
+	hasWildcard := false
 	for _, raw := range values {
 		for token := range strings.SplitSeq(string(raw), ",") {
 			token = strings.TrimSpace(token)
 			if token == "" {
 				continue
 			}
+			count++
+			if count > maxResourceTypesFilter {
+				return nil, errResourceTypesLimit
+			}
 			if token == "*" {
-				return nil
-			}
-			folded := legacyvalue.Fold(token)
-			if seen == nil {
-				seen = make(map[string]struct{})
-			}
-			if _, dup := seen[folded]; dup {
+				hasWildcard = true
 				continue
 			}
-			seen[folded] = struct{}{}
-			out = append(out, requestedResourceType{spelling: token, folded: folded})
+			if !hasWildcard {
+				folded := legacyvalue.Fold(token)
+				if seen == nil {
+					seen = make(map[string]struct{})
+				}
+				if _, dup := seen[folded]; dup {
+					continue
+				}
+				seen[folded] = struct{}{}
+				out = append(out, requestedResourceType{spelling: token, folded: folded})
+			}
 		}
 	}
-	return out
+	if hasWildcard {
+		return nil, nil
+	}
+	return out, nil
 }
 
 // parseResourceTypesQuery parses the resource_types query parameter values into
 // a set of case-folded resource type keys ([legacyvalue.Fold], matching
-// ADR-0083). It returns nil when filtering is disabled because no non-empty
-// value was supplied or any token is "*".
-func parseResourceTypesQuery(values [][]byte) map[string]struct{} {
+// ADR-0083). It returns (nil, nil) when filtering is disabled because no
+// non-empty value was supplied or any token is "*", and returns
+// [errResourceTypesLimit] when more than [maxResourceTypesFilter] non-empty
+// entries are supplied (ADR-0110 R16).
+func parseResourceTypesQuery(values [][]byte) (map[string]struct{}, error) {
 	var requested map[string]struct{}
+	count := 0
+	hasWildcard := false
 	for _, raw := range values {
 		for token := range strings.SplitSeq(string(raw), ",") {
 			token = strings.TrimSpace(token)
 			if token == "" {
 				continue
 			}
+			count++
+			if count > maxResourceTypesFilter {
+				return nil, errResourceTypesLimit
+			}
 			if token == "*" {
-				return nil
+				hasWildcard = true
+				continue
 			}
-			if requested == nil {
-				requested = make(map[string]struct{})
+			if !hasWildcard {
+				if requested == nil {
+					requested = make(map[string]struct{})
+				}
+				requested[legacyvalue.Fold(token)] = struct{}{}
 			}
-			requested[legacyvalue.Fold(token)] = struct{}{}
 		}
 	}
-	return requested
+	if hasWildcard {
+		return nil, nil
+	}
+	return requested, nil
 }
 
 // rtConstraint represents the set of resourceType values admitted by a single

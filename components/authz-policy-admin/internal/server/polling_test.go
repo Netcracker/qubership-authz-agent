@@ -235,18 +235,6 @@ func TestParsePollQuery_AcceptsValidQueries(t *testing.T) {
 			wantHold: 3 * time.Second,
 		},
 		{
-			name:     "repeated valid timeouts keep first occurrence",
-			raw:      "timeout=4&timeout=9",
-			maxHold:  25 * time.Second,
-			wantHold: 4 * time.Second,
-		},
-		{
-			name:     "first empty timeout followed by positive keeps first empty as maxHold",
-			raw:      "timeout=&timeout=2",
-			maxHold:  25 * time.Second,
-			wantHold: 25 * time.Second,
-		},
-		{
 			name:        "first-wins repeated hashes and ignores unknown params",
 			raw:         "extra=1&policy_sets_hash=" + hashA64 + "&policy_sets_hash=" + hashOther + "&pips_hash=" + hashB64 + "&pips_hash=short&obligations_hash=" + hashC64 + "&obligations_hash=",
 			maxHold:     25 * time.Second,
@@ -308,6 +296,9 @@ func TestParsePollQuery_RejectsInvalidTimeout(t *testing.T) {
 		{"first occurrence invalid before valid second", "timeout=bad&timeout=1"},
 		{"second occurrence invalid after empty first", "timeout=&timeout=bad"},
 		{"percent-encoded key with invalid value", "time%6fut=bad"},
+		{"repeated valid timeouts refused (ADR-0110 R10)", "timeout=4&timeout=9"},
+		{"repeated empty and positive timeout refused (ADR-0110 R10)", "timeout=&timeout=2"},
+		{"repeated percent-encoded timeout key refused (ADR-0110 R10)", "timeout=5&time%6fut=5"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			if _, ok := parsePollQuery([]byte(tt.raw), maxPollHold); ok {
@@ -934,6 +925,9 @@ func (c *synctestConn) QueryContext(ctx context.Context, query string, _ []drive
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
+	if strings.Contains(query, "admin_state") {
+		return &synctestSingleIntRow{val: 0}, nil
+	}
 	if !strings.Contains(query, "collection_state") {
 		return &synctestEmptyDocRows{}, nil
 	}
@@ -966,6 +960,22 @@ type synctestEmptyDocRows struct{}
 func (*synctestEmptyDocRows) Columns() []string         { return []string{"tenant", "document"} }
 func (*synctestEmptyDocRows) Close() error              { return nil }
 func (*synctestEmptyDocRows) Next([]driver.Value) error { return io.EOF }
+
+type synctestSingleIntRow struct {
+	val  int64
+	done bool
+}
+
+func (*synctestSingleIntRow) Columns() []string { return []string{"snapshot_revision"} }
+func (*synctestSingleIntRow) Close() error      { return nil }
+func (r *synctestSingleIntRow) Next(dest []driver.Value) error {
+	if r.done {
+		return io.EOF
+	}
+	r.done = true
+	dest[0] = r.val
+	return nil
+}
 
 type synctestRevRows struct {
 	idx              int
@@ -5971,5 +5981,116 @@ func TestPolling_CollectionRouteIsolatedFromBrokenPollingPool(t *testing.T) {
 				}
 			})
 		})
+	})
+}
+
+func TestV3Polling_PeerDisconnectReleasesSlotAndHeadAtCapacity(t *testing.T) {
+	t.Run("TCP peer disconnect immediately releases held poll slot and keep-alive reuse works (ADR-0110 R11)", func(t *testing.T) {
+		config := migratedDatabase(t)
+		srv := New(poolOn(t, config), discardLog{}, "acme")
+		srv.pollMaxHold = 25 * time.Second
+		t.Cleanup(srv.Stop)
+
+		heldCh := make(chan struct{}, 2)
+		srv.onPollHold = func() { heldCh <- struct{}{} }
+
+		addr, _ := startPublicTCPServer(t, srv.PublicPort())
+		hashes := fetchV3Hashes(t, handlerFor(t, srv.PublicPort()))
+
+		// 1. Open a real TCP connection, send a matching long-poll request, wait for hold,
+		// then close the client socket and verify HeldPolls drops to 0 well before pollMaxHold.
+		conn, err := net.DialTimeout("tcp", addr, 5*time.Second)
+		if err != nil {
+			t.Fatalf("dial: %v", err)
+		}
+		path := pollQueryPath(hashes.policySets, hashes.pips, hashes.obligations, "25")
+		if _, err := fmt.Fprintf(conn, "GET %s HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer test\r\n\r\n", path); err != nil {
+			_ = conn.Close()
+			t.Fatalf("write poll request: %v", err)
+		}
+		recvWithin(t, heldCh, 5*time.Second, "poll enters hold")
+		if got := srv.HeldPolls(); got != 1 {
+			_ = conn.Close()
+			t.Fatalf("HeldPolls during hold = %d, want 1", got)
+		}
+		_ = conn.Close()
+
+		deadline := time.Now().Add(2 * time.Second)
+		for srv.HeldPolls() != 0 && time.Now().Before(deadline) {
+			time.Sleep(10 * time.Millisecond)
+		}
+		if got := srv.HeldPolls(); got != 0 {
+			t.Fatalf("HeldPolls after TCP client disconnect = %d, want 0 within 2s", got)
+		}
+
+		// 2. Verify keep-alive connection reuse after a normal 204 poll works cleanly.
+		srv.pollMaxHold = 80 * time.Millisecond
+		kaConn, err := net.DialTimeout("tcp", addr, 5*time.Second)
+		if err != nil {
+			t.Fatalf("dial keep-alive: %v", err)
+		}
+		defer func() { _ = kaConn.Close() }()
+		br := bufio.NewReader(kaConn)
+		for i := range 2 {
+			if _, err := fmt.Fprintf(kaConn, "GET %s HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer test\r\n\r\n", path); err != nil {
+				t.Fatalf("keep-alive request %d write: %v", i, err)
+			}
+			resp, err := http.ReadResponse(br, nil)
+			if err != nil {
+				t.Fatalf("keep-alive request %d read: %v", i, err)
+			}
+			_, _ = io.Copy(io.Discard, resp.Body)
+			_ = resp.Body.Close()
+			if resp.StatusCode != http.StatusNoContent {
+				t.Errorf("keep-alive request %d status = %d, want 204", i, resp.StatusCode)
+			}
+		}
+	})
+
+	t.Run("HEAD /access/v3/config/polling answers 503 with empty body at full capacity (ADR-0108 R5, ADR-0110 R11)", func(t *testing.T) {
+		config := migratedDatabase(t)
+		srv := New(poolOn(t, config), discardLog{}, "acme")
+		srv.pollMaxConcurrent = 1
+		srv.pollMaxHold = 10 * time.Second
+		t.Cleanup(srv.Stop)
+
+		heldCh := make(chan struct{}, 1)
+		srv.onPollHold = func() { heldCh <- struct{}{} }
+		mux := handlerFor(t, srv.PublicPort())
+		hashes := fetchV3Hashes(t, mux)
+		path := pollQueryPath(hashes.policySets, hashes.pips, hashes.obligations, "10")
+
+		doneCh := make(chan int, 1)
+		go func() {
+			rec := do(t, mux, http.MethodGet, path, "")
+			doneCh <- rec.Code
+		}()
+		recvWithin(t, heldCh, 5*time.Second, "occupy single poll slot")
+
+		headRec := do(t, mux, http.MethodHead, path, "")
+		if headRec.Code != http.StatusServiceUnavailable || headRec.Body.Len() != 0 {
+			t.Errorf("HEAD %s at full capacity = (%d, bodyLen=%d), want (503, 0)", path, headRec.Code, headRec.Body.Len())
+		}
+
+		srv.Stop()
+		if code := recvWithin(t, doneCh, 5*time.Second, "held poll stop"); code != http.StatusNoContent {
+			t.Errorf("held poll after Stop = %d, want 204", code)
+		}
+	})
+
+	t.Run("repeated valid timeout answers 400 before touching database (ADR-0110 R10)", func(t *testing.T) {
+		var opens atomic.Int32
+		srv := New(func(context.Context) (*bun.DB, error) {
+			opens.Add(1)
+			return nil, errors.New("database must not be opened")
+		}, discardLog{}, "acme")
+		mux := handlerFor(t, srv.PublicPort())
+		rec := do(t, mux, http.MethodGet, pollPath+"?timeout=5&timeout=10", "")
+		if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), `"code":"FORMAT_INVALID"`) {
+			t.Errorf("GET repeated timeout = %d %s, want 400 FORMAT_INVALID", rec.Code, rec.Body)
+		}
+		if opens.Load() != 0 {
+			t.Errorf("database opens on repeated timeout = %d, want 0", opens.Load())
+		}
 	})
 }

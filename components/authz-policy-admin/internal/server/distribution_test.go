@@ -1330,7 +1330,10 @@ func TestCollectionCache_ColdStartAtRevisionZeroCachesSnapshot(t *testing.T) {
 
 func TestResourceFilter_EdgeCases(t *testing.T) {
 	t.Run("leading empty token does not stop parsing and folds keys", func(t *testing.T) {
-		got := parseResourceTypesQuery([][]byte{[]byte(",Invoice, ,Order,order")})
+		got, err := parseResourceTypesQuery([][]byte{[]byte(",Invoice, ,Order,order")})
+		if err != nil {
+			t.Fatalf("parseResourceTypesQuery unexpected error: %v", err)
+		}
 		if _, ok := got["invoice"]; !ok {
 			t.Errorf("got %v, want folded invoice", got)
 		}
@@ -1339,6 +1342,29 @@ func TestResourceFilter_EdgeCases(t *testing.T) {
 		}
 		if len(got) != 2 {
 			t.Errorf("len = %d (%v), want 2", len(got), got)
+		}
+	})
+
+	t.Run("resource_types count boundary accepts 1000 and rejects 1001 (ADR-0110 R16)", func(t *testing.T) {
+		parts := make([]string, maxResourceTypesFilter)
+		for i := range parts {
+			parts[i] = fmt.Sprintf("T%d", i)
+		}
+		atLimit := strings.Join(parts, ",")
+		got, err := parseResourceTypesQuery([][]byte{[]byte(atLimit)})
+		if err != nil || len(got) != maxResourceTypesFilter {
+			t.Fatalf("parseResourceTypesQuery(%d entries) = (len=%d, %v), want (%d, nil)",
+				maxResourceTypesFilter, len(got), err, maxResourceTypesFilter)
+		}
+		overLimit := atLimit + ",Overflow"
+		if _, err := parseResourceTypesQuery([][]byte{[]byte(overLimit)}); !errors.Is(err, errResourceTypesLimit) {
+			t.Errorf("parseResourceTypesQuery(%d entries) err = %v, want errResourceTypesLimit",
+				maxResourceTypesFilter+1, err)
+		}
+		// Even with "*" present, more than maxResourceTypesFilter entries is rejected.
+		if _, err := parseResourceTypesQuery([][]byte{[]byte(atLimit + ",*")}); !errors.Is(err, errResourceTypesLimit) {
+			t.Errorf("parseResourceTypesQuery(%d entries with *) err = %v, want errResourceTypesLimit",
+				maxResourceTypesFilter+1, err)
 		}
 	})
 
@@ -1863,4 +1889,67 @@ func TestV3PolicySets_RejectsMalformedNumericMetadata(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestV3Distribution_SnapshotHeaderAndFilteredLimits(t *testing.T) {
+	t.Run("X-Authz-Snapshot reflects cross-collection revisions across writes and cache hits (ADR-0110 R15)", func(t *testing.T) {
+		config := migratedDatabase(t)
+		mux := serverOn(t, config, discardLog{})
+
+		r0 := request(t, mux, http.MethodGet, v3PolicySetsPath, "")
+		if r0.Code != http.StatusOK || r0.Header().Get(snapshotHeaderName) != "rev=0; policySets=0; pips=0; obligations=0" {
+			t.Fatalf("initial GET v3 policySets = %d hdr=%q, want 200 rev=0; policySets=0; pips=0; obligations=0",
+				r0.Code, r0.Header().Get(snapshotHeaderName))
+		}
+
+		// Write policies -> global rev=1, policySets=1, pips=0.
+		if rec := request(t, mux, http.MethodPut, policiesPath+"billing", billingPolicies); rec.Code != http.StatusOK {
+			t.Fatalf("PUT policies = %d %s", rec.Code, rec.Body)
+		}
+		r1 := request(t, mux, http.MethodGet, v3PolicySetsPath, "")
+		if r1.Code != http.StatusOK || r1.Header().Get(snapshotHeaderName) != "rev=1; policySets=1; pips=0; obligations=0" {
+			t.Errorf("after PUT policies: GET v3 policySets hdr = %q, want rev=1; policySets=1; pips=0; obligations=0",
+				r1.Header().Get(snapshotHeaderName))
+		}
+
+		// Write PIPs -> global rev=2, policySets=1, pips=1.
+		// Cached policySets GET must report the latest committed vector (rev=2; policySets=1; pips=1).
+		if rec := request(t, mux, http.MethodPut, pipsPath+"billing", tenantPIP); rec.Code != http.StatusCreated {
+			t.Fatalf("PUT pips = %d %s", rec.Code, rec.Body)
+		}
+		r2Sets := request(t, mux, http.MethodGet, v3PolicySetsPath, "")
+		r2PIPs := request(t, mux, http.MethodGet, v3PIPsPath, "")
+		const wantVec = "rev=2; policySets=1; pips=1; obligations=0"
+		if r2Sets.Header().Get(snapshotHeaderName) != wantVec || r2PIPs.Header().Get(snapshotHeaderName) != wantVec {
+			t.Errorf("after PUT pips: headers = (%q, %q), want both %q",
+				r2Sets.Header().Get(snapshotHeaderName), r2PIPs.Header().Get(snapshotHeaderName), wantVec)
+		}
+	})
+
+	t.Run("resource_types count over 1000 and filtered response over MaxCollectionBytes answer 400 LIMIT_EXCEEDED (ADR-0110 R16)", func(t *testing.T) {
+		config := migratedDatabase(t)
+		srv := New(poolOn(t, config), discardLog{}, "acme")
+		mux := handlerFor(t, srv.PublicPort())
+
+		if rec := request(t, mux, http.MethodPut, policiesPath+"billing", billingPolicies); rec.Code != http.StatusOK {
+			t.Fatalf("PUT policies = %d %s", rec.Code, rec.Body)
+		}
+
+		// 1001 entries in resource_types -> 400 LIMIT_EXCEEDED.
+		parts := make([]string, maxResourceTypesFilter+1)
+		for i := range parts {
+			parts[i] = fmt.Sprintf("T%d", i)
+		}
+		rec := request(t, mux, http.MethodGet, v3PolicySetsPath+"?resource_types="+strings.Join(parts, ","), "")
+		if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), `"code":"LIMIT_EXCEEDED"`) {
+			t.Errorf("GET v3 policySets with 1001 resource_types = %d %s, want 400 LIMIT_EXCEEDED", rec.Code, rec.Body)
+		}
+
+		// Filtered response exceeding MaxCollectionBytes -> 400 LIMIT_EXCEEDED without buffering unbounded body.
+		srv.st.limits.MaxCollectionBytes = 200
+		rec = request(t, mux, http.MethodGet, v3PolicySetsPath+"?resource_types=Invoice", "")
+		if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), `"code":"LIMIT_EXCEEDED"`) {
+			t.Errorf("GET filtered v3 policySets over MaxCollectionBytes = %d %s, want 400 LIMIT_EXCEEDED", rec.Code, rec.Body)
+		}
+	})
 }

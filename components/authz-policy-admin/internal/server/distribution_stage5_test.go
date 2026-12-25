@@ -838,21 +838,25 @@ func TestV3Obligations_MergeFilteringAndHashSensitivityInvariance(t *testing.T) 
 	}
 
 	unfiltered := fetch("")
-	// Expect:
+	// Expect (ADR-0110 R3 retains "all" alongside concrete resource types):
 	// t1/R_ONLY/Invoice (read: empty WL, write: FULL_ACCESS)
 	// t1/R_WILD/Invoice (read: [w], write: [w])
 	// t1/R_WILD/ORDER (read: [a,b,w], write: [w])
+	// t1/R_WILD/all (read: [w], write: [w])
 	// t2/R_T2/all (read: [t2f], write: empty WL)
-	if len(unfiltered.Obligations) != 4 {
-		t.Fatalf("unfiltered obligations count = %d, want 4: %+v", len(unfiltered.Obligations), unfiltered.Obligations)
+	if len(unfiltered.Obligations) != 5 {
+		t.Fatalf("unfiltered obligations count = %d, want 5: %+v", len(unfiltered.Obligations), unfiltered.Obligations)
 	}
 	if unfiltered.Obligations[2].ResourceType != "ORDER" ||
 		strings.Join(unfiltered.Obligations[2].Read.Whitelist.Fields, ",") != "a,b,w" ||
 		strings.Join(unfiltered.Obligations[2].Write.Whitelist.Fields, ",") != "w" {
 		t.Errorf("t1/R_WILD/ORDER = %+v", unfiltered.Obligations[2])
 	}
-	if unfiltered.Obligations[3].TenantID != "t2" || unfiltered.Obligations[3].ResourceType != "all" {
-		t.Errorf("wildcard-only tenant item = %+v, want tenantId=t2 resourceType=all", unfiltered.Obligations[3])
+	if unfiltered.Obligations[3].TenantID != "t1" || unfiltered.Obligations[3].Role != "R_WILD" || unfiltered.Obligations[3].ResourceType != "all" {
+		t.Errorf("retained t1 wildcard item = %+v, want t1/R_WILD/all", unfiltered.Obligations[3])
+	}
+	if unfiltered.Obligations[4].TenantID != "t2" || unfiltered.Obligations[4].ResourceType != "all" {
+		t.Errorf("wildcard-only tenant item = %+v, want tenantId=t2 resourceType=all", unfiltered.Obligations[4])
 	}
 
 	// Filtering rules:
@@ -979,7 +983,10 @@ func TestV3Obligations_SparseNonWildcardWildcardHeadAndDenseDisjointZeroVisits(t
 		_, snap := buildTestObligationsSnapshot(t, "t", [][]byte{[]byte(sb.String())}, maxObligationsPolicyPoolBytes)
 
 		// Filtered query for 1 RT visits exactly 1 override and matches exact streamed byte count.
-		req := parseResourceTypesOrdered([][]byte{[]byte("RT_05000")})
+		req, err := parseResourceTypesOrdered([][]byte{[]byte("RT_05000")})
+		if err != nil {
+			t.Fatalf("parseResourceTypesOrdered: %v", err)
+		}
 		var visited int64
 		sz, err := snap.responseSize(req, &visited)
 		if err != nil {
@@ -1052,7 +1059,10 @@ func TestV3Obligations_SparseNonWildcardWildcardHeadAndDenseDisjointZeroVisits(t
 		for i := range nDisjointRTs {
 			reqNames = append(reqNames, fmt.Sprintf("UNLISTED_%03d", i))
 		}
-		req := parseResourceTypesOrdered([][]byte{[]byte(strings.Join(reqNames, ","))})
+		req, err := parseResourceTypesOrdered([][]byte{[]byte(strings.Join(reqNames, ","))})
+		if err != nil {
+			t.Fatalf("parseResourceTypesOrdered: %v", err)
+		}
 		var sorts atomic.Int64
 		onResolveTenantRTSort = func() { sorts.Add(1) }
 		t.Cleanup(func() { onResolveTenantRTSort = nil })
@@ -1073,7 +1083,11 @@ func TestV3Obligations_SparseNonWildcardWildcardHeadAndDenseDisjointZeroVisits(t
 		srv := New(nil, discardLog{}, "acme")
 		app, err := App(context.Background(), Port{Routes: []Route{
 			{http.MethodGet, v3ObligationsPath, func(c fiber.Ctx) error {
-				return snap.sendStream(c, parseResourceTypesOrdered(c.Request().URI().QueryArgs().PeekMulti("resource_types")), srv.obligationsStreamWriteTimeout, nil)
+				reqRTs, err := parseResourceTypesOrdered(c.Request().URI().QueryArgs().PeekMulti("resource_types"))
+				if err != nil {
+					return err
+				}
+				return snap.sendStream(c, reqRTs, 0, "", srv.obligationsStreamWriteTimeout, nil)
 			}},
 		}}, discardLog{})
 		if err != nil {
@@ -1129,7 +1143,10 @@ func TestV3Obligations_SparseNonWildcardWildcardHeadAndDenseDisjointZeroVisits(t
 		_, snap := buildTestObligationsSnapshot(t, "t", [][]byte{[]byte(sb.String())}, maxObligationsPolicyPoolBytes)
 
 		// 1. Unlisted RT emits only R_05000_WILD with 2 filtered merge steps (emit + done).
-		reqUnlisted := parseResourceTypesOrdered([][]byte{[]byte("UNLISTED_RT")})
+		reqUnlisted, err := parseResourceTypesOrdered([][]byte{[]byte("UNLISTED_RT")})
+		if err != nil {
+			t.Fatalf("parseResourceTypesOrdered: %v", err)
+		}
 		szUnlisted, err := snap.responseSize(reqUnlisted, nil)
 		if err != nil {
 			t.Fatalf("responseSize unlisted: %v", err)
@@ -1151,7 +1168,10 @@ func TestV3Obligations_SparseNonWildcardWildcardHeadAndDenseDisjointZeroVisits(t
 
 		// 2. Matched concrete RT shared by R_02500 (before wild) and R_07500 (after wild)
 		// emits [R_02500, R_05000_WILD, R_07500] in exact sorted role order in <= 5 steps.
-		reqShared := parseResourceTypesOrdered([][]byte{[]byte("RT_SHARED")})
+		reqShared, err := parseResourceTypesOrdered([][]byte{[]byte("RT_SHARED")})
+		if err != nil {
+			t.Fatalf("parseResourceTypesOrdered: %v", err)
+		}
 		szShared, err := snap.responseSize(reqShared, nil)
 		if err != nil {
 			t.Fatalf("responseSize shared: %v", err)
@@ -1247,9 +1267,17 @@ func TestV3Obligations_ServerNewDefaultsAndRealTCPStreamingDisconnectAndStalledR
 			t.Fatalf("seed masked = %d %s", rec.Code, rec.Body)
 		}
 		rawExpanded, _ := json.Marshal([]any{wlObs})
-		if rec := request(t, mux, http.MethodPut, obligationsBase+"r17exp", string(rawExpanded)); rec.Code != http.StatusOK {
-			t.Fatalf("R17 expand = %d %s", rec.Code, rec.Body)
+		// Under ADR-0112 R13/R17, removing FULL_ACCESS when it expands v3 obligations past 24 MiB is refused.
+		if rec := request(t, mux, http.MethodPut, obligationsBase+"r17exp", string(rawExpanded)); rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "LIMIT_EXCEEDED") {
+			t.Fatalf("R17 expand over 24 MiB = %d %s, want 400 LIMIT_EXCEEDED", rec.Code, rec.Body)
 		}
+		// Seed >24 MiB pre-existing obligations state by temporarily raising the collection limit.
+		savedLimit := srv.st.limits.MaxCollectionBytes
+		srv.st.limits.MaxCollectionBytes = 256 << 20
+		if rec := request(t, mux, http.MethodPut, obligationsBase+"r17exp", string(rawExpanded)); rec.Code != http.StatusOK {
+			t.Fatalf("seed >24 MiB state = %d %s", rec.Code, rec.Body)
+		}
+		srv.st.limits.MaxCollectionBytes = savedLimit
 
 		addr, _ := startPublicTCPServer(t, srv.PublicPort())
 		client := &http.Client{Timeout: 30 * time.Second}
@@ -1331,7 +1359,8 @@ func TestV3Obligations_ServerNewDefaultsAndRealTCPStreamingDisconnectAndStalledR
 		}
 
 		// Verify default Server.New caches policies on the snapshot (non-empty CachedPolicies).
-		streamCheck(v3ObligationsPath, 24<<20, 100+100*100)
+		// 100 concrete R_C* items + 100 wild roles x (100 concrete RTs + 1 retained "all").
+		streamCheck(v3ObligationsPath, 24<<20, 100+100*101)
 		srv.obligationsCache.mu.Lock()
 		cachedSnap := srv.obligationsCache.snap
 		srv.obligationsCache.mu.Unlock()
@@ -1536,10 +1565,17 @@ func TestV3Obligations_ServerNewDefaultsAndRealTCPStreamingDisconnectAndStalledR
 		port.WriteTimeout = 150 * time.Millisecond
 		addr, _ := startPublicTCPServer(t, port)
 
-		// Open TCP connection, request a large ~20 MiB expansion of rev 1, read only headers + 256 bytes,
-		// and keep the socket open without reading further.
-		var reqRTs []string
+		// Open TCP connection, request a large ~20 MiB expansion of rev 1 (under the 24 MiB R16 filtered cap),
+		// read only headers + 256 bytes, and keep the socket open without reading further.
+		var overRTs []string
 		for i := range 60 {
+			overRTs = append(overRTs, fmt.Sprintf("ST_%02d", i))
+		}
+		if rec := request(t, mux, http.MethodGet, v3ObligationsPath+"?resource_types="+strings.Join(overRTs, ","), ""); rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), `"code":"LIMIT_EXCEEDED"`) {
+			t.Fatalf("GET filtered obligations over 24 MiB = %d %s, want 400 LIMIT_EXCEEDED", rec.Code, rec.Body)
+		}
+		var reqRTs []string
+		for i := range 25 {
 			reqRTs = append(reqRTs, fmt.Sprintf("ST_%02d", i))
 		}
 		conn, err := net.DialTimeout("tcp", addr, 5*time.Second)
@@ -1669,7 +1705,10 @@ func TestV3Obligations_ServerNewDefaultsAndRealTCPStreamingDisconnectAndStalledR
 		for i := range 60 {
 			names = append(names, fmt.Sprintf("RT_%02d", i))
 		}
-		req := parseResourceTypesOrdered([][]byte{[]byte(strings.Join(names, ","))})
+		req, err := parseResourceTypesOrdered([][]byte{[]byte(strings.Join(names, ","))})
+		if err != nil {
+			t.Fatalf("parseResourceTypesOrdered: %v", err)
+		}
 		exactBytes, err := snap.responseSize(req, nil)
 		if err != nil {
 			t.Fatalf("responseSize: %v", err)
@@ -1709,7 +1748,10 @@ func TestV3Obligations_ServerNewDefaultsAndRealTCPStreamingDisconnectAndStalledR
 		}
 
 		// Also verify tiny 1-byte and 7-byte reads produce valid JSON with exact length.
-		smallReq := parseResourceTypesOrdered([][]byte{[]byte("z_unlisted,all,a_unlisted")})
+		smallReq, err := parseResourceTypesOrdered([][]byte{[]byte("z_unlisted,all,a_unlisted")})
+		if err != nil {
+			t.Fatalf("parseResourceTypesOrdered: %v", err)
+		}
 		smallExact, err := snap.responseSize(smallReq, nil)
 		if err != nil {
 			t.Fatalf("small responseSize: %v", err)
@@ -1797,7 +1839,10 @@ func TestV3Obligations_ServerNewDefaultsAndRealTCPStreamingDisconnectAndStalledR
 		onResolveTenantRTSort = func() { mixSorts.Add(1) }
 		t.Cleanup(func() { onResolveTenantRTSort = nil })
 
-		unsortedReq := parseResourceTypesOrdered([][]byte{[]byte("z_unlisted,all,order,a_unlisted,Invoice")})
+		unsortedReq, err := parseResourceTypesOrdered([][]byte{[]byte("z_unlisted,all,order,a_unlisted,Invoice")})
+		if err != nil {
+			t.Fatalf("parseResourceTypesOrdered: %v", err)
+		}
 		mixedSz, err := mixedSnap.responseSize(unsortedReq, nil)
 		if err != nil {
 			t.Fatalf("mixed responseSize: %v", err)
@@ -1950,7 +1995,10 @@ func TestObligationsStreamReader_DeadlineExpiryReleasesSnapshotAndIsIdempotent(t
 			{"component":"c","resourceType":"Order","roles":["R_ACTIVE"],"fieldPolicyOperation":"WRITE","fieldPolicyType":"WHITELIST","fields":["w_conc_0001","w_conc_0002"]}
 		]`)
 		_, snap := buildTestObligationsSnapshot(t, "t1", [][]byte{doc}, 0)
-		req := parseResourceTypesOrdered([][]byte{[]byte("Order,Unlisted")})
+		req, err := parseResourceTypesOrdered([][]byte{[]byte("Order,Unlisted")})
+		if err != nil {
+			t.Fatalf("parseResourceTypesOrdered: %v", err)
+		}
 		r, err := newObligationsStreamReader(snap, req, 150*time.Millisecond)
 		if err != nil {
 			t.Fatalf("newObligationsStreamReader: %v", err)
@@ -2224,4 +2272,40 @@ func TestV3Obligations_ColdRebuildDBFailureCoalescingInvalidationAndReadOnlyInva
 			t.Errorf("fresh DB v4_policySets = %+v, want (0, 0)", sz)
 		}
 	})
+}
+
+func TestDistributionStage5_SnapshotHeadersAndFilteredLimits(t *testing.T) {
+	config := migratedDatabase(t)
+	srv := New(poolOn(t, config), discardLog{}, "acme")
+	mux := handlerFor(t, srv.PublicPort())
+
+	if rec := request(t, mux, http.MethodPut, policiesPath+"billing", billingPolicies); rec.Code != http.StatusOK {
+		t.Fatalf("PUT policies = %d %s", rec.Code, rec.Body)
+	}
+	if rec := request(t, mux, http.MethodPut, obligationsBase+"billing",
+		`[{"component":"c","resourceType":"all","roles":["ROLE_A"],"fieldPolicyOperation":"READ","fieldPolicyType":"WHITELIST","fields":["f1"]}]`); rec.Code != http.StatusOK {
+		t.Fatalf("PUT obligations = %d %s", rec.Code, rec.Body)
+	}
+
+	const wantVec = "rev=2; policySets=1; pips=0; obligations=1"
+	for _, p := range []string{v3PolicySetsPath, v4PolicySetsPath, v3PIPsPath, v3ObligationsPath} {
+		rec := request(t, mux, http.MethodGet, p, "")
+		if rec.Code != http.StatusOK || rec.Header().Get(snapshotHeaderName) != wantVec {
+			t.Errorf("GET %s = %d hdr=%q, want 200 %q", p, rec.Code, rec.Header().Get(snapshotHeaderName), wantVec)
+		}
+	}
+
+	// Filtered response exceeding MaxCollectionBytes answers 400 LIMIT_EXCEEDED across v3, v4, v1, and obligations (ADR-0110 R16).
+	srv.st.limits.MaxCollectionBytes = 100
+	for _, p := range []string{
+		v3PolicySetsPath + "?resource_types=Invoice",
+		v4PolicySetsPath + "?resource_types=Invoice",
+		v1ActivePolicySetsPath + "?resource_types=Invoice",
+		v3ObligationsPath + "?resource_types=Invoice",
+	} {
+		rec := request(t, mux, http.MethodGet, p, "")
+		if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), `"code":"LIMIT_EXCEEDED"`) {
+			t.Errorf("GET %s over MaxCollectionBytes = %d %s, want 400 LIMIT_EXCEEDED", p, rec.Code, rec.Body)
+		}
+	}
 }
