@@ -653,6 +653,50 @@ func TestVerify_AcceptsATokenOfEachKIDOfItsSource(t *testing.T) {
 	}
 }
 
+// Each row is the text of the claim sub, or "" for a token without it.
+func TestVerify_RefusesASubThatIsNoStringAndNoNull(t *testing.T) {
+	s := newSigner(t, "k1", providerOf("realm"))
+	tests := []struct {
+		name string
+		sub  string
+		// detail is the detail of the refusal, or "" for a token that verifies.
+		detail string
+	}{
+		{"a number", `5`, "claim sub is a number, not a string"},
+		{"a boolean", `false`, "claim sub is a boolean, not a string"},
+		{"a list", `["user-1"]`, "claim sub is a list, not a string"},
+		{"an empty list", `[]`, "claim sub is a list, not a string"},
+		{"an object", `{"id": "user-1"}`, "claim sub is an object, not a string"},
+		{"a string", `"user-1"`, ""},
+		{"an empty string", `""`, ""},
+		{"null", `null`, ""},
+		{"no sub", "", ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			claims := claimsAt(start, map[string]any{"sub": nil})
+			if tt.sub != "" {
+				claims["sub"] = json.RawMessage(tt.sub)
+			}
+			v, _ := newVerifier(newFakeKeys(s))
+			_, err := v.Verify(t.Context(), s.sign(t, claims))
+			if tt.detail == "" {
+				if err != nil {
+					t.Errorf("Verify() of sub %s: %v", tt.sub, err)
+				}
+				return
+			}
+			var refused *Error
+			if !errors.As(err, &refused) {
+				t.Fatalf("Verify() of sub %s: error = %v, want an *Error", tt.sub, err)
+			}
+			if want := (Error{Code: CodeSubjectInvalid, Detail: tt.detail, ProviderID: "realm"}); *refused != want {
+				t.Errorf("Verify() of sub %s: error = %+v, want %+v", tt.sub, *refused, want)
+			}
+		})
+	}
+}
+
 // Each row is the text of the claim realm_access, or "" for a token without it.
 func TestVerify_RefusesRolesThatAreNoFlatList(t *testing.T) {
 	s := newSigner(t, "k1", providerOf("realm"))
@@ -1120,6 +1164,7 @@ func TestVerify_RefusesAKubernetesTokenWhoseSubLacksTheServiceAccountPrefix(t *t
 		{"the prefix in another case", kubernetes, "System:ServiceAccount:ns:app", CodeSubjectInvalid},
 		{"the prefix cut short", kubernetes, "system:serviceaccoun", CodeSubjectInvalid},
 		{"sub that is a number", kubernetes, 5, CodeSubjectInvalid},
+		{"sub that is null", kubernetes, json.RawMessage("null"), CodeSubjectInvalid},
 		{"no sub", kubernetes, nil, CodeSubjectInvalid},
 		{"another name in a token of identity-provider", providerOf(keys.IdentityProviderID), "user-1", ""},
 	}
@@ -1143,8 +1188,8 @@ func TestVerify_NamesWhyItRefusesTheSubOfAKubernetesToken(t *testing.T) {
 		want string
 	}{
 		{"no sub", nil, `token has no sub claim, and provider "kubernetes" issues only service account tokens, whose sub starts with system:serviceaccount:`},
-		{"sub that is a number", 5, `claim sub is not a string, and provider "kubernetes" issues only service account tokens, whose sub starts with system:serviceaccount:`},
-		{"sub that is null", json.RawMessage("null"), `claim sub is not a string, and provider "kubernetes" issues only service account tokens, whose sub starts with system:serviceaccount:`},
+		{"sub that is a number", 5, "claim sub is a number, not a string"},
+		{"sub that is null", json.RawMessage("null"), `claim sub is null, and provider "kubernetes" issues only service account tokens, whose sub starts with system:serviceaccount:`},
 		{"sub without the prefix", "user-1", `sub "user-1" does not start with system:serviceaccount:, and provider "kubernetes" issues only service account tokens`},
 	}
 	for _, tt := range tests {

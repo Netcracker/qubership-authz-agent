@@ -76,8 +76,8 @@ type SubjectToken struct {
 // other subject; subject.name reads preferred_username, subject.scopes the claim
 // scope, and subject.roles realm_access.roles. The state each of them gets
 // for every JSON type of its claim, a missing or null claim included, is the
-// table of claim readings: [idClaim], [nameClaim], [scopeClaim], and
-// [rolesClaim].
+// table of claim readings: [clientIDClaim], [subClaim], [nameClaim],
+// [scopeClaim], and [rolesClaim].
 //
 // subject.serviceAccount is the name in the claim kubernetes.io of a Kubernetes
 // token, by [serviceAccountClaim], and NULL for any other token, whatever its
@@ -90,14 +90,14 @@ func SubjectOf(st SubjectToken) Subject {
 	t := token{claims: claims}
 	s := Subject{Values: make(map[string]Resolved, 6), M2M: st.M2M}
 	s.Values[keySubjName] = t.read(nameClaim, "preferred_username")
-	typ, id := typeUser, "sub"
+	typ, id, reading := typeUser, "sub", subClaim
 	switch {
 	case st.Anonymous:
 		typ = typeAnonymous
 	case st.M2M || t.external():
-		typ, id = typeService, "client_id"
+		typ, id, reading = typeService, "client_id", clientIDClaim
 	}
-	s.Values[keySubjID] = t.read(idClaim, id)
+	s.Values[keySubjID] = t.read(reading, id)
 	s.Values[keySubjType] = Resolved{State: spectables.StateValue, Value: typ}
 	s.Values[keySubjServiceAccount] = Resolved{State: spectables.StateNull}
 	if st.Kubernetes {
@@ -174,13 +174,21 @@ type claimReading [claimTypes]func(v jsonvalue.Value) Resolved
 
 // The claim readings of the subject's attributes.
 var (
-	// idClaim is subject.id: a missing or null claim is NULL, a list is its
-	// Java text, and any other value is itself.
-	idClaim = claimReading{
+	// subClaim is subject.id read from sub: a string is itself, and a missing
+	// or null claim is NULL. Every other claim is ERROR, and no verified token
+	// holds one ([authz-agent/internal/token/verify.CodeSubjectInvalid]).
+	subClaim = claimReading{
+		claimMissing: stateOnly(spectables.StateNull), claimNull: stateOnly(spectables.StateNull),
+		claimString: itself, claimNumber: stateOnly(spectables.StateError), claimBool: stateOnly(spectables.StateError),
+		claimList: stateOnly(spectables.StateError), claimObject: stateOnly(spectables.StateError),
+	}
+	// clientIDClaim is subject.id read from client_id: a missing or null claim
+	// is NULL, a list is its Java text, and any other value is itself.
+	clientIDClaim = claimReading{
 		claimMissing: stateOnly(spectables.StateNull), claimNull: stateOnly(spectables.StateNull),
 		claimString: itself, claimNumber: itself, claimBool: itself, claimList: javaText, claimObject: itself,
 	}
-	// nameClaim is subject.name: idClaim, except that a number is NULL.
+	// nameClaim is subject.name: clientIDClaim, except that a number is NULL.
 	nameClaim = claimReading{
 		claimMissing: stateOnly(spectables.StateNull), claimNull: stateOnly(spectables.StateNull),
 		claimString: itself, claimNumber: stateOnly(spectables.StateNull), claimBool: itself, claimList: javaText,

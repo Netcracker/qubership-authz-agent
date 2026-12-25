@@ -19,9 +19,9 @@
 // a token that names another source than the one that signed it finds no key
 // there or fails on its signature. The header names the algorithm and the kid,
 // and only a token whose signature one of the keys of that kid verifies has
-// its aud, exp, nbf, and iat checked, and, for a Kubernetes token, its sub. A refused token yields an
-// [*Error] whose [Code] names the reason; a verified one is a [*Token], which
-// keeps the payload as its issuer signed it.
+// its aud, exp, nbf, iat, sub, and realm_access.roles checked. A refused token
+// yields an [*Error] whose [Code] names the reason; a verified one is a
+// [*Token], which keeps the payload as its issuer signed it.
 //
 // A verified token is cached by the SHA-256 digest of its compact form
 // until it expires, so a token presented again costs a map lookup.
@@ -104,9 +104,9 @@ const (
 	// [keys.KubernetesID] counts as a provider with that mode and the one
 	// value netcracker.
 	CodeAudienceInvalid Code = "TOKEN_AUDIENCE_INVALID"
-	// CodeSubjectInvalid marks a Kubernetes token without a sub, with a sub
-	// that is not a string, or with a sub that does not start with
-	// system:serviceaccount:.
+	// CodeSubjectInvalid marks a token whose sub is a number, a boolean, a
+	// list, or an object, and a Kubernetes token whose sub is missing, null, or
+	// a string that does not start with system:serviceaccount:.
 	CodeSubjectInvalid Code = "TOKEN_SUBJECT_INVALID"
 	// CodeNamespaceNotAllowed marks a Kubernetes token from a namespace the
 	// service does not accept, one that names no namespace, and every
@@ -198,10 +198,10 @@ type Token struct {
 // Standard holds the claims a policy input is usually built from. Each field
 // is the JSON text of its claim exactly as the payload carries it, or nil
 // when the payload has no such claim. Verify checks neither the presence
-// nor the type of any of them, except the sub of a Kubernetes token and the
-// form of Roles, as [CodeRolesInvalid] states.
+// nor the type of any of them, except Subject, as [CodeSubjectInvalid]
+// states, and the form of Roles, as [CodeRolesInvalid] states.
 type Standard struct {
-	// Subject is the sub claim.
+	// Subject is the sub claim: a string, null, or nil.
 	Subject json.RawMessage
 	// PreferredUsername is the preferred_username claim.
 	PreferredUsername json.RawMessage
@@ -357,8 +357,8 @@ func New(source KeyFinder, opts Options) *Verifier {
 // prefix, and returns the verified token. The checks run in this order, and
 // the first that fails is returned as an [*Error]: the format of the token and
 // of its header, the alg, the kid, the format of the payload, the keys that
-// the iss and the kid select, the signature, aud, exp, nbf, iat, and, for a
-// Kubernetes token, sub. A token without a kid is refused before any key is
+// the iss and the kid select, the signature, aud, exp, nbf, iat, sub, and
+// realm_access.roles. A token without a kid is refused before any key is
 // looked up, so it starts no load. The payload is parsed before the signature
 // verifies, but of its claims only iss is used, so a forged token whose key is
 // found is refused with [CodeSignatureInvalid] whatever its other claims say.

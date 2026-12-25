@@ -467,6 +467,7 @@ func (b *admissionBench) refusedTokens(t *testing.T) map[verify.Code]string {
 	return map[verify.Code]string{
 		verify.CodeSignatureInvalid: parts[0] + "." + parts[1] + "." + other[2],
 		verify.CodeExpired:          b.token(t, "expired", `{"tenant-id": "a", "iat": 1, "exp": 2}`),
+		verify.CodeSubjectInvalid:   b.issuer.Sign(claimsWith(t, b.issuer, `{"tenant-id": "a", "sub": ["u"]}`)),
 		verify.CodeRolesInvalid:     b.token(t, "roles", `{"tenant-id": "a", "realm_access": {"roles": "admin"}}`),
 		verify.CodeIssuerUnknown:    b.token(t, "stranger", `{"iss": "https://stranger.example"}`),
 	}

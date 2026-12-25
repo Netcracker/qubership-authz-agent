@@ -225,10 +225,17 @@ func TestSubjectOfReadsAClaimByItsJSONType(t *testing.T) {
 		{"id", `{}`, spectables.StateNull, "", "golden ic72-sub-absent"},
 		{"id", `{"sub": null}`, spectables.StateNull, "", "golden ic72-sub-null"},
 		{"id", `{"sub": "u"}`, spectables.StateValue, `"u"`, "golden ic72-name-number"},
-		{"id", `{"sub": 7}`, spectables.StateValue, `7`, "golden ic72-sub-number"},
-		{"id", `{"sub": true}`, spectables.StateValue, `true`, "specification"},
-		{"id", `{"sub": ["a", 1]}`, spectables.StateValue, `"[a, 1]"`, "specification"},
-		{"id", `{"sub": {"k": "v"}}`, spectables.StateValue, `{"k":"v"}`, "specification"},
+		{"id", `{"sub": 7}`, spectables.StateError, "", "ADR-0095 R21"},
+		{"id", `{"sub": true}`, spectables.StateError, "", "ADR-0095 R21"},
+		{"id", `{"sub": ["a", 1]}`, spectables.StateError, "", "ADR-0095 R21"},
+		{"id", `{"sub": {"k": "v"}}`, spectables.StateError, "", "ADR-0095 R21"},
+		{"id", `{"level": "external"}`, spectables.StateNull, "", "specification"},
+		{"id", `{"level": "external", "client_id": null}`, spectables.StateNull, "", "specification"},
+		{"id", `{"level": "external", "client_id": "c"}`, spectables.StateValue, `"c"`, "specification"},
+		{"id", `{"level": "external", "client_id": 7}`, spectables.StateValue, `7`, "specification"},
+		{"id", `{"level": "external", "client_id": true}`, spectables.StateValue, `true`, "specification"},
+		{"id", `{"level": "external", "client_id": ["a", 1]}`, spectables.StateValue, `"[a, 1]"`, "specification"},
+		{"id", `{"level": "external", "client_id": {"k": "v"}}`, spectables.StateValue, `{"k":"v"}`, "specification"},
 
 		{"name", `{}`, spectables.StateNull, "", "golden ic72-sub-array, whose claims legacy drops"},
 		{"name", `{"preferred_username": null}`, spectables.StateNull, "", "specification"},
@@ -278,7 +285,7 @@ func TestSubjectOfReadsAClaimByItsJSONType(t *testing.T) {
 
 // Every claim reading answers every JSON type of a claim.
 func TestEveryClaimReadingAnswersEveryClaimType(t *testing.T) {
-	for name, r := range map[string]claimReading{"id": idClaim, "name": nameClaim,
+	for name, r := range map[string]claimReading{"sub": subClaim, "client_id": clientIDClaim, "name": nameClaim,
 		"serviceAccount": serviceAccountClaim, "scopes": scopeClaim, "roles": rolesClaim} {
 		for c := range claimTypes {
 			if r[c] == nil {

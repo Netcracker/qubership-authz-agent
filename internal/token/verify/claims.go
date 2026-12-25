@@ -96,22 +96,28 @@ func numericDate(claims map[string]json.RawMessage, name string) (t time.Time, p
 	return time.Unix(int64(whole), int64(fraction*float64(time.Second))), true, nil
 }
 
-// checkSubject refuses a Kubernetes token whose sub does not start with
-// serviceAccountPrefix, where a Kubernetes token is one whose source is the
-// provider [keys.KubernetesID]. The rest of sub is not parsed, because the
-// namespace of the token comes from its kubernetes.io claim.
+// checkSubject refuses a sub that is a number, a boolean, a list, or an
+// object. A Kubernetes token, one whose source is the provider
+// [keys.KubernetesID], also needs a sub that starts with serviceAccountPrefix;
+// any other token may have no sub or a null. The rest of the sub of a
+// Kubernetes token is not parsed, because the namespace of the token comes from
+// its kubernetes.io claim.
 func checkSubject(claims map[string]json.RawMessage, from keys.Source) *Error {
+	raw, present := claims["sub"]
+	value := decode(raw)
+	sub, isString := value.(string)
+	if value != nil && !isString {
+		return fail(CodeSubjectInvalid, "claim sub is %s, not a string", jsonType(value))
+	}
 	if !from.Kubernetes() {
 		return nil
 	}
 	id := from.Provider.ID
-	raw, present := claims["sub"]
 	if !present {
 		return fail(CodeSubjectInvalid, "token has no sub claim, and provider %q issues only service account tokens, whose sub starts with %s", id, serviceAccountPrefix)
 	}
-	sub, isString := decode(raw).(string)
 	if !isString {
-		return fail(CodeSubjectInvalid, "claim sub is not a string, and provider %q issues only service account tokens, whose sub starts with %s", id, serviceAccountPrefix)
+		return fail(CodeSubjectInvalid, "claim sub is null, and provider %q issues only service account tokens, whose sub starts with %s", id, serviceAccountPrefix)
 	}
 	if !strings.HasPrefix(sub, serviceAccountPrefix) {
 		return fail(CodeSubjectInvalid, "sub %s does not start with %s, and provider %q issues only service account tokens", short(sub), serviceAccountPrefix, id)
