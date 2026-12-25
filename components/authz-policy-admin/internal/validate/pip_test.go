@@ -157,6 +157,77 @@ func TestPIPs_AcceptsValidDeclarations(t *testing.T) {
 	}
 }
 
+func TestPIPDependencies(t *testing.T) {
+	hdr := model.PIP{Name: "subject.hdr", PipType: strPtr("HEADER"), Header: strPtr("X-Hdr")}
+	tok := model.PIP{Name: "subject.tok", PipType: strPtr("TOKEN"), Claim: strPtr("c")}
+	genRefHdr := model.PIP{
+		Name:              "subject.gen",
+		PipType:           strPtr("GENERAL"),
+		URL:               strPtr("http://p/g"),
+		RequestAttributes: json.RawMessage(`{"h":"${subject.hdr}"}`),
+	}
+	mapRefTok := model.PIP{
+		Name:           "subject.permissions.billing",
+		PipType:        strPtr("MAPPING"),
+		ProductMapping: json.RawMessage(`{"subject.tok":{"v":["p1"]}}`),
+	}
+	hdrAsGeneral := model.PIP{Name: "subject.hdr", PipType: strPtr("GENERAL"), URL: strPtr("http://p/h")}
+	hdrAsToken := model.PIP{Name: "subject.hdr", PipType: strPtr("TOKEN"), Claim: strPtr("c")}
+
+	t.Run("removing referenced HEADER PIP refuses with PIP_NOT_DECLARED", func(t *testing.T) {
+		got := PIPDependencies([]model.PIP{hdr, genRefHdr}, []model.PIP{genRefHdr}, nil)
+		if len(got) != 1 || got[0].Code != model.PIPNotDeclared || got[0].Element != "subject.gen" {
+			t.Errorf("PIPDependencies(remove hdr) = %+v, want 1 PIP_NOT_DECLARED for subject.gen", got)
+		}
+	})
+
+	t.Run("removing referenced TOKEN PIP for MAPPING refuses with PIP_NOT_DECLARED", func(t *testing.T) {
+		got := PIPDependencies([]model.PIP{tok, mapRefTok}, []model.PIP{mapRefTok}, nil)
+		if len(got) != 1 || got[0].Code != model.PIPNotDeclared || got[0].Element != "subject.permissions.billing" {
+			t.Errorf("PIPDependencies(remove tok) = %+v, want 1 PIP_NOT_DECLARED for subject.permissions.billing", got)
+		}
+	})
+
+	t.Run("retyping referenced HEADER PIP to GENERAL refuses with FORMAT_INVALID", func(t *testing.T) {
+		got := PIPDependencies([]model.PIP{hdr, genRefHdr}, []model.PIP{hdrAsGeneral, genRefHdr}, nil)
+		if len(got) != 1 || got[0].Code != model.FormatInvalid || got[0].Element != "subject.gen" {
+			t.Errorf("PIPDependencies(retype hdr->GENERAL) = %+v, want 1 FORMAT_INVALID for subject.gen", got)
+		}
+	})
+
+	t.Run("retyping referenced HEADER PIP to TOKEN is accepted", func(t *testing.T) {
+		if got := PIPDependencies([]model.PIP{hdr, genRefHdr}, []model.PIP{hdrAsToken, genRefHdr}, nil); len(got) != 0 {
+			t.Errorf("PIPDependencies(retype hdr->TOKEN) = %+v, want none", got)
+		}
+	})
+
+	t.Run("removing both referenced and referencing PIPs together is accepted", func(t *testing.T) {
+		if got := PIPDependencies([]model.PIP{hdr, genRefHdr}, nil, nil); len(got) != 0 {
+			t.Errorf("PIPDependencies(remove both) = %+v, want none", got)
+		}
+	})
+
+	t.Run("already broken pre-existing reference is not refused", func(t *testing.T) {
+		legacyBroken := model.PIP{
+			Name:              "subject.legacy",
+			PipType:           strPtr("GENERAL"),
+			URL:               strPtr("http://p/l"),
+			RequestAttributes: json.RawMessage(`{"m":"${subject.missing}","g":"${subject.alreadyGen}"}`),
+		}
+		alreadyGen := model.PIP{Name: "subject.alreadyGen", PipType: strPtr("GENERAL"), URL: strPtr("http://p/ag")}
+		if got := PIPDependencies([]model.PIP{alreadyGen, legacyBroken}, []model.PIP{legacyBroken}, nil); len(got) != 0 {
+			t.Errorf("PIPDependencies(pre-existing broken ref) = %+v, want none", got)
+		}
+	})
+
+	t.Run("skip avoids duplicate errors for already-validated written PIPs", func(t *testing.T) {
+		skip := map[string]struct{}{"subject.gen": {}}
+		if got := PIPDependencies([]model.PIP{hdr, genRefHdr}, []model.PIP{genRefHdr}, skip); len(got) != 0 {
+			t.Errorf("PIPDependencies(with skip) = %+v, want none", got)
+		}
+	})
+}
+
 func TestPIPs_RejectsUnreadableBlankAndUnsupportedExtensions(t *testing.T) {
 	all := map[string]string{}
 	cases := []struct {

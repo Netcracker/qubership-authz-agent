@@ -57,7 +57,7 @@ func TestPolicySets_AcceptsValidSetsAndBuiltInSubjects(t *testing.T) {
 	builtInSet := validRegularSet("s-builtins")
 	builtInSet.Policies[0].Rules[0].Condition = strPtr(
 		"subject.id == resource.a AND subject.name == resource.b AND subject.type == resource.c " +
-			"AND subject.serviceAccount == resource.d AND subject.roles CONTAINS ANY 'R' " +
+			"AND subject.serviceAccount == 'svc-1' AND subject.roles CONTAINS ANY 'R' " +
 			"AND subject.scopes CONTAINS ANY 'S' AND subject.permissions CONTAINS ANY 'P' " +
 			"AND subject.isM2M == true AND subject.permissionScope.region == 'eu' " +
 			"AND subject.region == 'us' AND resource.id IN subject.orders FILTERED 'READ' " +
@@ -141,16 +141,51 @@ func TestPolicySets_TreeBuildFailureShortCircuitsPerR19(t *testing.T) {
 
 func TestPolicySets_IsolatedSetIsElementUnreadable(t *testing.T) {
 	// A nested policy set carrying another tenant's tenantId causes FromRegular
-	// to isolate the top-level set rather than failing the tenant.
+	// to isolate the top-level set rather than failing the tenant. Secondary
+	// checks (undeclared PIP, non-projectable M2M, depth, expr length) must
+	// not run once the set is isolated (ADR-0112 R19).
 	s := validRegularSet("s-foreign")
-	child := validRegularSet("s-child")
+	s.Policies[0].Rules[0].Condition = strPtr("subject.missing == 'x' AND subject.serviceAccount MATCH svc*")
+	child := nestedSetChain("s-child", 10)
 	child.Unknown = map[string]json.RawMessage{"tenantId": json.RawMessage(`"other-tenant"`)}
 	s.PolicySets = []model.PolicySet{child}
 
-	got := PolicySets("t1", []model.PolicySet{s}, nil, DefaultLimits)
+	got := PolicySets("t1", []model.PolicySet{s}, nil, Limits{MaxSetDepth: 8, MaxExprChars: 5})
 	if len(got) != 1 || got[0].Code != model.ElementUnreadable || got[0].Element != "s-foreign" || got[0].Record != -1 || got[0].Text == "" {
 		t.Fatalf("PolicySets(foreign nested tenant) = %+v, want 1 ELEMENT_UNREADABLE Record=-1 for s-foreign", got)
 	}
+}
+
+func TestPolicySets_RejectsNonProjectableM2MPredicates(t *testing.T) {
+	cases := []struct {
+		name string
+		expr string
+	}{
+		{"serviceAccount dynamic equality", "subject.serviceAccount == resource.owner"},
+		{"serviceAccount IN empty string", "subject.serviceAccount IN '','svc'"},
+		{"serviceAccount NOT IN empty string", "subject.serviceAccount NOT IN '','svc'"},
+		{"serviceAccount MATCH", "subject.serviceAccount MATCH svc*"},
+		{"isM2M IS NULL", "subject.isM2M IS NULL"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			s := validRegularSet("s-m2m")
+			s.Policies[0].Rules[0].Condition = strPtr(tc.expr)
+			got := PolicySets("t1", []model.PolicySet{s}, nil, DefaultLimits)
+			if len(got) != 1 || got[0].Code != model.FormNotExecutable || got[0].Element != "s-m2m" {
+				t.Errorf("PolicySets(%q) = %+v, want 1 FORM_NOT_EXECUTABLE for s-m2m", tc.expr, got)
+			}
+		})
+	}
+
+	t.Run("broken M2M syntax emits only one FORM_NOT_EXECUTABLE", func(t *testing.T) {
+		s := validRegularSet("s-m2m-syntax")
+		s.Policies[0].Rules[0].Condition = strPtr("subject.serviceAccount ==")
+		got := PolicySets("t1", []model.PolicySet{s}, nil, DefaultLimits)
+		if len(got) != 1 || got[0].Code != model.FormNotExecutable {
+			t.Errorf("PolicySets(broken M2M syntax) = %+v, want 1 FORM_NOT_EXECUTABLE", got)
+		}
+	})
 }
 
 func TestPolicySets_UnsupportedAndAlwaysFailsAreFormNotExecutable(t *testing.T) {

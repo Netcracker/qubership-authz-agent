@@ -19,6 +19,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strings"
 	"sync"
 	"testing"
 
@@ -435,4 +436,66 @@ func TestValidation_LegacyDBPIPWithoutPipTypeDefaultsToGeneral(t *testing.T) {
 		('acme', 'subject.implicitGen', 'legacy', '{"name":"subject.implicitGen","url":"http://p/g"}')`)
 	refImplicitGen := `[{"name":"subject.refImp","pipType":"GENERAL","url":"http://p/r","requestAttributes":{"a":"${subject.implicitGen}"}}]`
 	refusedWith(t, request(t, mux, http.MethodPut, pipsPath+"extra", refImplicitGen), "FORMAT_INVALID subject.refImp")
+}
+
+// ADR-0112 R2: MAPPING PIP declarations are merged into subject.permissions on
+// export, so a policy referencing a stored MAPPING PIP name is refused with
+// PIP_NOT_DECLARED while subject.permissions itself is allowed.
+func TestValidation_ConsumedMappingPIPNameIsRefusedInPolicies(t *testing.T) {
+	mux := newTestServer(t)
+	mappingPIP := `[{"name":"subject.permissions.billing","pipType":"MAPPING","productMapping":{"subject.roles":{"ADMIN":["p1"]}}}]`
+	if rec := request(t, mux, http.MethodPut, pipsPath+"billing", mappingPIP); rec.Code != http.StatusCreated {
+		t.Fatalf("PUT mapping PIP = %d %s", rec.Code, rec.Body)
+	}
+	refMapping := `[{"component":"billing","resourceType":"Invoice","operation":"READ","roles":["ROLE_A"],` +
+		`"condition":"subject.permissions.billing CONTAINS 'p1'"}]`
+	rec := request(t, mux, http.MethodPut, policiesPath+"billing", refMapping)
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), `"PIP_NOT_DECLARED"`) {
+		t.Errorf("PUT policy referencing MAPPING PIP name = %d %s, want 400 PIP_NOT_DECLARED", rec.Code, rec.Body)
+	}
+	refBuiltIn := `[{"component":"billing","resourceType":"Invoice","operation":"READ","roles":["ROLE_A"],` +
+		`"condition":"subject.permissions CONTAINS 'p1'"}]`
+	if rec := request(t, mux, http.MethodPut, policiesPath+"billing", refBuiltIn); rec.Code != http.StatusOK {
+		t.Errorf("PUT policy referencing subject.permissions = %d %s, want 200", rec.Code, rec.Body)
+	}
+}
+
+// ADR-0112 R20 and R17: removing or re-typing a HEADER/TOKEN PIP referenced by
+// another remaining PIP in the tenant is refused even on a removal-only PUT.
+func TestValidation_RemovingOrRetypingReferencedHeaderTokenPIPIsRefused(t *testing.T) {
+	mux := newTestServer(t)
+	hdr := `[{"name":"subject.hdr","pipType":"HEADER","header":"X-Hdr"}]`
+	if rec := request(t, mux, http.MethodPut, pipsPath+"base", hdr); rec.Code != http.StatusCreated {
+		t.Fatalf("PUT base header PIP = %d %s", rec.Code, rec.Body)
+	}
+	gen := `[{"name":"subject.gen","pipType":"GENERAL","url":"http://p/g","requestAttributes":{"h":"${subject.hdr}"}}]`
+	if rec := request(t, mux, http.MethodPut, pipsPath+"billing", gen); rec.Code != http.StatusCreated {
+		t.Fatalf("PUT billing general PIP = %d %s", rec.Code, rec.Body)
+	}
+	// Removal-only PUT [] on base must be refused because billing's subject.gen references subject.hdr.
+	refusedWith(t, request(t, mux, http.MethodPut, pipsPath+"base", `[]`), "PIP_NOT_DECLARED subject.gen")
+	// Re-typing subject.hdr to GENERAL must be refused with FORMAT_INVALID.
+	retype := `[{"name":"subject.hdr","pipType":"GENERAL","url":"http://p/h"}]`
+	refusedWith(t, request(t, mux, http.MethodPut, pipsPath+"base", retype), "FORMAT_INVALID subject.gen")
+	// Re-typing subject.hdr to TOKEN is accepted.
+	toToken := `[{"name":"subject.hdr","pipType":"TOKEN","claim":"hdr"}]`
+	if rec := request(t, mux, http.MethodPut, pipsPath+"base", toToken); rec.Code != http.StatusCreated {
+		t.Errorf("re-typing HEADER -> TOKEN = %d %s, want 201", rec.Code, rec.Body)
+	}
+}
+
+// ADR-0112 R6 and R18: an oversized number in an unknown dropped field is
+// ignored, while an oversized number in a stored field is refused.
+func TestValidation_R18NumbersCheckedAfterR6DropsUnknownMembers(t *testing.T) {
+	mux := newTestServer(t)
+	unknownBigPolicy := `[{"component":"billing","resourceType":"Invoice","operation":"READ","roles":["ROLE_A"],"extra":1e131072}]`
+	if rec := request(t, mux, http.MethodPut, policiesPath+"billing", unknownBigPolicy); rec.Code != http.StatusOK {
+		t.Errorf("PUT policy with oversized number in unknown field = %d %s, want 200", rec.Code, rec.Body)
+	}
+	unknownBigPIP := `[{"name":"subject.tok","pipType":"TOKEN","claim":"c","extra":1e131072}]`
+	if rec := request(t, mux, http.MethodPut, pipsPath+"billing", unknownBigPIP); rec.Code != http.StatusCreated {
+		t.Errorf("PUT PIP with oversized number in unknown field = %d %s, want 201", rec.Code, rec.Body)
+	}
+	storedBigPIP := `[{"name":"subject.tok","pipType":"TOKEN","claim":"c","defaultValue":1e131072}]`
+	refusedWith(t, request(t, mux, http.MethodPut, pipsPath+"billing", storedBigPIP), "FORMAT_INVALID subject.tok")
 }
