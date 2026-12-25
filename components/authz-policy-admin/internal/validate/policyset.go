@@ -17,6 +17,7 @@ package validate
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"regexp"
@@ -25,6 +26,7 @@ import (
 	"unicode/utf8"
 
 	"authz-agent/components/authz-policy-admin/internal/model"
+	"authz-agent/components/authz-policy-admin/internal/roleform"
 	"authz-agent/internal/policyir"
 )
 
@@ -107,8 +109,17 @@ func validatePolicySet(tenant string, tenantJSON json.RawMessage, s *model.Polic
 		}}
 	}
 
+	if iso := firstIsolated(s.PolicySetID, tree.Sets); iso != "" {
+		return []model.Error{{
+			Code:    model.ElementUnreadable,
+			Element: s.PolicySetID,
+			Record:  -1,
+			Text:    iso,
+		}}
+	}
+
 	var errs []model.Error
-	checkTreeSets(s.PolicySetID, tree.Sets, &errs)
+	checkAlwaysFails(s.PolicySetID, tree.Sets, &errs)
 	for _, f := range tree.Unsupported() {
 		errs = append(errs, model.Error{
 			Code:    model.FormNotExecutable,
@@ -117,6 +128,7 @@ func validatePolicySet(tenant string, tenantJSON json.RawMessage, s *model.Polic
 			Text:    fmt.Sprintf("%s: unsupported %s: %s", f.Where, f.Form, f.Text),
 		})
 	}
+	checkRoleForm(s.PolicySetID, s, &errs)
 
 	missing := map[string]struct{}{}
 	collectMissingPIPs(tree, declaredPIPs, missing)
@@ -141,20 +153,23 @@ func validatePolicySet(tenant string, tenantJSON json.RawMessage, s *model.Polic
 	return errs
 }
 
-func checkTreeSets(rootID string, sets []*policyir.PolicySet, errs *[]model.Error) {
+func firstIsolated(rootID string, sets []*policyir.PolicySet) string {
 	for _, ps := range sets {
 		if ps.Isolated != "" {
-			text := ps.Isolated
 			if ps.ID != "" && ps.ID != rootID {
-				text = fmt.Sprintf("nested policy set %s: %s", ps.ID, ps.Isolated)
+				return fmt.Sprintf("nested policy set %s: %s", ps.ID, ps.Isolated)
 			}
-			*errs = append(*errs, model.Error{
-				Code:    model.ElementUnreadable,
-				Element: rootID,
-				Record:  -1,
-				Text:    text,
-			})
+			return ps.Isolated
 		}
+		if nested := firstIsolated(rootID, ps.Sets); nested != "" {
+			return nested
+		}
+	}
+	return ""
+}
+
+func checkAlwaysFails(rootID string, sets []*policyir.PolicySet, errs *[]model.Error) {
+	for _, ps := range sets {
 		if ps.AlwaysFails != "" {
 			text := ps.AlwaysFails
 			if ps.ID != "" && ps.ID != rootID {
@@ -167,7 +182,42 @@ func checkTreeSets(rootID string, sets []*policyir.PolicySet, errs *[]model.Erro
 				Text:    text,
 			})
 		}
-		checkTreeSets(rootID, ps.Sets, errs)
+		checkAlwaysFails(rootID, ps.Sets, errs)
+	}
+}
+
+func checkRoleForm(rootID string, s *model.PolicySet, errs *[]model.Error) {
+	checkExprRoleForm(rootID, "policy set "+s.PolicySetID+" target", s.Target, policyir.PlaceSetTarget, errs)
+	for i := range s.Policies {
+		p := &s.Policies[i]
+		checkExprRoleForm(rootID, "policy "+p.PolicyID+" target", p.Target, policyir.PlacePolicyTarget, errs)
+		for j := range p.Rules {
+			r := &p.Rules[j]
+			checkExprRoleForm(rootID, "rule "+r.RuleID+" target", r.Target, policyir.PlaceRuleTarget, errs)
+			checkExprRoleForm(rootID, "rule "+r.RuleID+" condition", r.Condition, policyir.PlaceRuleCondition, errs)
+		}
+	}
+	for i := range s.PolicySets {
+		checkRoleForm(rootID, &s.PolicySets[i], errs)
+	}
+}
+
+func checkExprRoleForm(rootID, where string, expr *string, place policyir.Place, errs *[]model.Error) {
+	if expr == nil || *expr == "" {
+		return
+	}
+	// If FromRegular already flagged the expression as a syntax error, do not
+	// emit a second FORM_NOT_EXECUTABLE for the same expression.
+	if _, err := policyir.ParseCondition(*expr, place, ""); err != nil {
+		return
+	}
+	if _, err := roleform.ToRoleForm(*expr); errors.Is(err, roleform.ErrNoRoleForm) {
+		*errs = append(*errs, model.Error{
+			Code:    model.FormNotExecutable,
+			Element: rootID,
+			Record:  -1,
+			Text:    fmt.Sprintf("%s: expression referencing subject.isM2M or subject.serviceAccount has no role form", where),
+		})
 	}
 }
 

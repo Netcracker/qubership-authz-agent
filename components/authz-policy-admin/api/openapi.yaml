@@ -275,8 +275,10 @@ paths:
       description: |
         Deletes every PIP declaration of the domain in the tenant while leaving
         other domains, domainless PIP declarations, and stored policy sets
-        untouched. Deleting PIP declarations is never refused because a stored
-        policy set or another PIP declaration reads them.
+        untouched. Deleting PIP declarations is never refused solely because a
+        stored policy set reads them, but answers 400 when it removes a
+        `HEADER` or `TOKEN` declaration still referenced by another remaining
+        PIP declaration of the tenant.
       responses:
         '200':
           description: The PIP declarations of the domain were deleted. No body.
@@ -585,8 +587,10 @@ paths:
         Deletes the PIP declaration with `name` in the tenant and answers 200
         with no body whether or not such a declaration existed. When absent,
         the database and the v3 `lastModificationTimestamp` remain unchanged.
-        Deleting a PIP declaration is never refused because a stored policy set
-        or another PIP declaration reads it.
+        Deleting a PIP declaration is never refused solely because a stored
+        policy set reads it, but answers 400 when it removes a `HEADER` or
+        `TOKEN` declaration still referenced by another remaining PIP
+        declaration of the tenant.
       responses:
         '200':
           description: The declaration is absent from the tenant. No body.
@@ -835,6 +839,15 @@ components:
       description: |
         The database could not be read to serve a committed collection state.
         The body carries no detail of the failure.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    ServiceUnavailable:
+      description: |
+        A stored expression references `subject.isM2M` or
+        `subject.serviceAccount` in a form that cannot be projected into the
+        role form.
       content:
         application/json:
           schema:

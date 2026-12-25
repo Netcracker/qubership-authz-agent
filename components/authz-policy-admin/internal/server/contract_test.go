@@ -215,6 +215,24 @@ func TestRoutesAnswerAsTheContractStates(t *testing.T) {
 		answerV3FromCorruptStore(t, c, answered)
 	})
 
+	t.Run("role-form-projection-failure", func(t *testing.T) {
+		config := migratedDatabase(t)
+		exec(t, config, `INSERT INTO policy_sets (tenant, id, status, type, domain, document) VALUES
+			('acme', '11111111-1111-1111-1111-111111111111', 'ACTIVE', 'SIMPLIFIED', 'billing',
+			 '{"policySetId":"11111111-1111-1111-1111-111111111111","name":"s","type":"SIMPLIFIED",`+
+			`"status":"ACTIVE","target":"subject.serviceAccount MATCH svc*","combiningAlgorithm":"DENY_UNLESS_PERMIT"}')`)
+		r := goldenRequest{method: http.MethodGet, path: v3PolicySetsPath}
+		rec := send(serverOn(t, config, discardLog{}), r)
+		if rec.Code != http.StatusServiceUnavailable {
+			t.Errorf("GET %s with non-projectable M2M expression = %d %s, want 503", v3PolicySetsPath, rec.Code, rec.Body)
+		}
+		if got, operation := c.check(t, r, rec); got != matches {
+			t.Errorf("GET %s %s, want it to be one that %s", v3PolicySetsPath, got, matches)
+		} else {
+			answered[fmt.Sprintf("%s %d", operation, rec.Code)] = true
+		}
+	})
+
 	for _, pair := range listedResponses(c.doc) {
 		if !answered[pair] {
 			t.Errorf("no request is answered with %s, which %s lists", pair, contractDocument)

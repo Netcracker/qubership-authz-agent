@@ -517,17 +517,20 @@ func TestPolicySets_R17DeactivationAndR4Clause1EdgeCases(t *testing.T) {
 		ruleD = "20000000-0000-4000-8000-000000000020"
 	)
 
-	// Pre-populate DB with an oversized ACTIVE set B holding duplicate rule IDs and a missing PIP reference.
-	docB := `{"policySetId":"` + setB + `","name":"LegacyDup","type":"DEFAULT","domain":"","status":"ACTIVE","target":"resourceType == 'X'","combiningAlgorithm":"DENY_UNLESS_PERMIT","policies":[{"policyId":"` + polB + `","name":"P","target":"true","combiningAlgorithm":"DENY_UNLESS_PERMIT","rules":[{"ruleId":"` + ruleD + `","ruleType":"DEFAULT","target":"true","condition":"subject.missingPip == '1'","effect":"ALLOW"},{"ruleId":"` + ruleD + `","ruleType":"DEFAULT","target":"true","condition":"subject.missingPip == '1'","effect":"ALLOW"}]}]}`
+	// Pre-populate DB with an oversized ACTIVE set B holding a missing PIP reference
+	// and a rule ID that collides with untouched stored set K.
+	docB := `{"policySetId":"` + setB + `","name":"LegacyDup","type":"DEFAULT","domain":"","status":"ACTIVE","target":"resourceType == 'X'","combiningAlgorithm":"DENY_UNLESS_PERMIT","policies":[{"policyId":"` + polB + `","name":"P","target":"true","combiningAlgorithm":"DENY_UNLESS_PERMIT","rules":[{"ruleId":"` + ruleD + `","ruleType":"DEFAULT","target":"true","condition":"subject.missingPip == '1'","effect":"ALLOW"}]}]}`
+	docK := `{"policySetId":"` + setK + `","name":"UntouchedK","type":"DEFAULT","domain":"","status":"INACTIVE","target":"true","combiningAlgorithm":"DENY_UNLESS_PERMIT","policies":[{"policyId":"20000000-0000-4000-8000-000000000011","name":"PK","target":"true","combiningAlgorithm":"DENY_UNLESS_PERMIT","rules":[{"ruleId":"` + ruleD + `","ruleType":"DEFAULT","target":"true","condition":"true","effect":"ALLOW"}]}]}`
 	exec(t, config,
 		`INSERT INTO policy_sets (tenant, id, status, type, domain, document) VALUES ('acme', '`+setB+`', 'ACTIVE', 'DEFAULT', NULL, '`+strings.ReplaceAll(docB, "'", "''")+`'::jsonb)`,
-		`UPDATE admin_state SET source_bytes = `+itoa(len(docB))+`, source_elements = 4 WHERE id = 1`,
+		`INSERT INTO policy_sets (tenant, id, status, type, domain, document) VALUES ('acme', '`+setK+`', 'INACTIVE', 'DEFAULT', NULL, '`+strings.ReplaceAll(docK, "'", "''")+`'::jsonb)`,
+		`UPDATE admin_state SET source_bytes = `+itoa(len(docB)+len(docK))+`, source_elements = 6 WHERE id = 1`,
 	)
 
-	// R17: deactivating setB (ACTIVE -> INACTIVE, +2 bytes, still over 200-byte limit, still missing PIP and dup ruleId) MUST succeed!
+	// R17: deactivating setB (ACTIVE -> INACTIVE, +2 bytes, still over 200-byte limit, still missing PIP and colliding with stored setK) MUST succeed!
 	deactB := strings.Replace(docB, `"status":"ACTIVE"`, `"status":"INACTIVE"`, 1)
 	if rec := request(t, mux, http.MethodPost, importPath, `[`+deactB+`]`); rec.Code != http.StatusOK {
-		t.Fatalf("R17 deactivation of oversized/broken/dup set = %d %s, want 200", rec.Code, rec.Body)
+		t.Fatalf("R17 deactivation of oversized/broken/stored-dup set = %d %s, want 200", rec.Code, rec.Body)
 	}
 
 	// Re-activation (INACTIVE -> ACTIVE) is NOT R17-exempt and must be refused (DUPLICATE_ELEMENT + PIP_NOT_DECLARED).
@@ -541,19 +544,19 @@ func TestPolicySets_R17DeactivationAndR4Clause1EdgeCases(t *testing.T) {
 	srv.st.limits.MaxTenantBytes = 16 << 20
 	srv.st.limits.MaxTotalBytes = 64 << 20
 
-	// Non-R17 import [A, deactB] where deactB is unchanged but has internal duplicate ruleD must be refused (R4 Clause 1).
+	// Non-R17 import [A, dupBodyB] where dupBodyB has internal duplicate ruleD must be refused (R4 Clause 1).
+	dupBodyB := `{"policySetId":"` + setB + `","name":"LegacyDup","type":"DEFAULT","domain":"","status":"INACTIVE","target":"resourceType == 'X'","combiningAlgorithm":"DENY_UNLESS_PERMIT","policies":[{"policyId":"` + polB + `","name":"P","target":"true","combiningAlgorithm":"DENY_UNLESS_PERMIT","rules":[{"ruleId":"` + ruleD + `","ruleType":"DEFAULT","target":"true","condition":"subject.missingPip == '1'","effect":"ALLOW"},{"ruleId":"` + ruleD + `","ruleType":"DEFAULT","target":"true","condition":"subject.missingPip == '1'","effect":"ALLOW"}]}]}`
+	exec(t, config, `UPDATE policy_sets SET document = '`+strings.ReplaceAll(dupBodyB, "'", "''")+`'::jsonb WHERE id = '`+setB+`'`)
 	setABody := `{"policySetId":"` + setA + `","name":"NewA","target":"resourceType == 'Y'"}`
-	if rec := request(t, mux, http.MethodPost, importPath, `[`+setABody+`,`+deactB+`]`); rec.Code != http.StatusBadRequest ||
+	if rec := request(t, mux, http.MethodPost, importPath, `[`+setABody+`,`+dupBodyB+`]`); rec.Code != http.StatusBadRequest ||
 		!strings.Contains(rec.Body.String(), `"code":"DUPLICATE_ELEMENT"`) {
 		t.Errorf("non-R17 [A, unchangedB-with-internal-dup] = %d %s, want 400 DUPLICATE_ELEMENT", rec.Code, rec.Body)
 	}
 
 	// Positive control: unchanged B (clean internally) shares ruleD with untouched root K outside body -> [A, cleanB] succeeds.
 	cleanB := `{"policySetId":"` + setB + `","name":"CleanB","type":"DEFAULT","domain":"","status":"INACTIVE","target":"true","combiningAlgorithm":"DENY_UNLESS_PERMIT","policies":[{"policyId":"` + polB + `","name":"P","target":"true","combiningAlgorithm":"DENY_UNLESS_PERMIT","rules":[{"ruleId":"` + ruleD + `","ruleType":"DEFAULT","target":"true","condition":"true","effect":"ALLOW"}]}]}`
-	docK := `{"policySetId":"` + setK + `","name":"UntouchedK","type":"DEFAULT","domain":"","status":"INACTIVE","target":"true","combiningAlgorithm":"DENY_UNLESS_PERMIT","policies":[{"policyId":"20000000-0000-4000-8000-000000000011","name":"PK","target":"true","combiningAlgorithm":"DENY_UNLESS_PERMIT","rules":[{"ruleId":"` + ruleD + `","ruleType":"DEFAULT","target":"true","condition":"true","effect":"ALLOW"}]}]}`
 	exec(t, config,
 		`UPDATE policy_sets SET document = '`+cleanB+`'::jsonb WHERE id = '`+setB+`'`,
-		`INSERT INTO policy_sets (tenant, id, status, type, domain, document) VALUES ('acme', '`+setK+`', 'INACTIVE', 'DEFAULT', NULL, '`+docK+`'::jsonb)`,
 	)
 	if rec := request(t, mux, http.MethodPost, importPath, `[`+setABody+`,`+cleanB+`]`); rec.Code != http.StatusOK {
 		t.Errorf("positive control [A, cleanB] with untouched K sharing ruleD = %d %s, want 200", rec.Code, rec.Body)
@@ -906,6 +909,65 @@ func TestPolicySets_ImportTrimsIDsUpToU0020(t *testing.T) {
 				"(element=%q, text=%q)", tc.id, rec.Code, rec.Body, tc.wantElement, tc.wantText)
 		}
 	}
+}
+
+func TestPolicySets_ImportEnforcesMappingR2AndR17Boundaries(t *testing.T) {
+	t.Run("rejects reference to consumed MAPPING PIP name (ADR-0112 R2)", func(t *testing.T) {
+		mux := newTestServer(t)
+		mappingPIP := `[{"name":"subject.permissions.billing","pipType":"MAPPING","productMapping":{"subject.roles":{"ADMIN":["p1"]}}}]`
+		if rec := request(t, mux, http.MethodPut, pipsPath+"billing", mappingPIP); rec.Code != http.StatusCreated {
+			t.Fatalf("PUT mapping PIP = %d %s", rec.Code, rec.Body)
+		}
+		body := `[{"policySetId":"11111111-1111-4111-8111-111111111111","name":"s","status":"ACTIVE",` +
+			`"policies":[{"policyId":"22222222-2222-4222-8222-222222222222","rules":[{"ruleId":"33333333-3333-4333-8333-333333333333",` +
+			`"effect":"ALLOW","condition":"subject.permissions.billing CONTAINS 'p1'"}]}]}]`
+		rec := request(t, mux, http.MethodPost, importPath, body)
+		if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), `"code":"PIP_NOT_DECLARED"`) {
+			t.Errorf("POST import referencing consumed MAPPING PIP = %d %s, want 400 PIP_NOT_DECLARED", rec.Code, rec.Body)
+		}
+	})
+
+	t.Run("nested policy set status deactivation does not bypass R17 validation", func(t *testing.T) {
+		config := migratedDatabase(t)
+		mux := serverOn(t, config, discardLog{})
+		// Seed a stored policy set with an active nested child referencing an undeclared PIP.
+		seeded := `{"policySetId":"11111111-1111-4111-8111-111111111111","name":"root","type":"DEFAULT","domain":"","status":"ACTIVE","target":"true","combiningAlgorithm":"DENY_UNLESS_PERMIT","policySets":[{"policySetId":"22222222-2222-4222-8222-222222222222","name":"child","type":"DEFAULT","domain":"","status":"ACTIVE","target":"true","combiningAlgorithm":"DENY_UNLESS_PERMIT","policies":[{"policyId":"33333333-3333-4333-8333-333333333333","name":"p","target":"true","combiningAlgorithm":"DENY_UNLESS_PERMIT","rules":[{"ruleId":"44444444-4444-4444-8444-444444444444","ruleType":"DEFAULT","target":"true","effect":"ALLOW","condition":"subject.missing == 'x'"}]}]}]}`
+		exec(t, config, `INSERT INTO policy_sets (tenant, id, status, type, domain, document) VALUES
+			('acme', '11111111-1111-4111-8111-111111111111', 'ACTIVE', 'DEFAULT', NULL, '`+
+			strings.ReplaceAll(seeded, "'", "''")+`'::jsonb)`)
+		// Changing only the nested child's status to INACTIVE must NOT qualify for R17.
+		nestedDeactivate := `[` + strings.Replace(seeded, `"child","type":"DEFAULT","domain":"","status":"ACTIVE"`, `"child","type":"DEFAULT","domain":"","status":"INACTIVE"`, 1) + `]`
+		rec := request(t, mux, http.MethodPost, importPath, nestedDeactivate)
+		if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), `"code":"PIP_NOT_DECLARED"`) {
+			t.Errorf("POST import deactivating nested child with undeclared PIP = %d %s, want 400 PIP_NOT_DECLARED", rec.Code, rec.Body)
+		}
+		// Control: deactivating the top-level root DOES qualify for R17.
+		rootDeactivate := `[` + strings.Replace(seeded, `"root","type":"DEFAULT","domain":"","status":"ACTIVE"`, `"root","type":"DEFAULT","domain":"","status":"INACTIVE"`, 1) + `]`
+		if rec := request(t, mux, http.MethodPost, importPath, rootDeactivate); rec.Code != http.StatusOK {
+			t.Errorf("POST import deactivating top-level root under R17 = %d %s, want 200", rec.Code, rec.Body)
+		}
+	})
+
+	t.Run("request-body duplicate IDs are refused even on R17 deactivation", func(t *testing.T) {
+		config := migratedDatabase(t)
+		mux := serverOn(t, config, discardLog{})
+		// Seed a legacy set with duplicate rule IDs inside it.
+		exec(t, config, `INSERT INTO policy_sets (tenant, id, status, type, domain, document) VALUES
+			('acme', '11111111-1111-4111-8111-111111111111', 'ACTIVE', 'DEFAULT', NULL,
+			 '{"policySetId":"11111111-1111-4111-8111-111111111111","name":"root","type":"DEFAULT","status":"ACTIVE",`+
+			`"combiningAlgorithm":"DENY_UNLESS_PERMIT","policies":[{"policyId":"33333333-3333-4333-8333-333333333333",`+
+			`"name":"p","combiningAlgorithm":"DENY_UNLESS_PERMIT","rules":[`+
+			`{"ruleId":"44444444-4444-4444-8444-444444444444","ruleType":"DEFAULT","effect":"ALLOW"},`+
+			`{"ruleId":"44444444-4444-4444-8444-444444444444","ruleType":"DEFAULT","effect":"ALLOW"}]}]}')`)
+		body := `[{"policySetId":"11111111-1111-4111-8111-111111111111","name":"root","type":"DEFAULT","status":"INACTIVE",` +
+			`"policies":[{"policyId":"33333333-3333-4333-8333-333333333333","name":"p","rules":[` +
+			`{"ruleId":"44444444-4444-4444-8444-444444444444","effect":"ALLOW"},` +
+			`{"ruleId":"44444444-4444-4444-8444-444444444444","effect":"ALLOW"}]}]}]`
+		rec := request(t, mux, http.MethodPost, importPath, body)
+		if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), `"code":"DUPLICATE_ELEMENT"`) {
+			t.Errorf("POST import with duplicate rule IDs during R17 deactivation = %d %s, want 400 DUPLICATE_ELEMENT", rec.Code, rec.Body)
+		}
+	})
 }
 
 func itoa(n int) string {
