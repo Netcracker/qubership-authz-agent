@@ -15,7 +15,7 @@ in ADR 0080 under `docs/decisions`.
 - `internal/pull`: the policies and PIPs. Every interval it fetches the v3 configuration of the policy source with
   the agent's token, converts it to the simplified model, and publishes `data.policies` and `data.pips`. The first
   successful load makes the service ready.
-- `internal/m2m`: the agent's own token, obtained from the identity provider with client credentials and refreshed
+- `internal/token/m2m`: the agent's own token, obtained from the identity provider with client credentials and refreshed
   before it expires, or read from a file another party keeps current. It is sent to the policy source and published
   as `data.m2m.bearerToken` for the PIP calls.
 - `internal/legacy`: the routes of the legacy check API. Each route's body and headers become the

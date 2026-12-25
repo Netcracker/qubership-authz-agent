@@ -37,8 +37,8 @@ import (
 
 	"authz-agent/components/authz-agent/internal/authn"
 	"authz-agent/components/authz-agent/internal/engine"
-	"authz-agent/components/authz-agent/internal/m2m"
 	"authz-agent/components/authz-agent/internal/pull"
+	"authz-agent/internal/token/m2m"
 )
 
 type quiet struct{}

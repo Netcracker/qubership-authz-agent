@@ -30,9 +30,9 @@ import (
 	"unicode/utf8"
 
 	"authz-agent/components/authz-agent/internal/authn"
-	"authz-agent/components/authz-agent/internal/m2m"
 	"authz-agent/components/authz-agent/internal/pull"
 	"authz-agent/internal/pips"
+	"authz-agent/internal/token/m2m"
 )
 
 // config is what the service needs to start. Every value that a setting

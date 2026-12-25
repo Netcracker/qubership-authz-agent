@@ -1,7 +1,8 @@
 # Architecture decision records
 
-The records in this directory state what the agent must do and why. Records from ADR-0091 on use numbered rules, so that
-a person or an agent can check a change against each rule. Earlier records are prose and stay as they were accepted.
+The records in this directory state what the agent and authz-policy-admin must do and why. Records from ADR-0091 on use
+numbered rules, so that a person or an agent can check a change against each rule. Earlier records are prose and stay as
+they were accepted.
 
 ## Read a record with numbered rules
 
@@ -24,10 +25,12 @@ A rule names the layer where its check runs, or several layers, in parentheses:
 | `namespaces` | The topology file and the allowed namespaces | `internal/token/namespaces` |
 | `handler` | Each request before policy evaluation, and the responses of the check routes | `components/authz-agent/internal/server`, `api/openapi.yaml` |
 | `startup` | Settings read at start, readiness, and liveness | `components/authz-agent/internal/` packages, `components/authz-agent/main.go` and `config.go`, and the `## Configuration` section of `components/authz-agent/README.md` |
-| `client` | Outgoing calls, the policy pull, and the agent's token | `components/authz-agent/internal/{m2m,pull}`, `internal/pips` |
+| `client` | Outgoing calls, the policy pull, and the agent's token | `components/authz-agent/internal/pull`, `internal/token/m2m`, `internal/pips` |
 | `policy` | The policies and the input they read | `policies/` |
 | `chart` | The Helm chart and its values schema | `helm-templates/authz-agent` |
 | `image` | The image of the agent and its entrypoint | `build/authz-agent` |
+| `container` | The Compose example, the page for running the agent without Kubernetes, and the links to that page | `deploy/docker`, and the links to `deploy/docker/README.md` in `README.md` and `components/authz-agent/README.md` |
+| `policy-admin` | The service that stores tenant configurations and serves them: its routes, storage, and background work | `components/authz-policy-admin` |
 
 A layer says where to look first. Another layer may meet a rule, provided the behavior the rule states holds.
 

@@ -38,9 +38,8 @@ kichasov
   Kubernetes token). It also deletes ADR-0091 R2 with the member `caFile`. It deletes the terms Trusted providers file,
   Marked provider, File token, and Realm token, points the other terms for providers and tokens at this record, drops
   discovery from the term Load, and restates ADR-0091 R14, R16, R17, R19, R21, R29, R34, R35, R37, R48, R52, R54, R60,
-  A2, A8, and A15 in the terms of this record. It makes ADR-0091 R75 name the only log lines that may carry the `iss` of
-  an unverified token, or its realm: the line of R30, the warning of R29, and the warning of ADR-0091 R81, and leaves
-  the rendering of that value to the logger.
+  A2, A8, and A15 in the terms of this record. It makes ADR-0091 R75 list the only log lines that may carry the `iss` of
+  an unverified token, or its realm, and leaves the rendering of that value to the logger.
 - [authz-agent-ADR-0092: Accept any verified token in Authorization and limit a caller that is not M2M to its tenant](20261029-authz-agent-adr-0092-tokens-in-authorization.md):
   the M2M test of an identity-provider token (ADR-0092 R6, R21) and of a Kubernetes token (ADR-0092 R7), the kinds of
   token that `Authorization` accepts (ADR-0092 R11), and ADR-0092 R15, under which `M2M_AUTH_MODE` changes no token that

@@ -12,12 +12,11 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// Package m2m keeps the agent's own bearer token current: the token the
-// policy pull presents to the policy source, and the token the PIP calls
-// present through data.m2m.bearerToken. A [Source] either obtains the
-// token from the identity provider with client credentials and refreshes
-// it before it expires, or reads it from a file another party keeps
-// current, such as a projected service account token.
+// Package m2m keeps a service's own bearer token current. A [Source] either
+// obtains the token from the identity provider with client credentials and
+// refreshes it before it expires, or reads it from a file another party keeps
+// current, such as a projected service account token. When constructed with a
+// non-nil [Putter], it also publishes the token as data.m2m.bearerToken.
 package m2m
 
 import (
@@ -115,7 +114,9 @@ type Source struct {
 
 // New returns a source for cfg, with the defaults in place of the empty
 // files, a negative RenewBefore, and a WatchInterval that is zero or
-// negative; Run has to be started for it to hold a token.
+// negative; Run has to be started for it to hold a token. When store is nil,
+// the source updates its in-memory token and closes Ready without writing to a
+// store.
 func New(cfg Config, store Putter, log Logger) *Source {
 	if cfg.ClientIDFile == "" {
 		cfg.ClientIDFile = DefaultClientIDFile
@@ -293,11 +294,13 @@ func (s *Source) publishFileToken(ctx context.Context, token string, recovered, 
 	return nil
 }
 
-// publish stores the token as data.m2m.bearerToken and makes it the
-// current token.
+// publish writes the token as data.m2m.bearerToken when a store is configured
+// and updates the current in-memory token.
 func (s *Source) publish(ctx context.Context, token string) error {
-	if err := s.store.Put(ctx, []string{"m2m"}, map[string]any{"bearerToken": token}); err != nil {
-		return fmt.Errorf("publish data.m2m: %w", err)
+	if s.store != nil {
+		if err := s.store.Put(ctx, []string{"m2m"}, map[string]any{"bearerToken": token}); err != nil {
+			return fmt.Errorf("publish data.m2m: %w", err)
+		}
 	}
 	s.mu.Lock()
 	s.token = token
