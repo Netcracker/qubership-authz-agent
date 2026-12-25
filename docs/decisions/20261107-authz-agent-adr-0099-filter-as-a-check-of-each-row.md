@@ -363,9 +363,9 @@ Follow-ups:
 - A warning at load time for a DENY rule whose template and condition visibly differ, such as a case-sensitive
   template for a `==` condition on a string, is left for a later change.
 - A page for policy authors that states how a value is substituted into each dialect, and that `customPredicate` is the
-  form for a value a caller controls (R13).
-- An option of a policy set, off by default, that escapes a substituted value or fails the request on a value that
-  changes the meaning of the predicate, is a compatible way to fix R13 later. It needs an issue.
+  form for a value a caller controls (R13), is #268.
+- An option of a policy set that turns on escaping of substituted values, off by default, is a compatible way to fix
+  R13 later (#269).
 
 ## Open points
 
