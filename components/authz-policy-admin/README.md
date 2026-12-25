@@ -86,8 +86,10 @@ declarations before policy sets that reference them. A write is refused when:
 - the write grows the tenant past 50,000 elements or 16 MiB stored JSON, or grows the installation past 150,000
   elements or 64 MiB stored JSON (`LIMIT_EXCEEDED`).
 
-A `PUT` that only removes elements is not refused by content, duplicate, tenant-size, or installation limits. Removing
-or replacing a PIP declaration is never refused because an unchanged stored policy set reads it.
+A `PUT` that only removes elements is not refused by reader, policy-to-PIP reference, stored-duplicate, expression,
+depth, tenant-size, or installation limits. Duplicate IDs or names within the request body and broken inter-PIP
+dependencies from remaining declarations to a removed or retyped `HEADER` or `TOKEN` declaration are still refused.
+Removing or replacing a PIP declaration is never refused because an unchanged stored policy set reads it.
 
 A `PUT` body is at most 10 MiB, is read as sent, with no `Content-Encoding`, and needs `Content-Type`
 `application/json`; anything else answers 415. Every error answers a JSON object with a `message` and an `errors`
