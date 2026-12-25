@@ -7,8 +7,9 @@ info:
     default, set by `AUTHZ_POLICY_ADMIN_PORT`. It carries the
     simplified-policy API, which takes the policies and PIPs of a domain of
     one tenant, the policy-set API, which imports, exports, clears, and
-    deletes policy sets of one tenant, the v3 config API, which authz-agent
-    pulls, and the default tenant.
+    deletes policy sets of one tenant, the PIP API, which imports, exports,
+    replaces, and deletes PIP declarations of one tenant, the v3 config API,
+    which authz-agent pulls, and the default tenant.
 
     A second port, 8181, serves the probes (`/health`, `/ready`) and the
     metrics (`/prometheus`). It is not part of this contract.
@@ -44,7 +45,8 @@ info:
     Every error answers `application/json` with an `Error` body (see
     `components/responses`), except the 501 for an unsupported HTTP method and
     the 431 for more than 16 fields in `Trailer`, which the server answers in
-    `text/plain`.
+    `text/plain`, and the 404 on `GET`/`DELETE` `domainPIPs` and 409 on `POST`
+    `domainPIPs`, which answer with no body.
 
     `info.version` mirrors the `version` of
     `helm-templates/authz-policy-admin/Chart.yaml`.
@@ -56,6 +58,8 @@ tags:
     description: The policies and PIPs of one domain of one tenant.
   - name: policy-sets
     description: Full policy sets of one tenant.
+  - name: pips
+    description: PIP declarations of one tenant.
   - name: v3
     description: The policy sets and PIPs of every tenant, in the shape authz-agent pulls.
   - name: tenant
@@ -224,6 +228,68 @@ paths:
           $ref: '#/components/responses/UnsupportedMediaType'
         '500':
           $ref: '#/components/responses/InternalError'
+    post:
+      operationId: postDomainPIPs
+      tags: [simplified]
+      summary: Create the PIP declarations of a domain.
+      description: |
+        Creates the PIP declarations of the body in the domain of the path,
+        whatever `domain` each element sends, when the domain currently has no
+        PIP declarations. If the domain already holds at least one PIP
+        declaration, the service answers 409 with no body and changes nothing.
+
+        When the domain is empty, the body is checked under the same format,
+        cross-domain uniqueness, reader, semantic PIP, and limit rules as
+        `PUT .../domainPIPs/{domainName}`. Sending `[]` to an empty domain
+        answers 201 with `[]` and changes neither the revision nor the
+        `lastModificationTimestamp` of v3.
+
+        A body over 10 MiB (10485760 bytes) answers 413, and a body with a
+        `Content-Encoding` other than `identity` or a `Content-Type` other
+        than `application/json` answers 415.
+      requestBody:
+        $ref: '#/components/requestBodies/PIPs'
+      responses:
+        '201':
+          description: |
+            The declarations are stored. The body is what a GET of the domain
+            returns next, or an empty array for an empty domain.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/PIP'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '409':
+          description: The domain already holds at least one PIP declaration. No body.
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    delete:
+      operationId: deleteDomainPIPs
+      tags: [simplified]
+      summary: Delete the PIP declarations of a domain.
+      description: |
+        Deletes every PIP declaration of the domain in the tenant while leaving
+        other domains, domainless PIP declarations, and stored policy sets
+        untouched. Deleting PIP declarations is never refused solely because a
+        stored policy set reads them, but answers 400 when it removes a
+        `HEADER` or `TOKEN` declaration still referenced by another remaining
+        PIP declaration of the tenant.
+      responses:
+        '200':
+          description: The PIP declarations of the domain were deleted. No body.
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          description: The domain has no PIP declaration. No body.
+        '500':
+          $ref: '#/components/responses/InternalError'
   /access/v1/config/import:
     parameters:
       - $ref: '#/components/parameters/TenantID'
@@ -372,6 +438,170 @@ paths:
                 $ref: '#/components/schemas/Error'
         '500':
           $ref: '#/components/responses/InternalError'
+  /access/v1/pip/import:
+    parameters:
+      - $ref: '#/components/parameters/TenantID'
+      - $ref: '#/components/parameters/Tenant'
+    post:
+      operationId: importPIPs
+      tags: [pips]
+      summary: Import PIP declarations into a tenant.
+      description: |
+        Upserts each PIP declaration of the body into the tenant by `name`,
+        replacing any stored declaration of that name (including updating or
+        clearing its `domain`) while leaving declarations outside the body
+        untouched. Stored members unknown to this release on replaced
+        declarations are kept.
+
+        On a `MAPPING` declaration whose body omits `productMapping` or sets it
+        to `null`, the service preserves the stored `productMapping` of the
+        stored `MAPPING` declaration with the same `name`. An explicit
+        `productMapping` (including `{}`) replaces it; `customMapping` is never
+        inherited.
+
+        Each declaration's `domain` is optional: absent, `null`, or `""` stores
+        a domainless PIP declaration; a non-empty `domain` must satisfy the
+        rules of `DomainName` verbatim without whitespace normalization.
+
+        The body is refused, and nothing is stored, when any element breaks the
+        rules of `UploadedPIP`, when two elements in the body share a `name`
+        (`DUPLICATE_ELEMENT`), when an added or changed declaration fails
+        reader or semantic PIP validation against the post-write tenant PIP
+        configuration, or when the write grows the tenant or installation past
+        its element or stored-size limits (`LIMIT_EXCEEDED`). Unchanged stored
+        declarations are not re-validated, and replacing a PIP declaration is
+        never refused because an unchanged stored policy set reads it. An empty
+        array `[]` or a write that leaves every stored value unchanged changes
+        neither the database nor the v3 `lastModificationTimestamp`.
+
+        A body over 10 MiB (10485760 bytes) answers 413, and a body with a
+        `Content-Encoding` other than `identity` or a `Content-Type` other
+        than `application/json` answers 415.
+      requestBody:
+        $ref: '#/components/requestBodies/PIPs'
+      responses:
+        '200':
+          description: The imported PIP declarations in request order, as stored without `tenantId`.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/StoredPIP'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /access/v1/pip/export:
+    parameters:
+      - $ref: '#/components/parameters/TenantID'
+      - $ref: '#/components/parameters/Tenant'
+    get:
+      operationId: exportPIPs
+      tags: [pips]
+      summary: Export all PIP declarations of a tenant.
+      description: |
+        Returns every PIP declaration of the tenant, both domain-scoped and
+        domainless, in the byte order of their names, without `tenantId` and
+        without merging `MAPPING` declarations. Returns an empty array when
+        the tenant has none.
+      responses:
+        '200':
+          description: The PIP declarations of the tenant.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/StoredPIP'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /access/v1/pip/replaceAll:
+    parameters:
+      - $ref: '#/components/parameters/TenantID'
+      - $ref: '#/components/parameters/Tenant'
+    put:
+      operationId: replaceAllPIPs
+      tags: [pips]
+      summary: Replace all PIP declarations of a tenant.
+      description: |
+        Atomically replaces every PIP declaration of the tenant with the body.
+        Stored members unknown to this release on declarations whose `name` the
+        write keeps are preserved; `productMapping` is not inherited.
+
+        Each declaration's `domain` is optional: absent, `null`, or `""` stores
+        a domainless PIP declaration; a non-empty `domain` must satisfy the
+        rules of `DomainName` verbatim without whitespace normalization.
+
+        The body is refused, and nothing is stored, when any element breaks the
+        rules of `UploadedPIP`, when two elements share a `name`
+        (`DUPLICATE_ELEMENT`), when an added or changed declaration fails
+        reader or semantic PIP validation against the declarations in the body,
+        when removing or changing the `pipType` of a `HEADER` or `TOKEN`
+        declaration breaks a reference from another remaining PIP declaration
+        (`PIP_NOT_DECLARED` or `FORMAT_INVALID`), or when the write grows the
+        tenant or installation past its element or stored-size limits
+        (`LIMIT_EXCEEDED`). A write that only removes declarations (including
+        `[]`) is not refused by reader, semantic, stored-duplicate,
+        tenant-size, or installation limits; duplicate names within the request
+        body and broken inter-PIP dependencies on remaining declarations are
+        still refused. Removing or replacing a PIP declaration is never refused
+        because an unchanged stored policy set reads it. A write that leaves
+        the stored values as they are changes neither the database nor the v3
+        `lastModificationTimestamp`.
+
+        A body over 10 MiB (10485760 bytes) answers 413, and a body with a
+        `Content-Encoding` other than `identity` or a `Content-Type` other
+        than `application/json` answers 415.
+      requestBody:
+        $ref: '#/components/requestBodies/PIPs'
+      responses:
+        '200':
+          description: The stored PIP declarations in request order, without `tenantId`.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/StoredPIP'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /access/v1/pip/delete/{name}:
+    parameters:
+      - $ref: '#/components/parameters/PIPName'
+      - $ref: '#/components/parameters/TenantID'
+      - $ref: '#/components/parameters/Tenant'
+    delete:
+      operationId: deletePIP
+      tags: [pips]
+      summary: Delete a PIP declaration by name.
+      description: |
+        Deletes the PIP declaration with `name` in the tenant and answers 200
+        with no body whether or not such a declaration existed. When absent,
+        the database and the v3 `lastModificationTimestamp` remain unchanged.
+        Deleting a PIP declaration is never refused solely because a stored
+        policy set reads it, but answers 400 when it removes a `HEADER` or
+        `TOKEN` declaration still referenced by another remaining PIP
+        declaration of the tenant.
+      responses:
+        '200':
+          description: The declaration is absent from the tenant. No body.
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '500':
+          $ref: '#/components/responses/InternalError'
   /access/v3/config/policySets:
     get:
       operationId: getV3PolicySets
@@ -477,6 +707,15 @@ components:
         value that is not a stored UUID in the tenant answers 404.
       schema:
         type: string
+    PIPName:
+      name: name
+      in: path
+      required: true
+      description: |
+        The name of the PIP declaration to delete, after percent-decoding.
+      schema:
+        type: string
+        minLength: 1
     TenantID:
       name: tenant_id
       in: query
@@ -526,14 +765,14 @@ components:
     BadRequest:
       description: |
         The domain name is outside `DomainName`, the tenant is outside
-        `tenant_id`, or, on a write with a body (`PUT` or
-        `POST /access/v1/config/import`), the body is refused. `errors` holds
-        every error reported for the write. An error that concerns a policy
-        set, a policy, a rule, or a PIP declaration names its ID or its name in
-        `element`. A record-level error without `element` starts its text with
-        `record <i>: `, the index of the record in the body; whole-body errors
-        and tenant or installation `LIMIT_EXCEEDED` errors carry neither
-        `element` nor a `record <i>: ` prefix.
+        `tenant_id`, or, on a write with a body (`PUT` or `POST` with a JSON
+        body), the body is refused. `errors` holds every error reported for the
+        write. An error that concerns a policy set, a policy, a rule, or a PIP
+        declaration names its ID or its name in `element`. A record-level error
+        without `element` starts its text with `record <i>: `, the index of the
+        record in the body; whole-body errors and tenant or installation
+        `LIMIT_EXCEEDED` errors carry neither `element` nor a `record <i>: `
+        prefix.
       content:
         application/json:
           schema:
@@ -710,10 +949,12 @@ components:
     UploadedPIP:
       type: object
       description: |
-        A PIP declaration as a PUT sends it, under the strict type,
-        whitespace, string, and number rules of `UploadedPolicy`. `name` is
-        required: 1 to 256 characters with no control character. A member name
-        matches only in its case; a member of another name is dropped.
+        A PIP declaration as a `PUT` or `POST` PIP write sends it, under the
+        strict type, whitespace, string, and number rules of `UploadedPolicy`
+        (except `domain` on `/access/v1/pip/{import,replaceAll}`, which is kept
+        verbatim without whitespace normalization). `name` is required: 1 to
+        256 characters with no control character. A member name matches only in
+        its case; a member of another name is dropped.
 
         Before storage, the service normalizes each declaration: absent or
         `null` `pipType` defaults to `GENERAL`; absent or `null` `type`
@@ -780,7 +1021,12 @@ components:
         domain:
           type: string
           nullable: true
-          description: Ignored; the declaration takes the domain of the path.
+          description: |
+            On `domainPIPs/{domainName}`, ignored: the declaration takes the
+            domain of the path. On `/access/v1/pip/import` and
+            `/access/v1/pip/replaceAll`, optional: absent, `null`, or `""`
+            stores a domainless PIP declaration; a non-empty value must satisfy
+            `DomainName` verbatim without whitespace normalization.
         description: { type: string, nullable: true }
         deprecated: { type: boolean, nullable: true }
         url: { type: string, nullable: true }
@@ -814,12 +1060,26 @@ components:
     PIP:
       type: object
       description: |
-        A PIP declaration as stored: the known members after the defaults,
-        normalization, and whitespace replacement of `UploadedPIP` (without
-        remaining `null` members), the domain of the path, and the members the
-        stored declaration of the same name held that no PUT knows.
+        A domain-scoped PIP declaration as stored: the known members after the
+        defaults, normalization, and whitespace replacement of `UploadedPIP`
+        (without remaining `null` members), the domain of the path, and any
+        members unknown to this release that the stored declaration of the same
+        name held.
       additionalProperties: true
       required: [name, domain]
+      properties:
+        name: { type: string }
+        domain: { type: string }
+    StoredPIP:
+      type: object
+      description: |
+        A PIP declaration as stored on `/access/v1/pip/*`: the known members
+        after the defaults, normalization, and whitespace replacement of
+        `UploadedPIP` (without remaining `null` members), optional `domain`
+        omitted when domainless, and any members unknown to this release that
+        the stored declaration of the same name held.
+      additionalProperties: true
+      required: [name]
       properties:
         name: { type: string }
         domain: { type: string }
@@ -1075,9 +1335,9 @@ components:
     V3PIP:
       type: object
       description: |
-        A PIP declaration as `PIP` describes it, with its tenant. The merged
-        `subject.permissions` declaration of a tenant's `MAPPING` PIPs carries
-        no `domain`.
+        A PIP declaration as `StoredPIP` describes it, with its tenant. Both
+        domainless PIP declarations and the merged `subject.permissions`
+        declaration of a tenant's `MAPPING` PIPs omit `domain`.
       additionalProperties: true
       required: [name, tenantId]
       properties:

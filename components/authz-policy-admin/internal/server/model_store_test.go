@@ -193,9 +193,9 @@ func waitForLockWait(t *testing.T, config *pgx.ConnConfig) {
 	}
 }
 
-// A PUT whose transaction fails, at the raise of the revision after the
+// A write whose transaction fails, at the raise of the revision after the
 // documents changed or at its COMMIT, answers 500, and the database keeps
-// what it held before the PUT.
+// what it held before the write.
 func TestPut_AFailedWriteLeavesTheStoredState(t *testing.T) {
 	failures := map[string]func(t *testing.T, config *pgx.ConnConfig){
 		"the raise of the revision is refused": func(t *testing.T, config *pgx.ConnConfig) {
@@ -208,29 +208,36 @@ func TestPut_AFailedWriteLeavesTheStoredState(t *testing.T) {
 				BEGIN RAISE EXCEPTION 'refused at commit'; END $$`,
 				`CREATE CONSTRAINT TRIGGER refuse_policy_sets AFTER INSERT OR DELETE ON policy_sets
 				 DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION refuse()`,
-				`CREATE CONSTRAINT TRIGGER refuse_pips AFTER INSERT OR DELETE ON pips
+				`CREATE CONSTRAINT TRIGGER refuse_pips AFTER INSERT OR UPDATE OR DELETE ON pips
 				 DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION refuse()`)
 		},
 	}
-	writes := []struct{ path, body string }{
-		{policiesPath + "billing", ordersPolicies},
-		{policiesPath + "fresh", ordersPolicies},
-		{pipsPath + "billing", `[]`},
-		{pipsPath + "fresh", `[{"name":"subject.fresh","pipType":"TOKEN","claim":"fresh"}]`},
+	writes := []struct{ name, method, path, body string }{
+		{"put billing policies", http.MethodPut, policiesPath + "billing", ordersPolicies},
+		{"put fresh policies", http.MethodPut, policiesPath + "fresh", ordersPolicies},
+		{"put billing pips empty", http.MethodPut, pipsPath + "billing", `[]`},
+		{"put fresh pips", http.MethodPut, pipsPath + "fresh", `[{"name":"subject.fresh","pipType":"TOKEN","claim":"fresh"}]`},
+		{"post fresh pips", http.MethodPost, pipsPath + "fresh", `[{"name":"subject.fresh","pipType":"TOKEN","claim":"fresh"}]`},
+		{"delete billing pips", http.MethodDelete, pipsPath + "billing", ""},
+		{"import pips update existing", http.MethodPost, pipImportPath, `[{"name":"subject.tenant","pipType":"TOKEN","claim":"changed","domain":"billing"}]`},
+		{"import pips insert new", http.MethodPost, pipImportPath, `[{"name":"subject.added","pipType":"TOKEN","claim":"added"}]`},
+		{"replaceAll pips", http.MethodPut, pipReplaceAllPath, `[{"name":"subject.replaced","pipType":"TOKEN","claim":"replaced"}]`},
+		{"delete single pip", http.MethodDelete, pipDeleteBase + "subject.tenant", ""},
 	}
 	for name, failure := range failures {
 		for _, w := range writes {
-			t.Run(name+" "+w.path, func(t *testing.T) {
+			t.Run(name+" "+w.name, func(t *testing.T) {
 				config := migratedDatabase(t)
 				seed(t, serverOn(t, config, discardLog{}))
 				before := stored(t, config)
 				failure(t, config)
-				rec := do(t, serverOn(t, config, discardLog{}), http.MethodPut, w.path, w.body)
+				rec := do(t, serverOn(t, config, discardLog{}), w.method, w.path, w.body)
 				if rec.Code != http.StatusInternalServerError || rec.Body.String() != internalErrorBody {
-					t.Errorf("PUT %s = %d %q, want 500 %q", w.path, rec.Code, rec.Body, internalErrorBody)
+					t.Errorf("%s %s = %d %q, want 500 %q", w.method, w.path, rec.Code, rec.Body, internalErrorBody)
 				}
 				if got := stored(t, config); got != before {
-					t.Errorf("after the failed PUT the database holds\n%s\nwant the state before it\n%s", got, before)
+					t.Errorf("after the failed %s %s the database holds\n%s\nwant the state before it\n%s",
+						w.method, w.path, got, before)
 				}
 			})
 		}
@@ -248,6 +255,12 @@ var storeRoutes = []route{
 	{http.MethodPut, policiesPath + "billing", billingPolicies},
 	{http.MethodGet, pipsPath + "billing", ""},
 	{http.MethodPut, pipsPath + "billing", `[]`},
+	{http.MethodPost, pipsPath + "fresh", `[{"name":"subject.fresh","pipType":"TOKEN","claim":"fresh"}]`},
+	{http.MethodDelete, pipsPath + "billing", ""},
+	{http.MethodPost, pipImportPath, `[{"name":"subject.fresh","pipType":"TOKEN","claim":"fresh"}]`},
+	{http.MethodGet, pipExportPath, ""},
+	{http.MethodPut, pipReplaceAllPath, `[]`},
+	{http.MethodDelete, pipDeleteBase + "b", ""},
 	{http.MethodGet, v3PolicySetsPath, ""},
 	{http.MethodGet, v3PIPsPath, ""},
 }

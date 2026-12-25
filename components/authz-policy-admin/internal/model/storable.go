@@ -29,8 +29,9 @@ const (
 	// PolicyBody is the body of PUT domainPolicies: an error names the id of
 	// its record, as [ReadPolicies] does.
 	PolicyBody BodyKind = iota
-	// PIPBody is the body of PUT domainPIPs: an error names the name of its
-	// declaration, as [ReadPIPs] does.
+	// PIPBody is the body of a PIP write route (PUT or POST domainPIPs, POST
+	// pip/import, or PUT pip/replaceAll): an error names the name of its
+	// declaration, as [ReadPIPs] and [ReadImportedPIPs] do.
 	PIPBody
 	// PolicySetBody is the body of POST config/import: an error names the
 	// policySetId of its top-level policy set, as [ReadPolicySets] does.

@@ -14,9 +14,9 @@
 
 // Package model holds the documents authz-policy-admin stores and the
 // functions that turn write request bodies into them and back: [ReadPolicies],
-// [ReadPIPs], and [ReadPolicySets] read a body, [Build] builds the policy sets
-// of a domain from simplified policies, and [Restore] gives the simplified
-// policies of a domain from its stored sets.
+// [ReadPIPs], [ReadImportedPIPs], and [ReadPolicySets] read a body, [Build]
+// builds the policy sets of a domain from simplified policies, and [Restore]
+// gives the simplified policies of a domain from its stored sets.
 //
 // A document has the keys of the v3 configuration export (ADR-0109 R4). A key
 // this release does not know is kept in the Unknown field of the object that
