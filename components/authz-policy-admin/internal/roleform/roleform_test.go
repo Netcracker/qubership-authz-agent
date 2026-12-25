@@ -16,6 +16,7 @@ package roleform
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -203,8 +204,6 @@ func TestToRoleForm(t *testing.T) {
 		{"subject.isM2M IN FALSE , TRUE becomes true", "subject.isM2M IN FALSE , TRUE", "true"},
 		{"subject.isM2M NOT IN true , false becomes false", "subject.isM2M NOT IN true , false", "false"},
 		{"subject.isM2M NOT IN false , true becomes false", "subject.isM2M NOT IN false , true", "false"},
-		{"subject.isM2M IN false,true without space before comma is an attribute token and stays unchanged",
-			"subject.isM2M IN false,true", "subject.isM2M IN false,true"},
 
 		// subject.isM2M inside conjunctions
 		{"subject.isM2M under AND is rewritten",
@@ -217,19 +216,7 @@ func TestToRoleForm(t *testing.T) {
 			"subject.isM2M IN true , false AND resource.a == 1",
 			"true AND resource.a == 1"},
 
-		// subject.isM2M non-rewritable predicates stay unchanged
-		{"subject.isM2M compared to string stays",
-			"subject.isM2M == 'true'", "subject.isM2M == 'true'"},
-		{"subject.isM2M IN string list stays",
-			"subject.isM2M IN 'true','false'", "subject.isM2M IN 'true','false'"},
-		{"subject.isM2M IN dynamic operand stays",
-			"subject.isM2M IN resource.flags", "subject.isM2M IN resource.flags"},
-		{"subject.isM2M IS NULL stays",
-			"subject.isM2M IS NULL", "subject.isM2M IS NULL"},
-		{"subject.isM2M compared to resource attribute stays",
-			"subject.isM2M == resource.flag", "subject.isM2M == resource.flag"},
-		{"true IN subject.isM2M stays",
-			"true IN subject.isM2M", "true IN subject.isM2M"},
+		// Non-M2M predicates with boolean literals stay unchanged
 		{"non-isM2M attribute IN boolean list stays",
 			"resource.flag IN true , false", "resource.flag IN true , false"},
 		{"non-isM2M attribute == true stays",
@@ -238,8 +225,11 @@ func TestToRoleForm(t *testing.T) {
 			"true == resource.flag", "true == resource.flag"},
 		{"non-isM2M attribute != false stays",
 			"resource.flag != false", "resource.flag != false"},
+		{"quoted direct M2M name is a string literal and stays unchanged",
+			"resource.name == 'subject.isM2M' OR resource.other == 'subject.serviceAccount'",
+			"resource.name == 'subject.isM2M' OR resource.other == 'subject.serviceAccount'"},
 
-		// subject.serviceAccount positive rewrites (ADR-0110 R4)
+		// subject.serviceAccount positive rewrites (ADR-0110 R4, ADR-0110 R13)
 		{"serviceAccount EQUALS",
 			"subject.serviceAccount EQUALS 'svc'", "subject.roles CONTAINS 'ROLE_svc'"},
 		{"serviceAccount ==",
@@ -254,16 +244,9 @@ func TestToRoleForm(t *testing.T) {
 			"subject.serviceAccount IN 'svc'", "subject.roles CONTAINS 'ROLE_svc'"},
 		{"serviceAccount IN multiple values becomes CONTAINS ANY",
 			"subject.serviceAccount IN 'a', 'b', 'c'", "subject.roles CONTAINS ANY 'ROLE_a','ROLE_b','ROLE_c'"},
-		{"serviceAccount IN filters empty values leaving one",
-			"subject.serviceAccount IN '','a'", "subject.roles CONTAINS 'ROLE_a'"},
-		{"serviceAccount IN filters empty values leaving two",
-			"subject.serviceAccount IN '','a','','b'", "subject.roles CONTAINS ANY 'ROLE_a','ROLE_b'"},
-		{"serviceAccount IN with only empty values stays unchanged",
-			"subject.serviceAccount IN '',''", "subject.serviceAccount IN '',''"},
-		{"serviceAccount == '' stays unchanged",
-			"subject.serviceAccount == ''", "subject.serviceAccount == ''"},
-		{"serviceAccount EQUALS '' stays unchanged",
-			"subject.serviceAccount EQUALS ''", "subject.serviceAccount EQUALS ''"},
+		{"serviceAccount IN inside AND stays atomic CONTAINS ANY",
+			"resource.confidential == true AND subject.serviceAccount IN 'svc-a', 'svc-b'",
+			"resource.confidential == true AND subject.roles CONTAINS ANY 'ROLE_svc-a','ROLE_svc-b'"},
 
 		// subject.serviceAccount negated rewrites (ADR-0110 R13)
 		{"serviceAccount NOT EQUALS",
@@ -278,33 +261,11 @@ func TestToRoleForm(t *testing.T) {
 			"subject.serviceAccount NOT IN 'svc'", "subject.roles NOT CONTAINS 'ROLE_svc'"},
 		{"serviceAccount NOT IN multiple values becomes NOT CONTAINS ANY",
 			"subject.serviceAccount NOT IN 'a', 'b'", "subject.roles NOT CONTAINS ANY 'ROLE_a','ROLE_b'"},
-		{"serviceAccount NOT IN filters empty values leaving one",
-			"subject.serviceAccount NOT IN '','a'", "subject.roles NOT CONTAINS 'ROLE_a'"},
-		{"serviceAccount NOT IN with only empty values stays unchanged",
-			"subject.serviceAccount NOT IN ''", "subject.serviceAccount NOT IN ''"},
-		{"serviceAccount != '' stays unchanged",
-			"subject.serviceAccount != ''", "subject.serviceAccount != ''"},
-		{"serviceAccount NOT EQUALS '' stays unchanged",
-			"subject.serviceAccount NOT EQUALS ''", "subject.serviceAccount NOT EQUALS ''"},
 		{"negated serviceAccount inside AND conjunction",
 			"resource.a == 1 AND subject.serviceAccount != 'svc' AND resource.b == 2",
 			"resource.a == 1 AND subject.roles NOT CONTAINS 'ROLE_svc' AND resource.b == 2"},
-
-		// subject.serviceAccount non-rewritable predicates stay unchanged
-		{"serviceAccount MATCH stays",
-			"subject.serviceAccount MATCH svc*", "subject.serviceAccount MATCH svc*"},
-		{"serviceAccount NOT MATCH stays",
-			"subject.serviceAccount NOT MATCH svc*", "subject.serviceAccount NOT MATCH svc*"},
-		{"serviceAccount IS NULL stays",
-			"subject.serviceAccount IS NULL", "subject.serviceAccount IS NULL"},
-		{"serviceAccount IS NOT NULL stays",
-			"subject.serviceAccount IS NOT NULL", "subject.serviceAccount IS NOT NULL"},
-		{"serviceAccount IN numbers stays",
-			"subject.serviceAccount IN 1,2", "subject.serviceAccount IN 1,2"},
-		{"serviceAccount IN dynamic operand stays",
-			"subject.serviceAccount IN resource.accounts", "subject.serviceAccount IN resource.accounts"},
-		{"serviceAccount == dynamic operand stays",
-			"subject.serviceAccount == resource.owner", "subject.serviceAccount == resource.owner"},
+		{"serviceAccount EQUALS without space before quote",
+			"subject.serviceAccount EQUALS'svc'", "subject.roles CONTAINS 'ROLE_svc'"},
 
 		// Disjunction deduplication of covered roles (ADR-0110 R4)
 		{"subject.isM2M removes covered ROLE_M2M term",
@@ -391,21 +352,6 @@ func TestToRoleForm(t *testing.T) {
 		{"internal newline in untouched atom is preserved",
 			"resource.x ==\n 'a' OR subject.isM2M",
 			"resource.x ==\n 'a' OR subject.roles CONTAINS 'ROLE_M2M'"},
-		{"reversed serviceAccount == with closing bracket stays unchanged to remain valid ADR-0090",
-			"'svc]' == subject.serviceAccount", "'svc]' == subject.serviceAccount"},
-		{"reversed serviceAccount != with closing bracket stays unchanged to remain valid ADR-0090",
-			"'svc]' != subject.serviceAccount", "'svc]' != subject.serviceAccount"},
-		{"reversed serviceAccount == whose bracket rewrite would corrupt AST stays unchanged",
-			"'svc] == x' == subject.serviceAccount", "'svc] == x' == subject.serviceAccount"},
-		{"unsafe reversed serviceAccount stays unchanged while independent subject.isM2M rewrites",
-			"'svc]' == subject.serviceAccount OR subject.isM2M",
-			"'svc]' == subject.serviceAccount OR subject.roles CONTAINS 'ROLE_M2M'"},
-		{"cross-disjunct bracket absorption falls back to original valid expression",
-			"subject.isM2M OR 'x]' == 'y'",
-			"subject.isM2M OR 'x]' == 'y'"},
-		{"conjunction bracket absorption falls back to original valid expression",
-			"subject.isM2M AND 'x]' == 'y'",
-			"subject.isM2M AND 'x]' == 'y'"},
 		{"pruning barrier role that protects bracket falls back to unpruned rewritten form",
 			"subject.serviceAccount EQUALS 'U%' OR subject.roles CONTAINS ANY 'ROLE_U%','ROLE_a] == x'",
 			"subject.roles CONTAINS 'ROLE_U%' OR subject.roles CONTAINS ANY 'ROLE_U%','ROLE_a] == x'"},
@@ -424,35 +370,33 @@ func TestToRoleForm(t *testing.T) {
 		{"conjunctions with distinct parsed literals are not deduplicated",
 			"x MATCH O'Brien AND y == 'a \nb' OR x MATCH O'Brien AND\n y == 'a \nb'",
 			"x MATCH O'Brien AND y == 'a \nb' OR x MATCH O'Brien AND y == 'a \nb'"},
-		{"double space after OR following apostrophe in MATCH pattern stays unchanged",
-			"resource.x MATCH O'Brien OR  subject.isM2M OR operation == 'READ'",
-			"resource.x MATCH O'Brien OR  subject.isM2M OR operation == 'READ'"},
 
-		// Unparseable expressions returned unchanged (ADR-0110 R4)
-		{"unparseable malformed list returns unchanged",
-			"subject.roles CONTAINS ANY 'ROLE_a' 'ROLE_b' OR subject.isM2M",
-			"subject.roles CONTAINS ANY 'ROLE_a' 'ROLE_b' OR subject.isM2M"},
-		{"unparseable double spaces returns unchanged",
-			"subject.serviceAccount  != 's'", "subject.serviceAccount  != 's'"},
-		{"unparseable tab between tokens returns unchanged",
-			"subject.serviceAccount\t!= 's'", "subject.serviceAccount\t!= 's'"},
-		{"serviceAccount EQUALS without space before quote",
-			"subject.serviceAccount EQUALS'svc'", "subject.roles CONTAINS 'ROLE_svc'"},
-		{"unparseable incomplete comparison returns unchanged",
-			"subject.serviceAccount ==", "subject.serviceAccount =="},
+		// Unparseable expressions referencing neither subject.isM2M nor subject.serviceAccount stay unchanged (ADR-0110 R4)
 		{"unparseable blank expression returns unchanged", " \t ", " \t "},
-		{"unparseable empty disjunct returns unchanged",
+		{"unparseable empty disjunct without direct M2M returns unchanged",
 			"resource.a == 1 OR  OR resource.b == 2", "resource.a == 1 OR  OR resource.b == 2"},
-		{"unparseable control char returns unchanged",
-			"subject.isM2M\x1f", "subject.isM2M\x1f"},
+		{"unparseable expression with quoted subject.isM2M returns unchanged",
+			"resource.x == 'subject.isM2M' OR  OR resource.b == 2",
+			"resource.x == 'subject.isM2M' OR  OR resource.b == 2"},
+		{"unparseable expression with longer identifier prefix returns unchanged",
+			"subject.isM2MExtra  == true", "subject.isM2MExtra  == true"},
+		{"unparseable expression with nested resource path ending in subject.isM2M returns unchanged",
+			"resource.subject.isM2M  == true", "resource.subject.isM2M  == true"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := ToRoleForm(tt.expr)
+			got, err := ToRoleForm(tt.expr)
+			if err != nil {
+				t.Fatalf("ToRoleForm(%q) unexpected error: %v", tt.expr, err)
+			}
 			if got != tt.want {
 				t.Errorf("ToRoleForm(%q) = %q, want %q", tt.expr, got, tt.want)
 			}
-			if again := ToRoleForm(got); again != got {
+			again, err := ToRoleForm(got)
+			if err != nil {
+				t.Fatalf("ToRoleForm(%q) idempotency unexpected error: %v", got, err)
+			}
+			if again != got {
 				t.Errorf("ToRoleForm(%q) = %q, want idempotent result %q", got, again, got)
 			}
 			if tt.expr != "" {
@@ -461,6 +405,66 @@ func TestToRoleForm(t *testing.T) {
 						t.Errorf("ToRoleForm(%q) = %q is not valid ADR-0090: %v", tt.expr, got, err)
 					}
 				}
+			}
+		})
+	}
+}
+
+func TestToRoleFormNoRoleForm(t *testing.T) {
+	tests := []struct {
+		name, expr string
+	}{
+		// Empty string in serviceAccount comparisons and lists (ADR-0110 R13: never drop silently)
+		{"serviceAccount IN with empty and non-empty string", "subject.serviceAccount IN '','a'"},
+		{"serviceAccount IN with multiple empty and non-empty strings", "subject.serviceAccount IN '','a','','b'"},
+		{"serviceAccount IN with only empty strings", "subject.serviceAccount IN '',''"},
+		{"serviceAccount == empty string", "subject.serviceAccount == ''"},
+		{"serviceAccount EQUALS empty string", "subject.serviceAccount EQUALS ''"},
+		{"serviceAccount NOT IN with empty and non-empty string", "subject.serviceAccount NOT IN '','a'"},
+		{"serviceAccount NOT IN with only empty string", "subject.serviceAccount NOT IN ''"},
+		{"serviceAccount != empty string", "subject.serviceAccount != ''"},
+		{"serviceAccount NOT EQUALS empty string", "subject.serviceAccount NOT EQUALS ''"},
+
+		// Non-projectable subject.serviceAccount predicates
+		{"serviceAccount MATCH", "subject.serviceAccount MATCH svc*"},
+		{"serviceAccount NOT MATCH", "subject.serviceAccount NOT MATCH svc*"},
+		{"serviceAccount IS NULL", "subject.serviceAccount IS NULL"},
+		{"serviceAccount IS NOT NULL", "subject.serviceAccount IS NOT NULL"},
+		{"serviceAccount IN numbers", "subject.serviceAccount IN 1,2"},
+		{"serviceAccount IN dynamic operand", "subject.serviceAccount IN resource.accounts"},
+		{"serviceAccount == dynamic operand", "subject.serviceAccount == resource.owner"},
+
+		// Non-projectable subject.isM2M predicates
+		{"subject.isM2M compared to string", "subject.isM2M == 'true'"},
+		{"subject.isM2M IN string list", "subject.isM2M IN 'true','false'"},
+		{"subject.isM2M IN dynamic operand", "subject.isM2M IN resource.flags"},
+		{"subject.isM2M IS NULL", "subject.isM2M IS NULL"},
+		{"subject.isM2M compared to resource attribute", "subject.isM2M == resource.flag"},
+		{"true IN subject.isM2M", "true IN subject.isM2M"},
+		{"subject.isM2M IN attribute token without space before comma", "subject.isM2M IN false,true"},
+
+		// Rewrites whose rendered form cannot preserve ADR-0090 AST
+		{"reversed serviceAccount == with closing bracket", "'svc]' == subject.serviceAccount"},
+		{"reversed serviceAccount != with closing bracket", "'svc]' != subject.serviceAccount"},
+		{"reversed serviceAccount == whose bracket rewrite corrupts AST", "'svc] == x' == subject.serviceAccount"},
+		{"unsafe reversed serviceAccount alongside projectable subject.isM2M", "'svc]' == subject.serviceAccount OR subject.isM2M"},
+		{"cross-disjunct bracket absorption with subject.isM2M", "subject.isM2M OR 'x]' == 'y'"},
+		{"conjunction bracket absorption with subject.isM2M", "subject.isM2M AND 'x]' == 'y'"},
+
+		// Unparseable expressions referencing subject.isM2M or subject.serviceAccount (ADR-0110 R4)
+		{"unparseable malformed list with subject.isM2M", "subject.roles CONTAINS ANY 'ROLE_a' 'ROLE_b' OR subject.isM2M"},
+		{"unparseable double spaces with subject.serviceAccount", "subject.serviceAccount  != 's'"},
+		{"unparseable tab between tokens with subject.serviceAccount", "subject.serviceAccount\t!= 's'"},
+		{"unparseable incomplete comparison with subject.serviceAccount", "subject.serviceAccount =="},
+		{"unparseable control char after subject.isM2M", "subject.isM2M\x1f"},
+		{"unparseable double space after apostrophe with subject.isM2M", "resource.x MATCH O'Brien OR  subject.isM2M OR operation == 'READ'"},
+		{"unparseable unterminated quote before subject.isM2M", "'unterminated OR subject.isM2M"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := ToRoleForm(tt.expr)
+			if !errors.Is(err, ErrNoRoleForm) {
+				t.Errorf("ToRoleForm(%q) = (%q, %v), want error wrapping ErrNoRoleForm", tt.expr, got, err)
 			}
 		})
 	}
@@ -481,7 +485,10 @@ func TestToRoleFormOfStoredTargetGivesTheAgentTheRecordRoles(t *testing.T) {
 				if built == "" {
 					continue
 				}
-				target := ToRoleForm(ToStored(built))
+				target, err := ToRoleForm(ToStored(built))
+				if err != nil {
+					t.Fatalf("ToRoleForm(ToStored(%q)) unexpected error: %v", built, err)
+				}
 				got, warnings := agentRoles(t, target)
 				want := recordRoles(r, s, m2m)
 				if !slices.Equal(got, want) || len(warnings) > 0 {
