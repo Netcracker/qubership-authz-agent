@@ -364,27 +364,38 @@ func TestStart_DecidesARequestWithATokenOfItsProvider(t *testing.T) {
 	}
 }
 
-func TestStart_IsNotReadyWithoutTheKeysOfItsProvider(t *testing.T) {
+func TestStart_AnswersNotReadyWhileADependencyIsUnreachable(t *testing.T) {
 	runAsAgent()
-	_, internal := startAgent(t, environ(clientCredentials(t)))
-	var resp *http.Response
-	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(20 * time.Millisecond) {
-		var err error
-		if resp, err = http.Get("http://" + internal + "/ready"); err == nil {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("GET /ready got no answer within 5 seconds of the start; last: %v", err)
-		}
-	}
-	defer func() { _ = resp.Body.Close() }()
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		t.Fatal(err)
-	}
-	const want = "no usable key yet of provider identity-provider"
-	if resp.StatusCode != http.StatusServiceUnavailable || !strings.Contains(string(body), want) {
-		t.Errorf("GET /ready = %d %s, want 503 and a body that names %q", resp.StatusCode, body, want)
+	for _, c := range []struct {
+		name string
+		env  []string
+		want string
+	}{
+		{"the keys of its provider", nil, "no usable key yet of provider identity-provider"},
+		{"tenant-manager", []string{"AUTHZ_DEFAULT_TENANT=acme", "AUTHZ_TENANT_MANAGER_URL=http://127.0.0.1:1"},
+			`default tenant \"acme\" not resolved via tenant-manager yet`},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			_, internal := startAgent(t, append(environ(clientCredentials(t)), c.env...))
+			var resp *http.Response
+			for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+				var err error
+				if resp, err = http.Get("http://" + internal + "/ready"); err == nil {
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Fatalf("GET /ready got no answer within 5 seconds of the start; last: %v", err)
+				}
+			}
+			defer func() { _ = resp.Body.Close() }()
+			body, err := io.ReadAll(resp.Body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if resp.StatusCode != http.StatusServiceUnavailable || !strings.Contains(string(body), c.want) {
+				t.Errorf("GET /ready = %d %s, want 503 and a body that names %q", resp.StatusCode, body, c.want)
+			}
+		})
 	}
 }
 
