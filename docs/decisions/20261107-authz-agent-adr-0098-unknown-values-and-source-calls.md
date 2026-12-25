@@ -53,8 +53,8 @@ Legacy keeps the answers of a PIP declared cacheable between requests, so an ans
 Legacy reads a GENERAL PIP response with status 200 whose body is not JSON as it reads the body `null`, so
 `subject.x IS NULL` holds when the PIP answers with plain text or an HTML page of a proxy (`q15-a-text-body-is-null`,
 `g75-body-html`, `g75-body-text`, `g75-body-truncated`). It reads a response with any other 2xx status as a failure,
-whatever its body: with a PIP that answers 204 and no body, a DENY rule over the PIP applies
-(`o78s-204-empty-eq-deny`).
+whatever its body: with a PIP that answers 204 and no body, the DENY rule `subject.x == 'x'` under
+`PERMIT_UNLESS_DENY` denies the resource, which `null` would leave allowed (`o78s-204-empty-eq-deny`).
 
 ## Decision
 
@@ -160,10 +160,10 @@ it, answer 200, and read each value from its source at most once per request and
   with status 200 that is over a limit of R20, or a list that ADR-0083 R13 refuses, is a failed value of item 9, not a
   source failure, except in an answer of the permission scope service, which R20 makes a source failure.
 - **R6** (`client`). A 404 from the permission scope service is a source failure. Legacy reads it as an empty scope.
-- **R15** (`client`). A GENERAL PIP response is a value only when its status is 200. A response with status 200 whose
-  body is not empty and is not one JSON value, such as plain text, an HTML page, or a truncated document, is a source
-  failure, where legacy reads it as `null`. A response with status 200 and a body of zero bytes is the value `null`. A
-  response with any other 2xx status, such as 204, is a source failure, whatever its body.
+- **R15** (`client`). A response of a PIP is a value only when its status is 200. A response with status 200 whose body
+  has at least one byte and is not one JSON value, such as plain text, an HTML page, or a truncated document, is a
+  source failure, where legacy reads it as `null`. A response with status 200 and a body of zero bytes is the value
+  `null`. A response with any other 2xx status, such as 204, is a source failure, whatever its body.
 - **R16** (`client`). The only placeholder that gets a value in the URL of a PIP call is `${subject.id}`, in the path or
   the query. Its value goes in as written, and has to be a non-empty string of the characters `A`–`Z`, `a`–`z`, `0`–`9`,
   `.`, `_`, `~`, and `-` that is not `.` or `..`. Where the URL holds any other placeholder, a placeholder outside its
@@ -313,7 +313,7 @@ the PIP stay silent because a service failed, so the owner decided on 2026-11-26
 failure (R15). Under R2 a failed value allows only what every value allows, `null` included, so the agent never allows
 through a failed value a resource that it would deny with `null`. Where legacy stops at the operand and denies, R12 item
 1 names the departure. A body of zero bytes with status 200 is the usual answer of a service that has nothing to return,
-so it stays `null`. Every other 2xx status is a failure, as in legacy, so a GENERAL PIP has one success status (R15).
+so it stays `null`. Every other 2xx status is a failure, as in legacy, so a PIP has one success status (R15).
 
 A value with `/`, `?`, `#`, or `&` changes which resource a PIP call reads: it adds a path segment, starts a query or a
 fragment, or adds a parameter, and the call goes there with the agent token. Legacy substitutes only `${subject.id}`
@@ -390,7 +390,7 @@ Negative:
   and reads its answer (R17).
 - A `USER` whose `subject.id` is `null` or absent makes the agent deny where legacy reads its entitlements as an empty
   list (R18).
-- A GENERAL PIP that answers 200 with a body that is not JSON makes the agent deny where legacy reads `null` (R15).
+- A PIP that answers 200 with a body that is not JSON makes the agent deny where legacy reads `null` (R15).
   With the PIP answering the text `v`, `subject.x IS NULL OR resource.a == 'y'` allows a resource with `a` equal to
   `n` in legacy and denies it in the agent; with `a` equal to `y` both allow. The parity case
   `isolated/q15-a-text-body-is-null/true-value` of `check-resource-v1-outcome` records the legacy answer.
@@ -414,8 +414,7 @@ Follow-ups:
 
 - #205 denies a resource whose failure was read only in a target with the reason `no policy of the tenant allows the
   operation on the resource`, where R4 names the failed source.
-- #205 reads a GENERAL PIP response with status 204 and no body as `null` (`internal/regogen/pipcall_test.go`), where
-  R15 makes it a source failure.
+
 
 ## Open points
 
