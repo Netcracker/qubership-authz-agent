@@ -103,8 +103,9 @@ predicate of each rule as its condition on the row, and narrow that set where a 
   as follows, whatever made the target unknown:
   1. a DENY rule with a predicate, whose condition is not false for the subject and does not depend on a failed value,
      keeps its predicate: it gets the rows of its predicate as denied rows and no allowed rows;
-  2. a node that item 1 does not cover, and that can deny only through rules whose condition depends on a failed
-     value, gets, as denied rows, the rows that ADR-0098 R11 item 2 denies through those rules, and no allowed rows;
+  2. a node that item 1 does not cover, and that can deny only through rules whose condition depends on a failed value,
+     gets no allowed rows; its denied rows are the rows that ADR-0098 R11 item 2 denies through those rules, and, for
+     each of those rules that is a DENY rule, also the rows on which its condition is true;
   3. any other node that can deny gets denied rows that are unknown and no allowed rows;
   4. a node that cannot deny is not applicable to any row.
 
