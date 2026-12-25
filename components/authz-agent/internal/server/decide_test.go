@@ -504,6 +504,13 @@ func TestDecide_ATypeOrOperationThatIsANumberOrABooleanIsItsText(t *testing.T) {
 	}
 }
 
+// filterAnswer is the answer of /access/v1/check/filter that carries result and
+// no condition.
+func filterAnswer(result string) string {
+	return `{"calculationResult":"` + result + `","filterCondition":null,"mongodbFilterCondition":null,` +
+		`"rsqlFilterCondition":null,"sqlFilterCondition":null,"customFilterCondition":null}`
+}
+
 // Tenant a allows the read, and its rule reads a PIP, so an answer that came
 // from the policies would allow it and call the PIP.
 func TestDecide_ARefusedSubjectTokenDeniesEveryItemWithoutACallOfAPIP(t *testing.T) {
@@ -516,10 +523,6 @@ func TestDecide_ARefusedSubjectTokenDeniesEveryItemWithoutACallOfAPIP(t *testing
 	reg := registryWithPIPs(t, `{"policySets": [`+tenantSet("a", "subject.g == 'x'")+`]}`,
 		`{"pips": [{"tenantId": "a", "name": "subject.g", "pipType": "GENERAL", "url": "`+pip.URL+`", "httpMethod": "GET"}]}`)
 	app := newPublicAppOver(t, parityTokens, Options{Snapshots: reg})
-	filter := func(result string) string {
-		return `{"calculationResult":"` + result + `","filterCondition":null,"mongodbFilterCondition":null,` +
-			`"rsqlFilterCondition":null,"sqlFilterCondition":null,"customFilterCondition":null}`
-	}
 	for _, tc := range []struct{ method, path, body, allowed, denied string }{
 		{http.MethodPost, "/access/v1/check/resource", `{"type":"doc","operation":"read"}`, `true`, `false`},
 		{http.MethodPost, "/access/v2/check/resource", `{"type":"doc","operation":"read"}`,
@@ -530,7 +533,7 @@ func TestDecide_ARefusedSubjectTokenDeniesEveryItemWithoutACallOfAPIP(t *testing
 			`[{"id":"x","type":"doc","operations":["read"]}]`, `{"read":["x"]}`, `{"read":[]}`},
 		{http.MethodPost, "/access/v2/check/resource/bulk/operations",
 			`{"type":"doc","entries":[{"id":"x","operations":["read"]}]}`, `{"decision":{"read":["x"]}}`, `{"decision":{"read":[]}}`},
-		{http.MethodGet, "/access/v1/check/filter?resourceType=doc&operation=read", "", filter("ALLOW"), filter("DENY")},
+		{http.MethodGet, "/access/v1/check/filter?resourceType=doc&operation=read", "", filterAnswer("ALLOW"), filterAnswer("DENY")},
 	} {
 		t.Run(tc.path, func(t *testing.T) {
 			for _, token := range []struct {
@@ -582,23 +585,38 @@ func TestDecide_TheBodyNamesNoSubject(t *testing.T) {
 	const more = `"incoming-token": "Bearer admin", "Incoming-Token": "Bearer admin", "token": "Bearer admin",
 		"subject": {"id": "admin", "marker": "of-the-body"}, "internalSubject": {"id": "admin"}, "allowInternalSubject": true`
 	reg := registry(t, `{"policySets": [`+tenantSet("a", "subject.id == 'admin'")+`]}`)
+	tokens := tokenClaims{"admin": `{"sub": "admin", "tenant-id": "a"}`, "u1": `{"sub": "u1", "tenant-id": "a"}`,
+		"expired": `{"sub": "admin", "tenant-id": "a", "iat": 1, "exp": 2}`}
 	for _, tc := range []struct{ name, method, path, body, allowed, denied string }{
 		{"check", http.MethodPost, "/access/v1/check/resource", `{"type": "doc", "operation": "read", ` + more + `}`, `true`, `false`},
 		{"bulk", http.MethodPost, "/access/v1/check/resource/bulk",
 			`[{"id": "x", "type": "doc", "operation": "read", ` + more + `}]`, `["x"]`, `[]`},
 		{"filter", http.MethodGet, "/access/v1/check/filter?resourceType=doc&operation=read", `{` + more + `}`,
-			`"calculationResult":"ALLOW"`, `"calculationResult":"DENY"`},
+			filterAnswer("ALLOW"), filterAnswer("DENY")},
 	} {
-		for sub, want := range map[string]string{"admin": tc.allowed, "u1": tc.denied} {
-			t.Run(tc.name+" of the user "+sub, func(t *testing.T) {
+		for _, c := range []struct {
+			name    string
+			headers map[string]string
+			code    int
+			want    string
+		}{
+			{"of the user admin", map[string]string{"Authorization": "Bearer admin", "Tenant": "a"}, http.StatusOK, tc.allowed},
+			{"of the user u1", map[string]string{"Authorization": "Bearer u1", "Tenant": "a"}, http.StatusOK, tc.denied},
+			{"without Authorization", map[string]string{"Tenant": "a"}, http.StatusUnauthorized, ""},
+			{"with a refused Incoming-Token", map[string]string{"Authorization": "Bearer admin", "Incoming-Token": "Bearer expired", "Tenant": "a"},
+				http.StatusOK, tc.denied},
+		} {
+			t.Run(tc.name+" "+c.name, func(t *testing.T) {
 				reported := &levels{}
-				app := newPublicAppOver(t, tokenClaims{"t": `{"sub": "` + sub + `", "tenant-id": "a"}`},
-					Options{Log: reported, Snapshots: reg})
+				app := newPublicAppOver(t, tokens, Options{Log: reported, Snapshots: reg})
 
-				code, got, _ := call(t, app, tc.method, tc.path, tc.body, map[string]string{"Authorization": "Bearer t", "Tenant": "a"})
+				code, got, _ := call(t, app, tc.method, tc.path, tc.body, c.headers)
 
-				if code != http.StatusOK || !strings.Contains(got, want) {
-					t.Errorf("answer = %d %s, want 200 with %s", code, got, want)
+				if code != c.code || got != c.want {
+					t.Errorf("answer = %d %q, want %d %q", code, got, c.code, c.want)
+				}
+				if len(reported.lines) == 0 {
+					t.Error("the agent logged nothing, want a line about the request")
 				}
 				if out := got + strings.Join(reported.lines, "\n"); strings.Contains(out, "of-the-body") || strings.Contains(out, "Bearer") {
 					t.Errorf("the answer or the log holds a member of the body: %s", out)
