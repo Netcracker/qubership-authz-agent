@@ -43,18 +43,18 @@ func TestCheckStorableRefusesAValue(t *testing.T) {
 			[]Error{{FormatInvalid, "", 0, `record 0: condition: the string holds a \u escape of a surrogate that is not part of a pair`}}},
 		{"a high surrogate before a plain character", PolicyBody, `[{` + viewer + `,"condition":"\ud83dx"}]`,
 			[]Error{{FormatInvalid, "", 0, `record 0: condition: the string holds a \u escape of a surrogate that is not part of a pair`}}},
-		{"a number one character over the limit", PolicyBody, `[{` + viewer + `,"x":1` + strings.Repeat("0", 64) + `}]`,
-			[]Error{{FormatInvalid, "", 0, "record 0: x: the number takes 65 characters in the form the database stores, more than 64"}}},
-		{"a short number with a long form", PolicyBody, `[{` + viewer + `,"x":[1e131071]}]`,
-			[]Error{{FormatInvalid, "", 0, "record 0: x[0]: the number takes 131072 characters in the form the database stores, more than 64"}}},
-		{"more integer digits than numeric holds", PolicyBody, `[{` + viewer + `,"x":1e131072}]`,
-			[]Error{{FormatInvalid, "", 0, "record 0: x: the number is outside the range of the PostgreSQL type numeric"}}},
-		{"more fraction digits than numeric holds", PolicyBody, `[{` + viewer + `,"x":1e-16384}]`,
-			[]Error{{FormatInvalid, "", 0, "record 0: x: the number is outside the range of the PostgreSQL type numeric"}}},
-		{"a zero with an exponent over the bound", PolicyBody, `[{` + viewer + `,"x":0e2000000000}]`,
-			[]Error{{FormatInvalid, "", 0, "record 0: x: the number is outside the range of the PostgreSQL type numeric"}}},
-		{"an exponent longer than any integer", PolicyBody, `[{` + viewer + `,"x":0e99999999999999999999}]`,
-			[]Error{{FormatInvalid, "", 0, "record 0: x: the number is outside the range of the PostgreSQL type numeric"}}},
+		{"a number one character over the limit in a stored PIP field", PIPBody, `[{"name":"subject.p","defaultValue":1` + strings.Repeat("0", 64) + `}]`,
+			[]Error{{FormatInvalid, "subject.p", 0, "defaultValue: the number takes 65 characters in the form the database stores, more than 64"}}},
+		{"a short number with a long form in a stored PIP array", PIPBody, `[{"name":"subject.p","defaultValue":[1e131071]}]`,
+			[]Error{{FormatInvalid, "subject.p", 0, "defaultValue[0]: the number takes 131072 characters in the form the database stores, more than 64"}}},
+		{"more integer digits than numeric holds in a stored PIP field", PIPBody, `[{"name":"subject.p","defaultValue":1e131072}]`,
+			[]Error{{FormatInvalid, "subject.p", 0, "defaultValue: the number is outside the range of the PostgreSQL type numeric"}}},
+		{"more fraction digits than numeric holds in a stored PIP field", PIPBody, `[{"name":"subject.p","defaultValue":1e-16384}]`,
+			[]Error{{FormatInvalid, "subject.p", 0, "defaultValue: the number is outside the range of the PostgreSQL type numeric"}}},
+		{"a zero with an exponent over the bound in a stored PIP field", PIPBody, `[{"name":"subject.p","defaultValue":0e2000000000}]`,
+			[]Error{{FormatInvalid, "subject.p", 0, "defaultValue: the number is outside the range of the PostgreSQL type numeric"}}},
+		{"an exponent longer than any integer in a stored PIP field", PIPBody, `[{"name":"subject.p","defaultValue":0e99999999999999999999}]`,
+			[]Error{{FormatInvalid, "subject.p", 0, "defaultValue: the number is outside the range of the PostgreSQL type numeric"}}},
 		{"a record with a UUID id", PolicyBody, `[{` + viewer + `,"id":"AAAAAAAA-0000-0000-0000-000000000001","x":"\u0000"}]`,
 			[]Error{{FormatInvalid, "aaaaaaaa-0000-0000-0000-000000000001", 0, `x: the string holds the escape \u0000`}}},
 		{"a record with an id of 64 characters", PolicyBody, `[{` + viewer + `,"id":"` + strings.Repeat("i", 64) + `","x":"\u0000"}]`,
@@ -67,8 +67,8 @@ func TestCheckStorableRefusesAValue(t *testing.T) {
 			[]Error{{FormatInvalid, "", 0, `record 0: url: the string holds the escape \u0000`}}},
 		{"a policy set with a UUID policySetId", PolicySetBody, `[{"policySetId":"AAAAAAAA-0000-0000-0000-000000000001","name":"\u0000"}]`,
 			[]Error{{FormatInvalid, "aaaaaaaa-0000-0000-0000-000000000001", 0, `name: the string holds the escape \u0000`}}},
-		{"a policy set with no policySetId", PolicySetBody, `[{"name":"n","customPredicate":{"params":{"x":1e131072}}}]`,
-			[]Error{{FormatInvalid, "", 0, "record 0: customPredicate.params.x: the number is outside the range of the PostgreSQL type numeric"}}},
+		{"a policy set with no policySetId and oversized stored customPredicate number", PolicySetBody, `[{"name":"n","policies":[{"rules":[{"customPredicate":{"params":{"x":1e131072}}}]}]}]`,
+			[]Error{{FormatInvalid, "", 0, "record 0: policies[0].rules[0].customPredicate.params.x: the number is outside the range of the PostgreSQL type numeric"}}},
 		{"a policy set with a non-UUID policySetId over 64 characters", PolicySetBody, `[{"policySetId":"` + strings.Repeat("s", 65) + `","name":"\u0000"}]`,
 			[]Error{{FormatInvalid, "", 0, `record 0: name: the string holds the escape \u0000`}}},
 		{"two values one record refuses", PolicyBody, `[{` + viewer + `,"x":"\u0000","y":1e131072}]`,
@@ -78,8 +78,6 @@ func TestCheckStorableRefusesAValue(t *testing.T) {
 				{FormatInvalid, "", 0, `record 0: x: the string holds the escape \u0000`},
 				{FormatInvalid, "", 2, "record 2: y.a: the object has two members of this name"},
 			}},
-		{"a record that is a number", PolicyBody, `[1e131072]`,
-			[]Error{{FormatInvalid, "", 0, "record 0: the number is outside the range of the PostgreSQL type numeric"}}},
 		{"an object body", PolicyBody, `{"a":{"b":"\u0000"},"c":"\u0000"}`,
 			[]Error{{FormatInvalid, "", -1, `a.b: the string holds the escape \u0000`}}},
 		{"a path longer than 200 characters", PolicyBody, `[{"` + strings.Repeat("p", 250) + `":{"a":1,"a":1}}]`,
@@ -100,21 +98,24 @@ func TestCheckStorableRefusesAValue(t *testing.T) {
 func TestCheckStorableAcceptsAValue(t *testing.T) {
 	cases := []struct {
 		name string
+		kind BodyKind
 		body string
 	}{
-		{"members of one name in two objects", `[{` + viewer + `,"x":{"a":1},"y":{"a":1}}]`},
-		{"a surrogate pair", `[{` + viewer + `,"condition":"\ud83d\ude00"}]`},
-		{"the character U+FFFD written as it is", "[{" + viewer + `,"condition":"` + "\uFFFD" + `"}]`},
-		{"an escape of U+0001", `[{` + viewer + `,"condition":"\u0001"}]`},
-		{"a number exactly at the limit", `[{` + viewer + `,"x":1` + strings.Repeat("0", 63) + `}]`},
-		{"a zero with an exponent at the bound", `[{` + viewer + `,"x":0e1073741823}]`},
-		{"an object body without a refused value", `{"a":1}`},
-		{"a body that is not JSON", `[{"a":"\u0000"`},
-		{"a body that is not UTF-8", "[{\"a\":\"\xff\",\"b\":\"\\u0000\"}]"},
+		{"members of one name in two objects", PolicyBody, `[{` + viewer + `,"x":{"a":1},"y":{"a":1}}]`},
+		{"a surrogate pair", PolicyBody, `[{` + viewer + `,"condition":"\ud83d\ude00"}]`},
+		{"the character U+FFFD written as it is", PolicyBody, "[{" + viewer + `,"condition":"` + "\uFFFD" + `"}]`},
+		{"an escape of U+0001", PolicyBody, `[{` + viewer + `,"condition":"\u0001"}]`},
+		{"a number exactly at the limit in a stored PIP field", PIPBody, `[{"name":"subject.p","defaultValue":1` + strings.Repeat("0", 63) + `}]`},
+		{"a zero with an exponent at the bound in a stored PIP field", PIPBody, `[{"name":"subject.p","defaultValue":0e1073741823}]`},
+		{"an oversized number in an unknown dropped policy field (ADR-0112 R6, R18)", PolicyBody, `[{` + viewer + `,"x":1e131072,"y":[1` + strings.Repeat("0", 100) + `]}]`},
+		{"an oversized number in an unknown dropped PIP field (ADR-0112 R6, R18)", PIPBody, `[{"name":"subject.p","x":1e131072,"tenantId":1` + strings.Repeat("0", 100) + `}]`},
+		{"an object body without a refused value", PolicyBody, `{"a":1}`},
+		{"a body that is not JSON", PolicyBody, `[{"a":"\u0000"`},
+		{"a body that is not UTF-8", PolicyBody, "[{\"a\":\"\xff\",\"b\":\"\\u0000\"}]"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			if got := CheckStorable([]byte(c.body), PolicyBody, 64); got != nil {
+			if got := CheckStorable([]byte(c.body), c.kind, 64); got != nil {
 				t.Errorf("CheckStorable(%.80q) = %+v, want no error", c.body, got)
 			}
 		})
@@ -159,5 +160,47 @@ func TestNumericNumbersRewritesOnlyNumbers(t *testing.T) {
 	want := `{"a":100,"b":"1e2 \"3e1\"","c":[15.0,0,true,null],"1e2":{"d":-0.1}}`
 	if got := string(NumericNumbers([]byte(in))); got != want {
 		t.Errorf("NumericNumbers(%s) = %s, want %s", in, got, want)
+	}
+}
+
+func TestMeasurementNumber(t *testing.T) {
+	cases := []struct{ number, want string }{
+		{"0", "0"},
+		{"-0", "0"},
+		{"-0.0", "0"},
+		{"0.000", "0"},
+		{"1.50", "1.5"},
+		{"1.50e1", "15"},
+		{"15.0", "15"},
+		{"100e-2", "1"},
+		{"1E+2", "100"},
+		{"1e-7", "0.0000001"},
+		{"-0.50e-1", "-0.05"},
+	}
+	for _, c := range cases {
+		if got := MeasurementNumber(c.number); got != c.want {
+			t.Errorf("MeasurementNumber(%q) = %q, want %q", c.number, got, c.want)
+		}
+	}
+}
+
+func TestMeasurementForm(t *testing.T) {
+	// Keys sorted by UTF-8 byte order; minimal escapes (\b, \f, \n, \r, \t, \", \\, \u0001);
+	// raw UTF-8 for <, >, &, U+2028, U+2029; plain numbers without trailing fractional zeros.
+	in := "{\n  \"z\": [15.0, 0.00, -0, 1.50, 1e2],\n  \"a\": \"\\u0008\\u000c\\u0001<>&\u2028\u2029\\\"\\\\\\n\\r\\t\"\n}"
+	want := "{\"a\":\"\\b\\f\\u0001<>&\u2028\u2029\\\"\\\\\\n\\r\\t\",\"z\":[15,0,0,1.5,100]}"
+	got, err := MeasurementForm([]byte(in))
+	if err != nil {
+		t.Fatalf("MeasurementForm: %v", err)
+	}
+	if string(got) != want {
+		t.Errorf("MeasurementForm = %q, want %q", string(got), want)
+	}
+	n, err := MeasurementBytes([]byte(in))
+	if err != nil {
+		t.Fatalf("MeasurementBytes: %v", err)
+	}
+	if n != int64(len(want)) {
+		t.Errorf("MeasurementBytes = %d, want %d", n, len(want))
 	}
 }

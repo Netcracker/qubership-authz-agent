@@ -133,15 +133,15 @@ func validatePIP(tenant string, tenantJSON json.RawMessage, p *model.PIP, allPIP
 		}}
 	}
 
-	var errs []model.Error
 	if tree.PIPs[0].Isolated != "" {
-		errs = append(errs, model.Error{
+		return []model.Error{{
 			Code:    model.ElementUnreadable,
 			Element: p.Name,
 			Record:  -1,
 			Text:    tree.PIPs[0].Isolated,
-		})
+		}}
 	}
+	var errs []model.Error
 	for _, f := range tree.Unsupported() {
 		errs = append(errs, model.Error{
 			Code:    model.FormNotExecutable,
@@ -153,6 +153,149 @@ func validatePIP(tenant string, tenantJSON json.RawMessage, p *model.PIP, allPIP
 
 	validatePIPSemantics(p, pipType, allPIPs, &errs)
 	return errs
+}
+
+// PIPDependencies checks tenant-wide PIP-to-PIP dependencies across a write
+// (ADR-0112 R20, R17). When a write removes a HEADER or TOKEN PIP or changes
+// its pipType to another type while another remaining PIP in afterPIPs still
+// references it in requestAttributes, productMapping, or customMapping,
+// PIPDependencies returns a PIP_NOT_DECLARED or FORMAT_INVALID error for each
+// newly broken reference. References that were already invalid in beforePIPs
+// are not reported. PIPs whose names are in skip were already validated by
+// [PIPs] against the post-write tenant configuration and are skipped to avoid
+// duplicate errors.
+func PIPDependencies(beforePIPs, afterPIPs []model.PIP, skip map[string]struct{}) []model.Error {
+	beforeTypes := make(map[string]string, len(beforePIPs))
+	for i := range beforePIPs {
+		beforeTypes[beforePIPs[i].Name] = normalizedPIPType(&beforePIPs[i])
+	}
+	afterTypes := make(map[string]string, len(afterPIPs))
+	for i := range afterPIPs {
+		afterTypes[afterPIPs[i].Name] = normalizedPIPType(&afterPIPs[i])
+	}
+
+	ordered := slices.Clone(afterPIPs)
+	slices.SortFunc(ordered, func(a, b model.PIP) int {
+		return strings.Compare(a.Name, b.Name)
+	})
+
+	var errs []model.Error
+	for i := range ordered {
+		p := &ordered[i]
+		if _, alreadyChecked := skip[p.Name]; alreadyChecked {
+			continue
+		}
+		pipType := normalizedPIPType(p)
+		for _, ref := range pipSubjectRefs(p, pipType) {
+			afterType, okAfter := afterTypes[ref.attr]
+			if okAfter && (afterType == "HEADER" || afterType == "TOKEN") {
+				continue
+			}
+			beforeType, okBefore := beforeTypes[ref.attr]
+			if !okBefore || (beforeType != "HEADER" && beforeType != "TOKEN") {
+				continue
+			}
+			if !okAfter {
+				errs = append(errs, model.Error{
+					Code:    model.PIPNotDeclared,
+					Element: p.Name,
+					Record:  -1,
+					Text:    fmt.Sprintf("PIP %q referenced in %s is not declared", ref.attr, ref.where),
+				})
+			} else {
+				errs = append(errs, model.Error{
+					Code:    model.FormatInvalid,
+					Element: p.Name,
+					Record:  -1,
+					Text:    fmt.Sprintf("PIP %q referenced in %s must have HEADER or TOKEN type, got %s", ref.attr, ref.where, afterType),
+				})
+			}
+		}
+	}
+	return errs
+}
+
+func normalizedPIPType(p *model.PIP) string {
+	if p.PipType == nil || strings.TrimSpace(*p.PipType) == "" {
+		return "GENERAL"
+	}
+	return *p.PipType
+}
+
+type pipSubjectRef struct {
+	attr  string
+	where string
+}
+
+// pipSubjectRefs returns the deduplicated non-built-in subject.<ident> PIP
+// references carried by p in deterministic order.
+func pipSubjectRefs(p *model.PIP, pipType string) []pipSubjectRef {
+	seen := map[pipSubjectRef]struct{}{}
+	var out []pipSubjectRef
+	add := func(attr, where string) {
+		if isBuiltInPIPSubjectAttr(attr) || !pipNameRE.MatchString(attr) {
+			return
+		}
+		ref := pipSubjectRef{attr: attr, where: where}
+		if _, dup := seen[ref]; !dup {
+			seen[ref] = struct{}{}
+			out = append(out, ref)
+		}
+	}
+	switch pipType {
+	case "GENERAL", "FILTERED":
+		if len(p.RequestAttributes) == 0 {
+			return nil
+		}
+		dec := json.NewDecoder(bytes.NewReader(p.RequestAttributes))
+		dec.UseNumber()
+		var v any
+		if dec.Decode(&v) != nil {
+			return nil
+		}
+		var walk func(val any)
+		walk = func(val any) {
+			switch node := val.(type) {
+			case map[string]any:
+				for _, k := range slices.Sorted(maps.Keys(node)) {
+					walk(node[k])
+				}
+			case []any:
+				for _, item := range node {
+					walk(item)
+				}
+			case string:
+				for _, m := range placeholderRE.FindAllStringSubmatch(node, -1) {
+					if strings.HasPrefix(m[1], "subject.") {
+						add(m[1], "requestAttributes")
+					}
+				}
+			}
+		}
+		walk(v)
+	case "MAPPING":
+		for _, field := range []struct {
+			name string
+			raw  json.RawMessage
+		}{
+			{"productMapping", p.ProductMapping},
+			{"customMapping", p.CustomMapping},
+		} {
+			if len(field.raw) == 0 {
+				continue
+			}
+			var outer map[string]json.RawMessage
+			if json.Unmarshal(field.raw, &outer) != nil {
+				continue
+			}
+			for _, attrKey := range slices.Sorted(maps.Keys(outer)) {
+				if strings.HasPrefix(attrKey, "subject.") {
+					add(attrKey, field.name)
+				}
+			}
+		}
+	}
+	return out
 }
 
 func validatePIPSemantics(p *model.PIP, pipType string, allPIPs map[string]string, errs *[]model.Error) {

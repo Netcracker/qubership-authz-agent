@@ -610,6 +610,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '500':
           $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
   /access/v3/config/pips:
     get:
       operationId: getV3PIPs
@@ -790,6 +792,15 @@ components:
             $ref: '#/components/schemas/Error'
     InternalError:
       description: The database failed. The body carries no detail of the failure.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    ServiceUnavailable:
+      description: |
+        A stored expression references `subject.isM2M` or
+        `subject.serviceAccount` in a form that cannot be projected into the
+        role form.
       content:
         application/json:
           schema:

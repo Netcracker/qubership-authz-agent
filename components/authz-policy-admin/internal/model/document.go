@@ -529,6 +529,112 @@ func Canonical(raw []byte) ([]byte, error) {
 	return NumericNumbers(out), nil
 }
 
+// MeasurementForm encodes raw, a JSON text, in the RFC 8259 measurement form
+// defined by ADR-0112: compact UTF-8 JSON with object keys sorted in UTF-8
+// byte order, minimal string escaping (two-character escapes for ", \, \b, \f,
+// \n, \r, \t; lowercase \u00xx for other U+0000..U+001F; raw UTF-8 for all
+// other scalar values, including U+2028 and U+2029), and plain decimal numbers
+// without exponents, trailing fractional zeros, or a trailing decimal point,
+// with 0 for zero.
+func MeasurementForm(raw []byte) ([]byte, error) {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	var v any
+	if err := dec.Decode(&v); err != nil {
+		return nil, err
+	}
+	var buf bytes.Buffer
+	buf.Grow(len(raw))
+	writeMeasurementValue(&buf, v)
+	return buf.Bytes(), nil
+}
+
+// MeasurementBytes returns the UTF-8 byte length of [MeasurementForm](raw).
+func MeasurementBytes(raw []byte) (int64, error) {
+	b, err := MeasurementForm(raw)
+	if err != nil {
+		return 0, err
+	}
+	return int64(len(b)), nil
+}
+
+func writeMeasurementValue(buf *bytes.Buffer, v any) {
+	switch val := v.(type) {
+	case map[string]any:
+		buf.WriteByte('{')
+		for i, k := range slices.Sorted(maps.Keys(val)) {
+			if i > 0 {
+				buf.WriteByte(',')
+			}
+			writeMeasurementString(buf, k)
+			buf.WriteByte(':')
+			writeMeasurementValue(buf, val[k])
+		}
+		buf.WriteByte('}')
+	case []any:
+		buf.WriteByte('[')
+		for i, elem := range val {
+			if i > 0 {
+				buf.WriteByte(',')
+			}
+			writeMeasurementValue(buf, elem)
+		}
+		buf.WriteByte(']')
+	case string:
+		writeMeasurementString(buf, val)
+	case json.Number:
+		buf.WriteString(MeasurementNumber(string(val)))
+	case bool:
+		if val {
+			buf.WriteString("true")
+		} else {
+			buf.WriteString("false")
+		}
+	case nil:
+		buf.WriteString("null")
+	}
+}
+
+func writeMeasurementString(buf *bytes.Buffer, s string) {
+	const hex = "0123456789abcdef"
+	buf.WriteByte('"')
+	start := 0
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c >= 0x20 && c != '"' && c != '\\' {
+			continue
+		}
+		if start < i {
+			buf.WriteString(s[start:i])
+		}
+		switch c {
+		case '"':
+			buf.WriteString(`\"`)
+		case '\\':
+			buf.WriteString(`\\`)
+		case '\b':
+			buf.WriteString(`\b`)
+		case '\f':
+			buf.WriteString(`\f`)
+		case '\n':
+			buf.WriteString(`\n`)
+		case '\r':
+			buf.WriteString(`\r`)
+		case '\t':
+			buf.WriteString(`\t`)
+		default:
+			buf.WriteString(`\u00`)
+			buf.WriteByte(hex[c>>4])
+			buf.WriteByte(hex[c&0x0f])
+		}
+		start = i + 1
+	}
+	if start < len(s) {
+		buf.WriteString(s[start:])
+	}
+	buf.WriteByte('"')
+}
+
 // CarryUnknownPIPs copies the unknown keys of each stored PIP declaration to
 // the declaration of next with the same name, as [CarryUnknown] does.
 func CarryUnknownPIPs(stored, next []PIP) {
