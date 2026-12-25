@@ -34,11 +34,8 @@ import (
 	"go.yaml.in/yaml/v3"
 )
 
-// oneProvider is an explicit list of trusted providers. With it the chart
-// passes AUTHZ_JWKS_BOOTSTRAP_REQUIRED through as set; with an empty list it
-// builds that variable from AUTHZ_TRUSTED_PROVIDERS, which the agent does not
-// read (ADR-0107 R7).
-var oneProvider = []any{map[string]any{"id": "probe", "issuer": "https://idp.example/realms/probe"}}
+// podNamespace is the namespace that [renderEnv] gives the Pod.
+const podNamespace = "the-namespace-of-the-pod"
 
 // TestChart_RendersWhatTheAgentReads renders the chart with helm template and
 // checks ADR-0107 R1 against the agent. The chart is rendered once with each
@@ -83,9 +80,6 @@ func TestChart_RendersWhatTheAgentReads(t *testing.T) {
 	})
 
 	t.Run("renders each accepted value as the agent reads it", func(t *testing.T) {
-		withProvider := c
-		withProvider.values = maps.Clone(c.values)
-		withProvider.values["AUTHZ_TRUSTED_PROVIDERS"] = oneProvider
 		accepted := make([][]probe, len(c.keys))
 		batches := 0
 		for k, key := range c.keys {
@@ -93,7 +87,7 @@ func TestChart_RendersWhatTheAgentReads(t *testing.T) {
 				continue
 			}
 			for _, p := range c.probes(t, key) {
-				if withProvider.schema.Validate(withProvider.with(key, p)) == nil {
+				if c.schema.Validate(c.with(key, p)) == nil {
 					accepted[k] = append(accepted[k], p)
 				}
 			}
@@ -119,7 +113,7 @@ func TestChart_RendersWhatTheAgentReads(t *testing.T) {
 			}
 		}
 		for i := range batches {
-			values := map[string]any{"AUTHZ_TRUSTED_PROVIDERS": oneProvider}
+			values := map[string]any{}
 			batch := map[string]probe{}
 			for k, key := range c.keys {
 				if len(accepted[k]) == 0 {
@@ -147,11 +141,17 @@ func TestChart_RendersWhatTheAgentReads(t *testing.T) {
 	})
 
 	t.Run("renders the agent's defaults", func(t *testing.T) {
-		env, err := renderEnv(t, map[string]any{"AUTHZ_TRUSTED_PROVIDERS": oneProvider})
+		env, err := renderEnv(t, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
 		for _, name := range slices.Sorted(maps.Keys(env)) {
+			if name == "POD_NAMESPACE" {
+				if env[name] != podNamespace {
+					t.Errorf("the chart renders POD_NAMESPACE=%q, want the namespace of the Pod, %q", env[name], podNamespace)
+				}
+				continue
+			}
 			unset, err := urls.load(name)
 			if err != nil {
 				t.Fatalf("loadConfig() without %s: %v", name, err)
@@ -228,8 +228,13 @@ type manifest struct {
 				Containers []struct {
 					Name string `yaml:"name"`
 					Env  []struct {
-						Name  string  `yaml:"name"`
-						Value *string `yaml:"value"`
+						Name      string  `yaml:"name"`
+						Value     *string `yaml:"value"`
+						ValueFrom struct {
+							FieldRef struct {
+								FieldPath string `yaml:"fieldPath"`
+							} `yaml:"fieldRef"`
+						} `yaml:"valueFrom"`
 					} `yaml:"env"`
 				} `yaml:"containers"`
 			} `yaml:"spec"`
@@ -239,8 +244,9 @@ type manifest struct {
 
 // renderEnv renders the chart with sizing and values and returns the
 // environment of the container authz-agent of the Deployment authz-agent. An
-// entry without a value is an empty variable, as Kubernetes sets it. The error
-// is Helm's, where it refuses the values.
+// entry without a value is an empty variable, as Kubernetes sets it, and one
+// that refers to the namespace of the Pod holds [podNamespace]. The error is
+// Helm's, where it refuses the values.
 func renderEnv(t *testing.T, values map[string]any) (map[string]string, error) {
 	t.Helper()
 	out, err := helmTemplate(t, chartDir, []map[string]any{values})
@@ -267,6 +273,9 @@ func renderEnv(t *testing.T, values map[string]any) (map[string]string, error) {
 				env[entry.Name] = ""
 				if entry.Value != nil {
 					env[entry.Name] = *entry.Value
+				}
+				if entry.ValueFrom.FieldRef.FieldPath == "metadata.namespace" {
+					env[entry.Name] = podNamespace
 				}
 			}
 			return env, nil

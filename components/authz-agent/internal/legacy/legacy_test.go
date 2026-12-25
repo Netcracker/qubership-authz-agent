@@ -15,7 +15,6 @@
 package legacy
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"reflect"
@@ -462,94 +461,6 @@ func TestCheckFilter(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := CheckFilter(tc.resourceType, tc.operation); !reflect.DeepEqual(got, tc.want) {
 				t.Errorf("CheckFilter(%q, %q) = %#v, want %#v", tc.resourceType, tc.operation, got, tc.want)
-			}
-		})
-	}
-}
-
-func TestInput(t *testing.T) {
-	cases := []struct {
-		name    string
-		headers map[string][]string
-		want    map[string]any
-	}{
-		{"the tokens, the request id, and the other headers lowercased",
-			map[string][]string{
-				"Authorization": {"Bearer m2m"}, "Incoming-Token": {"Bearer user"}, "Authorization-Type": {""},
-				"X-Request-Id": {"r1"}, "X-Tenant": {"acme"}, "Host": {"agent"}, "Content-Type": {"application/json"},
-			},
-			map[string]any{
-				"authorizationToken": "Bearer m2m", "subject": "Bearer user", "authorizationType": "",
-				"requestHeaders": map[string]any{"authorization-type": "", "x-tenant": "acme", "host": "agent",
-					"content-type": "application/json"}, "requestId": "r1",
-			}},
-		{"the subject falls back to the admission token",
-			map[string][]string{"Authorization": {"Bearer m2m"}},
-			map[string]any{
-				"authorizationToken": "Bearer m2m", "subject": "Bearer m2m", "authorizationType": "",
-				"requestHeaders": map[string]any{}, "requestId": "",
-			}},
-		{"an authorization type other than anonymous keeps the subject",
-			map[string][]string{"Authorization": {"Bearer m2m"}, "Incoming-Token": {"Bearer user"}, "Authorization-Type": {"Basic"}},
-			map[string]any{
-				"authorizationToken": "Bearer m2m", "subject": "Bearer user", "authorizationType": "Basic",
-				"requestHeaders": map[string]any{"authorization-type": "Basic"}, "requestId": "",
-			}},
-		{"an anonymous caller has no subject and keeps the admission token",
-			map[string][]string{"Authorization": {"Bearer m2m"}, "Incoming-Token": {"Bearer user"}, "Authorization-Type": {" Anonymous "}},
-			map[string]any{
-				"authorizationToken": "Bearer m2m", "subject": "", "authorizationType": " Anonymous ",
-				"requestHeaders": map[string]any{"authorization-type": " Anonymous "}, "requestId": "",
-			}},
-		{"a repeated header contributes its last value",
-			map[string][]string{"Authorization": {"Bearer first", "Bearer last"}, "X-Tenant": {"a", "b"}},
-			map[string]any{
-				"authorizationToken": "Bearer last", "subject": "Bearer last", "authorizationType": "",
-				"requestHeaders": map[string]any{"x-tenant": "b"}, "requestId": "",
-			}},
-		{"no headers at all",
-			nil,
-			map[string]any{
-				"authorizationToken": "", "subject": "", "authorizationType": "",
-				"requestHeaders": map[string]any{}, "requestId": "",
-			}},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := Input(tc.headers); !reflect.DeepEqual(got, tc.want) {
-				t.Errorf("Input(%v) = %#v, want %#v", tc.headers, got, tc.want)
-			}
-		})
-	}
-}
-
-func TestAuthError(t *testing.T) {
-	cases := []struct {
-		name    string
-		result  any
-		status  int
-		body    string
-		refused bool
-	}{
-		{"a decision without authError is not refused", map[string]any{"results": []any{}}, 0, "", false},
-		{"status and message as the policy gave them",
-			map[string]any{"authError": map[string]any{"status": json.Number("403"), "message": "Token has expired"}}, 403, `{"message":"Token has expired"}`, true},
-		{"an authError without fields is 401 unauthorized", map[string]any{"authError": map[string]any{}}, 401, `{"message":"unauthorized"}`, true},
-		{"a status that is not a number is 401",
-			map[string]any{"authError": map[string]any{"status": "403"}}, 401, `{"message":"unauthorized"}`, true},
-		{"a status as a float is truncated",
-			map[string]any{"authError": map[string]any{"status": 403.9}}, 403, `{"message":"unauthorized"}`, true},
-		{"a status as an int is kept",
-			map[string]any{"authError": map[string]any{"status": 429}}, 429, `{"message":"unauthorized"}`, true},
-		{"a message that is not a string is passed on",
-			map[string]any{"authError": map[string]any{"message": map[string]any{"code": json.Number("7")}}}, 401, `{"message":{"code":7}}`, true},
-		{"a null authError still refuses", map[string]any{"authError": nil}, 401, `{"message":"unauthorized"}`, true},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			status, body, refused := AuthError(tc.result)
-			if refused != tc.refused || status != tc.status || string(body) != tc.body {
-				t.Errorf("AuthError(%v) = %d %s %v, want %d %s %v", tc.result, status, body, refused, tc.status, tc.body, tc.refused)
 			}
 		})
 	}

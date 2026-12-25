@@ -946,7 +946,8 @@ func pathBounds(s string, authority int) (start, end int) {
 	return start, end
 }
 
-// maxRealmNameBytes bounds a realm name, in bytes.
+// maxRealmNameBytes bounds a realm name, in bytes. The Limits section of
+// components/authz-agent/README.md lists this limit.
 const maxRealmNameBytes = 255
 
 // checkRealmName accepts a realm name: valid UTF-8 of 1 to 255 bytes, neither

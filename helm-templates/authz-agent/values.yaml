@@ -126,81 +126,24 @@ IMAGE_PULL_POLICY: IfNotPresent
 LOG_LEVEL: info
 
 # authz-agent-specific runtime configuration.
-AUTHZ_TRUSTED_PROVIDERS_FILE: /etc/authz/trusted-providers.json
-
 # Base URL of the platform identity provider — the base only, no realm. This is
 # the same variable, with the same meaning and the same default, that every
 # platform backend already carries (EnvironmentVariables.java). With internal TLS
 # it is `https://identity-provider:8443`.
 #
-# The chart reads it in two places. While AUTHZ_TRUSTED_PROVIDERS below is
-# empty, it builds the issuer `<base>/auth/realms/<realm>` for each realm in
-# AUTHZ_IDP_REALMS (authz-agent-ADR-0075). While M2M_AUTH_MODE is legacy and
-# AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL is empty, it builds the agent's token
-# endpoint from it (authz-agent-ADR-0096 R19). Where the chart builds either
-# one, `helm template` and `helm install` fail on a value that is not an http
-# or https URL with a host.
+# The chart reads it in two places. It builds each address of
+# trustedProviders.identity-provider that is not set from it (authz-agent-ADR-0105
+# R3). While M2M_AUTH_MODE is legacy and AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL is
+# empty, it builds the agent's token endpoint from it (authz-agent-ADR-0096 R19).
+# Where the chart builds an address, `helm template` and `helm install` fail on a
+# value that is not an http or https URL with a host.
 IDENTITY_PROVIDER_URL: http://identity-provider:8080
-# Realms to trust when the provider list is generated. `cloud-common` is the
-# platform M2M realm and is the one marked required — a Pod that cannot reach it
-# does not become Ready. The others are optional: most namespaces genuinely have
-# only some of them, and an absent realm logs one line rather than failing the
-# install.
-#
-# A realm name becomes the provider `id`, so it is constrained to the same
-# character set (`[A-Za-z0-9._-]`) and must be unique — the published index is
-# keyed by id, and two entries sharing one would collapse into a single slot.
-#
-# Setting this to `[]` means NO providers at all, which is a working way to say
-# "the agent trusts nobody yet" but leaves every token-bearing request rejected.
-AUTHZ_IDP_REALMS:
-  - cloud-common
-  - default
-  - cpq
-  - external
-
-# Trusted token providers, rendered into the `<name>-trusted-providers`
-# ConfigMap. See components/authz-agent/internal/authn for the
-# Go-side contract.
-#
-# An entry takes one of two forms and never both (authz-agent-ADR-0075):
-#
-#   - discovery: `issuer` is resolved through
-#     `<issuer>/.well-known/openid-configuration` to a jwks_uri;
-#   - explicit: `jwksUri` is fetched directly, and `issuer` must be absent.
-#
-# `issuer` is an ADDRESS, not a matching rule. The `iss` claim is not validated:
-# tokens are matched to keys by `kid`, so a realm reached through a gateway
-# hostname verifies the same as one reached in-cluster. There is no `algorithms`
-# field — the algorithm comes from the key — and an entry still carrying one is
-# a startup error rather than a warning.
-#
-# `audiences` is optional; when absent, `aud` is not checked at all.
-# `allowMissingAud: true` matters only alongside `audiences`, where it also
-# accepts tokens carrying no aud claim (M2M tokens minted without an audience
-# mapper). Example:
-#
-#   AUTHZ_TRUSTED_PROVIDERS:
-#     - id: cloud-common
-#       issuer: http://identity-provider:8080/auth/realms/cloud-common
-#       audiences: ["account"]
-#       required: true
-#       allowMissingAud: true
-#
-# EMPTY (the default) does NOT mean "trust nobody": the chart generates the list
-# from IDENTITY_PROVIDER_URL and AUTHZ_IDP_REALMS above. Set this to take over.
-# (Emptying AUTHZ_IDP_REALMS as well *does* mean trust nobody.)
-#
-# This ConfigMap can also be edited on a running installation: the agent
-# watches the mounted file and republishes the fetched keys into OPA without a
-# Pod restart (authz-agent-ADR-0070).
-AUTHZ_TRUSTED_PROVIDERS: []
 
 # The two providers of a provider file (authz-agent-ADR-0104, ADR-0105): the
 # platform's Keycloak and the API server of the cluster. The chart builds one
-# file for each, and only the parts named here can change. The agent does not
-# read these files yet: it takes its providers from AUTHZ_TRUSTED_PROVIDERS
-# above, and setting this block changes nothing in an installation.
+# file for each, and only the parts named here can change. The agent accepts a
+# token only where one of the two signed it, and an upgrade that changes this
+# block replaces the Pods.
 trustedProviders:
   identity-provider:
     # The iss of the tokens and the address of the keys, each with {realm} in
@@ -224,47 +167,22 @@ trustedProviders:
     # anonymous request.
     jwksAuthentication: serviceAccountToken
 
-# Address of tenant-manager, used to resolve a realm named by its tenant DISPLAY
-# name. A tenant realm is created by identity-provider with a generated UUID as
-# its name and keeps the readable name only in Keycloak's `displayName`, so
-# `default` — the platform's default tenant — is not a realm anyone can address;
-# the addressable name is a UUID that differs per installation and cannot be
-# written into a chart.
+# Address of tenant-manager, which resolves AUTHZ_DEFAULT_TENANT to its tenant ID
+# through `GET /api/v4/tenant-manager/registration/tenants?dns=<name>`. A tenant
+# is addressed by a generated ID that differs per installation and cannot be
+# written into a chart; `default`, the platform's default tenant, is only its
+# display name.
 #
-# The agent therefore asks tenant-manager
-# `GET /api/v4/tenant-manager/registration/tenants?dns=<name>`, which is
-# unauthenticated, and only AFTER discovery for the configured name has failed —
-# a realm name that works is never second-guessed. If tenant-manager does not
-# answer with an ID, that provider fails as it would have without the lookup.
+# Until the name is resolved, `/ready` answers 503, and so does a check request
+# that needs the default tenant: one that names no tenant, and one whose caller is
+# not an M2M client and has no non-empty `tenant-id` claim. The lookup carries the
+# token M2M_AUTH_MODE chooses, so the agent is not ready without a valid token
+# either. The agent keeps retrying in the background and logs a warning for each
+# failed attempt.
 #
-# tenant-manager also resolves AUTHZ_DEFAULT_TENANT to its tenant ID. Until it
-# does, `/ready` answers 503, and so does a check request that needs the default
-# tenant: one that names no tenant, and one whose caller is not an M2M client
-# and has no non-empty `tenant-id` claim. That request carries the token
-# M2M_AUTH_MODE chooses, so the agent is not ready without a valid token either.
-# The agent keeps retrying in the background and logs a warning for each failed
-# attempt.
-#
-# Empty disables both lookups: the display name is then used as the tenant ID.
-# Set it empty in a namespace with no tenant-manager, or the agent never becomes
-# ready (authz-agent-ADR-0075).
+# Empty turns the lookup off: the display name is then used as the tenant ID. Set
+# it empty in a namespace with no tenant-manager, or the agent never becomes ready.
 AUTHZ_TENANT_MANAGER_URL: http://tenant-manager:8080
-
-# Bootstrap threshold: true = every configured provider must be fetched for the
-# readiness probe to pass, false = one is enough. Applies only to an explicitly
-# configured AUTHZ_TRUSTED_PROVIDERS — a generated list forces `false`, because
-# it names four realms and a typical namespace has one; readiness for it is
-# carried by the `required` marker on cloud-common instead.
-#
-# Independently of this flag, every provider marked `required` must bootstrap for
-# the Pod to be Ready (authz-agent-ADR-0075).
-AUTHZ_JWKS_BOOTSTRAP_REQUIRED: true
-# Per-request timeout and retry count for OIDC discovery and JWKS fetches.
-AUTHZ_JWKS_HTTP_TIMEOUT: 5
-AUTHZ_JWKS_HTTP_RETRIES: 3
-# Seconds between checks of the mounted trusted-providers file. 0 turns the
-# watcher off, making provider changes require a Pod restart.
-AUTHZ_TRUSTED_PROVIDERS_RELOAD_INTERVAL: 30
 
 # The agent's own token, which it sends on the policy pull and on its calls to
 # PIPs, entitlements, User Management, and tenant-manager, is the one that
@@ -330,7 +248,7 @@ AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL: ''
 # Policy delivery configuration (authz-agent-ADR-0071).
 #
 # The agent fetches policies and PIPs from access-control's v3 config API on a
-# configurable interval and publishes them into OPA without a Pod restart.  The
+# configurable interval and applies them without a Pod restart.  The
 # Bearer token it sends is the agent's own token that M2M_AUTH_MODE chooses.
 #
 # PAP is the Policy Administration Point, the service the policies come from;
@@ -343,7 +261,6 @@ AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL: ''
 #   loop off.
 AUTHZ_PAP_CLIENT_SOURCE_URL: ''
 # AUTHZ_PAP_CLIENT_PULL_INTERVAL: seconds between polls.  0 disables the pull.
-#   Same semantic as AUTHZ_TRUSTED_PROVIDERS_RELOAD_INTERVAL.
 AUTHZ_PAP_CLIENT_PULL_INTERVAL: 30
 
 # Display name of the tenant a check request is decided in when it names none

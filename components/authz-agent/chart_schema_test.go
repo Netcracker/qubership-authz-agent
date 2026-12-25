@@ -228,7 +228,6 @@ func (c chart) numberLiterals() []string {
 	literals := []string{
 		"-1", "0", "1",
 		strconv.FormatInt(maxSeconds, 10), strconv.FormatInt(maxSeconds+1, 10),
-		strconv.Itoa(maxRetries), strconv.Itoa(maxRetries + 1),
 		strconv.FormatInt(math.MaxInt64, 10), "9223372036854775808",
 		// Helm reads each of these as a float64 and renders it with int64.
 		"1.0", "-0", "1e+06", "9007199254740993", "1.5",
@@ -460,14 +459,15 @@ func enumReading(property map[string]any, p probe) (as probe, read bool) {
 // chartSetVariables are the variables the agent reads that the chart does not
 // take from the values key of the same name in every render, so that no probe
 // of such a key can be compared with the agent. They are the listen addresses,
-// which the chart fixes, and the client credentials settings, which it passes
-// in legacy only. Of those it fixes all but the token endpoint, which it
+// which the chart fixes, the namespace, which Kubernetes fills in, and the
+// client credentials settings, which the chart passes in legacy only. Of those
+// it fixes all but the token endpoint, which it
 // builds from IDENTITY_PROVIDER_URL where the key
 // AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL is empty (ADR-0096 R19). In hybrid and
 // k8s the chart does not pass that key, and a set value is no reason to refuse
 // the render (R20), so the chart schema leaves its form to the agent.
 var chartSetVariables = map[string]bool{
-	"AUTHZ_PUBLIC_ADDR": true, "AUTHZ_HTTP_ADDR": true,
+	"AUTHZ_PUBLIC_ADDR": true, "AUTHZ_HTTP_ADDR": true, "POD_NAMESPACE": true,
 	"AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL": true, "AUTHZ_CLIENT_CREDENTIALS_CLIENT_ID_FILE": true,
 	"AUTHZ_CLIENT_CREDENTIALS_CLIENT_SECRET_FILE": true, "AUTHZ_CLIENT_CREDENTIALS_RENEW_BEFORE_SECONDS": true,
 }
@@ -484,4 +484,26 @@ func leftToTheAgent(key string, err error) string {
 		}
 	}
 	return ""
+}
+
+// Each of these keys chose how the agent loaded keys before the provider
+// files (ADR-0091 R65).
+func TestTheChartSchemaRefusesARemovedKey(t *testing.T) {
+	c := readChart(t)
+	for key, value := range map[string]any{
+		"AUTHZ_IDP_REALMS":                        []any{"cloud-common"},
+		"AUTHZ_JWKS_BOOTSTRAP_REQUIRED":           true,
+		"AUTHZ_JWKS_HTTP_RETRIES":                 float64(3),
+		"AUTHZ_JWKS_HTTP_TIMEOUT":                 float64(5),
+		"AUTHZ_TRUSTED_PROVIDERS":                 []any{},
+		"AUTHZ_TRUSTED_PROVIDERS_FILE":            "/etc/authz/trusted-providers.json",
+		"AUTHZ_TRUSTED_PROVIDERS_RELOAD_INTERVAL": float64(30),
+	} {
+		t.Run(key, func(t *testing.T) {
+			err := c.schema.Validate(c.with(key, probe{value: value}))
+			if err == nil || !strings.Contains(err.Error(), "'/"+key+"'") {
+				t.Errorf("the chart schema validates %s=%v with the error %v, want one that names the key", key, value, err)
+			}
+		})
+	}
 }

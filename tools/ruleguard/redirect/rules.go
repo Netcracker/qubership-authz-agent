@@ -37,9 +37,8 @@ import "github.com/quasilyte/go-ruleguard/dsl"
 // library that sends with it.
 //
 // The packages left out send no request of the agent's policy decisions and
-// belong to the work on tokens: the M2M token client, the token keys and
-// outbound writer, and authn.go, whose client reads the OIDC discovery
-// document and the signing keys.
+// belong to the work on tokens: the M2M token client, the token keys, and the
+// outbound writer.
 func sendThroughNetHTTP(m dsl.Matcher) {
 	m.Import("net/http")
 	const report = `send with httpclient.Do through a client of httpclient.New, which follows the redirects ` +
@@ -47,16 +46,12 @@ func sendThroughNetHTTP(m dsl.Matcher) {
 	m.Match(`http.Get`, `http.Head`, `http.Post`, `http.PostForm`).
 		Where(m.File().PkgPath.Matches(`^authz-agent/(internal|components)/`) &&
 			!m.File().PkgPath.Matches(`^authz-agent/(internal/httpclient|internal/token/.*|components/authz-agent/internal/m2m)$`) &&
-			!(m.File().PkgPath.Matches(`^authz-agent/components/authz-agent/internal/authn$`) &&
-				m.File().Name.Matches(`^authn\.go$`)) &&
 			!m.File().Name.Matches(`_test\.go$`)).
 		Report(report)
 	m.Match(`$c.Do`, `$c.Get`, `$c.Head`, `$c.Post`, `$c.PostForm`).
 		Where((m["c"].Type.Is(`*http.Client`) || m["c"].Type.Is(`http.Client`)) &&
 			m.File().PkgPath.Matches(`^authz-agent/(internal|components)/`) &&
 			!m.File().PkgPath.Matches(`^authz-agent/(internal/httpclient|internal/token/.*|components/authz-agent/internal/m2m)$`) &&
-			!(m.File().PkgPath.Matches(`^authz-agent/components/authz-agent/internal/authn$`) &&
-				m.File().Name.Matches(`^authn\.go$`)) &&
 			!m.File().Name.Matches(`_test\.go$`)).
 		Report(report)
 }

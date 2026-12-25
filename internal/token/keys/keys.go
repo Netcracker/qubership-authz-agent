@@ -49,16 +49,22 @@ import (
 
 // Defaults of [Options].
 const (
+	// DefaultHTTPTimeout bounds one request for a JWKS. The Limits section of
+	// components/authz-agent/README.md lists this limit.
 	DefaultHTTPTimeout     = 5 * time.Second
 	DefaultRefreshInterval = time.Hour
-	DefaultReloadWait      = 3 * time.Second
+	// DefaultReloadWait bounds the wait of one lookup for an on-demand load.
+	// The Limits section of components/authz-agent/README.md lists this limit.
+	DefaultReloadWait = 3 * time.Second
 )
 
 // The pauses between two attempts of a required source start at
 // defaultFirstRetryDelay and double after every failure, up to maxRetryDelay.
 const (
 	defaultFirstRetryDelay = time.Second
-	maxRetryDelay          = 10 * time.Second
+	// maxRetryDelay is the longest of these pauses. The Limits section of
+	// components/authz-agent/README.md lists this limit.
+	maxRetryDelay = 10 * time.Second
 )
 
 const (
@@ -70,11 +76,13 @@ const (
 	// sees, over all the sources of one provider, per loadWindow. It bounds
 	// what a stream of invented realms and kids costs the server of the
 	// provider. A token that needs a load past the bound is checked against
-	// the keys already loaded.
+	// the keys already loaded. The Limits section of
+	// components/authz-agent/README.md lists this limit.
 	maxLoadsPerMinute = 10
 	// loadWindow is the time over which maxLoadsPerMinute counts loads.
 	loadWindow = time.Minute
-	// defaultMaxRealms bounds the realms a [Set] keeps.
+	// defaultMaxRealms bounds the realms a [Set] keeps. The Limits section of
+	// components/authz-agent/README.md lists this limit.
 	defaultMaxRealms = 1000
 	// reloadConcurrency bounds the sources [Set.Refresh] fetches at a time,
 	// so a reload of every realm does not send them all at once to one

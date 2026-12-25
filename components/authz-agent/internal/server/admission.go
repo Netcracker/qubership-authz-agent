@@ -25,6 +25,7 @@ import (
 	"github.com/gofiber/fiber/v2"
 
 	"authz-agent/components/authz-agent/internal/legacy"
+	"authz-agent/components/authz-agent/internal/snapshot"
 	"authz-agent/internal/token/verify"
 )
 
@@ -69,6 +70,12 @@ type admitted struct {
 	// and the header Authorization-Type is anonymous, in lower case. A user
 	// stays a user whatever the header is.
 	anonymous bool
+}
+
+// subject returns the [snapshot.Subject] of the admitted request c.
+func (a admitted) subject(c *fiber.Ctx) (snapshot.Subject, error) {
+	return snapshot.NewSubject(a.tenant, c.GetReqHeaders(), snapshot.SubjectToken{Payload: a.claims, M2M: a.m2m,
+		Kubernetes: a.kind == verify.KindKubernetes, Anonymous: a.anonymous})
 }
 
 // admit answers the request c in one of three ways. It calls evaluate with a

@@ -11,24 +11,16 @@ MESH_ROUTES_ENABLED: false
 MONITORING_ENABLED: false
 
 # The harness Keycloak. The agent takes its M2M token from the cloud-common
-# realm here, with the parity-m2m client.
+# realm, with the parity-m2m client, and the users of the suite are in parity.
 IDENTITY_PROVIDER_URL: http://idp:8080
+trustedProviders:
+  identity-provider:
+    readinessRealms:
+      - cloud-common
+      - parity
 
-# The parity realm as an explicit trusted provider. `allowMissingAud` is
-# load-bearing: the end-user client of that realm mints tokens without an aud
-# claim on purpose.
-AUTHZ_TRUSTED_PROVIDERS:
-  - id: parity-realm
-    issuer: http://idp:8080/auth/realms/parity
-    audiences:
-      - netcracker
-    required: true
-    allowMissingAud: true
-AUTHZ_JWKS_BOOTSTRAP_REQUIRED: true
-AUTHZ_JWKS_HTTP_TIMEOUT: 2
-AUTHZ_JWKS_HTTP_RETRIES: 20
-
-# No tenant-manager in the harness; an empty value disables realm resolution.
+# No tenant-manager in the harness; an empty value makes default the ID of the
+# default tenant.
 AUTHZ_TENANT_MANAGER_URL: ""
 
 # The suite seeds policies and PIPs through the authz-policy-admin stub,

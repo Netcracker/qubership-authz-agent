@@ -13,9 +13,8 @@
 // limitations under the License.
 
 // authz-agent is the authorization agent as one service: the HTTP surface
-// the clients call, the embedded policy engine, and the loops that feed it
-// with the trusted providers' keys, the policies and PIPs, and the agent's
-// own token.
+// the clients call, and the loops that feed it with the trusted providers'
+// keys, the policies and PIPs, and the agent's own token.
 package main
 
 import (
@@ -39,8 +38,6 @@ import (
 	"github.com/netcracker/qubership-core-lib-go/v3/serviceloader"
 	"github.com/prometheus/client_golang/prometheus"
 
-	"authz-agent/components/authz-agent/internal/authn"
-	"authz-agent/components/authz-agent/internal/engine"
 	"authz-agent/components/authz-agent/internal/m2m"
 	"authz-agent/components/authz-agent/internal/pull"
 	"authz-agent/components/authz-agent/internal/server"
@@ -48,7 +45,7 @@ import (
 	"authz-agent/internal/httpclient"
 	"authz-agent/internal/regobuiltins"
 	"authz-agent/internal/regogen"
-	"authz-agent/policies"
+	"authz-agent/internal/token/keys"
 )
 
 var logger logging.Logger
@@ -92,40 +89,35 @@ func init() {
 }
 
 func main() {
-	cfg, err := loadConfig(os.Environ(), m2m.DefaultTokenFile)
+	os.Exit(run(os.Environ(), m2m.DefaultTokenFile, keys.Dir))
+}
+
+// run runs the agent with the settings in environ, its token file, and the
+// provider directory providersDir until a signal stops it or a surface fails,
+// and returns the exit status of the process. It logs why the agent stops
+// where that status is not 0.
+//
+// The surfaces listen before the keys, the policies, and the default tenant
+// arrive: what is missing keeps /ready at 503 and never ends the process.
+func run(environ []string, tokenFile, providersDir string) int {
+	cfg, err := loadConfig(environ, tokenFile)
 	if err != nil {
 		logStop("configuration: %v", err)
-		os.Exit(1)
+		return 1
 	}
 	if choice := cfg.tokenChoice(); choice != "" {
 		logger.Infof("authz-agent: %s", choice)
 	}
-	modules, err := policies.Modules()
+	check, err := newTokenCheck(providersDir, cfg.Namespace, logger)
 	if err != nil {
-		logStop("policies: %v", err)
-		os.Exit(1)
-	}
-	eng, err := engine.New(engine.Options{Modules: modules})
-	if err != nil {
-		logStop("policy engine: %v", err)
-		os.Exit(1)
-	}
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	defer stop()
-
-	// The trusted providers' keys are fetched before the service listens:
-	// a token cannot be verified without them, and the outcome, whatever
-	// it is, goes into the health report.
-	var providers *authn.Manager
-	if cfg.Authn.File != "" {
-		providers = authn.New(cfg.Authn, eng, logger)
-		providers.Bootstrap(ctx)
+		logStop("trusted providers: %v", err)
+		return 1
 	}
 	tokens := m2m.New(cfg.M2M, logger)
 	table, err := regogen.DefaultTable()
 	if err != nil {
 		logStop("specification table: %v", err)
-		os.Exit(1)
+		return 1
 	}
 	pipLog := regobuiltins.NewPIPLog(logger)
 	snapshots := snapshot.New(snapshot.Config{
@@ -136,14 +128,18 @@ func main() {
 	defaultTenant, err := newDefaultTenant(cfg, tokens, logger)
 	if err != nil {
 		logStop("configuration of AUTHZ_TENANT_MANAGER_URL: %v", err)
-		os.Exit(1)
+		return 1
 	}
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
 	puller := newPuller(ctx, cfg.Pull, tokens)
+	ready := &readiness{keys: check.keys, policies: puller.Status, defaultTenant: defaultTenant.ID, defaultTenantName: cfg.DefaultTenant}
 	opts := server.Options{
 		Log:     logger,
 		PullNow: puller.PullNow,
 		Health: func() server.Report {
-			return report(providers, puller, snapshots, unresolvedTenant(cfg.DefaultTenant, defaultTenant))
+			h := snapshots.Health()
+			return server.Report{Unready: ready.unmet(), Snapshots: &h}
 		},
 		Snapshots:     snapshots,
 		DefaultTenant: defaultTenant.ID,
@@ -152,26 +148,25 @@ func main() {
 	internal, err := fiberserver.New(internalConfig()).WithPrometheus("/prometheus").Process()
 	if err != nil {
 		logStop("fiber: %v", err)
-		os.Exit(1)
+		return 1
 	}
 	public, err := fiberserver.New(publicConfig()).Process()
 	if err != nil {
 		logStop("fiber: %v", err)
-		os.Exit(1)
+		return 1
 	}
-	srv := server.Register(internal, eng, opts)
+	srv := server.Register(internal, opts)
 	// /prometheus serves the default registry
 	registerMetrics(prometheus.DefaultRegisterer, snapshots, puller, pipLog, srv)
-	srv.RegisterPublic(public)
+	srv.RegisterPublic(public, check.verifier)
 
 	go puller.Run(ctx)
 	go defaultTenant.Run(ctx)
-	if providers != nil {
-		go providers.Run(ctx)
+	check.run(ctx)
+	if serve(ctx, stop, cfg, public, internal) {
+		return 1
 	}
-	if serve(ctx, stop, cfg, len(modules), public, internal) {
-		os.Exit(1)
-	}
+	return 0
 }
 
 // sourceHTTP returns what makes the calls of the sources of a decision
@@ -197,14 +192,14 @@ func registerMetrics(reg prometheus.Registerer, snapshots *snapshot.Registry, pu
 }
 
 // serve binds the sockets of the public and the internal surface, logs the
-// startup line with the number of policy modules, and runs both surfaces
-// through [serveUntilShutdown]. It reports whether the service failed: a
-// socket that could not be bound, or a surface that ended on its own.
+// startup line, and runs both surfaces through [serveUntilShutdown]. It
+// reports whether the service failed: a socket that could not be bound, or a
+// surface that ended on its own.
 //
 // Both sockets are bound before either surface serves, so an address
 // already in use fails the start rather than leaving one surface up; the
 // public socket is closed again when the internal one cannot be bound.
-func serve(ctx context.Context, stop func(), cfg config, modules int, public, internal *fiber.App) bool {
+func serve(ctx context.Context, stop func(), cfg config, public, internal *fiber.App) bool {
 	publicSocket, err := net.Listen("tcp", cfg.PublicAddr)
 	if err != nil {
 		logStop("public listener on AUTHZ_PUBLIC_ADDR=%q: %v", cfg.PublicAddr, err)
@@ -216,8 +211,7 @@ func serve(ctx context.Context, stop func(), cfg config, modules int, public, in
 		logStop("internal listener on AUTHZ_HTTP_ADDR=%q: %v", cfg.Addr, err)
 		return true
 	}
-	logger.Infof("authz-agent: %d policy modules, public surface on %s, internal surface on %s",
-		modules, cfg.PublicAddr, cfg.Addr)
+	logger.Infof("authz-agent: public surface on %s, internal surface on %s", cfg.PublicAddr, cfg.Addr)
 	return serveUntilShutdown(ctx, stop, []surface{
 		{"public", public, publicSocket},
 		{"internal", internal, internalSocket},
@@ -241,8 +235,9 @@ const shutdownTimeout = 10 * time.Second
 
 // serveUntilShutdown runs the surfaces until ctx ends and shuts them down
 // together, so that each stops accepting connections at once and the requests
-// still in the handlers of all of them share [shutdownTimeout]. It reports whether a surface ended on its own, which is a failed start rather
-// than a shutdown; stop ends ctx for the rest of the process when one does.
+// still in the handlers of all of them share [shutdownTimeout]. It reports
+// whether a surface ended on its own, which is a failed start rather than a
+// shutdown; stop ends ctx for the rest of the process when one does.
 func serveUntilShutdown(ctx context.Context, stop func(), surfaces []surface) bool {
 	// A surface that ends on its own cancels the signal context, and the
 	// caller then ends the other one and the loops; one that ends because
@@ -294,25 +289,4 @@ func logStop(format string, args ...any) {
 		logger.SetLevel(logging.LvlError)
 	}
 	logger.Errorf(format, args...)
-}
-
-// report composes the state of the loops: the trusted providers' outcome
-// under the bootstrap rules decides Healthy, and the policies' first load
-// decides Loaded; the state of every tenant's snapshot goes along, and so does
-// unresolvedTenant. providers may be nil; puller and snapshots may not.
-func report(providers *authn.Manager, puller *pull.Puller, snapshots *snapshot.Registry,
-	unresolvedTenant string) server.Report {
-	r := server.Report{Healthy: true}
-	if providers != nil {
-		healthy, message, configError, details := authn.Evaluate(providers.Status())
-		if !healthy {
-			r.Healthy, r.Message, r.ConfigError, r.Bootstrap = false, message, configError, details
-		}
-	}
-	status := puller.Status()
-	r.Loaded, r.Waiting = status.PoliciesLoaded, status.Waiting
-	h := snapshots.Health()
-	r.Snapshots = &h
-	r.UnresolvedTenant = unresolvedTenant
-	return r
 }

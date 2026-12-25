@@ -33,9 +33,8 @@ type FilterRequest struct {
 
 // Filter answers req with the snapshot of req.Tenant: the rows of
 // req.ResourceType the subject may read with the operation, READ where the
-// request names none. A subject whose roles the agent refuses
-// ([regogen.Subject.RolesRefused]), and then a tenant without a snapshot, give
-// DENY with the reason that [Registry.Decide] gives. The operation ALL gives
+// request names none. A tenant without a snapshot gives DENY with the reason
+// that [Registry.Decide] gives. The operation ALL gives
 // DENY. A filter over its size limit gives DENY too, and Filter counts it and
 // logs a warning. The error is not a denial. An error that wraps a badrequest.Error fails the
 // request because a value of the subject that the request carries is too big to
@@ -47,10 +46,6 @@ func (r *Registry) Filter(ctx context.Context, req FilterRequest) (regogen.Filte
 	if req.Operation != nil && *req.Operation != "" {
 		op = *req.Operation
 	}
-	subj := subjectOf(req.Subject)
-	if subj.RolesRefused {
-		return regogen.FilterAnswer{Result: regogen.FilterDeny, Reason: ReasonRolesRefused}, nil
-	}
 	s, ok := r.Snapshot(req.Tenant)
 	if !ok {
 		return regogen.FilterAnswer{Result: regogen.FilterDeny, Reason: fmt.Sprintf(ReasonNoTenant, req.Tenant)}, nil
@@ -60,7 +55,7 @@ func (r *Registry) Filter(ctx context.Context, req FilterRequest) (regogen.Filte
 	}
 	body := regogen.Body{Operation: op, ResourceType: req.ResourceType}
 	m := s.Filter.ForBody(body)
-	in, _, ctx := r.prepare(ctx, m, req.Subject, subj)
+	in, _, ctx := r.prepare(ctx, m, req.Subject)
 	if m.Iterates {
 		in.LoadScope = func() *regogen.Scope {
 			// Filter reads the same passes again when it renders the predicates.

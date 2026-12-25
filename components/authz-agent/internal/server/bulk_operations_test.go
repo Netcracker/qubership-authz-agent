@@ -33,7 +33,7 @@ func TestBulkOperations_EachItemIsDecidedOnItsOwnResource(t *testing.T) {
 	for _, condition := range []string{"resource.b == 'x'", "resource..secret IS NOT NULL"} {
 		t.Run(condition, func(t *testing.T) {
 			reg := registry(t, `{"policySets": [`+tenantSet("a", condition)+`]}`)
-			app := newPublicAppOver(t, map[string]string{"internals.rego": admissionStub}, inTenantA(reg))
+			app := newPublicAppOver(t, parityTokens, inTenantA(reg))
 			const body = `[{"id":"x","type":"doc","operations":["read","write"],"resource":{"b":"x","c":{"secret":1}}},
 				{"id":"y","type":"doc","operations":["read","write"],"resource":{"b":"y","c":{}}},
 				{"id":"z","type":"doc","operations":["read"],"resource":{"b":"x","secret":2}}]`

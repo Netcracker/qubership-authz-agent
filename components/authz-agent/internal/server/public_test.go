@@ -16,10 +16,11 @@ package server
 
 import (
 	"context"
-	"encoding/json"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -29,8 +30,8 @@ import (
 	"github.com/netcracker/qubership-core-lib-go/v3/context-propagation/ctxhelper"
 	"github.com/netcracker/qubership-core-lib-go/v3/context-propagation/ctxmanager"
 
-	"authz-agent/components/authz-agent/internal/engine"
 	"authz-agent/components/authz-agent/internal/snapshot"
+	"authz-agent/internal/regobuiltins"
 	"authz-agent/internal/regogen"
 )
 
@@ -55,48 +56,47 @@ func newPublicApp(t *testing.T) *fiber.App {
 // routes, as the platform's Fiber builder installs it in main.
 func newPublicAppWithLog(t *testing.T, log Logger) *fiber.App {
 	t.Helper()
-	return newPublicAppOver(t, map[string]string{"internals.rego": admissionStub},
+	return newPublicAppOver(t, parityTokens,
 		Options{Log: log, Snapshots: registry(t, publicSets), DefaultTenant: func() string { return "default" }})
 }
 
 // registry is a snapshot registry loaded with the policy sets of sets and
 // no PIPs.
-func registry(t *testing.T, sets string) *snapshot.Registry {
+func registry(t testing.TB, sets string) *snapshot.Registry {
 	t.Helper()
 	return registryWithPIPs(t, sets, `{"pips": []}`)
 }
 
 // registryWithPIPs is a snapshot registry loaded with the policy sets of
-// sets and the PIP declarations of pips.
-func registryWithPIPs(t *testing.T, sets, pips string) *snapshot.Registry {
+// sets and the PIP declarations of pips, which calls them.
+func registryWithPIPs(t testing.TB, sets, pips string) *snapshot.Registry {
 	t.Helper()
 	tab, err := regogen.DefaultTable()
 	if err != nil {
 		t.Fatal(err)
 	}
-	reg := snapshot.New(snapshot.Config{}, tab, quietLoader{})
+	reg := snapshot.New(snapshot.Config{HTTP: &regobuiltins.HTTP{Token: func() (string, error) { return "own", nil }}}, tab, quietLoader{})
 	if _, err := reg.Load(context.Background(), []byte(sets), []byte(pips)); err != nil {
 		t.Fatal(err)
 	}
 	return reg
 }
 
-// newPublicAppOver builds the public surface over modules, with
-// data.users.admin set to root and the platform's context middleware ahead
-// of the routes, as the platform's Fiber builder installs it in main.
-func newPublicAppOver(t *testing.T, modules map[string]string, opts Options) *fiber.App {
+// newPublicAppOver builds the public surface, which verifies tokens, with the
+// platform's context middleware ahead of the routes, as the platform's Fiber
+// builder installs it in main.
+func newPublicAppOver(t *testing.T, tokens tokenClaims, opts Options) *fiber.App {
 	t.Helper()
-	eng, err := engine.New(engine.Options{Modules: modules})
-	if err != nil {
-		t.Fatalf("engine: %v", err)
-	}
-	if err := eng.Put(context.Background(), []string{"users"}, map[string]any{"admin": "root"}); err != nil {
-		t.Fatal(err)
-	}
-	srv := Register(fiber.New(fiber.Config{Immutable: true, DisableStartupMessage: true}), eng, opts)
+	return publicApp(tokens.sign(t), opts)
+}
+
+// publicApp is the public surface that verifier checks the tokens of, as
+// newPublicAppOver builds it.
+func publicApp(verifier tokenVerifier, opts Options) *fiber.App {
+	srv := Register(fiber.New(fiber.Config{Immutable: true, DisableStartupMessage: true}), opts)
 	app := fiber.New(fiber.Config{Immutable: true, StrictRouting: true, CaseSensitive: true, DisableStartupMessage: true})
 	app.Use(platformContext)
-	srv.RegisterPublic(app)
+	srv.RegisterPublic(app, verifier)
 	return app
 }
 
@@ -153,7 +153,7 @@ func sendFor(t *testing.T, app *fiber.App, method, path, body string, headers ma
 	return resp.StatusCode, string(raw), resp.Header
 }
 
-var admin = map[string]string{"Authorization": "Bearer m2m", "Incoming-Token": "Bearer admin"}
+var admin = map[string]string{"Authorization": "Bearer m2m", "Incoming-Token": "Bearer u1"}
 
 // contextIDs keeps the request id of the context every line was written
 // under, which is the id the platform log format prints as request_id.
@@ -184,22 +184,9 @@ func platformContext(c *fiber.Ctx) error {
 	return c.Next()
 }
 
-// requestIDPolicy refuses every request with the id the policy read from
-// the input as its message, so a test can read input.requestId from the
-// response.
-const requestIDPolicy = `package authorize_internals
-
-import rego.v1
-
-admission := {"authError": {"status": 403, "message": input.requestId}}
-`
-
-// TestPublic_TheRequestIdNamesTheRequestEverywhere: a policy reads the input
-// and a log line reads the propagated context, so support holding one of two
-// ids finds nothing under the other. A request that arrives without an
-// X-Request-Id is given one, and the context built from that same absent
-// header holds an id of its own, which the generated one replaces; a request
-// that brings an id keeps it in all three places.
+// The response and every line of the log carry one id, so that support finds a
+// request under either: the id the caller sent, else a generated one, which the
+// context built from the headers as they arrived does not hold yet.
 func TestPublic_TheRequestIdNamesTheRequestEverywhere(t *testing.T) {
 	ctxmanager.Register(baseproviders.Get())
 	for _, tc := range []struct{ name, given string }{
@@ -208,71 +195,23 @@ func TestPublic_TheRequestIdNamesTheRequestEverywhere(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			lines := &contextIDs{}
-			app := newPublicAppOver(t, map[string]string{"internals.rego": requestIDPolicy}, Options{Log: lines})
-
-			resp := checkResourceWithID(t, app, tc.given)
-			defer func() { _ = resp.Body.Close() }()
-
-			read := idThePolicyRead(t, resp, tc.given)
-			if got := resp.Header.Get(fiber.HeaderXRequestID); got != read {
-				t.Errorf("the response carries request id %q, want %q, the one the policy read", got, read)
+			headers := maps.Clone(admin)
+			if tc.given != "" {
+				headers[fiber.HeaderXRequestID] = tc.given
 			}
-			assertLinesCarry(t, lines, read)
+
+			code, _, header := callForHeaders(t, newPublicAppWithLog(t, lines), http.MethodPost, "/access/v1/check/resource",
+				`{"type":"ORDER","operation":"READ"}`, headers)
+
+			got := header.Get(fiber.HeaderXRequestID)
+			if code != http.StatusOK || (tc.given != "" && got != tc.given) || (tc.given == "" && len(got) != 36) {
+				t.Errorf("POST /access/v1/check/resource with the id %q = %d with the id %q, want 200 and that id, or a UUID for none",
+					tc.given, code, got)
+			}
+			if want := []string{got}; !slices.Equal(lines.seen, want) {
+				t.Errorf("request ids of the lines of the log = %q, want %q", lines.seen, want)
+			}
 		})
-	}
-}
-
-// checkResourceWithID sends one legacy check, under the given request id when
-// it is not empty, and fails the test unless requestIDPolicy refuses it.
-func checkResourceWithID(t *testing.T, app *fiber.App, given string) *http.Response {
-	t.Helper()
-	req := httptest.NewRequest(http.MethodPost, "/access/v1/check/resource",
-		strings.NewReader(`{"type":"ORDER","operation":"READ"}`))
-	req.Header.Set("Incoming-Token", "Bearer admin")
-	if given != "" {
-		req.Header.Set(fiber.HeaderXRequestID, given)
-	}
-	resp, err := app.Test(req, 5000)
-	if err != nil {
-		t.Fatalf("POST /access/v1/check/resource: %v", err)
-	}
-	checkAgainstSpec(t, app, req, resp.StatusCode)
-	if resp.StatusCode != http.StatusForbidden {
-		t.Fatalf("POST /access/v1/check/resource = %d, want 403", resp.StatusCode)
-	}
-	return resp
-}
-
-// idThePolicyRead is the input.requestId the refusal carries: the id the
-// caller gave, or a generated UUID when it gave none.
-func idThePolicyRead(t *testing.T, resp *http.Response, given string) string {
-	t.Helper()
-	var refusal struct {
-		Message string `json:"message"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&refusal); err != nil {
-		t.Fatalf("the refusal is not JSON: %v", err)
-	}
-	if given != "" && refusal.Message != given {
-		t.Fatalf("the policy read request id %q, want %q, the one the caller sent", refusal.Message, given)
-	}
-	if given == "" && len(refusal.Message) != 36 {
-		t.Fatalf("the policy read request id %q, want a generated UUID", refusal.Message)
-	}
-	return refusal.Message
-}
-
-// assertLinesCarry fails unless every line the request produced was written
-// under want, and unless it produced any.
-func assertLinesCarry(t *testing.T, lines *contextIDs, want string) {
-	t.Helper()
-	if len(lines.seen) == 0 {
-		t.Fatal("no line was written under the request's context, so the id it carries cannot be checked")
-	}
-	for i, got := range lines.seen {
-		if got != want {
-			t.Errorf("line %d was written under request id %q, want %q, the one the policy read", i+1, got, want)
-		}
 	}
 }
 
@@ -299,8 +238,8 @@ func TestPublic_CheckResource(t *testing.T) {
 }
 
 // TestPublic_CheckResource_Refusals: a request the legacy API rejects is a
-// 400 with the legacy message before any policy runs; a request the policy
-// refuses carries the authError's status and message; and a GET reaches
+// 400 with the legacy message before any policy runs; a request without a token
+// is a 401 with an empty body; and a GET reaches
 // the handler like a POST, so its empty body is what is rejected.
 func TestPublic_CheckResource_Refusals(t *testing.T) {
 	app := newPublicApp(t)
@@ -313,7 +252,7 @@ func TestPublic_CheckResource_Refusals(t *testing.T) {
 		{"an empty body", http.MethodPost, ``, admin, 400, `{"message":"bad request"}`},
 		{"a missing type", http.MethodPost, `{"resource":{"id":"1"}}`, admin, 400, `{"message":"The request 'type' cannot be empty"}`},
 		{"an empty operation", http.MethodPost, `{"type":"ORDER","operation":""}`, admin, 400, `{"message":"The request 'operation' cannot be empty"}`},
-		{"no subject", http.MethodPost, `{"type":"ORDER","operation":"READ"}`, nil, 403, `{"message":"no subject"}`},
+		{"no token", http.MethodPost, `{"type":"ORDER","operation":"READ"}`, nil, 401, ``},
 		{"a GET without a body", http.MethodGet, ``, admin, 400, `{"message":"bad request"}`},
 	}
 	for _, tc := range cases {
@@ -470,7 +409,7 @@ func TestPublicFilter_WritesMarkupCharactersAsTheyAre(t *testing.T) {
 			"tenantId": "default", "rules": [{"ruleId": "r", "target": "operation == 'READ'", "effect": "ALLOW",
 				"tenantId": "default", "rsqlPredicate": "n<5", "sqlPredicate": "n>5 & m",
 				"mongodbPredicate": "{n: '<&>'}"}]}]}]}`
-	app := newPublicAppOver(t, map[string]string{"internals.rego": admissionStub},
+	app := newPublicAppOver(t, parityTokens,
 		Options{Snapshots: registry(t, sets), DefaultTenant: func() string { return "default" }})
 	const want = `{"calculationResult":"USE_FILTER_CONDITION","filterCondition":null,` +
 		`"mongodbFilterCondition":"{{n: '<&>'}}","rsqlFilterCondition":"n<5","sqlFilterCondition":"n>5 & m",` +
@@ -486,7 +425,7 @@ func TestPublicFilter_WritesMarkupCharactersAsTheyAre(t *testing.T) {
 // /internal/v1/decision-logs included, is 404 {"message":"not found"}.
 func TestPublic_Surface(t *testing.T) {
 	app := newPublicApp(t)
-	authorize := `{"input":{"subject":"Bearer admin","resources":[{"resourceType":"ORDER","operation":"READ"}]}}`
+	authorize := `{"input":{"subject":"Bearer u1","resources":[{"resourceType":"ORDER","operation":"READ"}]}}`
 	cases := []struct {
 		name, method, path, body string
 		status                   int
@@ -513,40 +452,6 @@ func TestPublic_Surface(t *testing.T) {
 	}
 }
 
-// TestPublic_HealthLeavesOutTheTenants: the public /health answers the
-// verdict and counts the tenants, whose IDs and refusals are not for a
-// caller of the check routes; the internal /health keeps them.
-func TestPublic_HealthLeavesOutTheTenants(t *testing.T) {
-	snapshots := &snapshot.Health{Tenants: []snapshot.TenantHealth{{Tenant: "PARITY_TENANT", Dropped: []string{"PARITY_SET"}}}}
-	cases := []struct {
-		name   string
-		report Report
-		public string
-	}{
-		{"healthy", Report{Healthy: true, Snapshots: snapshots}, `{"status":"healthy","tenants":1,"served":0,"rejected":0,"failing":0}`},
-		{"unhealthy", Report{Message: "bootstrap threshold not met", Snapshots: snapshots}, `{"status":"unhealthy","tenants":1,"served":0,"rejected":0,"failing":0}`},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			eng, err := engine.New(engine.Options{Modules: map[string]string{"internals.rego": admissionStub}})
-			if err != nil {
-				t.Fatalf("engine: %v", err)
-			}
-			internal := fiber.New(fiber.Config{DisableStartupMessage: true})
-			srv := Register(internal, eng, Options{Health: func() Report { return tc.report }})
-			public := fiber.New(fiber.Config{DisableStartupMessage: true})
-			srv.RegisterPublic(public)
-
-			if _, body, _ := call(t, public, http.MethodGet, "/health", "", nil); body != tc.public {
-				t.Errorf("public GET /health = %s, want %s", body, tc.public)
-			}
-			if _, body, _ := call(t, internal, http.MethodGet, "/health", "", nil); !strings.Contains(body, "PARITY_TENANT") {
-				t.Errorf("internal GET /health = %s, want the tenant PARITY_TENANT in it", body)
-			}
-		})
-	}
-}
-
 // TestPublic_CheckRoutesIgnoreExplain: a check route reads no query
 // parameter beyond the ones its request shape names, so ?explain=full gets
 // the same answer as the plain request.
@@ -561,8 +466,9 @@ func TestPublic_CheckRoutesIgnoreExplain(t *testing.T) {
 }
 
 // TestPublic_HealthCountsTheTenantsWithoutNamingThem: the public /health
-// gives the status and the tenant counts, healthy or not, and no tenant,
-// set, PIP, or reason, which the internal /health gives to the operator.
+// gives the status and the tenant counts, whether or not the service is ready,
+// and no tenant, set, PIP, or reason, which the internal /health gives to the
+// operator.
 func TestPublic_HealthCountsTheTenantsWithoutNamingThem(t *testing.T) {
 	snapshots := &snapshot.Health{Tenants: []snapshot.TenantHealth{
 		{Tenant: "PARITY_TENANT_A", Ready: true, Failures: []snapshot.Failure{{Set: "PARITY_SET", Reason: "PARITY_REASON"}}},
@@ -573,23 +479,20 @@ func TestPublic_HealthCountsTheTenantsWithoutNamingThem(t *testing.T) {
 	cases := []struct {
 		name   string
 		report Report
-		status int
 		want   string
 	}{
-		{"healthy", Report{Healthy: true, Snapshots: snapshots}, 200, `{"status":"healthy",` + counts},
-		{"unhealthy", Report{Message: "PARITY_MESSAGE", ConfigError: "PARITY_CONFIG", Snapshots: snapshots}, 503, `{"status":"unhealthy",` + counts},
-		{"healthy without a registry", Report{Healthy: true}, 200, `{"status":"healthy"}`},
-		{"unhealthy without a registry", Report{Message: "PARITY_MESSAGE"}, 503, `{"status":"unhealthy"}`},
+		{"ready", Report{Snapshots: snapshots}, `{"status":"healthy",` + counts},
+		{"not ready", Report{Unready: []string{"PARITY_CONDITION"}, Snapshots: snapshots}, `{"status":"healthy",` + counts},
+		{"without a registry", Report{Unready: []string{"PARITY_CONDITION"}}, `{"status":"healthy"}`},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			app := newPublicAppOver(t, map[string]string{"internals.rego": admissionStub},
-				Options{Health: func() Report { return tc.report }})
+			app := newPublicAppOver(t, parityTokens, Options{Health: func() Report { return tc.report }})
 
 			code, body, _ := call(t, app, http.MethodGet, "/health", "", nil)
 
-			if code != tc.status || body != tc.want {
-				t.Errorf("GET /health = %d %s, want %d %s", code, body, tc.status, tc.want)
+			if code != 200 || body != tc.want {
+				t.Errorf("public GET /health = %d %s, want 200 %s", code, body, tc.want)
 			}
 		})
 	}

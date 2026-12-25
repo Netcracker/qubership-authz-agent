@@ -16,8 +16,8 @@ package snapshot
 
 import (
 	"encoding/json"
+	"fmt"
 	"maps"
-	"reflect"
 	"testing"
 
 	"authz-agent/internal/jsonvalue"
@@ -26,7 +26,7 @@ import (
 func TestNewSubject_ThePIPsGetNoTokenOfTheCaller(t *testing.T) {
 	headers := map[string][]string{"Authorization": {"Bearer m2m"}, "Incoming-Token": {"eyJ.user.jwt"},
 		"X-Request-Id": {"abc"}, "X-Corr": {"c0", "c1"}, "Host": {"agent"}}
-	sub, err := NewSubject("a", headers, nil)
+	sub, err := NewSubject("a", headers, SubjectToken{Payload: json.RawMessage(`{}`)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -41,82 +41,41 @@ func TestNewSubject_ThePIPsGetNoTokenOfTheCaller(t *testing.T) {
 	}
 }
 
-func TestNewSubject_ARequestWithoutASubjectTokenIsAnonymous(t *testing.T) {
-	for _, tc := range []struct {
-		name    string
-		headers map[string][]string
-		want    bool
-	}{
-		{"Authorization alone", map[string][]string{"Authorization": {"Bearer a"}}, false},
-		{"Incoming-Token alone", map[string][]string{"Incoming-Token": {"Bearer u"}}, false},
-		{"no token", map[string][]string{"Host": {"agent"}}, true},
-		{"Authorization-Type anonymous", map[string][]string{"Authorization": {"Bearer a"},
-			"Incoming-Token": {"Bearer u"}, "Authorization-Type": {" Anonymous "}}, true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			sub, err := NewSubject("a", tc.headers, nil)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if sub.Anonymous != tc.want {
-				t.Errorf("NewSubject(%v).Anonymous = %v, want %v", tc.headers, sub.Anonymous, tc.want)
-			}
-		})
-	}
-}
-
 func TestNewSubject_TheClaimsAreThePayloadObject(t *testing.T) {
-	for _, tc := range []struct {
-		name    string
-		payload any
-		want    string
-	}{
-		{"an object", map[string]any{"sub": "u1", "n": json.Number("12345678901234567890")},
-			`{"n":12345678901234567890,"sub":"u1"}`},
-		{"a string", "u1", `{}`},
-		{"none", nil, `{}`},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			sub, err := NewSubject("a", nil, tc.payload)
-			if err != nil {
-				t.Fatal(err)
-			}
-			want, err := jsonvalue.Decode([]byte(tc.want))
-			if err != nil {
-				t.Fatal(err)
-			}
-			if !reflect.DeepEqual(any(sub.Claims), want) {
-				t.Errorf("NewSubject(payload %v).Claims = %v, want %s", tc.payload, sub.Claims, tc.want)
+	const payload = `{"sub": "u1", "n": 12345678901234567890}`
+	sub, err := NewSubject("a", nil, SubjectToken{Payload: json.RawMessage(payload)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := jsonvalue.Encode(sub.Claims), `{"sub":"u1","n":12345678901234567890}`; got != want {
+		t.Errorf("NewSubject(payload %s).Claims = %s, want %s", payload, got, want)
+	}
+}
+
+func TestNewSubject_RefusesAPayloadThatIsNotAnObject(t *testing.T) {
+	for _, payload := range []string{``, `"u1"`, `null`, `{"sub": "u1"`} {
+		t.Run(payload, func(t *testing.T) {
+			if sub, err := NewSubject("a", nil, SubjectToken{Payload: json.RawMessage(payload)}); err == nil {
+				t.Errorf("NewSubject(payload %s) = %+v, want an error", payload, sub)
 			}
 		})
 	}
 }
 
-func TestNewSubject_M2MFollowsThePayload(t *testing.T) {
-	user := map[string][]string{"Authorization": {"Bearer a"}}
-	anonymous := map[string][]string{"Authorization": {"Bearer a"}, "Authorization-Type": {"anonymous"}}
-	role := map[string]any{"realm_access": map[string]any{"roles": []any{"ROLE_M2M"}}}
-	for _, tc := range []struct {
-		name    string
-		headers map[string][]string
-		payload any
-		want    bool
-	}{
-		{"a user", user, map[string]any{"sub": "u1"}, false},
-		{"the role ROLE_M2M", user, role, true},
-		{"level key-manager", user, map[string]any{"level": "key-manager"}, true},
-		{"level external", user, map[string]any{"level": "external"}, false},
-		{"an anonymous request with the role ROLE_M2M", anonymous, role, true},
-		{"an anonymous request with the token of a user", anonymous, map[string]any{"sub": "u1"}, false},
-		{"no payload", user, nil, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			sub, err := NewSubject("a", tc.headers, tc.payload)
+func TestNewSubject_TheKindIsTheOneOfTheToken(t *testing.T) {
+	type kind struct{ M2M, Kubernetes, Anonymous bool }
+	// headers and claims that would name another kind
+	headers := map[string][]string{"Authorization-Type": {"anonymous"}}
+	payload := json.RawMessage(`{"realm_access": {"roles": ["ROLE_M2M"]}, "kubernetes.io": {}}`)
+	for _, want := range []kind{{}, {M2M: true}, {Kubernetes: true}, {Anonymous: true}} {
+		t.Run(fmt.Sprintf("%+v", want), func(t *testing.T) {
+			sub, err := NewSubject("a", headers, SubjectToken{Payload: payload, M2M: want.M2M,
+				Kubernetes: want.Kubernetes, Anonymous: want.Anonymous})
 			if err != nil {
 				t.Fatal(err)
 			}
-			if sub.M2M != tc.want {
-				t.Errorf("NewSubject(%v, payload %v).M2M = %t, want %t", tc.headers, tc.payload, sub.M2M, tc.want)
+			if got := (kind{sub.M2M, sub.Kubernetes, sub.Anonymous}); got != want {
+				t.Errorf("NewSubject(%+v) = %+v, want %+v", want, got, want)
 			}
 		})
 	}

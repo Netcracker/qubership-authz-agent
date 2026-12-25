@@ -39,24 +39,38 @@ func TestSubject_ARecordedRequestIsProjectedAsTheServerProjectsIt(t *testing.T) 
 	}
 }
 
-func TestSubject_TheRecordedAnonymityMustMatchTheHeaders(t *testing.T) {
+func TestSubject_TheRecordedAnonymityMustMatchTheRequest(t *testing.T) {
+	const user, service = `{"sub": "u1"}`, `{"realm_access": {"roles": ["ROLE_M2M"]}}`
+	withType := func(typ string) map[string]string {
+		return map[string]string{"Authorization": "Bearer a", "Authorization-Type": typ}
+	}
 	for _, tc := range []struct {
-		name      string
-		headers   map[string]string
-		anonymous bool
-		wantErr   bool
+		name, claims string
+		headers      map[string]string
+		anonymous    bool // of the service
 	}{
-		{"a token, recorded as a user", map[string]string{"Authorization": "Bearer a"}, false, false},
-		{"no token, recorded as a user", map[string]string{"X-Corr": "c"}, false, true},
-		{"Authorization-Type anonymous, recorded as anonymous",
-			map[string]string{"Authorization": "Bearer a", "Authorization-Type": "anonymous"}, true, false},
-		{"a token, recorded as anonymous", map[string]string{"Authorization": "Bearer a"}, true, true},
+		{"an M2M token", service, map[string]string{"Authorization": "Bearer a"}, false},
+		{"an M2M token with Authorization-Type anonymous", service, withType("anonymous"), true},
+		{"an M2M token with Authorization-Type Anonymous", service, withType("Anonymous"), false},
+		{"a user with Authorization-Type anonymous", user, withType("anonymous"), false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := Subject("a", tc.headers, nil, tc.anonymous)
-			if (err != nil) != tc.wantErr {
-				t.Errorf("Subject(%v, anonymous=%v) error = %v, want an error: %v", tc.headers, tc.anonymous, err, tc.wantErr)
+			for _, recorded := range []bool{false, true} {
+				sub, err := Subject("a", tc.headers, &tc.claims, recorded)
+				if (err == nil) != (recorded == tc.anonymous) || sub.Anonymous != tc.anonymous {
+					t.Errorf("Subject(recorded anonymous=%v) = anonymous %v, error %v; the service reads anonymous=%v",
+						recorded, sub.Anonymous, err, tc.anonymous)
+				}
 			}
 		})
+	}
+}
+
+func TestSubject_RefusesARequestRecordedWithoutAToken(t *testing.T) {
+	for _, anonymous := range []bool{false, true} {
+		if _, err := Subject("a", map[string]string{"X-Corr": "c"}, nil, anonymous); err == nil {
+			t.Errorf("Subject(no token, recorded anonymous=%v) = no error, want one: the service answers it with 401",
+				anonymous)
+		}
 	}
 }

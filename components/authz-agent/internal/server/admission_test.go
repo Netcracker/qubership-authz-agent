@@ -32,7 +32,6 @@ import (
 	"github.com/netcracker/qubership-core-lib-go/v3/context-propagation/ctxmanager"
 	"github.com/valyala/fasthttp"
 
-	"authz-agent/internal/token/keys"
 	"authz-agent/internal/token/tokentest"
 	"authz-agent/internal/token/verify"
 )
@@ -114,14 +113,7 @@ func newAdmissionBench(t *testing.T) *admissionBench {
 	b := &admissionBench{issuer: tokentest.NewIssuer(), cluster: tokentest.NewIssuer(), defaultTenant: "d", seen: &observed{}}
 	t.Cleanup(b.issuer.Close)
 	t.Cleanup(b.cluster.Close)
-	set, err := keys.New(b.issuer.Config(), keys.Options{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := set.Refresh(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	b.verifier = verify.New(set, verify.Options{})
+	b.verifier = verifierOn(t, b.issuer)
 	b.clusterVerifier = verify.New(b.cluster.KubernetesKeys(), verify.Options{Admit: func(*verify.Token) *verify.Error { return nil }})
 	b.admission = &admission{verifier: b, defaultTenant: func() string {
 		b.seen.defaultReads++
@@ -148,20 +140,11 @@ func newAdmissionBench(t *testing.T) *admissionBench {
 	return b
 }
 
-// token returns a token of the user sub that holds more, a JSON object, over
-// the claims every token has. The payload holds each value of more as it is
-// written there, escapes included.
+// token returns a token of the user sub that holds more, a JSON object.
 func (b *admissionBench) token(t *testing.T, sub, more string) string {
 	t.Helper()
-	extra := map[string]json.RawMessage{}
-	if err := json.Unmarshal([]byte(more), &extra); err != nil {
-		t.Fatal(err)
-	}
-	claims := b.issuer.Claims()
+	claims := claimsWith(t, b.issuer, more)
 	claims["sub"] = sub
-	for name, value := range extra {
-		claims[name] = value
-	}
 	return b.issuer.Sign(claims)
 }
 

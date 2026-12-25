@@ -58,17 +58,14 @@ func (s *RuntimeSuite) TestCheckResource() {
 		body := map[string]interface{}{
 			"type": "ATTACHMENT", "operation": "READ", "resource": map[string]interface{}{},
 		}
-		code, _ := s.post("/access/v1/check/resource", h, body)
-		s.Require().Equal(401, code)
+		s.postRefusedWith401("/access/v1/check/resource", h, body, challengeInvalidToken)
 	})
 
 	s.Step("check_resource.no_token.401", func() {
 		body := map[string]interface{}{
 			"type": "ATTACHMENT", "operation": "READ", "resource": map[string]interface{}{},
 		}
-		code, b := s.post("/access/v1/check/resource", jsonHeader(), body)
-		s.Require().Equal(401, code)
-		s.Assert().NotEmpty(jsonObj(b)["message"], "legacy 401 must include message")
+		s.postRefusedWith401("/access/v1/check/resource", jsonHeader(), body, challengeNoToken)
 	})
 
 	// A user's token without a tenant-id claim reaches only the default
@@ -219,13 +216,10 @@ func (s *RuntimeSuite) TestCheckResource() {
 		body := map[string]interface{}{
 			"type": "ATTACHMENT", "operation": "READ", "resource": map[string]interface{}{},
 		}
-		code, b := s.post("/access/v1/check/resource", h, body)
-		s.Require().Equal(401, code)
-		s.Assert().Equal("Token is not a valid JWT", jsonObj(b)["message"])
+		s.postRefusedWith401("/access/v1/check/resource", h, body, challengeInvalidToken)
 	})
 
-	// The admission token has to carry the Bearer scheme: a valid token sent
-	// without it fails admission, and the response names the scheme.
+	// A valid token sent without the Bearer scheme is no bearer token.
 	s.Step("check_resource.authorization_without_bearer.401", func() {
 		h := map[string]string{
 			"Content-Type":  "application/json",
@@ -234,9 +228,7 @@ func (s *RuntimeSuite) TestCheckResource() {
 		body := map[string]interface{}{
 			"type": "ATTACHMENT", "operation": "READ", "resource": map[string]interface{}{},
 		}
-		code, b := s.post("/access/v1/check/resource", h, body)
-		s.Require().Equal(401, code)
-		s.Assert().Equal("Authorization scheme must be Bearer", jsonObj(b)["message"])
+		s.postRefusedWith401("/access/v1/check/resource", h, body, challengeNoToken)
 	})
 
 	// A subject token without the Bearer scheme fails authentication after

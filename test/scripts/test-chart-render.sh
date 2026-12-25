@@ -14,11 +14,9 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# Chart-render assertions for the trusted-provider constructor.
-#
-# The constructor is the one piece of this feature with no unit test behind it:
-# what it produces is a rendered ConfigMap, and the only way to be sure a plain
-# `helm install` points the agent at the platform IdP is to render it and look.
+# Chart-render assertions: what the charts of the agent and of the policy admin
+# stub render from their values. TestChart_BuildsProviderFilesThatTheAgentReads
+# in components/authz-agent checks the content of the provider files.
 set -euo pipefail
 
 # A command that fails outside a check, such as a render assigned to a variable,
@@ -59,23 +57,6 @@ fail() {
 
 pass() {
   echo "ok: $*"
-}
-
-# Renders the chart and extracts the trusted-providers document as JSON.
-providers_json() {
-  helm template t "${CHART_DIR}" -f "${SIZING}" "$@" \
-    | yq_providers
-}
-
-# The rendered ConfigMap embeds the document as a literal block. Pull it out
-# without a YAML dependency: the block is the only thing between the
-# `trusted-providers.json: |-` marker and the next unindented key.
-yq_providers() {
-  awk '
-    /^  trusted-providers\.json: \|-$/ {capture=1; next}
-    capture && /^    / {sub(/^    /, ""); print; next}
-    capture {capture=0}
-  '
 }
 
 # The documents the checks below read, each rendered on its own with
@@ -314,72 +295,9 @@ env_value() {
   env_value_of "${CHART_DIR}" "${name}" "$@"
 }
 
-# ── Default install: the platform convention, not an empty list ──────────
-
-default_providers="$(providers_json)"
-
-if [[ "$(jq -r '.providers | length' <<<"${default_providers}")" == "4" ]]; then
-  pass "a default install generates one provider per platform realm"
-else
-  fail "expected 4 generated providers, got: ${default_providers}"
-fi
-
-if [[ "$(jq -r '.providers[0].issuer' <<<"${default_providers}")" == "http://identity-provider:8080/auth/realms/cloud-common" ]]; then
-  pass "the issuer is composed as <IDENTITY_PROVIDER_URL>/auth/realms/<realm>"
-else
-  fail "unexpected composed issuer: $(jq -c '.providers[0]' <<<"${default_providers}")"
-fi
-
-if [[ "$(jq -r '[.providers[] | select(.required == true) | .id] | join(",")' <<<"${default_providers}")" == "cloud-common" ]]; then
-  pass "cloud-common alone is required; the other realms may be absent"
-else
-  fail "expected only cloud-common to be required: ${default_providers}"
-fi
-
-# A generated entry that carried audiences would reject every token minted for
-# a different client, which is not what "trust this realm" is meant to mean.
-if [[ "$(jq -r '[.providers[] | select(has("audiences"))] | length' <<<"${default_providers}")" == "0" ]]; then
-  pass "generated entries carry no audiences, so aud is not checked for them"
-else
-  fail "generated entries must not set audiences: ${default_providers}"
-fi
-
-# No entry may carry the removed field — pap-client rejects the file outright.
-if [[ "$(jq -r '[.providers[] | select(has("algorithms"))] | length' <<<"${default_providers}")" == "0" ]]; then
-  pass "no generated entry carries the removed 'algorithms' field"
-else
-  fail "'algorithms' was removed from the schema: ${default_providers}"
-fi
-
-if [[ "$(env_value AUTHZ_JWKS_BOOTSTRAP_REQUIRED)" == "false" ]]; then
-  pass "a generated list forces the permissive bootstrap threshold"
-else
-  fail "expected AUTHZ_JWKS_BOOTSTRAP_REQUIRED=false for a generated list"
-fi
-
-# ── Overridden realm list and base URL ───────────────────────────────────
-
-overridden="$(providers_json \
-  --set-json 'AUTHZ_IDP_REALMS=["cloud-common","tenant-a"]' \
-  --set IDENTITY_PROVIDER_URL=https://identity-provider:8443)"
-
-expected='https://identity-provider:8443/auth/realms/tenant-a'
-if [[ "$(jq -r '.providers[1].issuer' <<<"${overridden}")" == "${expected}" ]]; then
-  pass "the realm list and base URL are both overridable"
-else
-  fail "expected ${expected}, got: ${overridden}"
-fi
+# ── The addresses the agent is given ─────────────────────────────────────
 
 # A trailing slash on the base URL must not produce a doubled separator.
-slashed="$(providers_json \
-  --set-json 'AUTHZ_IDP_REALMS=["cloud-common"]' \
-  --set IDENTITY_PROVIDER_URL=http://identity-provider:8080/)"
-
-if [[ "$(jq -r '.providers[0].issuer' <<<"${slashed}")" == "http://identity-provider:8080/auth/realms/cloud-common" ]]; then
-  pass "a trailing slash on IDENTITY_PROVIDER_URL is absorbed"
-else
-  fail "trailing slash leaked into the issuer: ${slashed}"
-fi
 slashed_token_url="$(env_value AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL --set IDENTITY_PROVIDER_URL=http://identity-provider:8080/)"
 if [[ "${slashed_token_url}" == "http://identity-provider:8080/auth/realms/cloud-common/protocol/openid-connect/token" ]]; then
   pass "a trailing slash on IDENTITY_PROVIDER_URL is absorbed in the token URL"
@@ -387,40 +305,16 @@ else
   fail "trailing slash leaked into AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL: ${slashed_token_url}"
 fi
 
-# ── An explicit list wins outright ───────────────────────────────────────
-
-explicit="$(providers_json \
-  --set-json 'AUTHZ_TRUSTED_PROVIDERS=[{"id":"kc","jwksUri":"http://kc:8080/certs","audiences":["app"],"required":true}]')"
-
-if [[ "$(jq -r '.providers | length' <<<"${explicit}")" == "1" && "$(jq -r '.providers[0].jwksUri' <<<"${explicit}")" == "http://kc:8080/certs" ]]; then
-  pass "an explicit AUTHZ_TRUSTED_PROVIDERS replaces the generated list"
-else
-  fail "explicit providers were not used verbatim: ${explicit}"
-fi
-
-# Probed with `false` rather than the default `true`: values.yaml already
-# defaults this to true, so asserting `true` would also pass if the helper
-# hard-coded it and proved nothing.
-if [[ "$(env_value AUTHZ_JWKS_BOOTSTRAP_REQUIRED \
-  --set-json 'AUTHZ_TRUSTED_PROVIDERS=[{"id":"kc","jwksUri":"http://kc:8080/certs"}]' \
-  --set AUTHZ_JWKS_BOOTSTRAP_REQUIRED=false)" == "false" ]]; then
-  pass "an explicit list keeps the operator's bootstrap threshold"
-else
-  fail "expected the configured AUTHZ_JWKS_BOOTSTRAP_REQUIRED to survive"
-fi
-
-# ── Realm resolution is wired and disable-able ───────────────────────────
-
 if [[ "$(env_value AUTHZ_TENANT_MANAGER_URL)" == "http://tenant-manager:8080" ]]; then
-  pass "the agent is pointed at tenant-manager for realm display-name resolution"
+  pass "the agent is pointed at tenant-manager for the lookup of the default tenant"
 else
   fail "expected AUTHZ_TENANT_MANAGER_URL to default to the in-namespace tenant-manager"
 fi
 
-# A namespace without tenant-manager must be able to turn resolution off, and an
-# empty value is how pap-client is told to skip it entirely.
+# A namespace without tenant-manager must be able to turn the lookup off, and an
+# empty value is how the agent is told to skip it.
 if [[ -z "$(env_value AUTHZ_TENANT_MANAGER_URL --set AUTHZ_TENANT_MANAGER_URL=)" ]]; then
-  pass "realm resolution can be disabled by emptying AUTHZ_TENANT_MANAGER_URL"
+  pass "the lookup of the default tenant can be turned off by emptying AUTHZ_TENANT_MANAGER_URL"
 else
   fail "expected an empty AUTHZ_TENANT_MANAGER_URL to render empty"
 fi
@@ -441,20 +335,17 @@ else
 fi
 # Helm reads a number in a values file as a float and prints a large one with an
 # exponent, which the agent refuses as seconds.
-large_numbers="$(for name in AUTHZ_PIP_TIMEOUT AUTHZ_JWKS_HTTP_TIMEOUT \
-  AUTHZ_TRUSTED_PROVIDERS_RELOAD_INTERVAL AUTHZ_PAP_CLIENT_PULL_INTERVAL; do
+large_numbers="$(for name in AUTHZ_PIP_TIMEOUT AUTHZ_PAP_CLIENT_PULL_INTERVAL; do
   printf '%s=%s ' "${name}" "$(env_value "${name}" --set-json "${name}=1000000")"
 done)"
-if [[ "${large_numbers}" != *e+* && "$(grep -o '=1000000 ' <<<"${large_numbers}" | wc -l | tr -d ' ')" == 4 ]]; then
+if [[ "${large_numbers}" != *e+* && "$(grep -o '=1000000 ' <<<"${large_numbers}" | wc -l | tr -d ' ')" == 2 ]]; then
   pass "a seven-digit number of seconds renders as digits"
 else
   fail "the value 1000000 renders as ${large_numbers}, expected each of them as 1000000"
 fi
 # Where the schema is skipped, a value that is not a whole number fails the
-# render naming the key, instead of becoming 0, which turns the pull or the
-# provider reload off.
-for name in AUTHZ_PIP_TIMEOUT AUTHZ_JWKS_HTTP_TIMEOUT AUTHZ_JWKS_HTTP_RETRIES \
-  AUTHZ_TRUSTED_PROVIDERS_RELOAD_INTERVAL AUTHZ_PAP_CLIENT_PULL_INTERVAL; do
+# render naming the key, instead of becoming 0, which turns the pull off.
+for name in AUTHZ_PIP_TIMEOUT AUTHZ_PAP_CLIENT_PULL_INTERVAL; do
   if ! rendered="$(helm template t "${CHART_DIR}" -f "${SIZING}" --set-json "${name}=null" --show-only templates/deployment.yaml 2>&1)"; then
     fail "${name}=null should leave the variable unset, and the render fails: $(head -3 <<<"${rendered}")"
   elif grep -q "name: ${name}$" <<<"${rendered}"; then
@@ -471,48 +362,6 @@ for name in AUTHZ_PIP_TIMEOUT AUTHZ_JWKS_HTTP_TIMEOUT AUTHZ_JWKS_HTTP_RETRIES \
     fi
   done
 done
-
-# ── Emptying the realm list means no providers, and says so ──────────────
-
-emptied="$(providers_json --set-json 'AUTHZ_IDP_REALMS=[]')"
-
-if [[ "$(jq -r '.providers | length' <<<"${emptied}")" == "0" ]]; then
-  pass "an empty AUTHZ_IDP_REALMS generates no providers (documented in values.yaml)"
-else
-  fail "expected no providers for an empty realm list: ${emptied}"
-fi
-
-# ── The schema rejects a half-filled entry ───────────────────────────────
-
-if helm template t "${CHART_DIR}" -f "${SIZING}" \
-  --set-json 'AUTHZ_TRUSTED_PROVIDERS=[{"id":"kc","issuer":"http://kc:8080/realms/x","jwksUri":"http://kc:8080/certs"}]' \
-  >/dev/null 2>&1; then
-  fail "an entry setting both issuer and jwksUri must be rejected by the schema"
-else
-  pass "an entry setting both issuer and jwksUri is rejected at render time"
-fi
-
-if helm template t "${CHART_DIR}" -f "${SIZING}" \
-  --set-json 'AUTHZ_TRUSTED_PROVIDERS=[{"id":"kc","issuer":"http://kc:8080/realms/x","algorithms":["RS256"]}]' \
-  >/dev/null 2>&1; then
-  fail "an entry carrying the removed 'algorithms' field must be rejected"
-else
-  pass "an entry carrying the removed 'algorithms' field is rejected at render time"
-fi
-
-# A realm name becomes a provider id, so it inherits the id character set; and
-# two identical realms would collapse into one slot of the published byId map.
-if helm template t "${CHART_DIR}" -f "${SIZING}" --set-json 'AUTHZ_IDP_REALMS=["has space"]' >/dev/null 2>&1; then
-  fail "a realm name outside the provider-id character set must be rejected"
-else
-  pass "a realm name outside the provider-id character set is rejected"
-fi
-
-if helm template t "${CHART_DIR}" -f "${SIZING}" --set-json 'AUTHZ_IDP_REALMS=["cpq","cpq"]' >/dev/null 2>&1; then
-  fail "a duplicated realm must be rejected — it would collapse in the byId index"
-else
-  pass "a duplicated realm is rejected"
-fi
 
 # ── The agent Pod (authz-agent-ADR-0080) ─────────────────────────────────
 #
@@ -564,7 +413,7 @@ done
 # The M2M identity, which a platform install takes through a projected
 # service-account token. The default above does not render it.
 k8s_m2m="$(helm template t "${CHART_DIR}" -f "${SIZING}" --set M2M_AUTH_MODE=k8s)"
-if [[ "${k8s_m2m}" == *"serviceAccountToken"* && "${k8s_m2m}" != *"client-credentials"* ]]; then
+if [[ "${k8s_m2m}" == *"path: netcracker/token"* && "${k8s_m2m}" != *"client-credentials"* ]]; then
   pass "the agent Pod takes the projected token in M2M_AUTH_MODE k8s"
 else
   fail "the agent Pod does not take the projected token in M2M_AUTH_MODE k8s"
@@ -574,37 +423,39 @@ if [[ "${k8s_m2m}" != *"AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL"* ]]; then
 else
   fail "the agent Pod still sets AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL in M2M_AUTH_MODE k8s"
 fi
-# The token lands at /var/run/secrets/tokens/netcracker/token, where the
-# platform's charts put the netcracker-audience token and the agent reads its
-# own token from.
-token_summary="path=$(field "${k8s_m2m}" path:) audience=$(field "${k8s_m2m}" audience:) mount=$(field "$(grep -A1 'name: projected-tokens' <<<"${k8s_m2m}" | tail -1)" mountPath:)"
-if [[ "${token_summary}" == "path=netcracker/token audience=netcracker mount=/var/run/secrets/tokens" ]]; then
-  pass "the projected token is mounted at the platform's path, where the agent reads it"
-else
-  fail "the projected token renders ${token_summary}, expected path=netcracker/token audience=netcracker mount=/var/run/secrets/tokens"
-fi
-if [[ "${all_manifests}" == *"client-credentials"* && "${all_manifests}" != *"serviceAccountToken"* ]]; then
+if [[ "${all_manifests}" == *"client-credentials"* && "${all_manifests}" != *"path: netcracker/token"* ]]; then
   pass "the agent Pod takes the client-credentials Secret in M2M_AUTH_MODE legacy"
 else
   fail "the agent Pod does not take the client-credentials Secret in M2M_AUTH_MODE legacy"
 fi
 
-# The token endpoint is built from IDENTITY_PROVIDER_URL, so an install that
-# names its providers itself still needs that URL unless the kubelet supplies
-# the token.
-explicit_providers='AUTHZ_TRUSTED_PROVIDERS=[{"id":"p","issuer":"http://idp/auth/realms/p"}]'
-no_idp="$(helm template t "${CHART_DIR}" -f "${SIZING}" --set-json "${explicit_providers}" --set IDENTITY_PROVIDER_URL= 2>&1 || true)"
-no_idp_k8s="$(helm template t "${CHART_DIR}" -f "${SIZING}" --set-json "${explicit_providers}" --set IDENTITY_PROVIDER_URL= --set M2M_AUTH_MODE=k8s 2>&1 || true)"
-if [[ "${no_idp}" == *"IDENTITY_PROVIDER_URL is empty. While M2M_AUTH_MODE is legacy"* && "${no_idp_k8s}" == *"kind: Deployment"* ]]; then
-  pass "an empty IDENTITY_PROVIDER_URL stops the render only where the agent fetches its own token"
-else
-  fail "with AUTHZ_TRUSTED_PROVIDERS set and IDENTITY_PROVIDER_URL empty, the render $(grep -m1 -o 'Error:.*' <<<"${no_idp}" || echo 'succeeds'), and with M2M_AUTH_MODE=k8s it $(grep -m1 -o 'Error:.*' <<<"${no_idp_k8s}" || echo 'succeeds'); expected the first to fail naming IDENTITY_PROVIDER_URL and the second to succeed"
-fi
+# The chart needs IDENTITY_PROVIDER_URL for each address that the values leave
+# out, and for no other reason.
+own_issuer='trustedProviders.identity-provider.issuerTemplate=https://sso/realms/{realm}'
+own_jwks='trustedProviders.identity-provider.jwksUri=http://idp/realms/{realm}/certs'
+while IFS='|' read -r left_out own mode want; do
+  sets=(--set IDENTITY_PROVIDER_URL= --set "M2M_AUTH_MODE=${mode}")
+  for set in ${own}; do
+    sets+=(--set-string "${set}")
+  done
+  got="$(helm template t "${CHART_DIR}" -f "${SIZING}" "${sets[@]}" 2>&1 || true)"
+  if [[ -n "${want}" && "${got}" == *"IDENTITY_PROVIDER_URL is empty. ${want}"* ]] ||
+    [[ -z "${want}" && "${got}" == *"kind: Deployment"* ]]; then
+    pass "with IDENTITY_PROVIDER_URL empty and the values leaving out ${left_out}, the render ${want:+fails and names the reason}${want:-succeeds}"
+  else
+    fail "with IDENTITY_PROVIDER_URL empty and the values leaving out ${left_out}, the render $(grep -m1 -o 'Error:.*' <<<"${got}" || echo 'succeeds'); expected ${want:-it to succeed}"
+  fi
+done <<EOF
+the token endpoint|${own_issuer} ${own_jwks}|legacy|While M2M_AUTH_MODE is legacy
+the issuer|${own_jwks}|k8s|While trustedProviders.identity-provider.issuerTemplate is not set
+the address of the keys|${own_issuer}|k8s|While trustedProviders.identity-provider.jwksUri is not set
+nothing|${own_issuer} ${own_jwks}|k8s|
+EOF
 
 # Every setting the service reads has to reach it, and the objects it reads
 # them from have to be mounted.
 for env_name in AUTHZ_PUBLIC_ADDR AUTHZ_HTTP_ADDR \
-  AUTHZ_TRUSTED_PROVIDERS_FILE AUTHZ_JWKS_BOOTSTRAP_REQUIRED AUTHZ_PAP_CLIENT_SOURCE_URL \
+  POD_NAMESPACE AUTHZ_PAP_CLIENT_SOURCE_URL \
   AUTHZ_PAP_CLIENT_PULL_INTERVAL AUTHZ_ENTITLEMENTS_URL; do
   if [[ "${all_manifests}" == *"name: ${env_name}"* ]]; then
     pass "the agent Pod sets ${env_name}"
@@ -613,7 +464,7 @@ for env_name in AUTHZ_PUBLIC_ADDR AUTHZ_HTTP_ADDR \
   fi
 done
 
-for volume in "authz-agent-trusted-providers" "authz-agent-client-credentials"; do
+for volume in "authz-agent-provider-files" "authz-agent-client-credentials"; do
   if [[ "${all_manifests}" == *"${volume}"* ]]; then
     pass "the agent Pod mounts ${volume}"
   else
@@ -752,9 +603,9 @@ else
   fail "a gateway registers /access/v1/authorize, which the agent does not serve"
 fi
 
-# /health answers once the trusted providers are in order and /ready once every
-# tenant has a snapshot too, so a Pod waiting for its policy source is held out
-# of the Service instead of being restarted.
+# /ready waits for what the agent depends on and /health does not, so a Pod
+# waiting for its policy source is held out of the Service instead of being
+# restarted.
 if [[ "${all_manifests}" == *"path: /ready"* && "${all_manifests}" == *"path: /health"* ]]; then
   pass "the agent Pod probes /ready for readiness and /health for liveness"
 else

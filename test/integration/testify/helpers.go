@@ -42,7 +42,11 @@ type RuntimeConfig struct {
 	KcAdminUser           string
 	KcPassword            string
 	KcTokenScope          string
-	KcExpiredWaitSeconds  int
+	// KcExpiredWaitSeconds is how long the suite waits after it acquired the
+	// tokens of the expired client before it uses them as expired ones
+	// (KC_EXPIRED_WAIT_SECONDS): their lifetime of 5 seconds and the 30 seconds
+	// by which the agent accepts a token after its exp, with a margin.
+	KcExpiredWaitSeconds int
 	// KcTenantBaseURL is the base URL of a tenant realm that Keycloak names by
 	// an identifier and the tenant-manager emulator knows by the name the
 	// chart configures; KcUnregisteredTenantBaseURL is the base URL of a
@@ -86,7 +90,7 @@ type RuntimeConfig struct {
 // well-formed: the suite runs inside the cluster, where every target is
 // reachable by Service name.
 func LoadConfig() RuntimeConfig {
-	waitSec := 6
+	waitSec := 40
 	if v := os.Getenv("KC_EXPIRED_WAIT_SECONDS"); v != "" {
 		if n, err := strconv.Atoi(v); err == nil {
 			waitSec = n

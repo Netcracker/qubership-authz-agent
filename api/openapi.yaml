@@ -23,8 +23,8 @@ info:
     claim still works.
 
     Notation:
-      - `bearerAuth` covers the `Authorization: Bearer <jwt>` admission
-        token applied across the public surface. The legacy
+      - `bearerAuth` covers the `Authorization: Bearer <jwt>` token of the
+        caller, which every check route requires. The legacy
         `Incoming-Token` and `Authorization-Type` headers are
         modelled as per-operation header parameters because they are
         optional supplements, not standalone auth schemes.
@@ -92,20 +92,13 @@ paths:
         '400':
           $ref: '#/components/responses/InvalidResource'
         '401':
-          description: Authentication failure.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/LegacyErrorResponse'
-              examples:
-                missing_token:
-                  value: { "message": "Authorization token is missing" }
+          $ref: '#/components/responses/TokenRefused'
         '403':
           $ref: '#/components/responses/CallerTenantMismatch'
         '413':
           $ref: '#/components/responses/RequestBodyTooLarge'
         '503':
-          $ref: '#/components/responses/DefaultTenantNotTranslated'
+          $ref: '#/components/responses/Unavailable'
   /access/v1/check/resource/bulk:
     post:
       operationId: access_v1_check_resource_bulk
@@ -156,20 +149,13 @@ paths:
         '400':
           $ref: '#/components/responses/InvalidBulk'
         '401':
-          description: Authentication failure.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/LegacyErrorResponse'
-              examples:
-                missing_token:
-                  value: { "message": "Authorization token is missing" }
+          $ref: '#/components/responses/TokenRefused'
         '403':
           $ref: '#/components/responses/CallerTenantMismatch'
         '413':
           $ref: '#/components/responses/RequestBodyTooLarge'
         '503':
-          $ref: '#/components/responses/DefaultTenantNotTranslated'
+          $ref: '#/components/responses/Unavailable'
   /access/v1/check/resource/bulk/operations:
     post:
       operationId: access_v1_check_resource_bulk_operations
@@ -223,20 +209,13 @@ paths:
         '400':
           $ref: '#/components/responses/InvalidOperations'
         '401':
-          description: Authentication failure.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/LegacyErrorResponse'
-              examples:
-                missing_token:
-                  value: { "message": "Authorization token is missing" }
+          $ref: '#/components/responses/TokenRefused'
         '403':
           $ref: '#/components/responses/CallerTenantMismatch'
         '413':
           $ref: '#/components/responses/RequestBodyTooLarge'
         '503':
-          $ref: '#/components/responses/DefaultTenantNotTranslated'
+          $ref: '#/components/responses/Unavailable'
   /preview/v1/check/resource/bulk/operations:
     post:
       operationId: preview_v1_check_resource_bulk_operations
@@ -280,20 +259,13 @@ paths:
         '400':
           $ref: '#/components/responses/InvalidOperations'
         '401':
-          description: Authentication failure.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/LegacyErrorResponse'
-              examples:
-                missing_token:
-                  value: { "message": "Authorization token is missing" }
+          $ref: '#/components/responses/TokenRefused'
         '403':
           $ref: '#/components/responses/CallerTenantMismatch'
         '413':
           $ref: '#/components/responses/RequestBodyTooLarge'
         '503':
-          $ref: '#/components/responses/DefaultTenantNotTranslated'
+          $ref: '#/components/responses/Unavailable'
   /access/v1/check/filter:
     post:
       operationId: access_v1_check_filter
@@ -357,20 +329,13 @@ paths:
         '400':
           $ref: '#/components/responses/InvalidFilter'
         '401':
-          description: Authentication failure.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/LegacyErrorResponse'
-              examples:
-                missing_token:
-                  value: { "message": "Authorization token is missing" }
+          $ref: '#/components/responses/TokenRefused'
         '403':
           $ref: '#/components/responses/CallerTenantMismatch'
         '413':
           $ref: '#/components/responses/RequestBodyTooLarge'
         '503':
-          $ref: '#/components/responses/DefaultTenantNotTranslated'
+          $ref: '#/components/responses/Unavailable'
   /access/v2/check/resource:
     post:
       operationId: access_v2_check_resource
@@ -417,20 +382,13 @@ paths:
         '400':
           $ref: '#/components/responses/InvalidResource'
         '401':
-          description: Authentication failure.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/LegacyErrorResponse'
-              examples:
-                missing_token:
-                  value: { "message": "Authorization token is missing" }
+          $ref: '#/components/responses/TokenRefused'
         '403':
           $ref: '#/components/responses/CallerTenantMismatch'
         '413':
           $ref: '#/components/responses/RequestBodyTooLarge'
         '503':
-          $ref: '#/components/responses/DefaultTenantNotTranslated'
+          $ref: '#/components/responses/Unavailable'
   /access/v2/check/resource/bulk/operations:
     post:
       operationId: access_v2_check_resource_bulk_operations
@@ -478,20 +436,13 @@ paths:
         '400':
           $ref: '#/components/responses/InvalidOperationsV2'
         '401':
-          description: Authentication failure.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/LegacyErrorResponse'
-              examples:
-                missing_token:
-                  value: { "message": "Authorization token is missing" }
+          $ref: '#/components/responses/TokenRefused'
         '403':
           $ref: '#/components/responses/CallerTenantMismatch'
         '413':
           $ref: '#/components/responses/RequestBodyTooLarge'
         '503':
-          $ref: '#/components/responses/DefaultTenantNotTranslated'
+          $ref: '#/components/responses/Unavailable'
   /preview/v2/check/resource/bulk/operations:
     post:
       operationId: preview_v2_check_resource_bulk_operations
@@ -531,20 +482,13 @@ paths:
         '400':
           $ref: '#/components/responses/InvalidOperationsV2'
         '401':
-          description: Authentication failure.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/LegacyErrorResponse'
-              examples:
-                missing_token:
-                  value: { "message": "Authorization token is missing" }
+          $ref: '#/components/responses/TokenRefused'
         '403':
           $ref: '#/components/responses/CallerTenantMismatch'
         '413':
           $ref: '#/components/responses/RequestBodyTooLarge'
         '503':
-          $ref: '#/components/responses/DefaultTenantNotTranslated'
+          $ref: '#/components/responses/Unavailable'
   /access/v2/check/filter:
     post:
       operationId: access_v2_check_filter
@@ -604,20 +548,13 @@ paths:
         '400':
           $ref: '#/components/responses/InvalidFilter'
         '401':
-          description: Authentication failure.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/LegacyErrorResponse'
-              examples:
-                missing_token:
-                  value: { "message": "Authorization token is missing" }
+          $ref: '#/components/responses/TokenRefused'
         '403':
           $ref: '#/components/responses/CallerTenantMismatch'
         '413':
           $ref: '#/components/responses/RequestBodyTooLarge'
         '503':
-          $ref: '#/components/responses/DefaultTenantNotTranslated'
+          $ref: '#/components/responses/Unavailable'
   /api-version:
     get:
       operationId: api_version_get
@@ -643,9 +580,9 @@ paths:
       tags: [meta]
       summary: Health of the agent on the public listener.
       description: |
-        Returns `200` with `status: healthy` once the agent's trusted
-        providers have settled, and `503` with `status: unhealthy`
-        otherwise. Both carry the counts of the agent's tenants.
+        Returns `200` with the counts of the agent's tenants while the agent
+        serves requests, whether or not it is ready. `GET /ready` on port 8181
+        answers whether it is.
       security: []
       responses:
         '200':
@@ -657,15 +594,6 @@ paths:
               examples:
                 healthy:
                   value: { "status": "healthy", "tenants": 3, "served": 3, "rejected": 1, "failing": 0 }
-        '503':
-          description: Unhealthy.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/PublicHealthResponse'
-              examples:
-                unhealthy:
-                  value: { "status": "unhealthy", "tenants": 3, "served": 3, "rejected": 0, "failing": 0 }
 components:
   securitySchemes:
     bearerAuth:
@@ -684,6 +612,9 @@ components:
       value: { "message": "The request body is not valid UTF-8, or it holds a \\u escape of an unpaired surrogate. Send the body as UTF-8, and escape a character outside the Basic Multilingual Plane as a pair of \\u escapes. The JSON reader stopped at byte offset 6 from the start of the decoded request body." }
     BadRequest:
       value: { "message": "bad request" }
+    ClaimTooBig:
+      summary: A claim of the subject over the size limit of a compared value.
+      value: { "message": "the value of subject.id holds a string, a member key, or a number of more than 65536 bytes; the limit bounds the memory that comparing a value takes" }
     MissingType:
       summary: A required field is absent, null, or empty.
       value: { "message": "The request 'type' cannot be empty" }
@@ -706,9 +637,8 @@ components:
       description: |
         The body is empty, contains only whitespace, or has invalid JSON,
         a value of the wrong kind, or a missing or empty required field.
-        The agent also answers 400 when it cannot read the verified token
-        payload as claims, or cannot decode the body as `Content-Encoding`
-        says. It decodes `gzip`, `deflate` and
+        The agent also answers 400 when it cannot decode the body as
+        `Content-Encoding` says. It decodes `gzip`, `deflate` and
         `br`, at most 2 codings, listed in the order they were applied.
 
         Values can come from the JSON body, token claims and headers.
@@ -748,9 +678,8 @@ components:
         The body is empty, contains only whitespace, or has invalid JSON,
         a value of the wrong kind, or a missing or empty required field. A
         duplicate ID or more than 1000 items also fails the whole request.
-        The agent also answers 400 when it cannot read the verified token
-        payload as claims, or cannot decode the body as `Content-Encoding`
-        says. It decodes `gzip`, `deflate` and
+        The agent also answers 400 when it cannot decode the body as
+        `Content-Encoding` says. It decodes `gzip`, `deflate` and
         `br`, at most 2 codings, listed in the order they were applied.
 
         Values can come from the JSON body, token claims and headers.
@@ -793,9 +722,8 @@ components:
         all entries also fails the whole request. So do ids that take more
         than 1 MiB (1048576 bytes) in UTF-8, each counted once for each
         operation of its entry.
-        The agent also answers 400 when it cannot read the verified token
-        payload as claims, or cannot decode the body as `Content-Encoding`
-        says. It decodes `gzip`, `deflate` and
+        The agent also answers 400 when it cannot decode the body as
+        `Content-Encoding` says. It decodes `gzip`, `deflate` and
         `br`, at most 2 codings, listed in the order they were applied.
 
         Values can come from the JSON body, token claims and headers.
@@ -832,8 +760,7 @@ components:
               $ref: '#/components/examples/MissingType'
     InvalidFilter:
       description: |
-        The agent answers 400 when it cannot read the verified token payload
-        as claims.
+        A value that a policy compares is over a limit.
 
         Filter requests supply `resourceType` and `operation` in the query.
         Values can also come from token claims and headers.
@@ -857,8 +784,8 @@ components:
           schema:
             $ref: '#/components/schemas/LegacyErrorResponse'
           examples:
-            bad_request:
-              $ref: '#/components/examples/BadRequest'
+            claim_too_big:
+              $ref: '#/components/examples/ClaimTooBig'
     InvalidOperationsV2:
       description: |
         The body is empty, contains only whitespace, or has invalid JSON,
@@ -867,9 +794,8 @@ components:
         all entries also fails the whole request. So do ids that take more
         than 1 MiB (1048576 bytes) in UTF-8, each counted once for each
         operation of its entry.
-        The agent also answers 400 when it cannot read the verified token
-        payload as claims, or cannot decode the body as `Content-Encoding`
-        says. It decodes `gzip`, `deflate` and
+        The agent also answers 400 when it cannot decode the body as
+        `Content-Encoding` says. It decodes `gzip`, `deflate` and
         `br`, at most 2 codings, listed in the order they were applied.
 
         Values can come from the JSON body, token claims and headers.
@@ -916,24 +842,49 @@ components:
           examples:
             overLimit:
               value: Request Entity Too Large
+    TokenRefused:
+      description: |
+        The token in `Authorization` is missing or refused: its issuer is not
+        trusted, its signature does not verify, it is outside its lifetime, or
+        another check of the token fails. The response has no body. A debug
+        line of the agent gives the reason code, such as `TOKEN_EXPIRED`.
+
+        A refused `Incoming-Token` is no 401: the answer is 200 and denies
+        every resource of the request.
+      headers:
+        WWW-Authenticate:
+          description: |
+            `Bearer` for a request without a bearer token, and
+            `Bearer error="invalid_token"` for a refused token.
+          required: true
+          schema:
+            type: string
+            enum: ['Bearer', 'Bearer error="invalid_token"']
     CallerTenantMismatch:
       description: |
         The token in `Authorization` is not an M2M token, and it may not ask
         about the tenant of the request. Such a token may ask only about the
         tenant of its `tenant-id` claim, or about the default tenant when it
-        has no such claim or an empty one. An M2M token, one whose
-        `realm_access.roles` holds `ROLE_M2M` or whose `level` is `m2m` or
-        `key-manager`, may name any tenant. The response has no body.
-    DefaultTenantNotTranslated:
+        has no such claim or an empty one. An M2M token may name any tenant:
+        a token of a Kubernetes service account, one whose
+        `realm_access.roles` holds `ROLE_M2M`, or one whose `level` is `m2m`
+        or `key-manager`, in any case. The response has no body.
+    Unavailable:
       description: |
-        `AUTHZ_TENANT_MANAGER_URL` is set, and tenant-manager has not yet
-        resolved the name of the default tenant to its ID, while the request
-        needs that ID: it names no tenant by `tenant_id` or `Tenant`, or the
-        token in `Authorization` is not an M2M token and has no non-empty
-        `tenant-id` claim. `GET /ready` answers 503 in this state too. The
-        response has no body; repeat the request after `Retry-After`. A
-        debug line of the refusal carries the reason code
-        `DEFAULT_TENANT_NOT_TRANSLATED`: the name is not resolved yet.
+        The agent cannot decide the request yet. The response has no body;
+        repeat the request after `Retry-After`. A debug line of the agent
+        gives the reason code:
+
+          - `TOKEN_KEYS_UNAVAILABLE`: the agent could not load the keys of the
+            issuer that the token in `Authorization` or in `Incoming-Token`
+            names.
+          - `DEFAULT_TENANT_NOT_TRANSLATED`: `AUTHZ_TENANT_MANAGER_URL` is
+            set, tenant-manager has not yet resolved the name of the default
+            tenant to its ID, and the request needs that ID. It needs the ID
+            when neither the `tenant-id` claim of a user in `Incoming-Token`,
+            nor `tenant_id`, nor `Tenant` names a tenant, or when the token in
+            `Authorization` is not an M2M token and has no non-empty
+            `tenant-id` claim.
       headers:
         Retry-After:
           description: Seconds to wait before repeating the request.
@@ -947,9 +898,12 @@ components:
       in: header
       required: false
       description: |
-        Legacy subject-token relay. On legacy routes this
-        header carries the end-user JWT and takes precedence over
-        `Authorization` for policy evaluation.
+        `Bearer <jwt>` with the token of the subject, usually an end user a
+        service calls for. The policies then read its claims instead of those
+        of the token in `Authorization`, which is checked all the same.
+        Without this header, or with an empty value, the token in
+        `Authorization` is the subject's. When this token is refused, the
+        answer is 200 and denies every resource of the request.
       schema:
         type: string
     AuthorizationTypeHeader:
@@ -957,8 +911,9 @@ components:
       in: header
       required: false
       description: |
-        Set to `anonymous` to signal that no subject token is present;
-        admission still requires a valid `Authorization` M2M token.
+        `anonymous` makes a subject whose token is an M2M token anonymous:
+        `subject.type` is `ANONYMOUS`. A user stays a user. The value is
+        compared as written, in lower case.
       schema:
         type: string
         enum: [anonymous]
@@ -967,10 +922,11 @@ components:
       in: query
       required: false
       description: |
-        ID of the tenant whose policies decide the request. Without it the
-        `Tenant` header names the tenant, and without either the agent's
-        default tenant decides. A tenant with no published policies denies
-        the request.
+        ID of the tenant whose policies decide the request. The non-empty
+        `tenant-id` claim of a user in `Incoming-Token` takes precedence.
+        Without `tenant_id` the `Tenant` header names the tenant, and without
+        either the agent's default tenant decides. A tenant with no published
+        policies denies the request.
       schema:
         type: string
     TenantHeader:
@@ -978,9 +934,10 @@ components:
       in: header
       required: false
       description: |
-        ID of the tenant whose policies decide the request when it has no
-        `tenant_id` query parameter, which takes precedence. Without either
-        the agent's default tenant decides.
+        ID of the tenant whose policies decide the request when neither the
+        `tenant-id` claim of a user in `Incoming-Token` nor the `tenant_id`
+        query parameter names one. Without any of them the agent's default
+        tenant decides.
       schema:
         type: string
     ObligationsQuery:
@@ -1207,7 +1164,7 @@ components:
       properties:
         status:
           type: string
-          enum: [healthy, unhealthy]
+          enum: [healthy]
         tenants:
           type: integer
           description: Tenants the agent knows.

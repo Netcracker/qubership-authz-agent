@@ -24,17 +24,8 @@ import (
 func newDefaultTenant(cfg config, tokens tenant.Tokens, log tenant.Logger) (*tenant.Default, error) {
 	return tenant.NewDefault(tenant.Config{
 		Name:       cfg.DefaultTenant,
-		ManagerURL: cfg.Authn.TenantManagerURL,
+		ManagerURL: cfg.TenantManagerURL,
 		Tokens:     tokens,
 		Log:        log,
 	})
-}
-
-// unresolvedTenant returns the name of the default tenant while its ID is not
-// known, and "" once it is.
-func unresolvedTenant(name string, d *tenant.Default) string {
-	if d.ID() != "" {
-		return ""
-	}
-	return name
 }

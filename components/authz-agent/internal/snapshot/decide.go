@@ -60,10 +60,6 @@ const (
 	// ReasonNoTenant denies every item of a tenant without a published
 	// snapshot.
 	ReasonNoTenant = "no policies are published for tenant %s"
-	// ReasonRolesRefused denies every item of a request whose subject token
-	// holds realm_access.roles in a form the agent refuses
-	// ([regogen.Subject.RolesRefused]).
-	ReasonRolesRefused = "realm_access.roles of the subject token is a string, a number, a boolean, an object, or a list with a null, a list, or an object element"
 	// ReasonDenied denies an item that no policy allows.
 	ReasonDenied = "no policy of the tenant allows the operation on the resource"
 	// ReasonUnknown prefixes a denial that depends on a value the agent
@@ -73,8 +69,8 @@ const (
 )
 
 // Decide answers each item of req with the snapshot of req.Tenant, in the order
-// of the entries and of the operations of each. A subject whose roles the agent
-// refuses, and then a tenant without a snapshot, deny every item. A GENERAL or
+// of the entries and of the operations of each. A tenant without a snapshot
+// denies every item. A GENERAL or
 // FILTERED PIP the items read is called once per distinct request across all
 // items. The error is not a denial. An error that wraps a badrequest.Error fails the
 // whole request because a value the request carries, of the subject or of
@@ -83,13 +79,6 @@ const (
 func (r *Registry) Decide(ctx context.Context, req Request) ([]Result, error) {
 	n := req.Items()
 	out := make([]Result, n)
-	subj := subjectOf(req.Subject)
-	if subj.RolesRefused {
-		for i := range out {
-			out[i].Reason = ReasonRolesRefused
-		}
-		return out, nil
-	}
 	s, ok := r.Snapshot(req.Tenant)
 	if !ok {
 		for i := range out {
@@ -98,7 +87,7 @@ func (r *Registry) Decide(ctx context.Context, req Request) ([]Result, error) {
 		return out, nil
 	}
 	m := s.Module.ForEntries(req.Entries)
-	base, unread, ctx := r.prepare(ctx, m, req.Subject, subj)
+	base, unread, ctx := r.prepare(ctx, m, req.Subject)
 	if m.Iterates {
 		base.LoadScope = func() *regogen.Scope {
 			scope := m.ReadScope(ctx, &base)

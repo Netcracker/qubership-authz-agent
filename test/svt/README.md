@@ -31,7 +31,7 @@ tests/svt/
 │   │   ├── docker-compose.yml         # SVT stack (authz-agent, authz-policy-admin, keycloak, cadvisor, prometheus, grafana, jmeter)
 │   │   ├── keycloak/
 │   │   │   ├── svt-realm.json
-│   │   │   └── trusted-providers.json
+│   │   │   └── provider.json
 │   │   └── seed/
 │   │       └── svt-policies.json
 │   ├── grafana/
@@ -174,11 +174,6 @@ tests/svt/scripts/down
 # 9. Optional: remove Compose volumes as well
 REMOVE_VOLUMES=1 tests/svt/scripts/down
 ```
-
-If an older local SVT volume was created before the bootstrap authn-cleanup follow-up and
-`tests/svt/scripts/up` fails its smoke check with `HTTP 401`, run
-`REMOVE_VOLUMES=1 tests/svt/scripts/down` once and start the environment again. Current builds also
-remove legacy `authn/internal.json` and stale `authn/jwks/*` artifacts during bootstrap.
 
 ## Load Test Matrix
 

@@ -4,8 +4,8 @@
 TAG: ci
 IMAGE_PULL_POLICY: Never
 
-# The Service is named idp because that host is the issuer in the
-# trusted-providers entry of values.yaml.
+# The Service is named idp because IDENTITY_PROVIDER_URL in values.yaml names
+# that host, and the iss of the tokens starts with it.
 idp:
   enabled: true
   name: idp

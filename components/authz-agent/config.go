@@ -29,7 +29,6 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"authz-agent/components/authz-agent/internal/authn"
 	"authz-agent/components/authz-agent/internal/m2m"
 	"authz-agent/components/authz-agent/internal/pull"
 	"authz-agent/components/authz-agent/internal/urltext"
@@ -48,8 +47,9 @@ type config struct {
 	Addr string
 	// PublicAddr is the listen address of the surface the clients call.
 	PublicAddr string
-	// Authn configures the trusted providers; an empty File disables them.
-	Authn authn.Config
+	// Namespace is the Kubernetes namespace the agent runs in, whose tokens
+	// it always admits; "" outside Kubernetes.
+	Namespace string
 	// Pull configures the policy pull; [pull.Config] says what disables it.
 	Pull pull.Config
 	// M2M configures the token that the agent sends, which M2M.Origin
@@ -59,9 +59,10 @@ type config struct {
 	// Mode is the value of M2M_AUTH_MODE, one of authModes.
 	Mode string
 	// DefaultTenant is the name of the tenant a check request is decided in
-	// when it names none. The tenant-manager at Authn.TenantManagerURL
+	// when it names none. The tenant-manager at TenantManagerURL
 	// translates it to the tenant's ID; with an empty URL it is the ID.
-	DefaultTenant string
+	DefaultTenant    string
+	TenantManagerURL string
 	// PIPTimeout bounds one call of a PIP the generated policies make.
 	PIPTimeout time.Duration
 	// EntitlementsURL is the base URL of the entitlements service, which a
@@ -88,11 +89,6 @@ var logLevels = []string{"debug", "info", "warn", "error", "fatal"}
 // maxSeconds is the largest whole number of seconds a [time.Duration] holds:
 // 9223372036, about 292 years.
 const maxSeconds = math.MaxInt64 / int64(time.Second)
-
-// maxRetries is the largest number of attempts per request that
-// AUTHZ_JWKS_HTTP_RETRIES accepts. The chart's values schema has the same
-// maximum.
-const maxRetries = 100
 
 // urlForm states the form of every URL setting. loadConfig ends an error that
 // refuses a URL with it, once.
@@ -157,14 +153,7 @@ func (s *settings) config(tokenFile string) config {
 	cfg := config{
 		Addr:       s.address("AUTHZ_HTTP_ADDR", "0.0.0.0:8181"),
 		PublicAddr: s.address("AUTHZ_PUBLIC_ADDR", "0.0.0.0:8080"),
-		Authn: authn.Config{
-			File:             s.get("AUTHZ_TRUSTED_PROVIDERS_FILE", authn.DefaultFile),
-			Required:         s.boolean("AUTHZ_JWKS_BOOTSTRAP_REQUIRED", true),
-			HTTPTimeout:      s.seconds("AUTHZ_JWKS_HTTP_TIMEOUT", 1, authn.DefaultHTTPTimeout),
-			HTTPRetries:      s.integer("AUTHZ_JWKS_HTTP_RETRIES", 1, maxRetries, authn.DefaultHTTPRetries),
-			TenantManagerURL: s.httpURL("AUTHZ_TENANT_MANAGER_URL"),
-			ReloadInterval:   s.seconds("AUTHZ_TRUSTED_PROVIDERS_RELOAD_INTERVAL", 0, authn.DefaultReloadInterval),
-		},
+		Namespace:  s.namespace("POD_NAMESPACE"),
 		Pull: pull.Config{
 			SourceURL:   strings.TrimRight(s.httpURL("AUTHZ_PAP_CLIENT_SOURCE_URL"), "/"),
 			Interval:    s.seconds("AUTHZ_PAP_CLIENT_PULL_INTERVAL", 0, pull.DefaultInterval),
@@ -178,9 +167,10 @@ func (s *settings) config(tokenFile string) config {
 			TokenFile:        tokenFile,
 			WatchInterval:    m2m.DefaultWatchInterval,
 		},
-		DefaultTenant:   s.name("AUTHZ_DEFAULT_TENANT", tenant.DefaultName, "a tenant display name"),
-		PIPTimeout:      s.seconds("AUTHZ_PIP_TIMEOUT", 1, regobuiltins.DefaultTimeout),
-		EntitlementsURL: s.httpURL("AUTHZ_ENTITLEMENTS_URL"),
+		DefaultTenant:    s.name("AUTHZ_DEFAULT_TENANT", tenant.DefaultName, "a tenant display name"),
+		TenantManagerURL: s.httpURL("AUTHZ_TENANT_MANAGER_URL"),
+		PIPTimeout:       s.seconds("AUTHZ_PIP_TIMEOUT", 1, regobuiltins.DefaultTimeout),
+		EntitlementsURL:  s.httpURL("AUTHZ_ENTITLEMENTS_URL"),
 	}
 	// A refused M2M_AUTH_MODE chooses no token, so no input of a token is
 	// checked beyond the form of its setting.
@@ -198,9 +188,7 @@ func (s *settings) config(tokenFile string) config {
 }
 
 // get returns the value of the variable name, the empty string included, or
-// fallback where name is unset. The caller decides what an empty value means:
-// an empty AUTHZ_TRUSTED_PROVIDERS_FILE runs the service without trusted
-// providers.
+// fallback where name is unset. The caller decides what an empty value means.
 func (s *settings) get(name, fallback string) string {
 	s.read[name] = true
 	if value, ok := s.values[name]; ok {
@@ -235,34 +223,23 @@ func (s *settings) seconds(name string, minimum int64, fallback time.Duration) t
 	return time.Duration(n) * time.Second
 }
 
-// integer reads an integer from minimum to maximum.
-func (s *settings) integer(name string, minimum, maximum, fallback int) int {
+// namespace reads the name of a Kubernetes namespace, "" where it is empty.
+func (s *settings) namespace(name string) string {
 	raw := s.get(name, "")
-	if raw == "" {
-		return fallback
+	if raw != "" && (len(raw) > maxNamespace || !namespaceName.MatchString(raw)) {
+		s.refuse(name, raw, fmt.Sprintf("the name of a Kubernetes namespace: up to %d lower-case letters, digits, "+
+			"and hyphens, with a letter or a digit at each end", maxNamespace))
+		return ""
 	}
-	n, err := strconv.Atoi(raw)
-	if err != nil || n < minimum || n > maximum {
-		s.refuse(name, raw, fmt.Sprintf("an integer from %d to %d", minimum, maximum))
-		return fallback
-	}
-	return n
+	return raw
 }
 
-// boolean reads true or false without regard to case.
-func (s *settings) boolean(name string, fallback bool) bool {
-	raw := s.get(name, "")
-	switch {
-	case raw == "":
-		return fallback
-	case strings.EqualFold(raw, "true"):
-		return true
-	case strings.EqualFold(raw, "false"):
-		return false
-	}
-	s.refuse(name, raw, "true or false")
-	return fallback
-}
+// maxNamespace is the longest name of a Kubernetes namespace, an RFC 1123
+// label, in characters.
+const maxNamespace = 63
+
+// namespaceName matches an RFC 1123 label of any length.
+var namespaceName = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?$`)
 
 // fromList reads one of values, compared without regard to case, and
 // returns it as values spells it.

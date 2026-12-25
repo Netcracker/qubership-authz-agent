@@ -94,7 +94,7 @@ func TestBulkOperations_TheCostOfAnItemDoesNotGrowWithItsOperations(t *testing.T
 		{"a PIP whose request reads the resource", "subject.g == 'x'", readsTheResource},
 	} {
 		reg := registryWithPIPs(t, `{"policySets": [`+tenantSet("a", cond.condition)+`]}`, cond.pips)
-		app := newPublicAppOver(t, map[string]string{"internals.rego": admissionStub}, inTenantA(reg))
+		app := newPublicAppOver(t, parityTokens, inTenantA(reg))
 		for _, route := range routes {
 			for _, op := range []string{`"read"`, `""`} {
 				t.Run(cond.name+"/"+route.name+"/operation "+op, func(t *testing.T) {
@@ -116,7 +116,7 @@ func TestBulkOperations_TheCostOfAnItemDoesNotGrowWithItsOperations(t *testing.T
 func TestCheckResource_TheAdmissionDoesNotCopyTheResource(t *testing.T) {
 	resource := `{"b":"x","a":[` + strings.Repeat(`{"x":"yyyyyyyy"},`, 64000) + `{"x":"z"}]}`
 	reg := registry(t, `{"policySets": [`+tenantSet("a", "resource.b == 'x'")+`]}`)
-	app := newPublicAppOver(t, map[string]string{"internals.rego": admissionStub}, inTenantA(reg))
+	app := newPublicAppOver(t, parityTokens, inTenantA(reg))
 	var before, after runtime.MemStats
 	runtime.ReadMemStats(&before)
 	if _, err := jsonvalue.Decode([]byte(resource)); err != nil {

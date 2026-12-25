@@ -17,6 +17,7 @@
 package main
 
 import (
+	"bytes"
 	"cmp"
 	"encoding/json"
 	"os"
@@ -30,46 +31,27 @@ import (
 	"authz-agent/internal/token/keys"
 )
 
-// providerFilesTemplate renders the provider files that the helpers of the
-// chart build, since no template of the chart renders them.
-const providerFilesTemplate = `apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: provider-files
-data:
-  identity-provider.json: {{ include "authz-agent.identityProviderFile" . | quote }}
-  kubernetes.json: {{ include "authz-agent.kubernetesProviderFile" . | quote }}
-`
-
-// chartWithProviderFiles returns the directory of a copy of the chart that
-// also holds providerFilesTemplate.
-func chartWithProviderFiles(t *testing.T) string {
+// providerFiles returns the provider files that the chart writes from values, by
+// name. The error is Helm's, where it refuses the values.
+func providerFiles(t *testing.T, values []map[string]any, args ...string) (map[string]string, error) {
 	t.Helper()
-	dir := filepath.Join(t.TempDir(), "authz-agent")
-	if err := os.CopyFS(dir, os.DirFS(chartDir)); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "templates", "provider-files.yaml"), []byte(providerFilesTemplate), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	return dir
-}
-
-// providerFiles returns the provider files that the chart in dir builds from
-// values, by name. The error is Helm's, where it refuses the values.
-func providerFiles(t *testing.T, dir string, values []map[string]any, args ...string) (map[string]string, error) {
-	t.Helper()
-	out, err := helmTemplate(t, dir, values, append(args, "--show-only", "templates/provider-files.yaml")...)
+	out, err := helmTemplate(t, chartDir, values, append(args, "--show-only", "templates/configmap.yaml")...)
 	if err != nil {
 		return nil, err
 	}
-	var rendered struct {
-		Data map[string]string `yaml:"data"`
+	decoder := yaml.NewDecoder(bytes.NewReader(out))
+	for {
+		var object struct {
+			Kind string            `yaml:"kind"`
+			Data map[string]string `yaml:"data"`
+		}
+		if err := decoder.Decode(&object); err != nil {
+			t.Fatalf("the ConfigMap of the provider files: %v", err)
+		}
+		if object.Kind == "ConfigMap" {
+			return object.Data, nil
+		}
 	}
-	if err := yaml.Unmarshal(out, &rendered); err != nil {
-		t.Fatal(err)
-	}
-	return rendered.Data, nil
 }
 
 // readProviderFiles has the agent read files as its provider directory.
@@ -104,7 +86,6 @@ func TestChart_BuildsProviderFilesThatTheAgentReads(t *testing.T) {
 			"jwksUri": "https://kubernetes.default.svc/openid/v1/jwks",
 			"jwksBearerTokenFile": "/var/run/secrets/tokens/kubernetes/token"}}}`
 	)
-	dir := chartWithProviderFiles(t)
 	for _, c := range []struct {
 		name   string
 		values []map[string]any
@@ -190,7 +171,7 @@ func TestChart_BuildsProviderFilesThatTheAgentReads(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
-			files, err := providerFiles(t, dir, c.values)
+			files, err := providerFiles(t, c.values)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -211,7 +192,7 @@ func TestChart_BuildsProviderFilesThatTheAgentReads(t *testing.T) {
 
 // ADR-0105 R5 leaves this check to the agent.
 func TestChart_WritesAnAddressOutsideTheClusterThatTheAgentRefusesWithAToken(t *testing.T) {
-	files, err := providerFiles(t, chartWithProviderFiles(t), []map[string]any{
+	files, err := providerFiles(t, []map[string]any{
 		trusted("kubernetes", map[string]any{"jwksUri": "https://oidc.example.com/id/1/keys"}),
 	})
 	if err != nil {
@@ -224,7 +205,6 @@ func TestChart_WritesAnAddressOutsideTheClusterThatTheAgentRefusesWithAToken(t *
 }
 
 func TestChart_RefusesTrustedProvidersThatNoProviderFileCanHold(t *testing.T) {
-	dir := chartWithProviderFiles(t)
 	const skip = "--skip-schema-validation"
 	for _, c := range []struct {
 		name, provider string
@@ -259,7 +239,7 @@ func TestChart_RefusesTrustedProvidersThatNoProviderFileCanHold(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
-			files, err := providerFiles(t, dir, []map[string]any{trusted(c.provider, c.members)}, c.args...)
+			files, err := providerFiles(t, []map[string]any{trusted(c.provider, c.members)}, c.args...)
 			if err == nil {
 				t.Fatalf("helm renders %q, want an error that holds %s", files, c.want)
 			}
@@ -271,7 +251,6 @@ func TestChart_RefusesTrustedProvidersThatNoProviderFileCanHold(t *testing.T) {
 }
 
 func TestChart_RefusesTrustedProvidersSetToNull(t *testing.T) {
-	dir := chartWithProviderFiles(t)
 	for _, c := range []struct {
 		name  string
 		value any
@@ -283,7 +262,7 @@ func TestChart_RefusesTrustedProvidersSetToNull(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
-			files, err := providerFiles(t, dir, []map[string]any{{"trustedProviders": c.value}})
+			files, err := providerFiles(t, []map[string]any{{"trustedProviders": c.value}})
 			if err == nil {
 				t.Fatalf("helm renders %q, want an error that holds %s", files, c.want)
 			}
@@ -297,7 +276,6 @@ func TestChart_RefusesTrustedProvidersSetToNull(t *testing.T) {
 // A name longer than 255 bytes is left to the agent, since a schema counts
 // characters (ADR-0104 R20).
 func TestChart_RefusesTheRealmNamesThatTheAgentRefuses(t *testing.T) {
-	dir := chartWithProviderFiles(t)
 	for _, c := range []struct {
 		name, realm   string
 		schema, agent bool
@@ -327,10 +305,10 @@ func TestChart_RefusesTheRealmNamesThatTheAgentRefuses(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			values := []map[string]any{trusted("identity-provider", map[string]any{"readinessRealms": []any{c.realm}})}
-			if _, err := providerFiles(t, dir, values); (err == nil) != c.schema || err != nil && !strings.Contains(err.Error(), "/readinessRealms/0'") {
+			if _, err := providerFiles(t, values); (err == nil) != c.schema || err != nil && !strings.Contains(err.Error(), "/readinessRealms/0'") {
 				t.Errorf("error of helm for the realm %q = %v, want the schema to accept it: %t", c.realm, err, c.schema)
 			}
-			files, err := providerFiles(t, dir, values, "--skip-schema-validation")
+			files, err := providerFiles(t, values, "--skip-schema-validation")
 			if err != nil {
 				t.Fatal(err)
 			}

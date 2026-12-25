@@ -25,7 +25,7 @@ import (
 // The packages under ../testdata/redirect mark each line the rule must
 // report with a want comment, as tools/ruleguard/rules_test.go describes:
 // the sends through net/http the agent made before internal/httpclient,
-// and the packages and the file the rule leaves out.
+// and the packages the rule leaves out.
 func TestRuleReportsWhatTestdataMarks(t *testing.T) {
 	if err := analyzer.Analyzer.Flags.Set("rules", "rules.go"); err != nil {
 		t.Fatal(err)

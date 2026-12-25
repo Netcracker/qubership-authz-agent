@@ -17,28 +17,27 @@ package snapshot
 import (
 	"context"
 	"encoding/json"
+	"errors"
 
 	"authz-agent/components/authz-agent/internal/legacy"
 	"authz-agent/internal/jsonvalue"
 	"authz-agent/internal/regobuiltins"
 	"authz-agent/internal/regogen"
-	"authz-agent/internal/token/verify"
 )
 
 // Subject is what a check request and a check/filter request share: the
-// tenant the request is decided in, the claims, the M2M flag, and the anonymity
-// the subject is read from, and the parts of the HTTP request that the PIPs
-// receive.
+// tenant the request is decided in, the token the subject is read from, and
+// the parts of the HTTP request that the PIPs receive.
 type Subject struct {
 	Tenant string
-	// Claims are the verified claims the subject is read from: those of
-	// the subject's token, or of the admission token for an anonymous
-	// request; nil for none.
+	// Claims are the verified claims of the token; nil for none.
 	Claims *jsonvalue.Object
-	// M2M is whether the token that Claims come from is a machine-to-machine
-	// one, also for an anonymous request.
-	M2M       bool
-	Anonymous bool
+	// M2M is whether the token is a machine-to-machine one, also for an
+	// anonymous request.
+	M2M bool
+	// Kubernetes is whether the token is a Kubernetes service account token.
+	Kubernetes bool
+	Anonymous  bool
 	// Headers holds the request's headers by lower-case name, the last
 	// value of a repeated one.
 	Headers map[string]string
@@ -50,23 +49,29 @@ type Subject struct {
 	RequestID string
 }
 
-// NewSubject is the subject of an HTTP request decided in tenant, with the
-// request's headers and the token payload that the admission policies
-// verified. The request is anonymous when it carries no subject token
-// ([legacy.SubjectToken]). Headers are those of [legacy.RequestHeaders], so
-// they leave out Authorization and Incoming-Token; the Incoming-Token header
-// is kept apart in IncomingToken. M2M is what [verify.NamesM2M] reports for the
-// payload. A payload that is not a JSON object gives empty claims and M2M false.
-func NewSubject(tenant string, headers map[string][]string, payload any) (Subject, error) {
-	raw, err := json.Marshal(payload)
+// SubjectToken is the verified token that a subject is read from.
+type SubjectToken struct {
+	// Payload is the claims, a JSON object.
+	Payload json.RawMessage
+	// M2M, Kubernetes, and Anonymous are those of [Subject].
+	M2M, Kubernetes, Anonymous bool
+}
+
+// NewSubject is the subject that token names in an HTTP request decided in
+// tenant with the headers given. Headers are those of [legacy.RequestHeaders],
+// so they leave out Authorization and Incoming-Token; the Incoming-Token header
+// is kept apart in IncomingToken. The error reports a Payload that is not one
+// JSON object.
+func NewSubject(tenant string, headers map[string][]string, token SubjectToken) (Subject, error) {
+	v, err := jsonvalue.Decode(token.Payload)
 	if err != nil {
 		return Subject{}, err
 	}
-	claims, err := claimsOf(raw)
-	if err != nil {
-		return Subject{}, err
+	claims, ok := v.(*jsonvalue.Object)
+	if !ok {
+		return Subject{}, errors.New("the payload of the token is not a JSON object")
 	}
-	return Subject{Tenant: tenant, Claims: claims, M2M: verify.NamesM2M(raw), Anonymous: legacy.SubjectToken(headers) == "",
+	return Subject{Tenant: tenant, Claims: claims, M2M: token.M2M, Kubernetes: token.Kubernetes, Anonymous: token.Anonymous,
 		Headers: legacy.RequestHeaders(headers), IncomingToken: legacy.IncomingToken(headers),
 		RequestID: legacy.Header(headers, "X-Request-Id")}, nil
 }
@@ -81,35 +86,16 @@ func NewFilterRequest(sub Subject, q legacy.FilterQuery) FilterRequest {
 	return req
 }
 
-// claimsOf is the JSON text raw as claims, an empty object for a text that is
-// not one.
-func claimsOf(raw []byte) (*jsonvalue.Object, error) {
-	v, err := jsonvalue.Decode(raw)
-	if err != nil {
-		return nil, err
-	}
-	claims, ok := v.(*jsonvalue.Object)
-	if !ok {
-		claims = jsonvalue.NewObject()
-	}
-	return claims, nil
-}
-
-// subjectOf is the subject that the claims of sub name.
-func subjectOf(sub Subject) regogen.Subject {
-	return regogen.SubjectOf(regogen.SubjectToken{Claims: sub.Claims, M2M: sub.M2M, Anonymous: sub.Anonymous})
-}
-
-// prepare is the request of module m for sub before any item or scope call. subj
-// is the subject that the claims of sub name ([subjectOf]).
+// prepare is the request of module m for sub before any item or scope call.
 // unread names the sources of the values prepare could not read. The
 // context carries the calls of the PIPs that the request shares, the
 // Incoming-Token they forward, and the tenant they are counted and logged
 // under.
-func (r *Registry) prepare(ctx context.Context, m *regogen.Module, sub Subject, subj regogen.Subject) (regogen.Request, []string, context.Context) {
+func (r *Registry) prepare(ctx context.Context, m *regogen.Module, sub Subject) (regogen.Request, []string, context.Context) {
 	req := regogen.Request{Tenant: sub.Tenant, Claims: sub.Claims, Headers: sub.Headers,
 		HasIncomingToken: sub.IncomingToken != "", Entitlements: r.cfg.Entitlements}
-	subj.Apply(&req)
+	regogen.SubjectOf(regogen.SubjectToken{Claims: sub.Claims, M2M: sub.M2M, Kubernetes: sub.Kubernetes,
+		Anonymous: sub.Anonymous}).Apply(&req)
 	unread := m.ResolveSubject(&req)
 	ctx = regobuiltins.WithRequestID(regobuiltins.WithCalls(ctx), sub.RequestID)
 	ctx = regobuiltins.WithIncomingToken(ctx, sub.IncomingToken)

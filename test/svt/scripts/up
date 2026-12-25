@@ -32,6 +32,9 @@ export SVT_PAP_PULL_INTERVAL SVT_PULL_WAIT_SECONDS
 
 COMPOSE_CMD=(docker compose -p "${PROJECT_NAME}" -f "${SVT_DIR}/common/compose/docker-compose.yml")
 
+# shellcheck source=../common/scripts/lib/svt-lib.sh
+source "${SVT_DIR}/common/scripts/lib/svt-lib.sh"
+
 log() { echo "[svt-up] $*"; }
 
 require_cmd() {
@@ -93,8 +96,8 @@ log "Keycloak ready"
 # ── wait for the agent ──────────────────────────────────────────────────────
 # The container carries no healthcheck of its own: the platform base image has
 # no shell utility to probe with, so the wait happens here, where 8080 is
-# published. /health answers once the trusted providers have bootstrapped; the
-# policies are seeded below, so /ready cannot be the gate yet.
+# published. /health answers as soon as the agent listens; the wait for /ready,
+# which needs the policies seeded below, comes after them.
 log "waiting for authz-agent health..."
 AGENT_READY=false
 for i in $(seq 1 90); do
@@ -175,6 +178,12 @@ log "PIPs seeded into authz-policy-admin"
 # ── wait for pull loop to apply seeded data ──────────────────────────────────
 log "waiting ${SVT_PULL_WAIT_SECONDS}s for the pull loop to apply seeded policies + PIPs..."
 sleep "${SVT_PULL_WAIT_SECONDS}"
+
+log "waiting for authz-agent readiness..."
+if ! svt_wait_for_backend_health 90 2; then
+  log "ERROR: authz-agent did not become ready; see: ${COMPOSE_CMD[*]} logs authz-agent"
+  exit 1
+fi
 
 # ── verify with a quick smoke ────────────────────────────────────────────────
 log "acquiring smoke token (svt-admin)..."

@@ -184,10 +184,11 @@ var Catalog = []StepEntry{
 	{"metrics.policy_tenants_exported", "n/a", "GET /prometheus (internal port)", "-", "-", "none"},
 
 	// ── tenant_realm ────────────────────────────────────────────────────
-	// A tenant realm is named by an identifier; the agent learns it from the
-	// tenant-manager emulator, which knows default and not unregistered.
+	// A tenant realm is named by an identifier. The agent takes a token of any
+	// realm of the harness Keycloak, whether or not tenant-manager knows its
+	// tenant.
 	{"tenant_realm.resolved_realm_token_accepted", "admin (tenant default)", epCheckResource, "ORDER", "READ", "ROLE_ADMINISTRATOR"},
-	{"tenant_realm.unregistered_realm_token.401", "admin (tenant unregistered)", epCheckResource, "ORDER", "READ", "ROLE_ADMINISTRATOR"},
+	{"tenant_realm.unregistered_realm_token_accepted", "admin (tenant unregistered)", epCheckResource, "ORDER", "READ", "ROLE_ADMINISTRATOR"},
 
 	// ── route_security ───────────────────────────────────────────────────
 	{"route_security.authorize_hidden.404", "admin", "POST /authorize", "ORDER", "READ", "ROLE_ADMINISTRATOR"},

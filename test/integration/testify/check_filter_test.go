@@ -78,9 +78,7 @@ func (s *RuntimeSuite) TestCheckFilter() {
 	})
 
 	s.Step("check_filter.no_token.401", func() {
-		code, b := s.post("/access/v1/check/filter?resourceType=ORDER&operation=READ", jsonHeader(), map[string]interface{}{})
-		s.Require().Equal(401, code)
-		s.Assert().NotEmpty(jsonObj(b)["message"], "legacy 401 must include message")
+		s.postRefusedWith401("/access/v1/check/filter?resourceType=ORDER&operation=READ", jsonHeader(), map[string]interface{}{}, challengeNoToken)
 	})
 
 	s.Step("check_filter.missing_resource_type.deny", func() {

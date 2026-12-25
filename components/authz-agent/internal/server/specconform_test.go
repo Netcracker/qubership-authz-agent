@@ -41,12 +41,10 @@ const specPath = "../../../../api/openapi.yaml"
 // any request, so that the change that fixes the defect also removes the
 // entry.
 var knownSpecDrift = map[string]string{
-	"POST /access/v1/check/resource: status 500": "N-E6: a check route answers 500 when the admission " +
-		"policy cannot be evaluated, and the spec declares 500 on no route",
 	"POST /access/v1/check/resource: header X-Request-Id": "N-E8: the public routes read X-Request-Id " +
 		"and echo it in the response, and the spec declares it on none of them",
 	"GET /health: status 500": "N-E7: a panicking handler answers 500, and the spec of the public /health " +
-		"declares only 200 and 503",
+		"declares only 200",
 }
 
 // headersOfEveryRoute are the request headers the spec leaves to HTTP: no
@@ -295,7 +293,9 @@ func refOf(t *testing.T, n yaml.Node) string {
 // documented 400. The position of a JSON error depends on the envelope.
 func TestSpecConformance_BadRequestExamples(t *testing.T) {
 	d := loadSpec(t)
-	checks, unreadableClaims := newPublicApp(t), newUnreadableClaimsApp(t)
+	checks := newPublicApp(t)
+	filters := newPublicAppOver(t, subjectToken(`{"sub": "`+strings.Repeat("x", 65537)+`"}`),
+		inTenantA(registry(t, `{"policySets": [`+tenantSet("a", "subject.id == 'x'")+`]}`)))
 	for _, path := range slices.Sorted(maps.Keys(d.Paths)) {
 		op, _, ok := d.operation(t, http.MethodPost, path)
 		if !ok || !strings.Contains(path, "/check/") {
@@ -316,8 +316,8 @@ func TestSpecConformance_BadRequestExamples(t *testing.T) {
 		app, requestPath := checks, path
 		inputs := badRequestInputs(path)
 		if strings.HasSuffix(path, "/filter") {
-			app, requestPath = unreadableClaims, path+"?tenant_id=a&resourceType=doc&operation=read"
-			inputs = map[string]string{"bad_request": "{}"}
+			app, requestPath = filters, path+"?tenant_id=a&resourceType=doc&operation=read"
+			inputs = map[string]string{"claim_too_big": "{}"}
 		}
 		examples := r.Content["application/json"].Examples
 		if len(examples) != len(inputs) {

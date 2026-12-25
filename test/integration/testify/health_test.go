@@ -29,9 +29,8 @@ import (
 func (s *RuntimeSuite) TestHealth() {
 
 	// ── Scenario 1: Healthy strict ─────────────────────────────────────────
-	// The stack starts the agent after Keycloak is up and the JWKS bootstrap
-	// completes, and the suite itself runs only after setup.wait_for_agent
-	// passes. A direct GET /health call confirms the endpoint.
+	// The suite runs only after setup.wait_for_agent passes, so /health reports
+	// no failure.
 	s.Step("health.healthy_strict", func() {
 		code, body := s.get("/health", nil)
 		s.Require().Equal(200, code, "GET /health should return 200 when stack is ready; body: %s", string(body))

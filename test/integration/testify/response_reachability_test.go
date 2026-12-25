@@ -55,14 +55,6 @@ const defaultTenantUnresolved = "check-route 503 needs tenant-manager not to res
 // exercise the same handlers for the responses that depend on the request.
 const previewBulkOperationsUnexercised = "The access routes cover the shared bulk/operations handlers."
 
-// healthUnavailableUnexercised justifies GET /health 503. The agent returns
-// it only while OPA is not ready or the strict-mode JWKS bootstrap has not
-// succeeded for every IdP. The harness runs the suite against a healthy agent
-// and does not start a degraded one, so the status is unexercised here; the
-// transitions are covered by the unit tests in
-// components/pap-client/internal/policyadmin/health_test.go.
-const healthUnavailableUnexercised = "GET /health 503 needs an agent whose OPA is not ready or whose strict-mode JWKS bootstrap failed; the harness runs the suite against a healthy agent. Covered by the policyadmin unit tests."
-
 // reachabilityWhitelist lists spec-declared responses that a full suite run
 // does not exercise, each with the reason it stays unexercised. The lint's pass-2 flags any entry that
 // is no longer declared in the spec, or that has become exercised, so the list
@@ -106,9 +98,6 @@ var reachabilityWhitelist = map[responseTriple]string{
 	{Method: "POST", Path: "/preview/v2/check/resource/bulk/operations", Status: 400}: previewBulkOperationsUnexercised,
 	{Method: "POST", Path: "/preview/v2/check/resource/bulk/operations", Status: 401}: previewBulkOperationsUnexercised,
 	{Method: "POST", Path: "/preview/v2/check/resource/bulk/operations", Status: 403}: previewBulkOperationsUnexercised,
-
-	// /health 503: needs a degraded agent the harness does not run.
-	{Method: "GET", Path: "/health", Status: 503}: healthUnavailableUnexercised,
 }
 
 // TestZZZResponseReachabilityCoverage is the response-reachability

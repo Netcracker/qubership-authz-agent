@@ -19,7 +19,6 @@ package server
 
 import (
 	"context"
-	"fmt"
 	"net/http"
 	"strings"
 	"sync"
@@ -27,8 +26,6 @@ import (
 	"github.com/gofiber/fiber/v2"
 	"github.com/prometheus/client_golang/prometheus"
 
-	"authz-agent/components/authz-agent/internal/authn"
-	"authz-agent/components/authz-agent/internal/engine"
 	"authz-agent/components/authz-agent/internal/panics"
 	"authz-agent/components/authz-agent/internal/snapshot"
 )
@@ -66,7 +63,7 @@ func (discardLogger) ErrorC(context.Context, string, ...any) {
 // Options tune the routes.
 type Options struct {
 	// Health reports the state of the loops the service runs; nil means
-	// the service is healthy and ready as long as it answers.
+	// the service is ready as long as it answers.
 	Health func() Report
 	// Log receives the diagnostics of the request path; nil discards them.
 	Log Logger
@@ -82,15 +79,16 @@ type Options struct {
 	// none by the query parameter tenant_id or the header Tenant, and ""
 	// while the ID is not known. Until it is, a request that needs the
 	// default tenant is refused with 503 ([defaultTenantNotTranslated]).
-	// With a nil DefaultTenant, such a request is decided in the tenant "",
-	// which has no policies.
+	// A nil DefaultTenant never knows it.
 	DefaultTenant func() string
 }
 
 // Server owns the handlers.
 type Server struct {
-	engine *engine.Engine
-	opts   Options
+	opts Options
+	// admission checks the tokens of the check requests; set by
+	// [Server.RegisterPublic].
+	admission *admission
 	// panics counts the panics recoverPanic answered, by surface and route.
 	panics *prometheus.CounterVec
 	// panicSites holds the [panics.Recovered.Site] of every panic whose
@@ -107,12 +105,15 @@ const panicsName = "authz_agent_handler_panics_total"
 // Register adds the routes of the internal surface to app: /health,
 // /ready, and /api-version, and in a build with the paritytest tag
 // POST /internal/v1/pull when [Options.PullNow] is set.
-func Register(app *fiber.App, eng *engine.Engine, opts Options) *Server {
+func Register(app *fiber.App, opts Options) *Server {
 	if opts.Log == nil {
 		opts.Log = discardLogger{}
 	}
 	opts.Log = lineLogger{opts.Log}
-	s := &Server{engine: eng, opts: opts, panics: prometheus.NewCounterVec(prometheus.CounterOpts{
+	if opts.DefaultTenant == nil {
+		opts.DefaultTenant = func() string { return "" }
+	}
+	s := &Server{opts: opts, panics: prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: panicsName,
 		Help: "Panics of a request handler, which the server answered with 500, by surface (internal or public) " +
 			"and the route pattern the request matched.",
@@ -125,117 +126,57 @@ func Register(app *fiber.App, eng *engine.Engine, opts Options) *Server {
 	return s
 }
 
-// Report is the state of the service as its loops see it. Healthy is the
-// liveness verdict, which the trusted providers decide; Loaded is the
-// readiness one, set once the policies have loaded and never cleared.
+// Report is the state of the service as its loops see it.
 type Report struct {
-	Healthy bool
-	// Message names the reason when the service is unhealthy or not ready.
-	Message string
-	// ConfigError is the trusted providers file's error, when that is the
-	// reason.
-	ConfigError string
-	// Bootstrap carries the counts when a bootstrap threshold is not met or
-	// a required provider is missing.
-	Bootstrap *authn.Details
-	Loaded    bool
-	// Waiting names the tenants whose policies keep Loaded unset, because
-	// the source names them and no snapshot of theirs was accepted.
-	Waiting []string
-	// UnresolvedTenant is the display name of the default tenant while
-	// tenant-manager has not resolved it, and keeps the service not ready;
-	// "" when it is resolved or the lookup is off.
-	UnresolvedTenant string
+	// Unready names each condition the service still waits for before it is
+	// ready, and is empty once it is.
+	Unready []string
 	// Snapshots is the state of every tenant's generated policies, nil
 	// without a registry.
 	Snapshots *snapshot.Health
 }
 
-// HealthResponse is the body of a healthy GET /health.
+// HealthResponse is the body of GET /health.
 type HealthResponse struct {
 	Status    string           `json:"status"`
 	Snapshots *snapshot.Health `json:"snapshots,omitempty"`
 }
 
-// HealthErrorResponse is the body of a 503 GET /health or GET /ready.
-type HealthErrorResponse struct {
-	Message string              `json:"message"`
-	Details *HealthErrorDetails `json:"details,omitempty"`
+// UnreadyResponse is the body of a 503 GET /ready.
+type UnreadyResponse struct {
+	Message string          `json:"message"`
+	Details *UnreadyDetails `json:"details,omitempty"`
 }
 
-// HealthErrorDetails carries the diagnostics of an unhealthy verdict.
-// OPAReady is always true: the service holds the engine, so there is no
-// separate engine to wait for. The field stays because the body's shape is
-// what the platform's probes and dashboards already read.
-type HealthErrorDetails struct {
-	OPAReady    *bool            `json:"opaReady,omitempty"`
-	ConfigError string           `json:"configError,omitempty"`
-	Bootstrap   *authn.Details   `json:"bootstrap,omitempty"`
-	Snapshots   *snapshot.Health `json:"snapshots,omitempty"`
+// UnreadyDetails is the state of the policies behind a 503 GET /ready.
+type UnreadyDetails struct {
+	Snapshots *snapshot.Health `json:"snapshots,omitempty"`
 }
 
-// health answers 200 with the state of every
-// tenant's generated policies when healthy, 503 with the reason and its
-// details otherwise. A tenant whose candidate was rejected leaves the
-// service healthy: the tenant names the rejection, and the other tenants
-// are served. The policies' first load is not part of it, so a liveness
-// probe does not restart a service that is still waiting for its source;
-// /ready carries that.
+// health answers 200 with the state of every tenant's generated policies. It
+// reports that the process serves requests, and nothing that a restart cannot
+// repair: a missing key, a policy source that does not answer, and a rejected
+// candidate leave it at 200 (ADR-0091 R18). /ready carries what the service
+// waits for.
 func (s *Server) health(c *fiber.Ctx) error {
 	if s.opts.Health == nil {
 		return c.JSON(HealthResponse{Status: "healthy"})
 	}
-	report := s.opts.Health()
-	if report.Healthy {
-		return c.JSON(HealthResponse{Status: "healthy", Snapshots: report.Snapshots})
-	}
-	return unavailable(c, report)
+	return c.JSON(HealthResponse{Status: "healthy", Snapshots: s.opts.Health().Snapshots})
 }
 
-// ready is the readiness answer: 200 {"status":"ready"} once the service
-// is healthy, the policies have loaded, and the default tenant is resolved,
-// 503 otherwise. The 503 reason is the health reason when unhealthy, and
-// otherwise names each unmet condition, separated by "; ": the tenants of
-// [Report.Waiting] and [Report.UnresolvedTenant].
+// ready is the readiness answer: 200 {"status":"ready"} once [Report.Unready]
+// is empty, and until then 503 with its conditions, separated by "; ".
 func (s *Server) ready(c *fiber.Ctx) error {
 	if s.opts.Health == nil {
 		return c.JSON(fiber.Map{"status": "ready"})
 	}
 	report := s.opts.Health()
-	if !report.Healthy {
-		return unavailable(c, report)
+	if len(report.Unready) == 0 {
+		return c.JSON(fiber.Map{"status": "ready"})
 	}
-	var reasons []string
-	if !report.Loaded {
-		reason := "policies not loaded yet"
-		if len(report.Waiting) > 0 {
-			reason = "no snapshot accepted yet for tenants " + strings.Join(report.Waiting, ", ")
-		}
-		reasons = append(reasons, reason)
-	}
-	if report.UnresolvedTenant != "" {
-		reasons = append(reasons, fmt.Sprintf("default tenant %q not resolved via tenant-manager yet",
-			report.UnresolvedTenant))
-	}
-	if len(reasons) > 0 {
-		report.Message = strings.Join(reasons, "; ")
-		return unavailable(c, report)
-	}
-	return c.JSON(fiber.Map{"status": "ready"})
-}
-
-// unavailable writes the 503 body of /health and /ready.
-func unavailable(c *fiber.Ctx, report Report) error {
-	ready := true
-	return c.Status(http.StatusServiceUnavailable).JSON(HealthErrorResponse{
-		Message: report.Message,
-		Details: &HealthErrorDetails{
-			OPAReady:    &ready,
-			ConfigError: report.ConfigError,
-			Bootstrap:   report.Bootstrap,
-			Snapshots:   report.Snapshots,
-		},
-	})
+	return c.Status(http.StatusServiceUnavailable).JSON(UnreadyResponse{Message: strings.Join(report.Unready, "; "),
+		Details: &UnreadyDetails{Snapshots: report.Snapshots}})
 }
 
 func apiVersion(c *fiber.Ctx) error {

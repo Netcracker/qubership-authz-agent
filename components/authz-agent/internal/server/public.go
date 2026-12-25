@@ -34,8 +34,10 @@ import (
 // answers as the Envoy container answered it. A route accepts any method, as
 // the Envoy path matches did; the check routes then read the body, and the
 // filter routes the query, whatever the method. The check routes alone
-// decode the body ([Server.withBody]).
-func (s *Server) RegisterPublic(app *fiber.App) {
+// decode the body ([Server.withBody]). verifier verifies the tokens of the
+// check routes.
+func (s *Server) RegisterPublic(app *fiber.App, verifier tokenVerifier) {
+	s.admission = &admission{verifier: verifier, defaultTenant: s.opts.DefaultTenant, log: s.opts.Log}
 	app.Use(s.recoverPanic("public"))
 	app.Use(s.requestID)
 	app.All("/access/v1/check/resource/bulk/operations", s.withBody(s.checkResourceBulkOperations(false)))
@@ -103,8 +105,8 @@ type TenantCounts struct {
 }
 
 // publicHealth is the public surface's /health: the status and the tenant
-// counts for GET, 200 when healthy and 503 otherwise, and 405
-// {"message":"method not allowed"} for any other method.
+// counts for GET, always 200, and 405 {"message":"method not allowed"} for any
+// other method.
 func (s *Server) publicHealth(c *fiber.Ctx) error {
 	if c.Method() != fiber.MethodGet {
 		return c.Status(http.StatusMethodNotAllowed).JSON(fiber.Map{"message": "method not allowed"})
@@ -112,13 +114,7 @@ func (s *Server) publicHealth(c *fiber.Ctx) error {
 	if s.opts.Health == nil {
 		return c.JSON(PublicHealthResponse{Status: "healthy"})
 	}
-	report := s.opts.Health()
-	body := PublicHealthResponse{Status: "healthy", TenantCounts: countTenants(report.Snapshots)}
-	if !report.Healthy {
-		body.Status = "unhealthy"
-		c.Status(http.StatusServiceUnavailable)
-	}
-	return c.JSON(body)
+	return c.JSON(PublicHealthResponse{Status: "healthy", TenantCounts: countTenants(s.opts.Health().Snapshots)})
 }
 
 // countTenants counts the tenants of h, nil without a registry.

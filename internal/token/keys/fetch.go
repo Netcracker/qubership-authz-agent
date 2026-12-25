@@ -36,12 +36,14 @@ import (
 	"github.com/lestrrat-go/jwx/v3/jwk"
 )
 
-// maxResponseBytes bounds the body of a JWKS, 1 MiB (1048576 bytes).
+// maxResponseBytes bounds the body of a JWKS, 1 MiB (1048576 bytes). The
+// Limits section of components/authz-agent/README.md lists this limit.
 const maxResponseBytes = 1 << 20
 
 // maxListedSkippedKeys bounds the skipped keys whose reasons a warning or an
 // error lists; the skipped keys after them are only counted. A JWKS may list
 // any number of entries, and a required source logs the error of every retry.
+// The Limits section of components/authz-agent/README.md lists this limit.
 const maxListedSkippedKeys = 5
 
 // The weakest RSA public key a provider may sign with: a modulus of

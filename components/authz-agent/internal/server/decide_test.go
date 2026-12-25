@@ -15,6 +15,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -24,34 +25,15 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/gofiber/fiber/v2"
 
 	"authz-agent/components/authz-agent/internal/snapshot"
 	"authz-agent/internal/badrequest"
-	"authz-agent/internal/jsonvalue"
+	"authz-agent/internal/token/verify"
 )
-
-// admissionStub stands in for the caller and token checks of the embedded
-// policies: a request without a subject is refused with an authError, and
-// a subject token Bearer expired is refused, and any other one is admitted
-// with the claims of the user u1, whose roles Bearer odd-roles holds as false.
-// Bearer of-b has a caller of the tenant b.
-const admissionStub = `package authorize_internals
-
-import rego.v1
-
-admission := {"authError": {"status": 403, "message": "no subject"}} if input.subject == ""
-
-admission := {"subjectError": "token expired"} if input.subject == "Bearer expired"
-
-admission := {"tokenPayload": {"sub": "u1", "realm_access": {"roles": false}}} if input.subject == "Bearer odd-roles"
-
-admission := {"tokenPayload": {"sub": "u1"}, "callerClaims": {"tenant-id": "b"}} if input.subject == "Bearer of-b"
-
-admission := {"tokenPayload": {"sub": "u1"}} if not input.subject in {"", "Bearer expired", "Bearer odd-roles", "Bearer of-b"}
-`
 
 type quietLoader struct{}
 
@@ -73,7 +55,7 @@ func tenantSet(tenant, condition string) string {
 func newDecideApp(t *testing.T) *fiber.App {
 	t.Helper()
 	reg := registry(t, `{"policySets": [`+tenantSet("a", "true")+`,`+tenantSet("b", "false")+`]}`)
-	return newPublicAppOver(t, map[string]string{"internals.rego": admissionStub},
+	return newPublicAppOver(t, parityTokens,
 		Options{Snapshots: reg, DefaultTenant: func() string { return "b" }})
 }
 
@@ -84,50 +66,43 @@ func TestTheDebugLineOfADecisionGivesTheOutcomeAndTheReasonOfADenial(t *testing.
 	reg := registry(t, `{"policySets": [`+tenantSet("a", "resource.a IS NOT NULL")+`,`+tenantSet("p", "subject.g == 'x'")+`,`+
 		strings.Replace(tenantSet("f", "true"), `"effect"`, `"sqlPredicate": "`+strings.Repeat("x", 1<<20+1)+`", "effect"`, 1)+`,`+
 		strings.Replace(tenantSet("q", "true"), `"effect"`, `"sqlPredicate": "a = ${subject.g}", "effect"`, 1)+`]}`)
-	const oddRoles = `reason="realm_access.roles of the subject token is a string, a number, a boolean, an object, or a list ` +
-		`with a null, a list, or an object element"`
 	for _, tc := range []struct{ name, token, path, body, want string }{
-		{"an allowed check", "ok", "/access/v1/check/resource?tenant_id=a", `{"type":"doc","operation":"read",` + doc + `}`,
+		{"an allowed check", "u1", "/access/v1/check/resource?tenant_id=a", `{"type":"doc","operation":"read",` + doc + `}`,
 			"tenant=a decisions=1 denied=0"},
-		{"a check no policy allows", "ok", "/access/v1/check/resource?tenant_id=a", `{"type":"doc","operation":"write",` + doc + `}`,
+		{"a check no policy allows", "u1", "/access/v1/check/resource?tenant_id=a", `{"type":"doc","operation":"write",` + doc + `}`,
 			"tenant=a decisions=1 denied=1 " + noPolicy},
-		{"a check that depends on a failed source", "ok", "/access/v1/check/resource?tenant_id=p", `{"type":"doc","operation":"read",` + doc + `}`,
+		{"a check that depends on a failed source", "u1", "/access/v1/check/resource?tenant_id=p", `{"type":"doc","operation":"read",` + doc + `}`,
 			"tenant=p decisions=1 denied=1 " + failed},
-		{"a v2 check", "ok", "/access/v2/check/resource?tenant_id=p", `{"type":"doc","operation":"read",` + doc + `}`,
+		{"a v2 check", "u1", "/access/v2/check/resource?tenant_id=p", `{"type":"doc","operation":"read",` + doc + `}`,
 			"tenant=p decisions=1 denied=1 " + failed},
-		{"a bulk request with one denied item", "ok", "/access/v1/check/resource/bulk?tenant_id=a",
+		{"a bulk request with one denied item", "u1", "/access/v1/check/resource/bulk?tenant_id=a",
 			`[{"type":"doc","operation":"read",` + doc + `},{"type":"doc","operation":"write",` + doc + `}]`,
 			"tenant=a decisions=2 denied=1 " + noPolicy},
-		{"a bulk/operations request with one denied operation", "ok", "/access/v1/check/resource/bulk/operations?tenant_id=a",
+		{"a bulk/operations request with one denied operation", "u1", "/access/v1/check/resource/bulk/operations?tenant_id=a",
 			`[{"type":"doc","operations":["read","write"],` + doc + `}]`,
 			"tenant=a decisions=2 denied=1 " + noPolicy},
 		{"a refused subject token", "expired", "/access/v1/check/resource?tenant_id=a", `{"type":"doc","operation":"read",` + doc + `}`,
-			`tenant=a decisions=1 denied=1 reason="token expired"`},
-		{"a filter over its size limit", "ok", "/access/v1/check/filter?tenant_id=f&resourceType=doc&operation=read", "",
+			`tenant=a decisions=1 denied=1 reason="TOKEN_EXPIRED"`},
+		{"a filter over its size limit", "u1", "/access/v1/check/filter?tenant_id=f&resourceType=doc&operation=read", "",
 			`tenant=f result=DENY reason="the filter text exceeds 1 MiB (1048576 bytes)"`},
-		{"a filter", "ok", "/access/v1/check/filter?tenant_id=a&resourceType=other&operation=read", "", "tenant=a result=DENY"},
+		{"a filter", "u1", "/access/v1/check/filter?tenant_id=a&resourceType=other&operation=read", "", "tenant=a result=DENY"},
 		{"a filter with a refused subject token", "expired", "/access/v1/check/filter?tenant_id=a&resourceType=doc&operation=read", "",
-			`tenant=a result=DENY reason="token expired"`},
-		{"a filter of a tenant without policies", "ok", "/access/v1/check/filter?tenant_id=x&resourceType=doc&operation=read", "",
+			`tenant=a result=DENY reason="TOKEN_EXPIRED"`},
+		{"a filter of a tenant without policies", "u1", "/access/v1/check/filter?tenant_id=x&resourceType=doc&operation=read", "",
 			`tenant=x result=DENY reason="no policies are published for tenant x"`},
 		{"a filter with roles the agent refuses", "odd-roles", "/access/v1/check/filter?tenant_id=a&resourceType=doc&operation=read", "",
-			"tenant=a result=DENY " + oddRoles},
+			"tenant=a result=DENY " + `reason="TOKEN_ROLES_INVALID"`},
 		{"a filter with roles the agent refuses and a tenant without policies", "odd-roles",
-			"/access/v1/check/filter?tenant_id=x&resourceType=doc&operation=read", "", "tenant=x result=DENY " + oddRoles},
-		{"a filter with a predicate that reads a failed source", "ok", "/access/v1/check/filter?tenant_id=q&resourceType=doc&operation=read", "",
+			"/access/v1/check/filter?tenant_id=x&resourceType=doc&operation=read", "", "tenant=x result=DENY " + `reason="TOKEN_ROLES_INVALID"`},
+		{"a filter with a predicate that reads a failed source", "u1", "/access/v1/check/filter?tenant_id=q&resourceType=doc&operation=read", "",
 			"tenant=q result=DENY " + failed},
-		{"a filter with a condition that reads a failed source", "ok", "/access/v1/check/filter?tenant_id=p&resourceType=doc&operation=read", "",
+		{"a filter with a condition that reads a failed source", "u1", "/access/v1/check/filter?tenant_id=p&resourceType=doc&operation=read", "",
 			"tenant=p result=DENY"},
-		{"a refused caller", "", "/access/v1/check/resource?tenant_id=a", `{"type":"doc","operation":"read",` + doc + `}`,
-			"tenant=a status=403"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			reported := &levels{}
-			app := newPublicAppOver(t, map[string]string{"internals.rego": admissionStub}, Options{Log: reported, Snapshots: reg})
-			headers := map[string]string{}
-			if tc.token != "" {
-				headers["Authorization"], headers["Incoming-Token"] = "Bearer m2m", "Bearer "+tc.token
-			}
+			app := newPublicAppOver(t, parityTokens, Options{Log: reported, Snapshots: reg})
+			headers := map[string]string{"Authorization": "Bearer m2m", "Incoming-Token": "Bearer " + tc.token}
 			method := http.MethodPost
 			if tc.body == "" {
 				method = http.MethodGet
@@ -135,8 +110,10 @@ func TestTheDebugLineOfADecisionGivesTheOutcomeAndTheReasonOfADenial(t *testing.
 
 			_, got, _ := call(t, app, method, tc.path, tc.body, headers)
 
-			if want := []string{"debug: decision path=authorize " + tc.want}; !slices.Equal(reported.lines, want) {
-				t.Errorf("lines = %q, want %q", reported.lines, want)
+			// the line of a refused Incoming-Token comes before the decision
+			lines := slices.DeleteFunc(reported.lines, func(l string) bool { return strings.HasPrefix(l, "debug: token refused ") })
+			if want := []string{"debug: decision path=authorize " + tc.want}; !slices.Equal(lines, want) {
+				t.Errorf("lines = %q, want %q", lines, want)
 			}
 			if strings.Contains(got, "reason") {
 				t.Errorf("response = %s, want no reason", got)
@@ -154,10 +131,10 @@ func TestTheDebugLineOfAServiceWithoutPoliciesGivesTheReason(t *testing.T) {
 	} {
 		t.Run(tc.path, func(t *testing.T) {
 			reported := &levels{}
-			app := newPublicAppOver(t, map[string]string{"internals.rego": admissionStub}, Options{Log: reported})
+			app := newPublicAppOver(t, parityTokens, Options{Log: reported})
 
 			call(t, app, tc.method, tc.path, tc.body,
-				map[string]string{"Authorization": "Bearer m2m", "Incoming-Token": "Bearer ok"})
+				map[string]string{"Authorization": "Bearer m2m", "Incoming-Token": "Bearer u1"})
 
 			if want := []string{"debug: decision path=authorize " + tc.want}; !slices.Equal(reported.lines, want) {
 				t.Errorf("lines = %q, want %q", reported.lines, want)
@@ -176,18 +153,18 @@ func TestTheDebugLineOfARequestRefusedBeforeItsPoliciesGivesTheStatus(t *testing
 	}{
 		{"a caller of another tenant", "of-b", "?tenant_id=a", Options{Snapshots: reg}, http.StatusForbidden,
 			"tenant=a status=403 reason=CALLER_TENANT_MISMATCH"},
-		{"a default tenant without its ID", "ok", "",
+		{"a default tenant without its ID", "m2m", "",
 			Options{Snapshots: reg, DefaultTenant: func() string { return "" }},
 			http.StatusServiceUnavailable, "tenant= status=503 reason=DEFAULT_TENANT_NOT_TRANSLATED"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			reported := &levels{}
 			tc.opts.Log = reported
-			app := newPublicAppOver(t, map[string]string{"internals.rego": admissionStub}, tc.opts)
+			app := newPublicAppOver(t, parityTokens, tc.opts)
 
 			status, _, _ := call(t, app, http.MethodPost, "/access/v1/check/resource"+tc.query,
 				`{"type":"doc","operation":"read","resource":{}}`,
-				map[string]string{"Authorization": "Bearer m2m", "Incoming-Token": "Bearer " + tc.token})
+				map[string]string{"Authorization": "Bearer " + tc.token})
 
 			want := []string{"debug: request refused path=/access/v1/check/resource " + tc.want}
 			if status != tc.status || !slices.Equal(reported.lines, want) {
@@ -203,13 +180,13 @@ func TestATenantOfTheRequestCannotBreakALineOfTheLog(t *testing.T) {
 	for _, tc := range []struct {
 		name, token, path, want string
 	}{
-		{"a check with a line feed", "ok", "/access/v1/check/resource?tenant_id=x%0Ay",
+		{"a check with a line feed", "m2m", "/access/v1/check/resource?tenant_id=x%0Ay",
 			`debug: decision path=authorize tenant=x\ny decisions=1 denied=1 reason="no policies are published for tenant x\ny"`},
-		{"a check with a carriage return, an escape sequence, a line separator, and a byte that is not UTF-8", "ok",
+		{"a check with a carriage return, an escape sequence, a line separator, and a byte that is not UTF-8", "m2m",
 			"/access/v1/check/resource?tenant_id=x%0D%1B[1m%E2%80%A8%FF",
 			`debug: decision path=authorize tenant=x\r\x1b[1m\u2028\xff decisions=1 denied=1 ` +
 				`reason="no policies are published for tenant x\r\x1b[1m\u2028\xff"`},
-		{"a check with an accented letter, a quote, a backslash, and a replacement character", "ok",
+		{"a check with an accented letter, a quote, a backslash, and a replacement character", "m2m",
 			"/access/v1/check/resource?tenant_id=%C3%A9%22%5C%EF%BF%BD",
 			`debug: decision path=authorize tenant=é"\� decisions=1 denied=1 ` +
 				`reason="no policies are published for tenant é\"\\�"`},
@@ -218,10 +195,10 @@ func TestATenantOfTheRequestCannotBreakALineOfTheLog(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			reported := &levels{}
-			app := newPublicAppOver(t, map[string]string{"internals.rego": admissionStub}, Options{Snapshots: reg, Log: reported})
+			app := newPublicAppOver(t, parityTokens, Options{Snapshots: reg, Log: reported})
 
 			call(t, app, http.MethodPost, tc.path, doc,
-				map[string]string{"Authorization": "Bearer m2m", "Incoming-Token": "Bearer " + tc.token})
+				map[string]string{"Authorization": "Bearer " + tc.token})
 
 			if want := []string{tc.want}; !slices.Equal(reported.lines, want) {
 				t.Errorf("lines = %q, want %q", reported.lines, want)
@@ -327,36 +304,24 @@ func TestDecide_ARepeatedTenantHeaderHasItsLastValue(t *testing.T) {
 	}
 }
 
-// callerStub admits every request and gives as callerClaims the claims of
-// the token in Authorization, by the token's text; a request without
-// Authorization has no callerClaims, as one without an admission token.
-const callerStub = `package authorize_internals
-
-import rego.v1
-
-callers := {
-	"Bearer PARITY_A": {"tenant-id": "a"},
-	"Bearer PARITY_UNKNOWN": {"tenant-id": "PARITY_UNKNOWN"},
-	"Bearer PARITY_NONE": {},
-	"Bearer PARITY_EMPTY": {"tenant-id": ""},
-	"Bearer PARITY_NUMBER": {"tenant-id": 1},
-	"Bearer PARITY_NULL": {"tenant-id": null},
-	"Bearer PARITY_ROLE_M2M": {"tenant-id": "a", "realm_access": {"roles": ["ROLE_M2M"]}},
-	"Bearer PARITY_ROLE_LOWER": {"tenant-id": "a", "realm_access": {"roles": ["role_m2m"]}},
-	"Bearer PARITY_LEVEL_M2M": {"level": "M2M"},
-	"Bearer PARITY_LEVEL_KEY_MANAGER": {"level": "Key-Manager"},
+// callerTokens are the tokens of callers that differ in their tenant and in the
+// claims that make a token M2M. The subject of each is u1.
+var callerTokens = tokenClaims{
+	"PARITY_A":                 `{"sub": "u1", "tenant-id": "a"}`,
+	"PARITY_UNKNOWN":           `{"sub": "u1", "tenant-id": "PARITY_UNKNOWN"}`,
+	"PARITY_NONE":              `{"sub": "u1"}`,
+	"PARITY_EMPTY":             `{"sub": "u1", "tenant-id": ""}`,
+	"PARITY_NUMBER":            `{"sub": "u1", "tenant-id": 1}`,
+	"PARITY_NULL":              `{"sub": "u1", "tenant-id": null}`,
+	"PARITY_ROLE_M2M":          `{"sub": "u1", "tenant-id": "a", "realm_access": {"roles": ["ROLE_M2M"]}}`,
+	"PARITY_ROLE_LOWER":        `{"sub": "u1", "tenant-id": "a", "realm_access": {"roles": ["role_m2m"]}}`,
+	"PARITY_LEVEL_M2M":         `{"sub": "u1", "level": "M2M"}`,
+	"PARITY_LEVEL_KEY_MANAGER": `{"sub": "u1", "level": "Key-Manager"}`,
 }
-
-admission := {"tokenPayload": {"sub": "u1"}, "callerClaims": callers[input.authorizationToken]} if {
-	input.authorizationToken != ""
-}
-
-admission := {"tokenPayload": {"sub": "u1"}} if input.authorizationToken == ""
-`
 
 func TestDecide_ACallerThatIsNotM2MReachesOnlyItsOwnTenant(t *testing.T) {
 	reg := registry(t, `{"policySets": [`+tenantSet("a", "true")+`,`+tenantSet("b", "true")+`]}`)
-	app := newPublicAppOver(t, map[string]string{"internals.rego": callerStub},
+	app := newPublicAppOver(t, callerTokens,
 		Options{Snapshots: reg, DefaultTenant: func() string { return "a" }})
 	const body = `{"type":"doc","operation":"read","resource":{}}`
 	for _, tc := range []struct {
@@ -400,12 +365,12 @@ func TestDecide_ACallerThatIsNotM2MReachesOnlyItsOwnTenant(t *testing.T) {
 // A caller whose token is not M2M and has no tenant-id claim may ask only
 // about the default tenant, so until tenant-manager resolves its name such a
 // caller cannot be compared with any tenant, whichever the request names. A
-// caller with a claim, and a request without Authorization, which has no
-// caller to compare, get the 503 only for a request that names no tenant.
+// caller with a claim, and an M2M caller, which may ask about every tenant,
+// get the 503 only for a request that names no tenant.
 func TestDecide_ACallerWithoutATenantClaimGets503UntilTheDefaultTenantIsResolved(t *testing.T) {
 	reg := registry(t, `{"policySets": [`+tenantSet("a", "true")+`,`+tenantSet("b", "true")+`]}`)
 	resolved := false
-	app := newPublicAppOver(t, map[string]string{"internals.rego": callerStub}, Options{Snapshots: reg,
+	app := newPublicAppOver(t, callerTokens, Options{Snapshots: reg,
 		DefaultTenant: func() string {
 			if resolved {
 				return "a"
@@ -431,9 +396,8 @@ func TestDecide_ACallerWithoutATenantClaimGets503UntilTheDefaultTenantIsResolved
 		{"M2M without a claim, unresolved, another tenant", "PARITY_LEVEL_M2M", "b", false, false, 200, "true", ""},
 		{"no claim, resolved, the default tenant", "PARITY_NONE", "a", false, true, 200, "true", ""},
 		{"no claim, resolved, another tenant", "PARITY_NONE", "b", false, true, 403, "", ""},
-		{"no Authorization, unresolved, a tenant by tenant_id", "", "a", false, false, 200, "true", ""},
-		{"no Authorization, unresolved, a tenant by Tenant", "", "b", true, false, 200, "true", ""},
-		{"no Authorization, unresolved, no tenant named", "", "", false, false, 503, "", "60"},
+		{"M2M, unresolved, no tenant named", "PARITY_LEVEL_M2M", "", false, false, 503, "", "60"},
+		{"M2M, unresolved, a tenant by Tenant", "PARITY_LEVEL_M2M", "b", true, false, 200, "true", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			resolved = tc.resolved
@@ -445,28 +409,11 @@ func TestDecide_ACallerWithoutATenantClaimGets503UntilTheDefaultTenantIsResolved
 			case tc.tenant != "":
 				path += "?tenant_id=" + tc.tenant
 			}
-			if tc.token != "" {
-				headers["Authorization"] = "Bearer " + tc.token
-			}
+			headers["Authorization"] = "Bearer " + tc.token
 			code, got, header := callForHeaders(t, app, http.MethodPost, path, body, headers)
 			if code != tc.status || got != tc.want || header.Get("Retry-After") != tc.retryAfter {
 				t.Errorf("POST %s as %s = %d %q Retry-After %q, want %d %q Retry-After %q",
 					path, tc.token, code, got, header.Get("Retry-After"), tc.status, tc.want, tc.retryAfter)
-			}
-		})
-	}
-}
-
-func TestDecide_ARefusedAdmissionAnswersWithItsAuthError(t *testing.T) {
-	app := newDecideApp(t)
-	for _, tc := range []struct{ name, path, body string }{
-		{"check/resource", "/access/v1/check/resource?tenant_id=a", `{"type":"doc","operation":"read"}`},
-		{"check/filter", "/access/v1/check/filter?tenant_id=a&resourceType=doc&operation=read", ""},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			code, got, _ := call(t, app, http.MethodPost, tc.path, tc.body, nil)
-			if code != 403 || got != `{"message":"no subject"}` {
-				t.Errorf("POST %s without a subject = %d %s, want 403 {\"message\":\"no subject\"}", tc.path, code, got)
 			}
 		})
 	}
@@ -477,7 +424,7 @@ func TestDecide_ARefusedAdmissionAnswersWithItsAuthError(t *testing.T) {
 // rules change.
 func TestDecide_ACallerOutsideItsTenantIsRefusedOnEveryRoute(t *testing.T) {
 	reg := registry(t, `{"policySets": [`+tenantSet("a", "true")+`,`+tenantSet("b", "true")+`]}`)
-	app := newPublicAppOver(t, map[string]string{"internals.rego": callerStub},
+	app := newPublicAppOver(t, callerTokens,
 		Options{Snapshots: reg, DefaultTenant: func() string { return "a" }})
 	headers := map[string]string{"Authorization": "Bearer PARITY_A"}
 	for _, route := range []struct{ name, path, query, body string }{
@@ -531,7 +478,7 @@ func TestDecide_ATypeOrOperationThatIsANumberOrABooleanIsItsText(t *testing.T) {
 					"condition": "true", "effect": "ALLOW", "tenantId": "a"}]}]}`, id, typ, op)
 	}
 	reg := registry(t, `{"policySets": [`+set("n", "7501", "5")+`,`+set("b", "true", "false")+`]}`)
-	app := newPublicAppOver(t, map[string]string{"internals.rego": admissionStub},
+	app := newPublicAppOver(t, parityTokens,
 		Options{Snapshots: reg, DefaultTenant: func() string { return "a" }})
 	for _, tc := range []struct {
 		name, path, body, want string
@@ -557,20 +504,106 @@ func TestDecide_ATypeOrOperationThatIsANumberOrABooleanIsItsText(t *testing.T) {
 	}
 }
 
-// A refused subject token denies every item, and no policy is asked: tenant
-// a would allow the read.
-func TestDecide_ARefusedSubjectTokenDeniesEveryItem(t *testing.T) {
-	app := newDecideApp(t)
-	headers := map[string]string{"Authorization": "Bearer m2m", "Incoming-Token": "Bearer expired"}
-	for _, tc := range []struct{ path, body, want string }{
-		{"/access/v1/check/resource?tenant_id=a", `{"type":"doc","operation":"read"}`, "false"},
-		{"/access/v1/check/resource/bulk/operations?tenant_id=a", `[{"id":"x","type":"doc","operations":["read"]}]`, `{"read":[]}`},
-		{"/access/v1/check/filter?tenant_id=a&resourceType=doc&operation=read", "",
-			`{"calculationResult":"DENY","filterCondition":null,"mongodbFilterCondition":null,"rsqlFilterCondition":null,"sqlFilterCondition":null,"customFilterCondition":null}`},
+// Tenant a allows the read, and its rule reads a PIP, so an answer that came
+// from the policies would allow it and call the PIP.
+func TestDecide_ARefusedSubjectTokenDeniesEveryItemWithoutACallOfAPIP(t *testing.T) {
+	var calls atomic.Int32
+	pip := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls.Add(1)
+		_, _ = io.WriteString(w, `["x"]`)
+	}))
+	defer pip.Close()
+	reg := registryWithPIPs(t, `{"policySets": [`+tenantSet("a", "subject.g == 'x'")+`]}`,
+		`{"pips": [{"tenantId": "a", "name": "subject.g", "pipType": "GENERAL", "url": "`+pip.URL+`", "httpMethod": "GET"}]}`)
+	app := newPublicAppOver(t, parityTokens, Options{Snapshots: reg})
+	filter := func(result string) string {
+		return `{"calculationResult":"` + result + `","filterCondition":null,"mongodbFilterCondition":null,` +
+			`"rsqlFilterCondition":null,"sqlFilterCondition":null,"customFilterCondition":null}`
+	}
+	for _, tc := range []struct{ method, path, body, allowed, denied string }{
+		{http.MethodPost, "/access/v1/check/resource", `{"type":"doc","operation":"read"}`, `true`, `false`},
+		{http.MethodPost, "/access/v2/check/resource", `{"type":"doc","operation":"read"}`,
+			`{"decision":true}`, `{"decision":false}`},
+		{http.MethodPost, "/access/v1/check/resource/bulk",
+			`[{"id":"x","type":"doc","operation":"read"},{"id":"y","type":"doc","operation":"read"}]`, `["x","y"]`, `[]`},
+		{http.MethodPost, "/access/v1/check/resource/bulk/operations",
+			`[{"id":"x","type":"doc","operations":["read"]}]`, `{"read":["x"]}`, `{"read":[]}`},
+		{http.MethodPost, "/access/v2/check/resource/bulk/operations",
+			`{"type":"doc","entries":[{"id":"x","operations":["read"]}]}`, `{"decision":{"read":["x"]}}`, `{"decision":{"read":[]}}`},
+		{http.MethodGet, "/access/v1/check/filter?resourceType=doc&operation=read", "", filter("ALLOW"), filter("DENY")},
 	} {
-		code, got, _ := call(t, app, http.MethodPost, tc.path, tc.body, headers)
-		if code != 200 || got != tc.want {
-			t.Errorf("POST %s with an expired subject token = %d %s, want 200 %s", tc.path, code, got, tc.want)
+		t.Run(tc.path, func(t *testing.T) {
+			for _, token := range []struct {
+				name, want string
+				calls      int32
+			}{{"u1", tc.allowed, 1}, {"expired", tc.denied, 0}, {"odd-roles", tc.denied, 0}} {
+				calls.Store(0)
+				code, got, _ := call(t, app, tc.method, tc.path, tc.body,
+					map[string]string{"Authorization": "Bearer m2m", "Incoming-Token": "Bearer " + token.name, "Tenant": "a"})
+				if code != http.StatusOK || got != token.want || calls.Load() != token.calls {
+					t.Errorf("the answer with the token %s = %d %s after %d calls of the PIP, want 200 %s after %d",
+						token.name, code, got, calls.Load(), token.want, token.calls)
+				}
+			}
+		})
+	}
+}
+
+// countingVerifier counts the tokens it is given.
+type countingVerifier struct {
+	tokenVerifier
+	verified []string
+}
+
+func (v *countingVerifier) Verify(ctx context.Context, raw string) (*verify.Token, error) {
+	v.verified = append(v.verified, raw)
+	return v.tokenVerifier.Verify(ctx, raw)
+}
+
+func TestDecide_ABulkRequestVerifiesEachOfItsTokensOnce(t *testing.T) {
+	verifier := &countingVerifier{tokenVerifier: parityTokens.sign(t)}
+	app := publicApp(verifier, Options{Snapshots: registry(t, `{"policySets": [`+tenantSet("a", "true")+`]}`)})
+	var items []string
+	for i := range 50 {
+		items = append(items, fmt.Sprintf(`{"id":"x%d","type":"doc","operation":"read"}`, i))
+	}
+
+	code, got, _ := call(t, app, http.MethodPost, "/access/v1/check/resource/bulk?tenant_id=a", "["+strings.Join(items, ",")+"]", admin)
+
+	if allowed := strings.Count(got, `"x`); code != http.StatusOK || allowed != 50 {
+		t.Errorf("a bulk request of 50 items = %d with %d allowed, want 200 with 50: %s", code, allowed, got)
+	}
+	if want := []string{"m2m", "u1"}; !slices.Equal(verifier.verified, want) {
+		t.Errorf("tokens verified = %q, want %q", verifier.verified, want)
+	}
+}
+
+func TestDecide_TheBodyNamesNoSubject(t *testing.T) {
+	const more = `"incoming-token": "Bearer admin", "Incoming-Token": "Bearer admin", "token": "Bearer admin",
+		"subject": {"id": "admin", "marker": "of-the-body"}, "internalSubject": {"id": "admin"}, "allowInternalSubject": true`
+	reg := registry(t, `{"policySets": [`+tenantSet("a", "subject.id == 'admin'")+`]}`)
+	for _, tc := range []struct{ name, method, path, body, allowed, denied string }{
+		{"check", http.MethodPost, "/access/v1/check/resource", `{"type": "doc", "operation": "read", ` + more + `}`, `true`, `false`},
+		{"bulk", http.MethodPost, "/access/v1/check/resource/bulk",
+			`[{"id": "x", "type": "doc", "operation": "read", ` + more + `}]`, `["x"]`, `[]`},
+		{"filter", http.MethodGet, "/access/v1/check/filter?resourceType=doc&operation=read", `{` + more + `}`,
+			`"calculationResult":"ALLOW"`, `"calculationResult":"DENY"`},
+	} {
+		for sub, want := range map[string]string{"admin": tc.allowed, "u1": tc.denied} {
+			t.Run(tc.name+" of the user "+sub, func(t *testing.T) {
+				reported := &levels{}
+				app := newPublicAppOver(t, tokenClaims{"t": `{"sub": "` + sub + `", "tenant-id": "a"}`},
+					Options{Log: reported, Snapshots: reg})
+
+				code, got, _ := call(t, app, tc.method, tc.path, tc.body, map[string]string{"Authorization": "Bearer t", "Tenant": "a"})
+
+				if code != http.StatusOK || !strings.Contains(got, want) {
+					t.Errorf("answer = %d %s, want 200 with %s", code, got, want)
+				}
+				if out := got + strings.Join(reported.lines, "\n"); strings.Contains(out, "of-the-body") || strings.Contains(out, "Bearer") {
+					t.Errorf("the answer or the log holds a member of the body: %s", out)
+				}
+			})
 		}
 	}
 }
@@ -582,7 +615,7 @@ func TestDecide_ARefusedSubjectTokenDeniesEveryItem(t *testing.T) {
 func TestDecide_TheDefaultTenantIsRefusedUntilItsNameIsResolved(t *testing.T) {
 	reg := registry(t, `{"policySets": [`+tenantSet("default", "true")+`]}`)
 	resolved := false
-	app := newPublicAppOver(t, map[string]string{"internals.rego": callerStub}, Options{Snapshots: reg,
+	app := newPublicAppOver(t, callerTokens, Options{Snapshots: reg,
 		DefaultTenant: func() string {
 			if resolved {
 				return "default"
@@ -643,7 +676,7 @@ func TestDecide_TheDefaultTenantIsRefusedUntilItsNameIsResolved(t *testing.T) {
 func TestDecide_ARequestThatSawTheNameUnresolvedIsRefusedWhenItResolvesMidway(t *testing.T) {
 	reg := registry(t, `{"policySets": [`+tenantSet("default", "true")+`]}`)
 	reads := 0
-	app := newPublicAppOver(t, map[string]string{"internals.rego": callerStub}, Options{Snapshots: reg,
+	app := newPublicAppOver(t, callerTokens, Options{Snapshots: reg,
 		DefaultTenant: func() string {
 			reads++
 			if reads == 1 {
@@ -697,13 +730,7 @@ func TestDecide_AValueTooBigToLookUpIsRefusedAsABadRequest(t *testing.T) {
 	} {
 		app := func(b string) (*fiber.App, *levels) {
 			reported := &levels{}
-			stub := `package authorize_internals
-
-import rego.v1
-
-admission := {"tokenPayload": {"sub": "u1", "b": ` + b + `}}
-`
-			return newPublicAppOver(t, map[string]string{"internals.rego": stub},
+			return newPublicAppOver(t, subjectToken(`{"sub": "u1", "b": `+b+`}`),
 				Options{Log: reported, Snapshots: registryWithPIPs(t, `{"policySets": [`+tenantSet("a", inClaims)+`]}`,
 					claimPIPs), DefaultTenant: func() string { return "a" }}), reported
 		}
@@ -745,7 +772,7 @@ func TestDecide_ABulkItemCanCompareSixteenSpellingsOfTheSameValue(t *testing.T) 
 	const path = "/access/v1/check/resource/bulk?tenant_id=a"
 	sets := `{"policySets":[` + tenantSet("a", "resource.b IS SUBSET resource.a") + `]}`
 	reported := &levels{}
-	app := newPublicAppOver(t, map[string]string{"internals.rego": admissionStub},
+	app := newPublicAppOver(t, parityTokens,
 		Options{Log: reported, Snapshots: registry(t, sets), DefaultTenant: func() string { return "a" }})
 	for _, n := range []int{15, 16} {
 		body := `[{"id":"x","type":"doc","operation":"read","resource":{"a":[0],"b":` + spellings(n) + `}}]`
@@ -763,19 +790,12 @@ func TestDecide_ABulkItemCanCompareSixteenSpellingsOfTheSameValue(t *testing.T) 
 // in a filter request too, whether the right is the resource, which a filter
 // request does not hold, or the operation, which it names.
 func TestDecide_AFilterRefusesAValueTooBigToLookUpAsABadRequest(t *testing.T) {
-	const stub = `package authorize_internals
-
-import rego.v1
-
-admission := {"tokenPayload": {"sub": "u1", "b": SPELLINGS}}
-`
 	pips := `{"pips": [{"tenantId": "a", "name": "subject.b", "pipType": "TOKEN", "claim": "b"}]}`
 	const path = "/access/v1/check/filter?tenant_id=a&resourceType=doc&operation=read"
 	for _, condition := range []string{"subject.b IS SUBSET resource.a", "subject.b IS SUBSET operation"} {
 		for n, want := range map[int]int{15: http.StatusOK, 16: http.StatusBadRequest} {
 			t.Run(fmt.Sprintf("%s, %d spellings", condition, n), func(t *testing.T) {
-				app := newPublicAppOver(t,
-					map[string]string{"internals.rego": strings.Replace(stub, "SPELLINGS", spellings(n), 1)},
+				app := newPublicAppOver(t, subjectToken(`{"sub": "u1", "b": `+spellings(n)+`}`),
 					Options{Snapshots: registryWithPIPs(t, `{"policySets": [`+tenantSet("a", condition)+`]}`, pips),
 						DefaultTenant: func() string { return "a" }})
 				if code, got, _ := call(t, app, http.MethodPost, path, "", admin); code != want {
@@ -797,17 +817,11 @@ func TestDecide_AMappedPermissionTooBigToLookUpFailsItsSource(t *testing.T) {
 	// read of a doc whose b is "y" or whose a holds every permission.
 	app := func(perms string) (*fiber.App, *levels) {
 		reported := &levels{}
-		const stub = `package authorize_internals
-
-import rego.v1
-
-admission := {"tokenPayload": {"sub": "u1", "realm_access": {"roles": ["r"]}}}
-`
 		pips := `{"pips": [{"tenantId": "a", "name": "subject.permissions", "pipType": "MAPPING",
 			"customMapping": {"subject.roles": {"r": ` + perms + `}}}]}`
 		reg := registryWithPIPs(t, `{"policySets": [`+
 			tenantSet("a", "resource.b == 'y' OR subject.permissions IS SUBSET resource.a")+`]}`, pips)
-		return newPublicAppOver(t, map[string]string{"internals.rego": stub},
+		return newPublicAppOver(t, subjectToken(`{"sub": "u1", "realm_access": {"roles": ["r"]}}`),
 			Options{Log: reported, Snapshots: reg, DefaultTenant: func() string { return "a" }}), reported
 	}
 	// x is allowed by the permissions alone, y by its b alone
@@ -834,37 +848,12 @@ admission := {"tokenPayload": {"sub": "u1", "realm_access": {"roles": ["r"]}}}
 	}
 }
 
-func newUnreadableClaimsApp(t *testing.T) *fiber.App {
-	t.Helper()
-	deep := strings.Repeat("[", jsonvalue.MaxDepth+1) + strings.Repeat("]", jsonvalue.MaxDepth+1)
-	stub := "package authorize_internals\n\nimport rego.v1\n\nadmission := {\"tokenPayload\": {\"sub\": \"u1\", \"a\": " +
-		deep + "}}\n"
-	return newPublicAppOver(t, map[string]string{"internals.rego": stub},
-		Options{Log: &levels{}, Snapshots: registry(t, `{"policySets": [`+tenantSet("a", "true")+`]}`),
-			DefaultTenant: func() string { return "a" }})
-}
-
-func TestDecide_ClaimsThatCannotBeReadAreABadRequest(t *testing.T) {
-	app := newUnreadableClaimsApp(t)
-	for _, tc := range []struct{ name, path, body string }{
-		{"check/resource", "/access/v1/check/resource?tenant_id=a", `{"type":"doc","operation":"read"}`},
-		{"check/filter", "/access/v1/check/filter?tenant_id=a&resourceType=doc&operation=read", ""},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			code, got, _ := call(t, app, http.MethodPost, tc.path, tc.body, admin)
-			if want := `{"message":"bad request"}`; code != http.StatusBadRequest || got != want {
-				t.Errorf("POST %s = %d %s, want 400 %s", tc.path, code, got, want)
-			}
-		})
-	}
-}
-
 // failed is the one place a decision or a filter error becomes a response, so
 // it is driven directly: no input of the routes makes the registry fail
 // other than with a value that is too big.
 func TestFailed_AnErrorOfTheAgentIsAnInternalErrorLoggedAsAnError(t *testing.T) {
 	reported := &levels{}
-	srv := Register(fiber.New(), nil, Options{Log: reported})
+	srv := Register(fiber.New(), Options{Log: reported})
 	app := fiber.New(fiber.Config{DisableStartupMessage: true})
 	app.Get("/agent", func(c *fiber.Ctx) error {
 		return srv.failed(c, "decision", "a\nb", errors.New("tenant a: evaluate allow: boom"))
@@ -908,7 +897,7 @@ func TestDecide_TheValueLimitNamesTheOriginalBulkItem(t *testing.T) {
 		if op == "resource.b[0]" {
 			value = "[" + value + "]"
 		}
-		app := newPublicAppOver(t, map[string]string{"internals.rego": admissionStub}, Options{Snapshots: registry(t, `{"policySets":[`+tenantSet("a", op+" == 'x'")+`]}`), DefaultTenant: func() string { return "a" }})
+		app := newPublicAppOver(t, parityTokens, Options{Snapshots: registry(t, `{"policySets":[`+tenantSet("a", op+" == 'x'")+`]}`), DefaultTenant: func() string { return "a" }})
 		for _, tc := range []struct{ path, body, index string }{
 			{"v1/check/resource/bulk", `[{"type":"doc","operation":"read","resource":{"b":` + value + `}}]`, "0"},
 			{"v1/check/resource/bulk/operations", `[{"type":"doc","operations":["read","write"]},{"type":"doc","operations":["read"],"resource":{"b":` + value + `}}]`, "1"},
@@ -936,7 +925,7 @@ func TestDecide_OnlyApplicableTargetsReadAnOversizedResourceField(t *testing.T) 
 		{"'user' == resourceType", 400}, {"resourceType != 'doc'", 400}, {"subject.id == 'u1' OR resourceType == 'doc'", 400}, {"resourceType == 'doc' OR subject.id == 'u1'", 400},
 	} {
 		set := strings.Replace(tenantSet("a", "resource.b == 'y'"), "resourceType == 'doc'", tc.target, 1)
-		app := newPublicAppOver(t, map[string]string{"internals.rego": "package authorize_internals\nimport rego.v1\nadmission := {\"tokenPayload\": {\"sub\": \"u1\"}}\n"}, Options{Snapshots: registryWithPIPs(t, `{"policySets":[`+set+`]}`, `{"pips":[]}`), DefaultTenant: func() string { return "a" }})
+		app := newPublicAppOver(t, parityTokens, Options{Snapshots: registryWithPIPs(t, `{"policySets":[`+set+`]}`, `{"pips":[]}`), DefaultTenant: func() string { return "a" }})
 		body := `{"type":"user","operation":"read","resource":{"b":"` + strings.Repeat("x", 65537) + `"}}`
 		code, got, _ := call(t, app, http.MethodPost, "/access/v1/check/resource?tenant_id=a", body, admin)
 		if code != tc.status {

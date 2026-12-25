@@ -1,19 +1,16 @@
 # authz-agent service
 
-The authorization agent as one Go service: the embedded Rego policies and the OPA library behind a Fiber server from
-the Qubership core libraries, with the loops that feed the policies in the same process. This is the design recorded
-in ADR 0080 under `docs/decisions`.
+The authorization agent as one Go service: the policies of each tenant, evaluated by the OPA library, behind a Fiber
+server from the Qubership core libraries, with the loops that load the policies and the signing keys in the same
+process. This is the design recorded in ADR 0080 under `docs/decisions`.
 
 ## What the service contains
 
-- `internal/engine`: compiles the embedded policies (`policies/`) and evaluates them over an in-memory store. They hold
-  the checks of the caller and of the subject's token that admit every check request.
-- `internal/authn`: the trusted providers. At start it fetches every provider's signing keys, through OIDC discovery
-  or from a `jwksUri`, and publishes them as `data.authn`, indexed by key id and by provider; it reloads the file
-  when it changes, and its outcome drives `/health` under the bootstrap rules: strict mode wants every provider,
-  permissive mode wants one, and a provider marked `required` has to be there in either.
+- `tokens.go`: the check of the tokens. It reads the provider files at start, loads the signing keys of the providers
+  they name, and decides when the agent is ready. The packages under `internal/token` at the module root load the keys,
+  verify a token, and hold the namespaces that a Kubernetes token may come from.
 - `internal/pull`: the policies and PIPs. Every interval it fetches the v3 configuration of the policy source with
-  the agent's token and builds each tenant's policies from it. The first successful load makes the service ready.
+  the agent's token and builds each tenant's policies from it.
 - `internal/snapshot`: the decisions of the check routes. It generates one Rego module for each tenant from that
   tenant's part of the configuration, compiles it, and publishes it for that tenant alone, so a tenant whose module
   fails keeps its previous snapshot while the others are published.
@@ -23,10 +20,9 @@ in ADR 0080 under `docs/decisions`.
   made.
 - `internal/legacy`: the routes of the legacy check API: the request body and headers each route accepts, and the
   response shape it answers with.
-- `internal/server`: the routes, on two listeners. The public surface carries the nine check routes,
-  `GET /api-version`, `/health`, and `404 {"message":"not found"}` for every other path. The internal surface
-  carries `/health`, `/ready`, `/api-version`, and `/prometheus`. No route reads or writes a store document: only
-  the loops in the process write the store.
+- `internal/server`: the routes, on two listeners, and the checks that a request passes before a policy is evaluated.
+  The public surface carries the nine check routes, `GET /api-version`, `/health`, and `404 {"message":"not found"}` for
+  every other path. The internal surface carries `/health`, `/ready`, `/api-version`, and `/prometheus`.
 - `main.go` and `config.go`: configuration from environment variables.
 
 The chart assembles the agent Pod as this one container.
@@ -38,12 +34,8 @@ The chart assembles the agent Pod as this one container.
 | `LOG_LEVEL` | `info` | No | Level of the platform logger: `debug`, `info`, `warn`, `error`, or `fatal`. A non-empty `LOGGING_LEVEL_ROOT` takes precedence over it. The agent checks no other variable that the logger reads |
 | `AUTHZ_PUBLIC_ADDR` | `0.0.0.0:8080` | No | Listen address of the public surface |
 | `AUTHZ_HTTP_ADDR` | `0.0.0.0:8181` | No | Listen address of the internal surface: the probes, the metrics, and `/api-version` |
-| `AUTHZ_TRUSTED_PROVIDERS_FILE` | `/etc/authz/trusted-providers.json` | No | The trusted providers; empty runs without them |
-| `AUTHZ_JWKS_BOOTSTRAP_REQUIRED` | `true` | No | Strict mode: every provider has to bootstrap; `false` wants one |
-| `AUTHZ_JWKS_HTTP_TIMEOUT` | `5` | No | Seconds per discovery or JWKS request, at least `1` |
-| `AUTHZ_JWKS_HTTP_RETRIES` | `3` | No | Attempts per request, from `1` to `100` |
-| `AUTHZ_TRUSTED_PROVIDERS_RELOAD_INTERVAL` | `30` | No | Seconds between checks of the file for a change; `0` never reloads |
-| `AUTHZ_TENANT_MANAGER_URL` | empty | No | Base URL of tenant-manager. When discovery for a trusted provider fails, the agent looks up the last path segment of its issuer as a tenant display name and retries discovery under the realm name that tenant-manager returns. Empty disables the lookup, so a provider whose issuer ends in a tenant display name does not bootstrap, and its discovery failure ends with `if '<segment>' is a tenant display name, set AUTHZ_TENANT_MANAGER_URL to the address of tenant-manager so that the agent can look up its realm name`. The chart sets it from its `AUTHZ_TENANT_MANAGER_URL` value, `http://tenant-manager:8080` by default. With lookup enabled, the agent also resolves `AUTHZ_DEFAULT_TENANT`, in a request that carries the token that `M2M_AUTH_MODE` chooses, and answers 503 on `/ready` until it succeeds. With lookup disabled, it uses the display name as the ID |
+| `POD_NAMESPACE` | empty | While a provider file holds the provider `kubernetes` | Kubernetes namespace that the agent runs in, whose service account tokens it accepts from that provider ([The tokens the agent accepts](#the-tokens-the-agent-accepts)). Empty fits a run outside Kubernetes, without that provider; with it, an empty value stops the start |
+| `AUTHZ_TENANT_MANAGER_URL` | empty | No | Base URL of tenant-manager, which translates `AUTHZ_DEFAULT_TENANT` to the ID of that tenant. The lookup carries the token that `M2M_AUTH_MODE` chooses, and `/ready` answers 503 until it succeeds. Empty disables the lookup, and the agent then uses the display name as the ID. The chart sets it from its `AUTHZ_TENANT_MANAGER_URL` value, `http://tenant-manager:8080` by default |
 | `AUTHZ_PAP_CLIENT_SOURCE_URL` | empty | No | Base URL of the policy source; empty disables the pull |
 | `AUTHZ_PAP_CLIENT_PULL_INTERVAL` | `30` | No | Seconds between pulls; `0` disables the pull |
 | `AUTHZ_DEFAULT_TENANT` | `default` | No | Display name of the tenant a check request is decided in when it names none in the `tenant_id` parameter or the `Tenant` header ([The tenant of a request](#the-tenant-of-a-request)); resolved to the tenant ID through `AUTHZ_TENANT_MANAGER_URL`. Any name is accepted, such as `North West`. White space around it is ignored, and an empty name stops the start |
@@ -56,15 +48,15 @@ The chart assembles the agent Pod as this one container.
 | `AUTHZ_CLIENT_CREDENTIALS_RENEW_BEFORE_SECONDS` | `60` | No | Seconds before its expiry at which the client credentials token is renewed, at least `0`; the renewal comes no earlier than half the token's lifetime and no later than a tenth of it before the expiry. With a smaller value, `0` included, a token that lives 300 seconds is renewed 30 seconds before its expiry. A renewal that takes longer than the time left leaves the agent without a token until it completes |
 
 A variable set to the empty string switches its feature off where the table says so. An unset variable takes the
-default, and so does an empty number, an empty listen address, an empty `AUTHZ_JWKS_BOOTSTRAP_REQUIRED`, an empty
-`LOG_LEVEL`, and an empty `M2M_AUTH_MODE`.
+default, and so does an empty number, an empty listen address, an empty `LOG_LEVEL`, and an empty `M2M_AUTH_MODE`.
 
 A number is an integer in decimal digits with an optional sign. A number of seconds is at most `9223372036`, about 292
 years, which is the longest duration Go holds. A listen address is `<host>:<port>`, where the host is empty, an IP
 address, or a host name, and the port is from `0` to `65535`; `0` picks a free port. A URL is an `http` or `https` URL
 with a host, a port from `1` to `65535` if it has one, and no user, query, or fragment, written in the characters a URL
-allows without escaping, so a space is written as `%20`. `AUTHZ_JWKS_BOOTSTRAP_REQUIRED` is `true` or `false`. The
-scheme of a URL, `AUTHZ_JWKS_BOOTSTRAP_REQUIRED`, `LOG_LEVEL`, and `M2M_AUTH_MODE` are read without regard to case.
+allows without escaping, so a space is written as `%20`. A namespace is up to 63 lower-case letters, digits, and
+hyphens, with a letter or a digit at each end. The scheme of a URL, `LOG_LEVEL`, and `M2M_AUTH_MODE` are read without
+regard to case.
 
 The agent checks the variables in the table as
 [ADR-0107](../../docs/decisions/20261125-authz-agent-adr-0107-agent-checks-its-own-settings.md) R2 states. As ADR-0107
@@ -81,8 +73,7 @@ configuration: authz_pap_client_pull_interval is set, but the agent has no setti
 ```
 
 A listen address can have that form and still fail to bind, for example when its host name does not resolve or its port
-is in use. The agent then stops when it opens its listeners, which it does after the trusted providers' bootstrap has
-ended, whatever its outcome. The line names the variable, at any log level:
+is in use. The agent then stops when it opens its listeners. The line names the variable, at any log level:
 
 ```text
 public listener on AUTHZ_PUBLIC_ADDR="0.0.0.0:8080": listen tcp 0.0.0.0:8080: bind: address already in use
@@ -92,6 +83,8 @@ The agent and the base image's entrypoint read these files at fixed paths, and t
 
 | Path | What |
 | --- | --- |
+| `/etc/authz/providers` | The provider files, each named `*.json`, which name the providers whose tokens the agent accepts: [The tokens the agent accepts](#the-tokens-the-agent-accepts). The agent reads them at the start alone, and a directory without a usable provider stops the start |
+| `/etc/topology/data` | The topology of a composite, whose namespaces the agent accepts Kubernetes tokens from besides its own. The agent reads it every 20 seconds while the provider `kubernetes` is configured, and needs no such file: without a readable one it accepts its own namespace alone and logs a warning |
 | `/var/run/secrets/tokens/netcracker/token` | The token that the agent sends in `k8s`, and in `hybrid` when a file is present here at the start (ADR-0096 R2): the projected token for the audience `netcracker`, which the chart mounts here. The agent reads it again every 15 seconds (R22) |
 | `/tmp/cert` | Private CA certificates in `.crt`, `.cer`, and `.pem` files, added to the system trust store by the base image's entrypoint when the container starts; see [Trusting a private CA](#trusting-a-private-ca) |
 
@@ -122,12 +115,20 @@ tenant, the number of decisions, how many of them deny, and the reasons of the d
 decision path=authorize tenant=default decisions=3 denied=1 reason="PIP resolution failed: subject.g; PIP \"subject.g\" answered 204; only 200 is read"
 ```
 
-For check/filter it carries `result` in place of the numbers, and `reason` where the subject's token or its roles were
-refused, the tenant has no published policies, a predicate reads a source that failed, or the filter is
+For check/filter it carries `result` in place of the numbers, and `reason` where `Incoming-Token` was refused, the tenant has no published policies, a predicate reads a source that failed, or the filter is
 [over its size limit](#the-size-of-a-filter). Any other `DENY` carries `result` alone, including one where a condition
-reads a source that failed; `authz_agent_pip_calls_total` counts such a failed call. For a refused caller, the line
-carries the `status` of the answer. The tenant is the value of the `tenant_id` parameter or of the `Tenant` header, or
-the default tenant. The line holds no claim, no other header, and no value of the resource.
+reads a source that failed; `authz_agent_pip_calls_total` counts such a failed call. The tenant is the one the request is
+decided in ([The tenant of a request](#the-tenant-of-a-request)). The line holds no other claim, no header, and no value
+of the resource.
+
+A request whose token in `Authorization` is refused writes a line with the header and the reason code instead, and a
+refused `Incoming-Token` writes one before the line of the denial. Once the signature of the token verified, the reason
+code is followed by a detail:
+
+```text
+request refused path=/access/v1/check/resource status=401 header=Authorization reason=TOKEN_SIGNATURE_INVALID
+token refused path=/access/v1/check/resource header=Incoming-Token reason=TOKEN_EXPIRED detail="token expired at 2026-12-25T10:00:00Z"
+```
 
 A request refused because its caller may not name the tenant, or because the default tenant has no ID yet, writes this
 line instead, with an empty `tenant` where the request names none and the default tenant has no ID yet:
@@ -149,8 +150,9 @@ The warnings about a PIP and about a filter over its size limit are the exceptio
 rather than on one request, and prints `request_id=-`. Each call of a PIP, the entitlements service, or the permission
 scope carries the request ID in `X-Request-Id` too.
 
-`GET /health` is 200 once the trusted providers meet the bootstrap rules, and 503 with the reason and its details until
-then. On the internal port, its `snapshots` member lists each tenant of the last policy load: whether it is `ready`, the
+`GET /health` answers 200 as long as the process serves requests. It does not wait for a signing key, the policy source,
+or tenant-manager: a restart repairs none of them, and `/ready` carries what the agent waits for. On the internal port,
+its `snapshots` member lists each tenant of the last policy load: whether it is `ready`, the
 snapshot it answers from, the sets, policies, and PIPs it cannot evaluate (`failures`), what the load left out
 (`dropped`), and the `rejected` reason of a candidate that was not published; its `orphans` member lists the elements
 that name no tenant, except a top-level set of status `INACTIVE`, `DRAFT`, or `ARCHIVED`, which the agent leaves out.
@@ -163,28 +165,36 @@ when a new candidate is rejected; a tenant rejected on its first load is not rea
 gauge `authz_agent_policy_tenants` on `/prometheus` counts the tenants by the snapshot they answer from: `current`,
 `stale` (an earlier snapshot, after a rejected candidate), or `none`. The gauge `authz_agent_policy_tenants_failing`
 counts the tenants whose snapshot has a part listed under `failures`; such a tenant is counted as `current` or `stale`
-too. `GET /ready`, on the internal port, adds the policies: 503 with the same details until a load gives every tenant
-the source names a snapshot, then 200 `{"status":"ready"}`. The 503 reason is `no snapshot accepted yet for tenants
-<tenants>` while a tenant rejected on its first load holds readiness back, and `policies not loaded yet` before any
-load. With `AUTHZ_TENANT_MANAGER_URL` set, `/ready` also waits until tenant-manager resolves `AUTHZ_DEFAULT_TENANT` to
-its tenant ID, with the reason `default tenant "<name>" not resolved via tenant-manager yet`; the `debug` line of a
-check request refused for want of that ID names the same state by the reason code `DEFAULT_TENANT_NOT_TRANSLATED`. The
+too.
+
+`GET /ready`, on the internal port, answers 200 `{"status":"ready"}` from the first moment at which the agent holds
+signing keys, policies, and the ID of the default tenant all at once. Until then it answers 503 with the `snapshots` of
+`/health` under `details`, and its `message` names each condition that is not met, separated by semicolons:
+
+- `no usable key yet of provider kubernetes`, or `no usable key yet of realm "cloud-common" of provider
+  identity-provider` for a realm of `readinessRealms`: the agent holds no signing key of that provider or realm. It
+  retries after 1, 2, 4, 8, and then every 10 seconds, and logs a warning with the cause for each failed attempt.
+- `no snapshot accepted yet for tenants <tenants>`, while a tenant rejected on its first load has no snapshot, or
+  `policies not loaded yet` before any load. An empty `AUTHZ_PAP_CLIENT_SOURCE_URL` or an
+  `AUTHZ_PAP_CLIENT_PULL_INTERVAL` of `0` disables the pull and this condition with it.
+- `default tenant "<name>" not resolved via tenant-manager yet`, with `AUTHZ_TENANT_MANAGER_URL` set.
+
+Once ready, the agent stays ready: a pull or a load of keys that fails later, or a later load that rejects a tenant,
+keeps what is published.
+
+The `debug` line of a check request refused for want of the ID of the default tenant names that state by the reason code
+`DEFAULT_TENANT_NOT_TRANSLATED`. The
 agent sends the lookup with its own token, so it is not ready while it has no valid token either. It retries the lookup
 after 1, 2, 4, 8, and then every 10 seconds, and logs a warning with the cause for each failed attempt, such as a
 refused connection, an HTTP 404, or `m2m token: no token yet`. Once the name resolves, it logs `default tenant:
-tenant-manager translates "<name>" to "<ID>"` at info. The reason names each unmet condition, separated by semicolons.
-`GET /health` does not wait for tenant-manager. Until tenant-manager resolves the name, every check route answers 503
-with an empty body and `Retry-After: 60` to a request that needs the ID of the default tenant: one that names no tenant
-by `tenant_id` or `Tenant`, and one whose token in `Authorization` is not an M2M token and has no non-empty `tenant-id`
-claim, whichever tenant the request names. The policy data held under the name is never used for such a request. A
-request that names its tenant, from an M2M caller or from a caller whose `tenant-id` claim names that tenant, is decided
-as usual. Once ready, the service stays ready: a pull that fails later, or a later load that rejects a tenant, keeps the
-published snapshots and both verdicts. An empty `AUTHZ_PAP_CLIENT_SOURCE_URL` or an `AUTHZ_PAP_CLIENT_PULL_INTERVAL` of
-`0` disables the pull, and `/ready` then answers 200 as soon as the trusted providers meet the bootstrap rules and the
-default tenant is resolved, with no policies loaded.
+tenant-manager translates "<name>" to "<ID>"` at info.
+Until tenant-manager resolves the name, every check route answers 503 with an empty body and `Retry-After: 60` to a
+request that needs the ID of the default tenant: one that names no tenant, and one whose token in `Authorization` is not
+an M2M token and has no non-empty `tenant-id` claim, whichever tenant the request names. The policy data held under the
+name is never used for such a request. A request that names its tenant, from an M2M caller or from a caller whose
+`tenant-id` claim names that tenant, is decided as usual.
 
-`GET /health` on the public port gives the same status, 200 `healthy` or 503 `unhealthy`, and counts the tenants
-instead of naming them: `tenants`, `served` (with a published snapshot), `rejected` (whose latest candidate was
+`GET /health` on the public port answers 200 with the status `healthy` too, and counts the tenants instead of naming them: `tenants`, `served` (with a published snapshot), `rejected` (whose latest candidate was
 rejected), and `failing` (whose snapshot has a part listed under `failures`). It names no tenant and no reason.
 
 ### How long a request waits for a PIP
@@ -276,9 +286,8 @@ that breaks a condition fails the source, with no request to its `Location`, and
 than 5 redirects`, as in
 `PIP "subject.g" answered 302 with a redirect that is not followed: another host`.
 
-The pull from `AUTHZ_PAP_CLIENT_SOURCE_URL` and the lookups at `AUTHZ_TENANT_MANAGER_URL` follow a redirect under the
-same conditions. A pull or a lookup that meets another redirect fails. Its log line, a warning for the pull and the
-default tenant and an info line for a realm, carries an error that names the url that answered with the redirect, the
+The pull from `AUTHZ_PAP_CLIENT_SOURCE_URL` and the lookup at `AUTHZ_TENANT_MANAGER_URL` follow a redirect under the
+same conditions. A pull or a lookup that meets another redirect fails. The warning it logs carries an error that names the url that answered with the redirect, the
 status, the origin of the `Location`, the condition it breaks, and the setting to change. The url the agent sent is
 shown whole, unless it has an `@` in its path: the start refuses a setting whose URL has a user. A redirect target
 appears only by its origin because the server that redirected wrote its path. After a redirect the error also names the
@@ -290,12 +299,6 @@ that resolving the `Location` drops. The error reads as in:
 
 ```text
 fetch pips: http://policy-admin:8080/access/v3/config/pips answered 302 with a redirect to https://policy-admin:8443, which is not followed: another scheme; set AUTHZ_PAP_CLIENT_SOURCE_URL to a base url whose routes answer without a redirect
-```
-
-A lookup of a realm names its route, the name it looks up, and `AUTHZ_TENANT_MANAGER_URL`:
-
-```text
-http://tenant-manager:8080/api/v4/tenant-manager/registration/tenants?dns=acme answered 302 with a redirect to http://other:8080, which is not followed: another host; set AUTHZ_TENANT_MANAGER_URL to a base url whose routes answer without a redirect
 ```
 
 The warning about the default tenant ends in `set the tenant-manager URL to a base URL whose routes answer without a
@@ -437,35 +440,71 @@ than its limit, its start and its end, with ` … ` between them. The reason of 
 at their limit too. The `rejected` reason gives the number of forms and the first form, cut at its limit.
 See `rejected.forms` for the full list.
 
+## The tokens the agent accepts
+
+A check request carries a Bearer token of its caller in `Authorization`, and may carry one of the user it asks for in
+`Incoming-Token`. The agent accepts a token where a provider file names its issuer, a key of that issuer verifies its
+signature, and it is current, with 30 seconds allowed for a difference between the clocks.
+
+| Header | The token is missing or refused | The signing keys of its issuer cannot be loaded |
+| --- | --- | --- |
+| `Authorization` | 401 with an empty body and `WWW-Authenticate: Bearer error="invalid_token"`; without the `error` where the header is missing or names another scheme | 503 with an empty body and `Retry-After: 60` |
+| `Incoming-Token` | Missing or empty: the request is decided for the caller. Refused: 200 with every resource denied and no PIP called, unless the caller may not use the tenant | The same 503 |
+
+The `debug` log gives the reason code of a refusal, such as `TOKEN_ISSUER_UNKNOWN` where no provider file names the
+issuer or `TOKEN_ROLES_INVALID` where `realm_access.roles` is not a flat list; the response does not.
+[ADR-0091](../../docs/decisions/20261029-authz-agent-adr-0091-verify-tokens-before-policy-evaluation.md) defines the
+checks and the codes, and
+[ADR-0092](../../docs/decisions/20261029-authz-agent-adr-0092-tokens-in-authorization.md) which token is an M2M token.
+
+The providers come from the files named `*.json` in `/etc/authz/providers`, which
+[ADR-0104](../../docs/decisions/20261123-authz-agent-adr-0104-trusted-provider-files.md) defines and whose JSON Schema is
+[`provider-file.v1.schema.json`](../../api/provider-file.v1.schema.json). The chart writes them from its
+`trustedProviders` value. A deployment without the chart mounts its own, for example for the realms of a Keycloak:
+
+```json
+{
+  "providers": {
+    "identity-provider": {
+      "type": "realms",
+      "issuerTemplate": "https://sso.example.com/auth/realms/{realm}",
+      "jwksUri": "http://identity-provider:8080/auth/realms/{realm}/protocol/openid-connect/certs",
+      "readinessRealms": ["cloud-common"],
+      "audience": {"mode": "ignore"}
+    }
+  }
+}
+```
+
+A provider has one of two keys, and the key decides how its tokens are checked:
+
+- `identity-provider` signs the tokens of users and services. With the type `realms` it covers every realm whose name
+  stands in place of `{realm}`, and with the type `single` one `issuer`. The agent loads the keys of the realms in
+  `readinessRealms` before it reports ready, and those of any other realm at its first token.
+- `kubernetes` is the API server, which signs service account tokens. Such a token has the audience `netcracker` and
+  comes from the namespace in `POD_NAMESPACE` or from one that `/etc/topology/data` names.
+
+An issuer is compared with the `iss` of the token byte for byte. The agent reloads the keys every hour, and at once,
+within the [limits](#limits), for a token whose key it does not hold.
+
 ## The tenant of a request
 
-A check request is decided by the policies of one tenant: the tenant whose ID the `tenant_id` query parameter names,
-else the one the `Tenant` header names, else the default tenant, `AUTHZ_DEFAULT_TENANT` resolved to its ID. A repeated
-parameter or header has its last value, and an empty one counts as absent.
+A check request is decided by the policies of one tenant. Its ID is the first of these that is present and not empty:
+the `tenant-id` claim of an `Incoming-Token` that is accepted and is not an M2M token, the `tenant_id` query parameter,
+the `Tenant` header, and the ID of the default tenant, `AUTHZ_DEFAULT_TENANT`. Of a repeated parameter or header, the last
+value counts. Where the parameter or the header contradicts the claim, the claim decides and the agent logs a warning
+with both names.
 
-The token in `Authorization` limits the tenants a caller may name. An M2M token, as
-[ADR-0092](../../docs/decisions/20261029-authz-agent-adr-0092-tokens-in-authorization.md) defines it, may name any
-tenant. Any other token may name only the tenant of its `tenant-id` claim, or the default tenant when the token has no
-such claim or an empty one; a claim that is not a string matches no tenant. A request that names another tenant is
-answered 403 with an empty body. A request admitted without a token in `Authorization` may name any tenant.
+The token in `Authorization` limits the tenants a request may be decided in. An M2M token allows any tenant. Any other
+token allows only the tenant of its `tenant-id` claim, or the default tenant when the token has no such claim or an
+empty one; a claim that is not a string matches no tenant. A request for another tenant is answered 403 with an empty
+body.
 
 A tenant with no published policies, such as an ID the policy source does not know, denies every item, for the
 reason `no policies are published for tenant <id>` in the `debug` line: `check/resource` answers `false`, a bulk route
 allows no id, and `check/filter` answers `DENY`. Until tenant-manager resolves the name of the default tenant, a request
 that names no tenant, and a request whose token in `Authorization` is not an M2M token and has no non-empty `tenant-id`
 claim, are answered 503, as described under `/ready` above.
-
-A subject token whose `realm_access.roles` claim is a string, a number, a boolean, an object, or a list with a `null`, a
-list, or an object among its elements denies every item, whatever the policies of the tenant allow, and the agent calls
-no PIP for it (R18 and R19 of
-[ADR-0095](../../docs/decisions/20261029-authz-agent-adr-0095-refuse-before-policy-evaluation.md), as #226 amends it):
-`check/resource` answers `false`, a bulk route allows no id, and `check/filter` answers `DENY`.
-Each item, and the filter, gets the reason `realm_access.roles of the subject token is a string, a number, a boolean, an object, or a
-list with a null, a list, or an object element`, also in a tenant without published policies. A missing claim, or one
-whose value is `null`, reads as a subject without roles. The subject token is the `Incoming-Token`, or the token in
-`Authorization` when the request has no `Incoming-Token` or names an anonymous subject. The agent does not yet check the
-roles of a token in `Authorization` that does not give the subject; ADR-0095 R2 refuses such a token, and one that
-gives the subject, with 401 `TOKEN_ROLES_INVALID`, which #477 tracks.
 
 ## Which policies apply to a request
 
@@ -614,6 +653,19 @@ body of a response bounds one answer, and the memory of one request bounds how m
 | 200 answer of tenant-manager to the lookup of `AUTHZ_DEFAULT_TENANT` | 1024 bytes | A longer answer is not a tenant ID, and `/ready` answers 503 until an attempt succeeds | `internal/tenant.maxResponseBytes` |
 | Tenant ID that tenant-manager answers for `AUTHZ_DEFAULT_TENANT` | 128 bytes | A longer ID fails the attempt, and `/ready` answers 503 until one succeeds | `internal/tenant.maxIDBytes` |
 
+**The signing keys.** These limits bound the requests to the providers, which any caller can cause with a token that
+names a new realm or key.
+
+| Limit | Value | Over the limit | Constant |
+| --- | --- | --- | --- |
+| Wait for one response with the keys of a provider or a realm | 5 s | The load fails, and the keys loaded before stay | `internal/token/keys.DefaultHTTPTimeout` |
+| Body of that response | 1 MiB | The load fails, and the keys loaded before stay | `internal/token/keys.maxResponseBytes` |
+| Pause between two attempts to load keys that the agent needs to become ready | 10 s | The pause starts at 1 s and doubles after each failed attempt up to this value | `internal/token/keys.maxRetryDelay` |
+| Loads that tokens start within a minute, over all the realms of one provider. One realm loads at most once a minute this way | 10 | 503 for a token whose key the agent does not hold | `internal/token/keys.maxLoadsPerMinute` |
+| Realms whose keys the agent holds. A realm that never gave a key leaves after a minute | 1000 | 503 for a token of another realm | `internal/token/keys.defaultMaxRealms` |
+| Name of a realm in the `iss` of a token | 255 bytes | The token is refused with `TOKEN_ISSUER_UNKNOWN`; in `readinessRealms`, the name stops the start | `internal/token/keys.maxRealmNameBytes` |
+| Time a request waits for the keys of one token | 3 s | 503, while the load goes on for the next request | `internal/token/keys.DefaultReloadWait` |
+
 **Text the agent cuts, and warnings it limits.** These limits bound what a response, a reason, or the log quotes, and
 how often the agent warns. Nothing fails over them.
 
@@ -624,6 +676,7 @@ how often the agent warns. Nothing fails over them.
 | An ID or a name in `/health` or in a warning of a load | 64 bytes | The rest is left out, and `…` follows. Where a failure names a MAPPING PIP or a key of its table, ` (sha256 ` and the first 8 hex digits of the SHA-256 of the whole name or key follow, more digits where two faults would still read the same, so two of them the cut makes equal stay apart | `internal/policyir.maxQuoted` |
 | Body of a policy source answer other than 2xx that the error of the pull quotes | 256 bytes | The rest is left out, and `and more` follows the quote | `components/authz-agent/internal/pull.maxErrorBody` |
 | A url in a warning of a PIP, or the origin of a redirect in a warning or an error | 256 bytes | The rest is left out, and `...` follows the url | `internal/httpclient.MaxURLText` |
+| Keys of a provider that a warning about skipped keys describes | 5 | The others are counted, as in `2 more skipped keys` | `internal/token/keys.maxListedSkippedKeys` |
 | Spellings of equal elements that the 400 of a lookup names | 4 | The others are counted, as in `and 12 more` | `internal/regogen.maxNamedElements` |
 | Bytes of each spelling that the 400 of a lookup quotes | 40 bytes | The start and end remain, with `…` between them | `internal/regogen.maxElementText` |
 | PIPs whose failures the agent warns of, and the warnings it writes once, counted together: of followed redirects, refused urls, and refused `requestAttributes` | 1024 each | A new PIP or a new warning writes no line; the counters still count | `internal/regobuiltins.maxWarned` |
@@ -640,9 +693,7 @@ policy source response.
 
 Two kinds of limit stay outside the tables. The request line and the headers of a request to either port fit in 10240
 bytes, the default of the server library, which `HTTP_BUFFER_HEADER_MAX_SIZE` changes; a longer header is answered 431.
-The calls to the trusted providers wait `AUTHZ_JWKS_HTTP_TIMEOUT` and make `AUTHZ_JWKS_HTTP_RETRIES` attempts
-([Configuration](#configuration)); their other limits, those of the realm lookups in tenant-manager included, and those
-of the call for the M2M token, are not listed here.
+The limits of the call for the M2M token are not listed here.
 
 ### The size of a policy source response
 

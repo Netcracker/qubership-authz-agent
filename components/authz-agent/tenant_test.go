@@ -24,7 +24,6 @@ import (
 	"testing"
 	"time"
 
-	"authz-agent/components/authz-agent/internal/authn"
 	"authz-agent/internal/tenant"
 )
 
@@ -48,7 +47,7 @@ func acmeTenant(t *testing.T, managerURL string) *tenant.Default {
 
 func acmeTenantLogging(t *testing.T, managerURL string, log tenant.Logger) *tenant.Default {
 	t.Helper()
-	d, err := newDefaultTenant(config{DefaultTenant: "acme", Authn: authn.Config{TenantManagerURL: managerURL}}, agentToken("agent-token"), log)
+	d, err := newDefaultTenant(config{DefaultTenant: "acme", TenantManagerURL: managerURL}, agentToken("agent-token"), log)
 	if err != nil {
 		t.Fatalf("newDefaultTenant() error = %v", err)
 	}
@@ -63,16 +62,16 @@ func TestDefaultTenant_IsAskedForWithTheAgentsToken(t *testing.T) {
 	}))
 	defer srv.Close()
 	d := acmeTenant(t, srv.URL)
-	if name := unresolvedTenant("acme", d); name != "acme" {
-		t.Errorf("before Run: unresolvedTenant() = %q, want %q", name, "acme")
+	if id := d.ID(); id != "" {
+		t.Errorf("before Run: ID() = %q, want none", id)
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 
 	d.Run(ctx)
 
-	if name := unresolvedTenant("acme", d); name != "" || d.ID() != "0b9e-acme" {
-		t.Errorf("after Run: unresolvedTenant() = %q, ID() = %q, want %q, %q", name, d.ID(), "", "0b9e-acme")
+	if got, want := d.ID(), "0b9e-acme"; got != want {
+		t.Errorf("after Run: ID() = %q, want %q", got, want)
 	}
 	srv.Close() // so that no handler writes got any more
 	if want := []string{"/api/v4/tenant-manager/registration/tenants?dns=acme Bearer agent-token"}; !slices.Equal(got, want) {
@@ -102,9 +101,7 @@ func (l *tenantLog) Warnf(format string, args ...any) {
 }
 
 func TestDefaultTenant_WithoutTenantManagerIsTheNameAtOnce(t *testing.T) {
-	d := acmeTenant(t, "")
-
-	if name := unresolvedTenant("acme", d); name != "" || d.ID() != "acme" {
-		t.Errorf("unresolvedTenant() = %q, ID() = %q, want %q, %q", name, d.ID(), "", "acme")
+	if got := acmeTenant(t, "").ID(); got != "acme" {
+		t.Errorf("ID() = %q, want acme", got)
 	}
 }

@@ -132,7 +132,7 @@ make e2e-down     # delete the cluster
 - Changed test-stand values (`test/k8s/test-stand-values.yaml`), the suite's env and args included: `make e2e-harness
   e2e-suite`. `e2e-suite` runs the Job as the release last installed it.
 - Changed a realm file: `make e2e-harness e2e-suite`. The harness replaces the Keycloak Pod, and a dev-mode Keycloak
-  mints new realm keys on every start, so the harness also restarts the agent, whose JWKS bootstrap holds the old keys,
+  mints new realm keys on every start, so the harness also restarts the agent, which would otherwise keep the old keys,
   and waits until it is Ready.
 - Another agent URL: `make e2e-suite E2E_BASE_URL=<url>` (`PARITY_AC_BASE_URL` for `parity-suite`) writes the URL into
   the installed test-stand release, together with any realm edit not yet applied, and runs the suite against it. The URL

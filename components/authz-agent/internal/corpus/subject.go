@@ -19,42 +19,48 @@ package corpus
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
-	"strings"
 
+	"authz-agent/components/authz-agent/internal/legacy"
 	"authz-agent/components/authz-agent/internal/snapshot"
+	"authz-agent/internal/token/verify"
 )
 
 // Subject is the [snapshot.Subject] of a recorded request in tenant, built
 // by [snapshot.NewSubject] from the headers the request recorded and from
-// claims, the verified claims of its subject, which the server receives as
-// the admission's token payload. claims is JSON text, nil for none.
+// claims, the verified claims of its subject. claims is the JSON text of an
+// object, nil for none. The token counts as one of a Keycloak: the corpus
+// records no Kubernetes token.
 //
 // anonymous is whether the specification decided the request as
-// anonymous. Subject returns an error where the service reads the headers
-// the other way, since the replay would then decide on another subject than
-// the specification did: a request recorded as not anonymous in a bundle
-// that leaves out the token headers, or a request whose subject the two read
-// differently.
+// anonymous. Subject returns an error where the service would decide on
+// another subject than the specification did: a request recorded without a
+// token header, which the service answers with 401, or one whose anonymity the
+// service reads the other way. The service reads a request as anonymous when
+// its token is M2M and the header Authorization-Type is anonymous, in lower
+// case.
 func Subject(tenant string, headers map[string]string, claims *string, anonymous bool) (snapshot.Subject, error) {
 	h := make(map[string][]string, len(headers))
 	for k, v := range headers {
 		h[k] = []string{v}
 	}
-	var payload any
-	if claims != nil {
-		d := json.NewDecoder(strings.NewReader(*claims))
-		d.UseNumber()
-		if err := d.Decode(&payload); err != nil {
-			return snapshot.Subject{}, fmt.Errorf("claims: %w", err)
-		}
+	if legacy.Header(h, "Authorization") == "" && legacy.IncomingToken(h) == "" {
+		return snapshot.Subject{}, errors.New("the request is recorded without Authorization and Incoming-Token, " +
+			"and the service answers it with 401")
 	}
-	sub, err := snapshot.NewSubject(tenant, h, payload)
+	payload := json.RawMessage(`{}`)
+	if claims != nil {
+		payload = json.RawMessage(*claims)
+	}
+	m2m := verify.NamesM2M(payload)
+	sub, err := snapshot.NewSubject(tenant, h, snapshot.SubjectToken{Payload: payload, M2M: m2m,
+		Anonymous: m2m && legacy.Header(h, "Authorization-Type") == "anonymous"})
 	if err != nil {
-		return sub, err
+		return sub, fmt.Errorf("claims: %w", err)
 	}
 	if sub.Anonymous != anonymous {
-		return sub, fmt.Errorf("the service reads the headers as anonymous=%v, the specification recorded anonymous=%v",
+		return sub, fmt.Errorf("the service reads the request as anonymous=%v, the specification recorded anonymous=%v",
 			sub.Anonymous, anonymous)
 	}
 	return sub, nil

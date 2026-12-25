@@ -323,6 +323,29 @@ func (s *RuntimeSuite) doHTTPDirect(method, url string, headers map[string]strin
 	return code, b
 }
 
+// postRefusedWith401 posts to the public surface and checks the 401 of a request
+// whose Authorization the agent does not accept: the challenge in
+// WWW-Authenticate, the X-Request-Id, and no body.
+func (s *RuntimeSuite) postRefusedWith401(path string, headers map[string]string, body interface{}, challenge string) {
+	s.T().Helper()
+	hdr := s.headersWithRequestID(headers)
+	rawURL := s.cfg.BaseURL + path
+	code, b, reqBody, respHdr, err := DoHTTPFull("POST", rawURL, hdr, body)
+	s.Require().NoError(err)
+	assertConformsToSpec(s.T(), "POST", rawURL, hdr, reqBody, code, respHdr, b)
+	s.Require().Equal(401, code, "body: %s", string(b))
+	s.Assert().Empty(string(b), "body")
+	s.Assert().Equal(challenge, respHdr.Get("WWW-Authenticate"), "WWW-Authenticate")
+	s.Assert().NotEmpty(respHdr.Get("X-Request-Id"), "X-Request-Id")
+}
+
+// The challenges of a 401: of a request without a bearer token, and of one
+// whose token is refused.
+const (
+	challengeNoToken      = `Bearer`
+	challengeInvalidToken = `Bearer error="invalid_token"`
+)
+
 func jsonObj(b []byte) map[string]interface{} {
 	var m map[string]interface{}
 	_ = json.Unmarshal(b, &m)

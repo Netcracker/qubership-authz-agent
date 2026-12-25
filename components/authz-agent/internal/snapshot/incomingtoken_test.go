@@ -16,6 +16,7 @@ package snapshot
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -76,7 +77,7 @@ func tokenSubject(t *testing.T) Subject {
 	t.Helper()
 	sub, err := NewSubject("a", map[string][]string{"Authorization": {"Bearer " + callerJWT},
 		"Incoming-Token": {"Bearer first", "Bearer " + subjectJWT}, "X-Corr": {"c1"}},
-		map[string]any{"sub": "u1", "preferred_username": "alice"})
+		SubjectToken{Payload: json.RawMessage(`{"sub": "u1", "preferred_username": "alice"}`)})
 	if err != nil {
 		t.Fatal(err)
 	}

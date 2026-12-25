@@ -41,14 +41,11 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/valyala/fasthttp"
 
-	"authz-agent/components/authz-agent/internal/authn"
-	"authz-agent/components/authz-agent/internal/engine"
 	"authz-agent/components/authz-agent/internal/m2m"
 	"authz-agent/components/authz-agent/internal/pull"
 	"authz-agent/components/authz-agent/internal/server"
 	"authz-agent/components/authz-agent/internal/snapshot"
 	"authz-agent/internal/regobuiltins"
-	"authz-agent/internal/regogen"
 )
 
 type quiet struct{}
@@ -56,96 +53,6 @@ type quiet struct{}
 func (quiet) Debugf(string, ...any) {}
 func (quiet) Infof(string, ...any)  {}
 func (quiet) Warnf(string, ...any)  {}
-
-func newEngine(t *testing.T) *engine.Engine {
-	t.Helper()
-	eng, err := engine.New(engine.Options{Modules: map[string]string{"identity.rego": "package identity\n\nimport rego.v1\n\nallowed := true\n"}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	return eng
-}
-
-// refusingLoader refuses tenant a, which has no previous snapshot, on every
-// load.
-type refusingLoader struct{}
-
-func (refusingLoader) LoadSnapshots(context.Context, []byte, []byte) error {
-	return &snapshot.RejectedTenantsError{Tenants: []snapshot.TenantRejection{{Tenant: "a", Stage: "compile", Reason: "broken"}}}
-}
-
-func TestReportNamesTheTenantsWithoutASnapshot(t *testing.T) {
-	src := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte(`{}`))
-	}))
-	defer src.Close()
-	p := pull.New(pull.Config{SourceURL: src.URL, Interval: time.Hour, Snapshots: refusingLoader{}}, nil, quiet{})
-	if err := p.PullNow(context.Background()); err != nil {
-		t.Fatalf("PullNow() = %v", err)
-	}
-
-	r := report(nil, p, snapshot.New(snapshot.Config{}, nil, quiet{}), "")
-
-	if r.Loaded || !reflect.DeepEqual(r.Waiting, []string{"a"}) {
-		t.Errorf("report = %+v, want not loaded and waiting for [a]", r)
-	}
-}
-
-// The report carries the health of every tenant of the registry's last
-// load, which the public /health counts and the internal one lists.
-func TestReportCarriesTheHealthOfTheSnapshots(t *testing.T) {
-	tab, err := regogen.DefaultTable()
-	if err != nil {
-		t.Fatalf("DefaultTable: %v", err)
-	}
-	snaps := snapshot.New(snapshot.Config{}, tab, quiet{})
-	sets := []byte(`{"policySets": [{"policySetId": "s-a", "name": "s", "status": "ACTIVE", "tenantId": "a",
-		"target": "true", "combiningAlgorithm": "DENY_UNLESS_PERMIT", "policies": []}]}`)
-	if _, err := snaps.Load(context.Background(), sets, []byte(`{"pips": []}`)); err != nil {
-		t.Fatalf("Load: %v", err)
-	}
-
-	r := report(nil, pull.New(pull.Config{}, nil, quiet{}), snaps, "")
-
-	if r.Snapshots == nil || len(r.Snapshots.Tenants) != 1 || r.Snapshots.Tenants[0].Tenant != "a" || !r.Snapshots.Tenants[0].Ready {
-		t.Errorf("report().Snapshots = %+v, want the health of the registry with tenant a ready", r.Snapshots)
-	}
-}
-
-// The report is healthy but not loaded while the policies have not loaded,
-// unhealthy with the trusted providers' reason when their bootstrap failed,
-// and healthy and loaded once both are in order; a disabled pull counts as
-// loaded.
-func TestReport(t *testing.T) {
-	eng := newEngine(t)
-	idle := pull.New(pull.Config{}, nil, quiet{})
-	snaps := snapshot.New(snapshot.Config{}, nil, quiet{})
-	if r := report(nil, idle, snaps, ""); !r.Healthy || r.Loaded {
-		t.Errorf("report before any pull = %+v, want healthy and not loaded", r)
-	}
-	idle.Run(context.Background())
-	if r := report(nil, idle, snaps, ""); !r.Healthy || !r.Loaded || r.Message != "" {
-		t.Errorf("report with the pull disabled = %+v, want healthy and loaded", r)
-	}
-	providers := authn.New(authn.Config{File: filepath.Join(t.TempDir(), "absent.json")}, eng, quiet{})
-	providers.Bootstrap(context.Background())
-	r := report(providers, idle, snaps, "")
-	if r.Healthy || r.Message != "trusted providers configuration is invalid" || r.ConfigError == "" {
-		t.Errorf("report with a broken providers file = %+v, want unhealthy with the configuration error", r)
-	}
-	file := filepath.Join(t.TempDir(), "providers.json")
-	if err := os.WriteFile(file, []byte(`{"providers":[]}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	providers = authn.New(authn.Config{File: file}, eng, quiet{})
-	providers.Bootstrap(context.Background())
-	if r := report(providers, idle, snaps, ""); !r.Healthy || !r.Loaded {
-		t.Errorf("report with no providers and the pull disabled = %+v, want healthy and loaded", r)
-	}
-	if r := report(nil, idle, snaps, "acme"); r.UnresolvedTenant != "acme" {
-		t.Errorf("report before tenant-manager resolves the default tenant = %+v, want UnresolvedTenant acme", r)
-	}
-}
 
 // TestNewPuller_ReturnsWhileTheTokenSourceRunsUntilCtxEnds: the token source
 // is observed through Bearer(). While ctx lasts, a change of the
@@ -239,15 +146,28 @@ func writeToken(t *testing.T, file, token string) {
 	}
 }
 
-// The agent runs as a child process of this test binary, which calls main
-// when TEST_RUN_AGENT_MAIN is 1. Its AUTHZ_TRUSTED_PROVIDERS_FILE is empty,
-// so it fetches no keys before it opens its listeners, and its client
-// credentials settings let it start in legacy.
-func TestStart_StopsAndNamesTheVariable(t *testing.T) {
-	if os.Getenv("TEST_RUN_AGENT_MAIN") == "1" {
-		main()
-		return
+// runAsAgent runs the agent and ends the process where this process is the
+// child of a test. TEST_PROVIDERS_DIR, which [childOf] sets, is then the
+// provider directory of the agent.
+func runAsAgent() {
+	if dir := os.Getenv("TEST_PROVIDERS_DIR"); dir != "" {
+		os.Exit(run(os.Environ(), m2m.DefaultTokenFile, dir))
 	}
+}
+
+// childOf is the environment of a child process that runs the agent through
+// [runAsAgent], with a provider whose keys nothing serves and with free listen
+// addresses. The caller adds what lets the agent choose a token.
+func childOf(t *testing.T) []string {
+	t.Helper()
+	providers := filepath.Dir(writeFile(t, "identity-provider.json", `{"providers": {"identity-provider": {"type": "single",
+		"issuer": "http://127.0.0.1:1", "jwksUri": "http://127.0.0.1:1/jwks", "audience": {"mode": "ignore"}}}}`))
+	return append(childEnvironment(), "TEST_PROVIDERS_DIR="+providers, "AUTHZ_HTTP_ADDR=127.0.0.1:0",
+		"AUTHZ_PUBLIC_ADDR=127.0.0.1:0")
+}
+
+func TestStart_StopsAndNamesTheFault(t *testing.T) {
+	runAsAgent()
 	busy := busyAddress(t)
 	for _, tt := range []struct {
 		name  string
@@ -267,15 +187,16 @@ func TestStart_StopsAndNamesTheVariable(t *testing.T) {
 			`public listener on AUTHZ_PUBLIC_ADDR="` + busy + `": `},
 		{"a public address in use at the log level fatal", []string{"AUTHZ_PUBLIC_ADDR=" + busy}, "fatal",
 			`public listener on AUTHZ_PUBLIC_ADDR="` + busy + `": `},
+		{"a provider directory without a provider at the log level fatal", []string{"TEST_PROVIDERS_DIR=" + t.TempDir()}, "fatal",
+			"trusted providers: provider directory "},
 		{"an internal address in use at the log level fatal", []string{"AUTHZ_HTTP_ADDR=" + busy}, "fatal",
 			`internal listener on AUTHZ_HTTP_ADDR="` + busy + `": `},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
-			agent := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestStart_StopsAndNamesTheVariable$")
-			agent.Env = append(childEnvironment(), "TEST_RUN_AGENT_MAIN=1", "LOG_LEVEL="+tt.level,
-				"AUTHZ_HTTP_ADDR=127.0.0.1:0", "AUTHZ_PUBLIC_ADDR=127.0.0.1:0", "AUTHZ_TRUSTED_PROVIDERS_FILE=")
+			agent := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestStart_StopsAndNamesTheFault$")
+			agent.Env = append(childOf(t), "LOG_LEVEL="+tt.level)
 			agent.Env = append(agent.Env, tt.env...)
 			agent.Env = append(agent.Env, environ(clientCredentials(t))...)
 			out, err := agent.CombinedOutput()
@@ -290,18 +211,14 @@ func TestStart_StopsAndNamesTheVariable(t *testing.T) {
 	}
 }
 
-// The agent runs as a child process, as in TestStart_StopsAndNamesTheVariable,
-// with a token endpoint that issues the token client-credentials-token. A test
+// The agent runs with a token endpoint that issues the token client-credentials-token. A test
 // on the host cannot write the agent's token file without root, so the modes
 // that send its content run end to end elsewhere or nowhere: k8s only in the
 // SVT stand, whose workflow runs when someone starts it by hand, and hybrid
 // with the file present nowhere. The tests of loadConfig cover the choice of
 // the file, and those of package m2m its reads.
 func TestStart_SendsTheClientCredentialsTokenOnThePolicyPull(t *testing.T) {
-	if os.Getenv("TEST_RUN_AGENT_MAIN") == "1" {
-		main()
-		return
-	}
+	runAsAgent()
 	for _, mode := range []string{"legacy", "hybrid"} {
 		t.Run(mode, func(t *testing.T) {
 			authorization, output := runAgent(t, "^TestStart_SendsTheClientCredentialsTokenOnThePolicyPull$", "M2M_AUTH_MODE="+mode)
@@ -316,10 +233,7 @@ func TestStart_SendsTheClientCredentialsTokenOnThePolicyPull(t *testing.T) {
 // In hybrid nothing in the deployment shows which token the agent sends, so
 // the agent logs its choice once at the start.
 func TestStart_LogsTheTokenThatHybridChooses(t *testing.T) {
-	if os.Getenv("TEST_RUN_AGENT_MAIN") == "1" {
-		main()
-		return
-	}
+	runAsAgent()
 	_, output := runAgent(t, "^TestStart_LogsTheTokenThatHybridChooses$", "M2M_AUTH_MODE=hybrid")
 	want := "M2M_AUTH_MODE is hybrid and no file is present at /var/run/secrets/tokens/netcracker/token, " +
 		"so the agent sends its client credentials token from "
@@ -328,7 +242,7 @@ func TestStart_LogsTheTokenThatHybridChooses(t *testing.T) {
 	}
 }
 
-// runAgent runs main in a child process of the test that run names, with env
+// runAgent runs the agent in a child process of the test that run names, with env
 // added to its environment, free listen addresses, a policy source that
 // records Authorization, and the client credentials of a token endpoint that
 // issues client-credentials-token. It stops the child at the first request for
@@ -362,8 +276,7 @@ func runAgent(t *testing.T, run string, env ...string) (authorization, output st
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	agent := exec.CommandContext(ctx, os.Args[0], "-test.run="+run)
-	agent.Env = append(childEnvironment(), "TEST_RUN_AGENT_MAIN=1", "AUTHZ_HTTP_ADDR=127.0.0.1:0",
-		"AUTHZ_PUBLIC_ADDR=127.0.0.1:0", "AUTHZ_TRUSTED_PROVIDERS_FILE=", "AUTHZ_PAP_CLIENT_SOURCE_URL="+policySource.URL)
+	agent.Env = append(childOf(t), "AUTHZ_PAP_CLIENT_SOURCE_URL="+policySource.URL)
 	agent.Env = append(agent.Env, env...)
 	agent.Env = append(agent.Env, environ(credentials)...)
 	var out bytes.Buffer
@@ -384,14 +297,14 @@ func runAgent(t *testing.T, run string, env ...string) (authorization, output st
 // variables that the agent or the platform logger can read: every variable
 // whose name starts with authz., log.level, or logging.level once folded as
 // configloader folds it, to lower case with dots for underscores, and
-// M2M_AUTH_MODE in any case.
+// M2M_AUTH_MODE and POD_NAMESPACE in any case.
 func childEnvironment() []string {
 	var kept []string
 	for _, entry := range os.Environ() {
 		name, _, _ := strings.Cut(entry, "=")
 		key := strings.ReplaceAll(strings.ToLower(name), "_", ".")
 		if strings.HasPrefix(key, "authz.") || strings.HasPrefix(key, "log.level") || strings.HasPrefix(key, "logging.level") ||
-			key == "m2m.auth.mode" {
+			key == "m2m.auth.mode" || key == "pod.namespace" {
 			continue
 		}
 		kept = append(kept, entry)
@@ -614,7 +527,7 @@ func TestServe_FailsOnAnAddressInUse(t *testing.T) {
 			// deadline, and report the shutdown rather than the failure.
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
-			if !serve(ctx, cancel, cfg, 1, fiber.New(), fiber.New()) {
+			if !serve(ctx, cancel, cfg, fiber.New(), fiber.New()) {
 				t.Errorf("serve(public %s, internal %s) = false, want the failed start", cfg.PublicAddr, cfg.Addr)
 			}
 			socket, err := net.Listen("tcp", other)
@@ -638,7 +551,7 @@ func TestServe_ServesBothSurfacesUntilShutdown(t *testing.T) {
 	defer cancel()
 	done := make(chan bool, 1)
 	go func() {
-		done <- serve(ctx, cancel, cfg, 1, apps["public"], apps["internal"])
+		done <- serve(ctx, cancel, cfg, apps["public"], apps["internal"])
 	}()
 
 	for name, address := range map[string]string{"public": cfg.PublicAddr, "internal": cfg.Addr} {
@@ -699,7 +612,7 @@ func (r *recordingRegisterer) Unregister(prometheus.Collector) bool { return fal
 // wiring main runs, not only defined by their packages.
 func TestRegisterMetrics_RegistersEveryFamilyTheREADMENames(t *testing.T) {
 	reg := &recordingRegisterer{}
-	srv := server.Register(fiber.New(), newEngine(t), server.Options{Log: logger})
+	srv := server.Register(fiber.New(), server.Options{Log: logger})
 	registerMetrics(reg, snapshot.New(snapshot.Config{}, nil, quiet{}), pull.New(pull.Config{}, nil, quiet{}),
 		regobuiltins.NewPIPLog(quiet{}), srv)
 
@@ -776,7 +689,7 @@ func TestBothPortsAnswerABodyOverMaxRequestBodyWith413(t *testing.T) {
 // undoes.
 func TestThePublicPortLimitsTheBodyAfterEachDecoding(t *testing.T) {
 	public := fiber.New(publicConfig())
-	server.Register(fiber.New(internalConfig()), nil, server.Options{}).RegisterPublic(public)
+	server.Register(fiber.New(internalConfig()), server.Options{}).RegisterPublic(public, nil)
 	for _, tc := range []struct {
 		encoding string
 		encode   func([]byte, []byte) []byte
@@ -816,7 +729,7 @@ func TestThePublicPortLimitsTheBodyAfterEachDecoding(t *testing.T) {
 
 func TestAnOversizedIntermediateBodyIsRefusedBeforeTheNextDecoding(t *testing.T) {
 	app := fiber.New(publicConfig())
-	server.Register(fiber.New(internalConfig()), nil, server.Options{}).RegisterPublic(app)
+	server.Register(fiber.New(internalConfig()), server.Options{}).RegisterPublic(app, nil)
 	for _, tc := range []struct {
 		name    string
 		payload []byte
@@ -843,7 +756,7 @@ func TestAnOversizedIntermediateBodyIsRefusedBeforeTheNextDecoding(t *testing.T)
 
 func TestThePublicPortMatchesTheExactPath(t *testing.T) {
 	app := fiber.New(publicConfig())
-	server.Register(fiber.New(internalConfig()), nil, server.Options{}).RegisterPublic(app)
+	server.Register(fiber.New(internalConfig()), server.Options{}).RegisterPublic(app, nil)
 	for _, tc := range []struct {
 		path string
 		want int

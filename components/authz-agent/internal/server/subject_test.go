@@ -15,6 +15,7 @@
 package server
 
 import (
+	"cmp"
 	"fmt"
 	"net/http"
 	"testing"
@@ -22,23 +23,11 @@ import (
 	"github.com/gofiber/fiber/v2"
 )
 
-// subjectApp is the public surface over sets, which admits every token of
-// tokens, a JSON object of claims by token. An anonymous request has the claims
-// of its Authorization token.
-func subjectApp(t *testing.T, tokens, sets string) *fiber.App {
+// subjectApp is the public surface over sets, which verifies tokens and whose
+// default tenant is a.
+func subjectApp(t *testing.T, tokens tokenClaims, sets string) *fiber.App {
 	t.Helper()
-	return newPublicAppOver(t, map[string]string{"internals.rego": `package authorize_internals
-
-import rego.v1
-
-tokens := ` + tokens + `
-
-token := input.subject if input.subject != ""
-
-token := input.authorizationToken if input.subject == ""
-
-admission := {"tokenPayload": tokens[trim_prefix(token, "Bearer ")]}
-`}, Options{Snapshots: registry(t, `{"policySets": [`+sets+`]}`)})
+	return newPublicAppOver(t, tokens, inTenantA(registry(t, `{"policySets": [`+sets+`]}`)))
 }
 
 // subjectSet is a set of the tenant a with one rule of effect for the operation
@@ -52,7 +41,8 @@ func subjectSet(algorithm, effect, condition string) string {
 }
 
 // The answers are those the legacy service gave to these tokens, recorded in
-// the rounds 72 and 73 of the goldens.
+// the rounds 69, 72, and 73 of the goldens. Where user is set, the token of the
+// record is the caller's, and user is the claims of Incoming-Token.
 func TestDecide_TheSubjectOfATokenIsTheOneOfTheRecordedAnswers(t *testing.T) {
 	const (
 		service = `{"sub": "5e0c", "azp": "parity-ts-service", "client_id": "parity-ts-service",
@@ -63,40 +53,54 @@ func TestDecide_TheSubjectOfATokenIsTheOneOfTheRecordedAnswers(t *testing.T) {
 		keyManager = `{"sub": "5e0c", "preferred_username": "parity-r72-level", "level": "key-manager"}`
 		m2m        = `{"sub": "5e0c", "azp": "parity-m2m", "preferred_username": "service-account-parity-m2m",
 			"realm_access": {"roles": ["ROLE_M2M"]}}`
+		reader = `{"sub": "9d1f", "preferred_username": "parity-reader",
+			"realm_access": {"roles": ["ROLE_PARITY_READER"]}}`
 	)
 	for _, tc := range []struct {
 		record, claims string
+		user           string
 		anonymous      bool
 		condition      string
 		holds          bool
 	}{
-		{"ts72-service", service, false, "subject.id == 'parity-ts-service'", false},
-		{"ts72-service", service, false, "subject.id IS NULL", false},
-		{"ts72-service", service, false, "subject.type == 'SERVICE'", false},
-		{"ts72-service", service, false, "subject.type == 'USER'", true},
-		{"ts72-role-m2m", role, false, "subject.type == 'SERVICE'", true},
-		{"ts72-role-m2m", role, false, "subject.type == 'USER'", false},
-		{"ts72-level-external", external, false, "subject.type == 'SERVICE'", true},
-		{"ts72-level-external", external, false, "subject.type == 'USER'", false},
-		{"ts72-level-key-manager", keyManager, false, "subject.type == 'SERVICE'", true},
-		{"ts72-level-key-manager", keyManager, false, "subject.type == 'USER'", false},
-		{"ts73-m2m", m2m, false, "subject.id == 'parity-m2m'", false},
-		{"ts73-m2m", m2m, false, "subject.id == ''", false},
-		{"ts73-m2m", m2m, false, "subject.id IS NOT NULL", false},
-		{"ts73-m2m", m2m, false, "subject.id IS NULL", true},
-		{"ts73-anon-m2m", m2m, true, "subject.id == 'parity-m2m'", false},
-		{"ts73-anon-m2m", m2m, true, "subject.id == ''", false},
-		{"ts73-anon-m2m", m2m, true, "subject.id IS NOT NULL", true},
-		{"ts73-anon-m2m", m2m, true, "subject.id IS NULL", false},
-		{"ts73-anon-m2m", m2m, true, "subject.type == 'ANONYMOUS'", true},
+		{"ts72-service", service, "", false, "subject.id == 'parity-ts-service'", false},
+		{"ts72-service", service, "", false, "subject.id IS NULL", false},
+		{"ts72-service", service, "", false, "subject.type == 'SERVICE'", false},
+		{"ts72-service", service, "", false, "subject.type == 'USER'", true},
+		{"ts72-role-m2m", role, "", false, "subject.type == 'SERVICE'", true},
+		{"ts72-role-m2m", role, "", false, "subject.type == 'USER'", false},
+		{"ts72-level-external", external, "", false, "subject.type == 'SERVICE'", true},
+		{"ts72-level-external", external, "", false, "subject.type == 'USER'", false},
+		{"ts72-level-key-manager", keyManager, "", false, "subject.type == 'SERVICE'", true},
+		{"ts72-level-key-manager", keyManager, "", false, "subject.type == 'USER'", false},
+		{"ts73-m2m", m2m, "", false, "subject.id == 'parity-m2m'", false},
+		{"ts73-m2m", m2m, "", false, "subject.id == ''", false},
+		{"ts73-m2m", m2m, "", false, "subject.id IS NOT NULL", false},
+		{"ts73-m2m", m2m, "", false, "subject.id IS NULL", true},
+		{"ts73-anon-m2m", m2m, "", true, "subject.id == 'parity-m2m'", false},
+		{"ts73-anon-m2m", m2m, "", true, "subject.id == ''", false},
+		{"ts73-anon-m2m", m2m, "", true, "subject.id IS NOT NULL", true},
+		{"ts73-anon-m2m", m2m, "", true, "subject.id IS NULL", false},
+		{"ts73-anon-m2m", m2m, "", true, "subject.type == 'ANONYMOUS'", true},
+		{"op69-anon-m2m", m2m, "", true, "subject.type == 'ANONYMOUS'", true},
+		{"op69-anon-m2m", m2m, "", true, "subject.type == 'USER'", false},
+		{"op69-anon-m2m", m2m, "", true, "subject.type == 'SERVICE'", false},
+		{"op69-anon-m2m", m2m, "", true, "subject.type IS NULL", false},
+		{"op69-anon-user", m2m, reader, true, "subject.type == 'ANONYMOUS'", false},
+		{"op69-anon-user", m2m, reader, true, "subject.type == 'USER'", true},
+		{"op69-anon-user", m2m, reader, true, "subject.type == 'SERVICE'", false},
+		{"op69-anon-user", m2m, reader, true, "subject.type IS NULL", false},
 	} {
 		for _, rule := range []struct {
 			algorithm, effect string
 			allowed           bool
 		}{{"DENY_UNLESS_PERMIT", "ALLOW", tc.holds}, {"PERMIT_UNLESS_DENY", "DENY", !tc.holds}} {
 			t.Run(tc.record+"/"+rule.effect+" "+tc.condition, func(t *testing.T) {
-				app := subjectApp(t, `{"t": `+tc.claims+`}`, subjectSet(rule.algorithm, rule.effect, tc.condition))
+				app := subjectApp(t, tokenClaims{"t": tc.claims, "user": cmp.Or(tc.user, "{}")}, subjectSet(rule.algorithm, rule.effect, tc.condition))
 				headers := map[string]string{"Authorization": "Bearer t"}
+				if tc.user != "" {
+					headers["Incoming-Token"] = "Bearer user"
+				}
 				if tc.anonymous {
 					headers["Authorization-Type"] = "anonymous"
 				}
@@ -113,13 +117,14 @@ func TestDecide_TheSubjectOfATokenIsTheOneOfTheRecordedAnswers(t *testing.T) {
 }
 
 func TestDecide_EachRouteReadsTheSubjectFromTheSubjectToken(t *testing.T) {
-	const tokens = `{
-		"user": {"sub": "u1", "client_id": "web", "preferred_username": "alice"},
-		"prefix": {"sub": "u1", "client_id": "web", "preferred_username": "service-account-web"},
-		"m2m": {"sub": "s1", "client_id": "c1", "realm_access": {"roles": ["ROLE_M2M"]}},
-		"no-client-id": {"sub": "s1", "realm_access": {"roles": ["ROLE_M2M"]}},
-		"key-manager": {"sub": "s1", "client_id": "c1", "level": "key-manager"},
-		"external": {"sub": "s1", "client_id": "c1", "level": "external"}}`
+	tokens := tokenClaims{
+		"user":         `{"sub": "u1", "client_id": "web", "preferred_username": "alice"}`,
+		"prefix":       `{"sub": "u1", "client_id": "web", "preferred_username": "service-account-web"}`,
+		"m2m":          `{"sub": "s1", "client_id": "c1", "realm_access": {"roles": ["ROLE_M2M"]}}`,
+		"no-client-id": `{"sub": "s1", "realm_access": {"roles": ["ROLE_M2M"]}}`,
+		"key-manager":  `{"sub": "s1", "client_id": "c1", "level": "key-manager"}`,
+		"external":     `{"sub": "s1", "client_id": "c1", "level": "external"}`,
+	}
 	for _, tc := range []struct {
 		name, caller, subject string
 		anonymous             bool
@@ -178,5 +183,19 @@ func TestDecide_EachRouteReadsTheSubjectFromTheSubjectToken(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestDecide_AnAnonymousServiceHasTheRolesOfItsToken(t *testing.T) {
+	tokens := tokenClaims{"m2m": `{"sub": "s1", "client_id": "c1", "realm_access": {"roles": ["ROLE_M2M", "READER"]}}`}
+	headers := map[string]string{"Authorization": "Bearer m2m", "Authorization-Type": "anonymous", "Tenant": "a"}
+	for role, want := range map[string]string{"READER": "true", "WRITER": "false"} {
+		t.Run(role, func(t *testing.T) {
+			app := subjectApp(t, tokens, subjectSet("DENY_UNLESS_PERMIT", "ALLOW", "subject.roles CONTAINS '"+role+"'"))
+			code, got, _ := call(t, app, http.MethodPost, "/access/v1/check/resource", `{"type": "doc", "operation": "read"}`, headers)
+			if code != http.StatusOK || got != want {
+				t.Errorf("a check that a rule allows to %s = %d %s, want 200 %s", role, code, got, want)
+			}
+		})
 	}
 }

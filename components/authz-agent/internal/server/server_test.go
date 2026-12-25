@@ -28,24 +28,15 @@ import (
 	"github.com/gofiber/fiber/v2"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 
-	"authz-agent/components/authz-agent/internal/authn"
-	"authz-agent/components/authz-agent/internal/engine"
+	"authz-agent/components/authz-agent/internal/snapshot"
 )
 
-// newApp builds the internal surface over the admission stub, with
-// data.users.admin set to root.
-func newApp(t *testing.T, health func() Report) (*fiber.App, *engine.Engine) {
+// newApp builds the internal surface.
+func newApp(t *testing.T, health func() Report) *fiber.App {
 	t.Helper()
-	eng, err := engine.New(engine.Options{Modules: map[string]string{"internals.rego": admissionStub}})
-	if err != nil {
-		t.Fatalf("engine: %v", err)
-	}
-	if err := eng.Put(context.Background(), []string{"users"}, map[string]any{"admin": "root"}); err != nil {
-		t.Fatal(err)
-	}
 	app := fiber.New(fiber.Config{Immutable: true, DisableStartupMessage: true})
-	Register(app, eng, Options{Health: health})
-	return app, eng
+	Register(app, Options{Health: health})
+	return app
 }
 
 // pullServer registers both surfaces with pullNow as [Options.PullNow] and
@@ -54,7 +45,7 @@ func pullServer(t *testing.T, pullNow func(context.Context) error) (internal, pu
 	t.Helper()
 	internal = fiber.New(fiber.Config{Immutable: true, DisableStartupMessage: true})
 	public = fiber.New(fiber.Config{Immutable: true, DisableStartupMessage: true})
-	Register(internal, nil, Options{PullNow: pullNow}).RegisterPublic(public)
+	Register(internal, Options{PullNow: pullNow}).RegisterPublic(public, parityTokens.sign(t))
 	return internal, public
 }
 
@@ -94,91 +85,59 @@ func do(t *testing.T, app *fiber.App, method, path, body string, headers map[str
 	return resp.StatusCode, parsed, string(raw)
 }
 
-// TestReady_WaitsForThePolicies: /ready is 503 with the health reason
-// while the report is unhealthy, 503 "policies not loaded yet" while it is
-// healthy but the policies have not loaded, 200 once they have, and 200
-// when there is no report.
-func TestReady_WaitsForThePolicies(t *testing.T) {
-	report := Report{Healthy: false, Message: "bootstrap threshold not met"}
-	app, _ := newApp(t, func() Report { return report })
-	if code, body, _ := do(t, app, http.MethodGet, "/ready", "", nil); code != 503 || body["message"] != "bootstrap threshold not met" {
-		t.Errorf("GET /ready unhealthy = %d %v, want 503 with the health reason", code, body)
-	}
-	report = Report{Healthy: true}
-	if code, body, _ := do(t, app, http.MethodGet, "/ready", "", nil); code != 503 || body["message"] != "policies not loaded yet" {
-		t.Errorf("GET /ready before the policies = %d %v, want 503 policies not loaded yet", code, body)
-	}
-	if code, _, raw := do(t, app, http.MethodGet, "/health", "", nil); code != 200 {
-		t.Errorf("GET /health before the policies = %d %s, want 200: the policies are not a liveness matter", code, raw)
-	}
-	report = Report{Healthy: true, Loaded: true}
-	if code, _, raw := do(t, app, http.MethodGet, "/ready", "", nil); code != 200 || raw != `{"status":"ready"}` {
-		t.Errorf("GET /ready loaded = %d %s, want 200 {\"status\":\"ready\"}", code, raw)
-	}
-	plain, _ := newApp(t, nil)
-	if code, _, raw := do(t, plain, http.MethodGet, "/ready", "", nil); code != 200 || raw != `{"status":"ready"}` {
-		t.Errorf("GET /ready without a report = %d %s, want 200", code, raw)
-	}
-}
-
-func TestReady_NamesTheTenantsWithoutASnapshot(t *testing.T) {
-	app, _ := newApp(t, func() Report { return Report{Healthy: true, Waiting: []string{"a", "b"}} })
-
-	code, body, _ := do(t, app, http.MethodGet, "/ready", "", nil)
-
-	if want := "no snapshot accepted yet for tenants a, b"; code != 503 || body["message"] != want {
-		t.Errorf("GET /ready = %d %v, want 503 %q", code, body, want)
+func TestReady_NamesEachConditionTheServiceWaitsFor(t *testing.T) {
+	const ready = `{"status":"ready"}`
+	for _, tc := range []struct {
+		name   string
+		health func() Report
+		status int
+		want   string
+	}{
+		{"no report", nil, 200, ready},
+		{"nothing left to wait for", func() Report { return Report{} }, 200, ready},
+		{"one condition", func() Report { return Report{Unready: []string{"policies not loaded yet"}} }, 503,
+			`{"message":"policies not loaded yet","details":{}}`},
+		{"two conditions and the state of a tenant", func() Report {
+			return Report{Unready: []string{"no key of a", "no policies of b"},
+				Snapshots: &snapshot.Health{Tenants: []snapshot.TenantHealth{{Tenant: "b"}}}}
+		}, 503, `{"message":"no key of a; no policies of b","details":{"snapshots":{"tenants":[{"tenant":"b","ready":false}]}}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			code, _, raw := do(t, newApp(t, tc.health), http.MethodGet, "/ready", "", nil)
+			if code != tc.status || raw != tc.want {
+				t.Errorf("GET /ready = %d %s, want %d %s", code, raw, tc.status, tc.want)
+			}
+		})
 	}
 }
 
-// TestReady_WaitsForTheDefaultTenant: /ready is 503 naming the default
-// tenant while tenant-manager has not resolved it, together with the
-// policies when they have not loaded either, and /health stays 200.
-func TestReady_WaitsForTheDefaultTenant(t *testing.T) {
-	report := Report{Healthy: true, Loaded: true, UnresolvedTenant: "acme"}
-	app, _ := newApp(t, func() Report { return report })
-
-	if code, body, _ := do(t, app, http.MethodGet, "/ready", "", nil); code != 503 ||
-		body["message"] != `default tenant "acme" not resolved via tenant-manager yet` {
-		t.Errorf("GET /ready unresolved = %d %v, want 503 naming the default tenant", code, body)
-	}
-	if code, _, raw := do(t, app, http.MethodGet, "/health", "", nil); code != 200 {
-		t.Errorf("GET /health unresolved = %d %s, want 200: tenant-manager is not a liveness matter", code, raw)
-	}
-	report.Loaded = false
-	if code, body, _ := do(t, app, http.MethodGet, "/ready", "", nil); code != 503 ||
-		body["message"] != `policies not loaded yet; default tenant "acme" not resolved via tenant-manager yet` {
-		t.Errorf("GET /ready unresolved and not loaded = %d %v, want 503 naming both", code, body)
-	}
-}
-
-// TestHealth_ReportsTheLoops: /health is 200 when the report is healthy, 503 with the reason and its details when it
-// is not, and 200 without details when there is no report.
-func TestHealth_ReportsTheLoops(t *testing.T) {
-	report := Report{Healthy: false, Message: "bootstrap threshold not met", Bootstrap: &authn.Details{Mode: "strict", SuccessCount: 0, RequiredCount: 1}}
-	app, _ := newApp(t, func() Report { return report })
-	code, body, raw := do(t, app, http.MethodGet, "/health", "", nil)
-	if code != 503 || body["message"] != "bootstrap threshold not met" {
-		t.Fatalf("GET /health unhealthy = %d %s, want 503 with the message", code, raw)
-	}
-	details := body["details"].(map[string]any)
-	if details["opaReady"] != true || details["bootstrap"].(map[string]any)["requiredCount"] != float64(1) {
-		t.Errorf("details = %v, want opaReady true and the bootstrap counts", details)
-	}
-	report = Report{Healthy: true}
-	if code, _, raw := do(t, app, http.MethodGet, "/health", "", nil); code != 200 || raw != `{"status":"healthy"}` {
-		t.Fatalf("GET /health healthy = %d %s, want 200 {\"status\":\"healthy\"}", code, raw)
-	}
-	plain, _ := newApp(t, nil)
-	if code, _, raw := do(t, plain, http.MethodGet, "/health", "", nil); code != 200 || raw != `{"status":"healthy"}` {
-		t.Fatalf("GET /health without a report = %d %s, want 200 {\"status\":\"healthy\"}", code, raw)
+// A restart brings neither a key nor a policy source back, so a service that
+// waits for one is alive.
+func TestHealth_StaysHealthyWhileTheServiceIsNotReady(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		health func() Report
+		want   string
+	}{
+		{"no report", nil, `{"status":"healthy"}`},
+		{"not ready", func() Report {
+			return Report{Unready: []string{"no key of a"},
+				Snapshots: &snapshot.Health{Tenants: []snapshot.TenantHealth{{Tenant: "b"}}}}
+		}, `{"status":"healthy","snapshots":{"tenants":[{"tenant":"b","ready":false}]}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			code, _, raw := do(t, newApp(t, tc.health), http.MethodGet, "/health", "", nil)
+			if code != 200 || raw != tc.want {
+				t.Errorf("GET /health = %d %s, want 200 %s", code, raw, tc.want)
+			}
+		})
 	}
 }
 
 // TestAPIVersion_LegacyBody: the body is the legacy JSON, byte for byte,
 // with integer versions.
 func TestAPIVersion_LegacyBody(t *testing.T) {
-	app, _ := newApp(t, nil)
+	app := newApp(t, nil)
 	code, body, raw := do(t, app, http.MethodGet, "/api-version", "", nil)
 	if code != 200 || raw != LegacyAPIVersion {
 		t.Fatalf("api-version: %d %s", code, raw)
@@ -189,30 +148,10 @@ func TestAPIVersion_LegacyBody(t *testing.T) {
 	}
 }
 
-// TestRegister_TheStoreIsNotWritableOverHTTP: the internal surface serves no
-// route that writes a document, so a PUT or a PATCH under /v1/data is 404 and
-// the store holds what it held before.
-func TestRegister_TheStoreIsNotWritableOverHTTP(t *testing.T) {
-	app, eng := newApp(t, nil)
-	writes := map[string]string{
-		http.MethodPut:   `{"admin": "mallory"}`,
-		http.MethodPatch: `[{"op": "replace", "path": "/admin", "value": "mallory"}]`,
-	}
-	for method, body := range writes {
-		if code, _, raw := do(t, app, method, "/v1/data/users", body, nil); code != 404 {
-			t.Errorf("%s /v1/data/users = %d %s, want 404", method, code, raw)
-		}
-	}
-	admin, _, err := eng.Eval(context.Background(), []string{"users", "admin"}, nil)
-	if err != nil || admin != "root" {
-		t.Errorf("data.users.admin after the writes = %v (%v), want root", admin, err)
-	}
-}
-
 // TestRegister_ServesNoDecision: the internal surface has no decision route,
 // so a decision request there is 404 like any path it does not serve.
 func TestRegister_ServesNoDecision(t *testing.T) {
-	app, _ := newApp(t, nil)
+	app := newApp(t, nil)
 	for _, path := range []string{"/access/v1/authorize", "/access/v1/check/resource", "/v1/data/authorize"} {
 		if code, _, raw := do(t, app, http.MethodPost, path, `{"input": {}}`, nil); code != 404 {
 			t.Errorf("POST %s on the internal surface = %d %s, want 404", path, code, raw)
@@ -257,7 +196,7 @@ func TestDecide_ReportsTheDecisionAtDebug(t *testing.T) {
 	reported := &levels{}
 	app := newPublicAppWithLog(t, reported)
 
-	if code, _, raw := checkAs(t, app, "alice", nil); code != 200 {
+	if code, _, raw := checkAs(t, app, "u1", nil); code != 200 {
 		t.Fatalf("POST /access/v1/check/resource = %d %s, want 200", code, raw)
 	}
 	debug := reported.at("debug")
@@ -267,41 +206,8 @@ func TestDecide_ReportsTheDecisionAtDebug(t *testing.T) {
 	if !strings.Contains(debug[0], "path=authorize") || !strings.Contains(debug[0], "tenant=default") {
 		t.Errorf("the decision reported %q, want the path authorize and tenant=default", debug[0])
 	}
-	if strings.Contains(debug[0], "alice") {
+	if strings.Contains(debug[0], "u1") {
 		t.Errorf("the decision reported %q, which carries the input", debug[0])
-	}
-}
-
-// conflictingAdmission makes the checks of the caller fail at evaluation
-// rather than deciding: two complete definitions of admission produce
-// different values for the same request, which OPA reports as a conflict.
-const conflictingAdmission = `package authorize_internals
-
-import rego.v1
-
-admission := {"tokenPayload": {}} if input.subject != ""
-
-admission := {"subjectError": "x"} if input.subject != ""
-`
-
-// TestDecide_ReportsAnAdmissionThatCouldNotBeEvaluated: checks of the caller
-// that fail to evaluate answer 500, and the error line is the only account
-// of it. A caller that passes no logger gets no line and the same answer.
-func TestDecide_ReportsAnAdmissionThatCouldNotBeEvaluated(t *testing.T) {
-	reported := &levels{}
-	for name, log := range map[string]Logger{"a logger was passed": reported, "no logger was passed": nil} {
-		t.Run(name, func(t *testing.T) {
-			app := newPublicAppOver(t, map[string]string{"internals.rego": conflictingAdmission}, Options{Log: log})
-
-			code, body, _ := checkAs(t, app, "alice", nil)
-			if code != 500 || body["code"] != "internal_error" {
-				t.Fatalf("POST /access/v1/check/resource under failing checks = %d %v, want 500 internal_error", code, body)
-			}
-		})
-	}
-	errors := reported.at("error")
-	if len(errors) != 1 || !strings.Contains(errors[0], "admission failed") {
-		t.Fatalf("an admission that could not be evaluated reported %v, want one admission error", reported.lines)
 	}
 }
 
@@ -309,15 +215,11 @@ func TestDecide_ReportsAnAdmissionThatCouldNotBeEvaluated(t *testing.T) {
 // with 500, on the internal and the public surface, each counted under its
 // surface, and the next request is answered.
 func TestRegister_APanicAnswers500(t *testing.T) {
-	eng, err := engine.New(engine.Options{Modules: map[string]string{"internals.rego": admissionStub}})
-	if err != nil {
-		t.Fatalf("engine: %v", err)
-	}
 	reported := &levels{}
 	internal := fiber.New(fiber.Config{DisableStartupMessage: true})
-	srv := Register(internal, eng, Options{Log: reported, Health: func() Report { panic("health exploded") }})
+	srv := Register(internal, Options{Log: reported, Health: func() Report { panic("health exploded") }})
 	public := fiber.New(fiber.Config{DisableStartupMessage: true})
-	srv.RegisterPublic(public)
+	srv.RegisterPublic(public, parityTokens.sign(t))
 
 	for _, app := range []struct {
 		name string
@@ -340,14 +242,10 @@ func TestRegister_APanicAnswers500(t *testing.T) {
 // Each panic is counted, while its stack is logged once for each place in
 // the code that panics.
 func TestRegister_APanicIsCountedAndItsStackLoggedOncePerSite(t *testing.T) {
-	eng, err := engine.New(engine.Options{Modules: map[string]string{"internals.rego": admissionStub}})
-	if err != nil {
-		t.Fatalf("engine: %v", err)
-	}
 	var elsewhere atomic.Bool
 	reported := &levels{}
 	app := fiber.New(fiber.Config{DisableStartupMessage: true})
-	srv := Register(app, eng, Options{Log: reported, Health: func() Report {
+	srv := Register(app, Options{Log: reported, Health: func() Report {
 		if elsewhere.Load() {
 			panic("health exploded elsewhere")
 		}

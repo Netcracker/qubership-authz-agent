@@ -64,7 +64,6 @@ func TestSubjectOfReadsTheMembersFromTheClaims(t *testing.T) {
 		value                string
 	}{
 		{"the name", userClaims, "name", spectables.StateValue, `"alice"`},
-		{"the service account", serviceClaims, "serviceAccount", spectables.StateNull, ""},
 		{"the scopes", userClaims, "scopes", spectables.StateValue, `["openid","profile"]`},
 		{"the roles", userClaims, "roles", spectables.StateValue, `["r1","R2"]`},
 		{"scopes split at any white space", `{"scope": " a\tb\u001cc d "}`, "scopes", spectables.StateValue,
@@ -140,6 +139,35 @@ func TestSubjectOfReadsTheTypeAndTheIDByTheKindOfTheToken(t *testing.T) {
 			if s.M2M != tc.token.M2M {
 				t.Errorf("SubjectOf(claims %s, M2M %t, anonymous %t).M2M = %t, want %t", claims, tc.token.M2M,
 					tc.token.Anonymous, s.M2M, tc.token.M2M)
+			}
+		})
+	}
+}
+
+func TestSubjectOfReadsTheServiceAccountOfAKubernetesTokenOnly(t *testing.T) {
+	const named = `{"sub": "system:serviceaccount:ns:sa", "kubernetes.io": {"namespace": "ns", "serviceaccount": {"name": "sa"}}}`
+	for _, tc := range []struct {
+		name, claims string
+		kubernetes   bool
+		state        spectables.State
+		value        string
+	}{
+		{"a Kubernetes token", named, true, spectables.StateValue, `"sa"`},
+		{"a Kubernetes token without a name", `{"kubernetes.io": {"serviceaccount": {}}}`, true, spectables.StateNull, ""},
+		{"a Kubernetes token without kubernetes.io", `{}`, true, spectables.StateNull, ""},
+		{"a null name", `{"kubernetes.io": {"serviceaccount": {"name": null}}}`, true, spectables.StateNull, ""},
+		{"a name that is a number", `{"kubernetes.io": {"serviceaccount": {"name": 5}}}`, true, spectables.StateNull, ""},
+		{"a name that is a boolean", `{"kubernetes.io": {"serviceaccount": {"name": true}}}`, true, spectables.StateNull, ""},
+		{"a name that is a list", `{"kubernetes.io": {"serviceaccount": {"name": ["sa"]}}}`, true, spectables.StateNull, ""},
+		{"a name that is an object", `{"kubernetes.io": {"serviceaccount": {"name": {"k": "v"}}}}`, true, spectables.StateNull, ""},
+		{"a Keycloak token with the claim kubernetes.io", named, false, spectables.StateNull, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := SubjectOf(SubjectToken{Claims: claimsOf(t, tc.claims), M2M: true,
+				Kubernetes: tc.kubernetes}).Values[keySubjServiceAccount]
+			if value := valueText(got); got.State != tc.state || value != tc.value {
+				t.Errorf("SubjectOf(%s, Kubernetes %t): serviceAccount = %s %s, want %s %s", tc.claims, tc.kubernetes,
+					got.State, value, tc.state, tc.value)
 			}
 		})
 	}
@@ -251,7 +279,7 @@ func TestSubjectOfReadsAClaimByItsJSONType(t *testing.T) {
 // Every claim reading answers every JSON type of a claim.
 func TestEveryClaimReadingAnswersEveryClaimType(t *testing.T) {
 	for name, r := range map[string]claimReading{"id": idClaim, "name": nameClaim,
-		"scopes": scopeClaim, "roles": rolesClaim} {
+		"serviceAccount": serviceAccountClaim, "scopes": scopeClaim, "roles": rolesClaim} {
 		for c := range claimTypes {
 			if r[c] == nil {
 				t.Errorf("the %s reading has no state for a claim that is %s", name, c)
@@ -389,6 +417,34 @@ func TestSubjectApplyFeedsTheModule(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			req := Request{Body: Body{Operation: "read", ResourceType: "doc"}}
 			SubjectOf(tokenOf(claimsOf(t, tc.claims))).Apply(&req)
+			if got := evalModule(t, m, req); got != tc.want {
+				t.Errorf("allow = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestAConditionReadsTheServiceAccountOfAKubernetesToken(t *testing.T) {
+	m, err := Generate(tenantWithSet(t, "DENY_UNLESS_PERMIT", "ALLOW", "subject.serviceAccount == 'sa'"), table(t),
+		DefaultOptions())
+	if err != nil {
+		t.Fatalf("Generate: %v", err)
+	}
+	for _, tc := range []struct {
+		name  string
+		token SubjectToken
+		want  bool
+	}{
+		{"the service account sa", SubjectToken{Kubernetes: true, M2M: true,
+			Claims: claimsOf(t, `{"kubernetes.io": {"serviceaccount": {"name": "sa"}}}`)}, true},
+		{"another service account", SubjectToken{Kubernetes: true, M2M: true,
+			Claims: claimsOf(t, `{"kubernetes.io": {"serviceaccount": {"name": "sb"}}}`)}, false},
+		{"a Keycloak token that names sa", SubjectToken{M2M: true,
+			Claims: claimsOf(t, `{"kubernetes.io": {"serviceaccount": {"name": "sa"}}}`)}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := Request{Body: Body{Operation: "read", ResourceType: "doc"}}
+			SubjectOf(tc.token).Apply(&req)
 			if got := evalModule(t, m, req); got != tc.want {
 				t.Errorf("allow = %v, want %v", got, tc.want)
 			}

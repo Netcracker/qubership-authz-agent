@@ -35,12 +35,9 @@ func RunSmokePhase(ctx context.Context, cfg Config, tokens *TokenFactory, pipMoc
 		// HEADER PIP). A later stage landed every deferred v1 / v2
 		// compatibility endpoint as an Envoy + Lua transform, so step 8
 		// (v2 check-resource) is graduated out of the skip list.
-		// A final stage landed the narrow `allowMissingAud` opt-in
-		// canonical-path branch in identity.rego (plus the parity-agent
-		// trusted-providers.json opt-in), so steps 5/6/7 — the
-		// Incoming-Token parity assertions that previously failed at
-		// subject-token verification — are graduated out of the skip
-		// list too.
+		// Steps 5, 6, and 7, the Incoming-Token parity assertions, run too:
+		// the parity stand's provider ignores the audience, and its tokens
+		// carry no aud claim.
 		//
 		// The GENERAL-PIP parity assertions (steps 9 / 10 / 11) stay
 		// skipped pending a separate investigation: the pip-stub route

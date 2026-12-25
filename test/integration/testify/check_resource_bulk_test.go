@@ -104,9 +104,7 @@ func (s *RuntimeSuite) TestCheckResourceBulk() {
 		body := []map[string]interface{}{
 			{"id": "item-1", "type": "ORDER", "operation": "READ", "resource": map[string]interface{}{}},
 		}
-		code, b := s.post("/access/v1/check/resource/bulk", jsonHeader(), body)
-		s.Require().Equal(401, code)
-		s.Assert().NotEmpty(jsonObj(b)["message"], "legacy 401 must include message")
+		s.postRefusedWith401("/access/v1/check/resource/bulk", jsonHeader(), body, challengeNoToken)
 	})
 
 	s.Step("check_resource_bulk.no_id_empty", func() {

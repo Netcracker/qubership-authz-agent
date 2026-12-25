@@ -704,68 +704,6 @@ func IncomingToken(headers map[string][]string) string {
 	return Header(headers, "Incoming-Token")
 }
 
-// Anonymous reports whether a request asks for an anonymous subject: its
-// Authorization-Type is anonymous, without regard to case and to the white
-// space around it.
-func Anonymous(headers map[string][]string) bool {
-	return strings.EqualFold(strings.TrimSpace(Header(headers, "Authorization-Type")), "anonymous")
-}
-
-// SubjectToken returns the subject's token of a request: Incoming-Token
-// when present, else Authorization, and "" for an [Anonymous] request.
-func SubjectToken(headers map[string][]string) string {
-	if Anonymous(headers) {
-		return ""
-	}
-	if subject := IncomingToken(headers); subject != "" {
-		return subject
-	}
-	return Header(headers, "Authorization")
-}
-
-// Input builds the input of the admission policies of a legacy request from
-// its headers. The input carries no resource: the policies decide on the
-// tokens alone, and a decoded resource would cost its size again. The
-// admission token is the Authorization header, and the subject is
-// [SubjectToken]. input.requestHeaders carries the remaining headers under
-// their lowercase names for the HEADER PIPs, and input.requestId the
-// X-Request-Id. A repeated header contributes its last value.
-func Input(headers map[string][]string) map[string]any {
-	requestHeaders := map[string]any{}
-	for name, v := range RequestHeaders(headers) {
-		requestHeaders[name] = v
-	}
-	return map[string]any{
-		"authorizationToken": Header(headers, "Authorization"),
-		"subject":            SubjectToken(headers),
-		"authorizationType":  Header(headers, "Authorization-Type"),
-		"requestHeaders":     requestHeaders,
-		"requestId":          Header(headers, "X-Request-Id"),
-	}
-}
-
-// AuthError reports a decision the policy refused before evaluating the
-// resources. status is result.authError.status, or 401 when it is not a
-// number; body is {"message": result.authError.message}, with
-// "unauthorized" when the policy gave no message. ok is false when the
-// decision carries no authError.
-func AuthError(result any) (status int, body []byte, ok bool) {
-	raw, refused := object(result)["authError"]
-	if !refused {
-		return 0, nil, false
-	}
-	status = 401
-	var message any = "unauthorized"
-	fields := object(raw)
-	if n, isNumber := number(fields["status"]); isNumber {
-		status = n
-	}
-	if m, given := fields["message"]; given {
-		message = m
-	}
-	return status, mustJSON(map[string]any{"message": message}), true
-}
-
 // CheckResourceResponse is the body of the check/resource routes: whether
 // the first result is allowed, as a bare boolean for v1 and as
 // {"decision": bool} for v2.
@@ -833,24 +771,6 @@ func first(list []any) any {
 
 func allowed(item any) bool {
 	return object(item)["isAllowed"] == true
-}
-
-// number converts a number of the decision, which the engine returns as a
-// json.Number, to an int.
-func number(v any) (int, bool) {
-	switch n := v.(type) {
-	case json.Number:
-		f, err := n.Float64()
-		if err != nil {
-			return 0, false
-		}
-		return int(f), true
-	case float64:
-		return int(n), true
-	case int:
-		return n, true
-	}
-	return 0, false
 }
 
 // mustJSON encodes a response body without escaping HTML characters; the

@@ -49,14 +49,6 @@ type Subject struct {
 	Roles []string
 	// M2M is the value of subject.isM2M.
 	M2M bool
-	// RolesRefused is set when the claim realm_access.roles is a string, a
-	// number, a boolean, an object, or a list that holds a null, a list, or
-	// an object (ADR-0095 R19). The caller must deny every resource of such
-	// a request without evaluating the policies (ADR-0095 R18): subject.roles
-	// is then in state ERROR, which [Project] refuses only for a module that
-	// reads subject.roles, and a module that does not read it projects the
-	// request.
-	RolesRefused bool
 }
 
 // SubjectToken is the token that [SubjectOf] reads a subject from. Choosing the
@@ -68,6 +60,10 @@ type SubjectToken struct {
 	// [authz-agent/internal/token/verify.Token.IsM2M] states. SubjectOf does not
 	// work it out from Claims.
 	M2M bool
+	// Kubernetes is whether the token is a Kubernetes service account token,
+	// as [authz-agent/internal/token/verify.Token.Kubernetes] states.
+	// SubjectOf reads the claim kubernetes.io only in such a token.
+	Kubernetes bool
 	// Anonymous is set for a request that names an anonymous subject.
 	Anonymous bool
 }
@@ -81,7 +77,11 @@ type SubjectToken struct {
 // scope, and subject.roles realm_access.roles. The state each of them gets
 // for every JSON type of its claim, a missing or null claim included, is the
 // table of claim readings: [idClaim], [nameClaim], [scopeClaim], and
-// [rolesClaim]. subject.serviceAccount is NULL.
+// [rolesClaim].
+//
+// subject.serviceAccount is the name in the claim kubernetes.io of a Kubernetes
+// token, by [serviceAccountClaim], and NULL for any other token, whatever its
+// claims are.
 func SubjectOf(st SubjectToken) Subject {
 	claims := st.Claims
 	if claims == nil {
@@ -100,10 +100,12 @@ func SubjectOf(st SubjectToken) Subject {
 	s.Values[keySubjID] = t.read(idClaim, id)
 	s.Values[keySubjType] = Resolved{State: spectables.StateValue, Value: typ}
 	s.Values[keySubjServiceAccount] = Resolved{State: spectables.StateNull}
+	if st.Kubernetes {
+		s.Values[keySubjServiceAccount] = t.read(serviceAccountClaim, "kubernetes.io", "serviceaccount", "name")
+	}
 	s.Values[keySubjScopes] = t.read(scopeClaim, "scope")
 	roles := t.read(rolesClaim, "realm_access", "roles")
 	s.Values[keySubjRoles] = roles
-	s.RolesRefused = roles.State == spectables.StateError
 	if l, ok := roles.Value.([]jsonvalue.Value); ok {
 		for _, r := range l {
 			s.Roles = append(s.Roles, roleText(r))
@@ -163,8 +165,8 @@ func typeOfClaim(v jsonvalue.Value, ok bool) claimType {
 }
 
 // claimReading gives a subject attribute its state and value from one claim,
-// by the JSON type of the claim. subject.id, name, scopes, and roles take
-// their value from a claim only through a claim reading ([token.read]), so
+// by the JSON type of the claim. subject.id, name, serviceAccount, scopes, and
+// roles take their value from a claim only through a claim reading ([token.read]), so
 // the state of a claim to which legacy gives no value is set in the readings
 // and nowhere else. subject.type only tests whether a claim is a given string,
 // and reads it with [token.claim].
@@ -184,6 +186,13 @@ var (
 		claimString: itself, claimNumber: stateOnly(spectables.StateNull), claimBool: itself, claimList: javaText,
 		claimObject: itself,
 	}
+	// serviceAccountClaim is subject.serviceAccount: a string is itself, and
+	// any other claim is NULL.
+	serviceAccountClaim = claimReading{
+		claimMissing: stateOnly(spectables.StateNull), claimNull: stateOnly(spectables.StateNull),
+		claimString: itself, claimNumber: stateOnly(spectables.StateNull), claimBool: stateOnly(spectables.StateNull),
+		claimList: stateOnly(spectables.StateNull), claimObject: stateOnly(spectables.StateNull),
+	}
 	// scopeClaim is subject.scopes: a string split at white space, and
 	// PIP_NULL for a string that holds no scope and for any other claim.
 	scopeClaim = claimReading{
@@ -195,8 +204,8 @@ var (
 	// rolesClaim is subject.roles: a missing or null claim is PIP_NULL, a
 	// null collection; an empty list is ABSENT, a subject without roles; a
 	// list of strings, numbers, and booleans is itself. Every other claim is
-	// ERROR, the mark of a token whose roles the agent refuses
-	// ([Subject.RolesRefused]).
+	// ERROR, and no verified token holds one
+	// ([authz-agent/internal/token/verify.CodeRolesInvalid]).
 	rolesClaim = claimReading{
 		claimMissing: stateOnly(spectables.StatePIPNull), claimNull: stateOnly(spectables.StatePIPNull),
 		claimString: stateOnly(spectables.StateError), claimNumber: stateOnly(spectables.StateError),

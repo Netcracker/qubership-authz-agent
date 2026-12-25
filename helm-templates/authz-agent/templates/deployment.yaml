@@ -1,6 +1,6 @@
 {{- include "authz-agent.validateValues" . }}
-# The agent as one container: the policy engine, the HTTP surface the clients
-# call, and the loops that feed the engine with the trusted providers' keys,
+# The agent as one container: the policy evaluation, the HTTP surface the
+# clients call, and the loops that feed them with the trusted providers' keys,
 # the policies and PIPs, and the agent's own token, all in one process
 # (authz-agent-ADR-0080). Nothing is written to a shared volume, since the
 # documents live in the process and are rebuilt at every start.
@@ -51,6 +51,8 @@ spec:
       name: '{{ .Values.SERVICE_NAME }}'
   template:
     metadata:
+      annotations:
+        checksum/provider-files: {{ print (include "authz-agent.identityProviderFile" .) (include "authz-agent.kubernetesProviderFile" .) | sha256sum }}
       labels:
         name: '{{ .Values.SERVICE_NAME }}'
         app.kubernetes.io/name: '{{ .Values.SERVICE_NAME }}'
@@ -61,15 +63,14 @@ spec:
         app.kubernetes.io/technology: 'go'
     spec:
       serviceAccountName: '{{ .Values.SERVICE_NAME }}'
-      # The service calls no Kubernetes API. The projected token below, where
-      # the platform provisions the M2M identity that way, is a volume of its
-      # own and is unaffected.
+      # The tokens the agent needs are in the volume projected-tokens, each for
+      # one audience.
       automountServiceAccountToken: false
       # No runAsUser: on OpenShift the restricted SCC assigns the Pod a uid from
       # the namespace range and rejects a pinned one; on Kubernetes the
       # container keeps the uid of its image, 10001. Nothing here depends on
-      # which one it gets. The trusted-provider ConfigMap and every Secret are
-      # mounted world-readable, so neither fsGroup nor a per-container
+      # which one it gets. The ConfigMaps and every Secret are mounted
+      # world-readable, so neither fsGroup nor a per-container
       # runAsGroup is needed: the five-container Pod set the group only so that
       # OPA could read what pap-client had written into the volume the two of
       # them shared.
@@ -94,14 +95,17 @@ spec:
               name: "{{ .Values.SERVICE_NAME }}"
       {{- end }}
       volumes:
-        # Mounted as a directory, deliberately not with subPath: the kubelet
-        # propagates a ConfigMap edit into a directory mount by swapping the
-        # `..data` symlink and never into a subPath'd file, and the service
-        # re-reads this file to reload the providers without a restart
-        # (authz-agent-ADR-0070).
-        - name: trusted-providers
+        - name: provider-files
           configMap:
-            name: '{{ .Values.SERVICE_NAME }}-trusted-providers'
+            name: '{{ .Values.SERVICE_NAME }}-provider-files'
+        # The ConfigMap in which the platform describes the namespaces of the
+        # installation. The agent reads it again every 20 seconds and accepts
+        # Kubernetes tokens from them; without it, only those from the Pod's own
+        # namespace (authz-agent-ADR-0094 R17, R19 to R21).
+        - name: topology
+          configMap:
+            name: topology
+            optional: true
         {{- $mode := include "authz-agent.m2mAuthMode" . }}
         {{- if eq $mode "legacy" }}
         # The client credentials of the agent's own token in legacy
@@ -110,26 +114,40 @@ spec:
           secret:
             secretName: '{{ .Values.SERVICE_NAME }}-client-credentials'
             defaultMode: 292
-        {{- else }}
-        # The token the agent sends in hybrid and k8s (authz-agent-ADR-0096
-        # R20), in the platform's layout for projected tokens: one directory
-        # per audience under /var/run/secrets/tokens, and netcracker is the
-        # audience for M2M calls between the services of a namespace.
+        {{- end }}
+        {{- $jwksToken := eq (toString .Values.trustedProviders.kubernetes.jwksAuthentication) "serviceAccountToken" }}
+        {{- if or $jwksToken (ne $mode "legacy") }}
+        # The tokens of the Pod's service account, in the platform's layout for
+        # projected tokens: one directory per audience under
+        # /var/run/secrets/tokens.
         #
         # The kubelet asks for a new token once the current one is older than
         # 80% of expirationSeconds, so a 1200-second token is replaced during
-        # its last 240 seconds, and the agent, which reads the file again
-        # every 15 seconds (R22), picks the new one up while the old one is
-        # still valid (R24). The kubelet replaces the file by swapping a
+        # its last 240 seconds. The kubelet replaces the file by swapping a
         # symbolic link, so every read finds the old token or the new one
         # whole.
         - name: projected-tokens
           projected:
             sources:
+              {{- if $jwksToken }}
+              # The token the agent sends with its requests for the keys of the
+              # API server, whose own audience is the default
+              # (authz-agent-ADR-0105 R6).
+              - serviceAccountToken:
+                  path: kubernetes/token
+                  expirationSeconds: 1200
+              {{- end }}
+              {{- if ne $mode "legacy" }}
+              # The token the agent sends in hybrid and k8s
+              # (authz-agent-ADR-0096 R20); netcracker is the audience for M2M
+              # calls between the services of a namespace. The agent reads the
+              # file again every 15 seconds (R22), so it picks a new token up
+              # while the old one is still valid (R24).
               - serviceAccountToken:
                   path: netcracker/token
                   audience: netcracker
                   expirationSeconds: 1200
+              {{- end }}
             defaultMode: 292
         {{- end }}
         # The private CAs the agent trusts: the CAs of the environment
@@ -192,36 +210,21 @@ spec:
               value: "0.0.0.0:8080"
             - name: AUTHZ_HTTP_ADDR
               value: "0.0.0.0:8181"
-            # Null leaves this entry out, as it does the integer entries below,
-            # so the agent reads its default file. An empty string renders and
-            # runs the agent without providers.
-            {{- if not (kindIs "invalid" .Values.AUTHZ_TRUSTED_PROVIDERS_FILE) }}
-            - name: AUTHZ_TRUSTED_PROVIDERS_FILE
-              value: {{ .Values.AUTHZ_TRUSTED_PROVIDERS_FILE | quote }}
-            {{- end }}
-            - name: AUTHZ_JWKS_BOOTSTRAP_REQUIRED
-              value: {{ include "authz-agent.jwksBootstrapRequired" . | quote }}
+            # The agent accepts Kubernetes tokens from its own namespace, with or
+            # without the ConfigMap topology (authz-agent-ADR-0094 R17).
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            - name: AUTHZ_TENANT_MANAGER_URL
+              value: {{ .Values.AUTHZ_TENANT_MANAGER_URL | quote }}
+            - name: AUTHZ_PAP_CLIENT_SOURCE_URL
+              value: {{ include "authz-agent.papSourceURL" . | quote }}
             # An integer entry renders only when its value is not null. Null
             # in the values removes the key, which the chart treats as an
             # unset variable: the entry is left out, and the agent takes its
             # own default. kindIs "invalid" matches null alone, so a 0 still
             # renders.
-            {{- if not (kindIs "invalid" .Values.AUTHZ_JWKS_HTTP_TIMEOUT) }}
-            - name: AUTHZ_JWKS_HTTP_TIMEOUT
-              value: {{ include "authz-agent.wholeNumber" (list "AUTHZ_JWKS_HTTP_TIMEOUT" .Values.AUTHZ_JWKS_HTTP_TIMEOUT) | quote }}
-            {{- end }}
-            {{- if not (kindIs "invalid" .Values.AUTHZ_JWKS_HTTP_RETRIES) }}
-            - name: AUTHZ_JWKS_HTTP_RETRIES
-              value: {{ include "authz-agent.wholeNumber" (list "AUTHZ_JWKS_HTTP_RETRIES" .Values.AUTHZ_JWKS_HTTP_RETRIES) | quote }}
-            {{- end }}
-            {{- if not (kindIs "invalid" .Values.AUTHZ_TRUSTED_PROVIDERS_RELOAD_INTERVAL) }}
-            - name: AUTHZ_TRUSTED_PROVIDERS_RELOAD_INTERVAL
-              value: {{ include "authz-agent.wholeNumber" (list "AUTHZ_TRUSTED_PROVIDERS_RELOAD_INTERVAL" .Values.AUTHZ_TRUSTED_PROVIDERS_RELOAD_INTERVAL) | quote }}
-            {{- end }}
-            - name: AUTHZ_TENANT_MANAGER_URL
-              value: {{ .Values.AUTHZ_TENANT_MANAGER_URL | quote }}
-            - name: AUTHZ_PAP_CLIENT_SOURCE_URL
-              value: {{ include "authz-agent.papSourceURL" . | quote }}
             {{- if not (kindIs "invalid" .Values.AUTHZ_PAP_CLIENT_PULL_INTERVAL) }}
             - name: AUTHZ_PAP_CLIENT_PULL_INTERVAL
               value: {{ include "authz-agent.wholeNumber" (list "AUTHZ_PAP_CLIENT_PULL_INTERVAL" .Values.AUTHZ_PAP_CLIENT_PULL_INTERVAL) | quote }}
@@ -259,14 +262,20 @@ spec:
               value: {{ .Values.CERTIFICATE_BUNDLE_MD5SUM | default "" | quote }}
             {{- end }}
           volumeMounts:
-            - name: trusted-providers
-              mountPath: /etc/authz
+            - name: provider-files
+              mountPath: /etc/authz/providers
+              readOnly: true
+            # A directory, not a subPath, as for the tokens: the kubelet updates
+            # only a directory mount.
+            - name: topology
+              mountPath: /etc/topology
               readOnly: true
             {{- if eq $mode "legacy" }}
             - name: client-credentials
               mountPath: /etc/secret
               readOnly: true
-            {{- else }}
+            {{- end }}
+            {{- if or $jwksToken (ne $mode "legacy") }}
             # A directory, not a subPath: the kubelet replaces the token only
             # in a directory mount.
             - name: projected-tokens
@@ -288,11 +297,12 @@ spec:
               mountPath: /etc/ssl/certs
             - name: ca-certificates
               mountPath: /usr/local/share/ca-certificates
-          # /health answers once the trusted providers meet the bootstrap
-          # rules, and /ready once every tenant has a snapshot and
-          # tenant-manager has resolved the default tenant as well, so a Pod
-          # waiting for its policy source or for tenant-manager is held out of
-          # the Service instead of being restarted. failureThreshold only
+          # /ready answers 200 once the agent holds a key of each source it has to
+          # wait for, a policy snapshot of every tenant, and the ID of the
+          # default tenant, and from then on whatever happens to them
+          # (authz-agent-ADR-0091 R14, R20). /health answers 200 as long as the
+          # process serves requests, so a Pod waiting for a dependency is held
+          # out of the Service instead of being restarted. failureThreshold only
           # marks the Pod not ready; it never restarts it.
           readinessProbe:
             httpGet:

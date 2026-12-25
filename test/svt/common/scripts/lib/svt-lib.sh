@@ -84,11 +84,11 @@ svt_wait_for_public_health() {
   return 1
 }
 
-# The agent serves /ready on its internal listener once the trusted providers
-# have bootstrapped and every tenant of the policy source has a snapshot; the
-# port is not published, so the probe runs from a container on the compose
-# network. The image carries no shell utility, hence the one-shot curl
-# container rather than `compose exec`.
+# The agent answers 200 to /ready on its internal listener once it has loaded
+# the keys of the identity provider and the policies. The port is not published,
+# so the probe runs from a container on the compose network. The image carries
+# no shell utility, hence the one-shot curl container rather than
+# `compose exec`.
 svt_wait_for_backend_health() {
   local attempts="${1:-90}"
   local delay_seconds="${2:-2}"
@@ -192,6 +192,10 @@ svt_restart_agent() {
   # tick plus a margin, derived from the interval the stack runs with.
   svt_log "waiting ${SVT_PULL_WAIT_SECONDS}s for the pull loop to apply re-seeded data..."
   sleep "${SVT_PULL_WAIT_SECONDS}"
+  if ! svt_wait_for_backend_health 90 2; then
+    svt_log "ERROR: authz-agent did not become ready after the restart"
+    exit 1
+  fi
   # Warm OPA's Rego caches before the measurement window opens.
   # Without this, the first 200-500 ms of any JMeter run land on cold
   # caches and the p99 tail at high RPS carries a one-shot
