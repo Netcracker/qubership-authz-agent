@@ -103,14 +103,16 @@ func subjectOf(sub Subject) regogen.Subject {
 // prepare is the request of module m for sub before any item or scope call. subj
 // is the subject that the claims of sub name ([subjectOf]).
 // unread names the sources of the values prepare could not read. The
-// context carries the calls of the PIPs that the request shares, and the
-// tenant they are counted and logged under.
+// context carries the calls of the PIPs that the request shares, the
+// Incoming-Token they forward, and the tenant they are counted and logged
+// under.
 func (r *Registry) prepare(ctx context.Context, m *regogen.Module, sub Subject, subj regogen.Subject) (regogen.Request, []string, context.Context) {
 	req := regogen.Request{Tenant: sub.Tenant, Anonymous: sub.Anonymous, Claims: sub.Claims, Headers: sub.Headers,
-		IncomingToken: sub.IncomingToken, Entitlements: r.cfg.Entitlements}
+		HasIncomingToken: sub.IncomingToken != "", Entitlements: r.cfg.Entitlements}
 	subj.Apply(&req)
 	unread := m.ResolveSubject(&req)
 	ctx = regobuiltins.WithRequestID(regobuiltins.WithCalls(ctx), sub.RequestID)
+	ctx = regobuiltins.WithIncomingToken(ctx, sub.IncomingToken)
 	ctx = regobuiltins.WithTenant(ctx, sub.Tenant)
 	if r.cfg.HTTP != nil {
 		ctx = r.cfg.HTTP.Context(ctx)

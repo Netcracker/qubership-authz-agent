@@ -448,15 +448,22 @@ func TestPIPFunction_ReadsABracketPlaceholderFromTheMemberResource(t *testing.T)
 	}
 }
 
-// TestPIPFunction_ForwardsTheIncomingTokenItNames: the Incoming-Token of
-// the request goes to a PIP whose headers name it, and to no other.
+// The call of a PIP whose headers name Incoming-Token asks nc.http.send to
+// forward it, and the request the policies see never holds the token.
 func TestPIPFunction_ForwardsTheIncomingTokenItNames(t *testing.T) {
-	req := Request{Values: map[string]Resolved{}, Headers: map[string]string{}, IncomingToken: "Bearer user"}
+	req := Request{Values: map[string]Resolved{}, Headers: map[string]string{}, HasIncomingToken: true}
 	t.Run("named", func(t *testing.T) {
 		checkPIPCases(t, `{"name": "subject.g", "pipType": "GENERAL", "url": "http://g", "headers": "Incoming-Token"}`,
 			req, []pipCase{{name: "named", response: answer, state: "VALUE",
-				want: `{"method": "POST", "url": "http://g", "headers": {"incoming-token": "Bearer user"},
-					"raise_error": false, "pip": "subject.g", "body": {"requestAttributes": null}}`}})
+				want: `{"method": "POST", "url": "http://g", "headers": {}, "raise_error": false,
+					"pip": "subject.g", "body": {"requestAttributes": null}, "forward_incoming_token": true}`}})
+	})
+	t.Run("named by a request without the token", func(t *testing.T) {
+		checkPIPCases(t, `{"name": "subject.g", "pipType": "GENERAL", "url": "http://g", "headers": "Incoming-Token"}`,
+			Request{Values: map[string]Resolved{}, Headers: map[string]string{}},
+			[]pipCase{{name: "no token", response: answer, state: "VALUE",
+				want: `{"method": "POST", "url": "http://g", "headers": {}, "raise_error": false,
+					"pip": "subject.g", "body": {"requestAttributes": null}}`}})
 	})
 	t.Run("not named", func(t *testing.T) {
 		checkPIPCases(t, `{"name": "subject.g", "pipType": "GENERAL", "url": "http://g", "headers": "x-other"}`,

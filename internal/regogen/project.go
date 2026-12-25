@@ -120,10 +120,13 @@ type Request struct {
 	Anonymous bool
 	Claims    *jsonvalue.Object
 	Headers   map[string]string
-	// IncomingToken is the Incoming-Token header of the request as sent,
-	// which a declaration that names it forwards; "" for none. Headers
-	// leaves it out, so no HEADER PIP reads it.
-	IncomingToken string
+	// HasIncomingToken is set when the request has an Incoming-Token that is
+	// not empty, which a declaration that names the header forwards. The
+	// token itself is in no field, so the input cannot hold it: the caller
+	// puts it into the context of the queries
+	// ([regobuiltins.WithIncomingToken]). Headers leaves the header out, so
+	// no HEADER PIP reads it.
+	HasIncomingToken bool
 	// Entitlements is the base URL of the entitlements service, which
 	// subject.entitledResources calls; empty fails such an operand.
 	Entitlements string

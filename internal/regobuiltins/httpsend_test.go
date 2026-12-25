@@ -1813,6 +1813,68 @@ func TestHTTPSend_CarriesTheRequestID(t *testing.T) {
 	}
 }
 
+func TestHTTPSend_ForwardsTheIncomingTokenOnlyWhereTheRequestAsks(t *testing.T) {
+	const token = "Bearer eyJ.user.jwt"
+	for _, c := range []struct{ name, members, want string }{
+		{"asked", `, "forward_incoming_token": true`, token},
+		{"asked, over a header of the request", `, "forward_incoming_token": true, "headers": {"incoming-token": "x"}`, token},
+		{"not asked", ``, ""},
+		{"refused", `, "forward_incoming_token": false`, ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var got string
+			srv, _ := pipServer(t, func(w http.ResponseWriter, r *http.Request) {
+				got = strings.Join(r.Header.Values("Incoming-Token"), ",")
+				_, _ = w.Write([]byte(`[]`))
+			})
+			ctx := WithIncomingToken((&HTTP{Token: ownToken}).Context(t.Context()), token)
+			if _, err := sendEval(t, ctx, `nc.http.send({"url": "`+srv.URL+`"`+c.members+`})`); err != nil {
+				t.Fatal(err)
+			}
+			if got != c.want {
+				t.Errorf("Incoming-Token at the PIP = %q, want %q", got, c.want)
+			}
+		})
+	}
+}
+
+// Two calls that differ only in the forwarded token may get different answers.
+func TestHTTPSend_AForwardingCallSharesNoAnswerWithOneThatDoesNotForward(t *testing.T) {
+	srv, calls := pipServer(t, func(w http.ResponseWriter, r *http.Request) {
+		_, _ = fmt.Fprintf(w, "%q", r.Header.Get("Incoming-Token"))
+	})
+	ctx := WithIncomingToken(WithCalls((&HTTP{Token: ownToken}).Context(t.Context())), "user")
+	plain := `nc.http.send({"url": "` + srv.URL + `"}).raw_body`
+	forwarding := `nc.http.send({"url": "` + srv.URL + `", "forward_incoming_token": true}).raw_body`
+	for range 2 {
+		resp, err := sendEval(t, ctx, `[`+plain+`, `+forwarding+`]`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := ast.MustParseTerm(`["\"\"", "\"user\""]`); !resp.Equal(want) {
+			t.Errorf("answers without and with the token = %v, want %v", resp, want)
+		}
+	}
+	if got := calls.Load(); got != 2 {
+		t.Errorf("requests at the PIP for two evaluations of both calls = %d, want 2", got)
+	}
+}
+
+func TestHTTPSend_AForwardingCallWithoutATokenInItsContextIsNotMade(t *testing.T) {
+	srv, calls := pipServer(t, func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(`[]`)) })
+	ctx := WithIncomingToken(WithCalls((&HTTP{Token: ownToken}).Context(t.Context())), "")
+	_, err := Send(ctx, ast.MustParseTerm(`{"url": "`+srv.URL+`", "pip": "subject.a", "raise_error": false, "forward_incoming_token": true}`))
+	if want := "nc.http.send: the request forwards Incoming-Token, and its context holds none"; err == nil || err.Error() != want {
+		t.Errorf("Send() error = %v, want %s", err, want)
+	}
+	if got := calls.Load(); got != 0 {
+		t.Errorf("requests at the PIP = %d, want 0", got)
+	}
+	if got, want := FailedPIPs(ctx), []string{"subject.a"}; !slices.Equal(got, want) {
+		t.Errorf("FailedPIPs() = %q, want %q", got, want)
+	}
+}
+
 // A redirect whose Location does not parse fails the call with a warning
 // that names the status and none of the Location.
 func TestPIPLog_WarnsAboutARedirectWhoseLocationDoesNotParseWithoutQuotingIt(t *testing.T) {

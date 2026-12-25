@@ -195,6 +195,28 @@ func WithRequestID(ctx context.Context, id string) context.Context {
 	return context.WithValue(ctx, requestIDKey{}, id)
 }
 
+type incomingTokenKey struct{}
+
+// WithIncomingToken returns a copy of ctx in which a call of nc.http.send
+// whose request sets [ForwardIncomingToken] to true carries token in
+// Incoming-Token, over any value the request names. The context and not the
+// request holds the token because the request is part of the policy input,
+// and the input holds no token in its compact form (ADR-0091 R76). Pass the
+// value of the header as it was received. Under an empty token, a call that
+// forwards the token returns an error, whatever its raise_error is.
+//
+// The cache of [WithCalls] keys a call by its request alone, so every query
+// under one cache has to have the same token.
+func WithIncomingToken(ctx context.Context, token string) context.Context {
+	return context.WithValue(ctx, incomingTokenKey{}, token)
+}
+
+// incomingToken returns the token of [WithIncomingToken], "" for none.
+func incomingToken(ctx context.Context) string {
+	token, _ := ctx.Value(incomingTokenKey{}).(string)
+	return token
+}
+
 type callsKey struct{}
 
 // calls is the cache of nc.http.send for one decision request.
@@ -251,6 +273,10 @@ func requestJSON(a *ast.Term) ([]byte, error) {
 	}
 	return json.Marshal(doc)
 }
+
+// ForwardIncomingToken is the member of the request object of nc.http.send
+// that, when true, forwards the token of [WithIncomingToken].
+const ForwardIncomingToken = "forward_incoming_token"
 
 // key returns the digest of a and, on the first lookup, the JSON the
 // sender can read without serializing a again.
@@ -446,6 +472,8 @@ type sendRequest struct {
 	Timeout    string            `json:"timeout"`
 	RaiseError *bool             `json:"raise_error"`
 	PIP        string            `json:"pip"`
+	// ForwardToken is the member ForwardIncomingToken.
+	ForwardToken bool `json:"forward_incoming_token"`
 }
 
 // Failure codes in the error member of a response of nc.http.send.
@@ -644,10 +672,13 @@ func send(ctx context.Context, a *ast.Term, raw []byte) sent {
 	}
 	if err != nil {
 		return sent{failed: true, err: fmt.Errorf("nc.http.send: the request is not an object of method, url, headers, body, timeout, "+
-			"raise_error, and pip: %w", err)}
+			"raise_error, pip, and "+ForwardIncomingToken+": %w", err)}
 	}
 	if req.URL == "" {
 		return sent{failed: true, err: errors.New("nc.http.send: the request has no url")}
+	}
+	if req.ForwardToken && incomingToken(ctx) == "" {
+		return sent{failed: true, err: errors.New("nc.http.send: the request forwards Incoming-Token, and its context holds none")}
 	}
 	var timeout time.Duration
 	if req.Timeout != "" {
@@ -778,6 +809,9 @@ func do(ctx context.Context, req sendRequest, timeout time.Duration) (*ast.Term,
 	}
 	for k, v := range req.Headers {
 		hr.Header.Set(k, v)
+	}
+	if req.ForwardToken {
+		hr.Header.Set("Incoming-Token", incomingToken(ctx))
 	}
 	if id, _ := ctx.Value(requestIDKey{}).(string); id != "" {
 		hr.Header.Set("X-Request-Id", id)

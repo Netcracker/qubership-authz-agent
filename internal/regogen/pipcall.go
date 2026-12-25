@@ -329,6 +329,7 @@ func pipCall(r *Ref, req *Request) *ast.Term {
 		return refusedBodyCall(decl.Name, refused.kind, why.String(), digest)
 	}
 	headers := tenantHeaders(req)
+	forwardsToken := false
 	for _, name := range strings.Split(decl.Headers, ",") {
 		name = strings.TrimFunc(name, func(r rune) bool { return r <= ' ' })
 		low := strings.ToLower(name)
@@ -337,8 +338,8 @@ func pipCall(r *Ref, req *Request) *ast.Term {
 		}
 		if v, ok := req.Headers[low]; ok {
 			headers.Insert(ast.StringTerm(low), ast.StringTerm(v))
-		} else if low == "incoming-token" && req.IncomingToken != "" {
-			headers.Insert(ast.StringTerm(low), ast.StringTerm(req.IncomingToken))
+		} else if low == "incoming-token" && req.HasIncomingToken {
+			forwardsToken = true
 		}
 	}
 	items := [][2]*ast.Term{
@@ -350,6 +351,9 @@ func pipCall(r *Ref, req *Request) *ast.Term {
 	}
 	if plan.sends {
 		items = append(items, ast.Item(ast.StringTerm(key), body))
+	}
+	if forwardsToken {
+		items = append(items, ast.Item(ast.StringTerm(regobuiltins.ForwardIncomingToken), ast.BooleanTerm(true)))
 	}
 	return ast.ObjectTerm(items...)
 }
