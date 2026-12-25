@@ -260,6 +260,18 @@ func TestCheckStorable_SinglePolicySetObjectAndAllDomainsBody(t *testing.T) {
 			want: nil,
 		},
 		{
+			name: "SinglePolicySetBody skips oversized number in unknown dropped field (ADR-0112 R6, R18)",
+			kind: SinglePolicySetBody,
+			body: `{"policySetId":"aaaaaaaa-0000-0000-0000-000000000001","name":"ok","unknownNum":1e131072}`,
+			want: nil,
+		},
+		{
+			name: "AllDomainsBody skips oversized number in unknown dropped policy and PIP fields (ADR-0112 R6, R18)",
+			kind: AllDomainsBody,
+			body: `{"domainPolicies":[{"domain":"d","x":1e131072}],"domainPIPs":[{"domain":"d","name":"subject.a","x":1e131072}]}`,
+			want: nil,
+		},
+		{
 			name: "AllDomainsBody empty object with spaces returns nil",
 			kind: AllDomainsBody,
 			body: ` {   } `,

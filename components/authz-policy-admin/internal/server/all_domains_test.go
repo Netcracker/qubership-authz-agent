@@ -389,9 +389,25 @@ func TestAllDomains_JointValidationR17ConflictAndCorruptTolerance(t *testing.T) 
 	]}`); r.Code != http.StatusOK {
 		t.Fatalf("seed subject.refbroken = %d %s", r.Code, r.Body)
 	}
-	if r := request(t, mux, http.MethodDelete, pipDeleteBase+"subject.dep", ""); r.Code != http.StatusOK {
-		t.Fatalf("delete subject.dep = %d %s", r.Code, r.Body)
+	// Deleting subject.dep while subject.refbroken references it is refused under ADR-0112 R20.
+	refusedWith(t, request(t, mux, http.MethodDelete, pipDeleteBase+"subject.dep", ""), "PIP_NOT_DECLARED subject.refbroken")
+	// Simulate a pre-existing broken migrated state where subject.dep is absent while subject.refbroken remains.
+	var depRaw string
+	if err := pgtest.Connect(t, config).QueryRow(context.Background(),
+		`SELECT document::text FROM pips WHERE tenant = 'acme' AND name = 'subject.dep'`).Scan(&depRaw); err != nil {
+		t.Fatalf("read subject.dep raw: %v", err)
 	}
+	depSize, _ := model.MeasurementBytes([]byte(depRaw))
+	depV3Items, _, err := model.BuildTenantV3PIPs("acme", []model.TenantPIPInput{
+		{Name: "subject.dep", Domain: "dCorruptPip", HasDomain: true, Raw: []byte(depRaw)},
+	}, false)
+	if err != nil || len(depV3Items) != 1 {
+		t.Fatalf("size subject.dep v3: len=%d err=%v", len(depV3Items), err)
+	}
+	exec(t, config, `DELETE FROM pips WHERE tenant = 'acme' AND name = 'subject.dep'`)
+	execArgs(t, config, `UPDATE admin_state SET source_bytes = source_bytes - $1, source_elements = source_elements - 1 WHERE id = 1`, depSize)
+	execArgs(t, config, `UPDATE collection_sizes SET item_bytes = item_bytes - $1, item_count = item_count - 1 WHERE form = 'v3_pips'`, int64(len(depV3Items[0])))
+	execArgs(t, config, `UPDATE tenant_collection_sizes SET item_bytes = item_bytes - $1, item_count = item_count - 1 WHERE tenant = 'acme' AND form = 'v3_pips'`, int64(len(depV3Items[0])))
 	// Insert corrupt policy_sets row and sync admin_state counters.
 	execArgs(t, config, `INSERT INTO policy_sets (tenant, id, status, type, domain, document) VALUES ('acme', $1, 'INACTIVE', 'DEFAULT', 'untouched', $2::jsonb)`,
 		corruptSetID, corruptSetDoc)
@@ -893,7 +909,9 @@ func TestAllDomains_RepeatableReadBudgetsAndMigratedEdgeCases(t *testing.T) {
 		t.Errorf("swapBadA SQL domain after refused PUT = %q (%v), want unchanged domBadSwapB", rolledBackDom, err)
 	}
 
-	// 4. Duplicate-rule-ID R17 preservation of distinct Unknown fields + byte-identical no-op.
+	// 4. Request-body duplicates are always refused under ADR-0112 R4 Clause 1 / R17,
+	// whereas dropping a duplicate so the request body has unique IDs succeeds via R17
+	// and preserves Unknown fields on retained elements.
 	const dupRule = "bbbbbbbb-1111-4111-8111-111111111111"
 	const dropRule = "cccccccc-1111-4111-8111-111111111111"
 	rec1 := model.Record{Component: strPtr("c"), ResourceType: "Dup", Operation: "READ", Roles: []string{"ROLE_1"}, ID: strPtr(dupRule)}
@@ -906,17 +924,17 @@ func TestAllDomains_RepeatableReadBudgetsAndMigratedEdgeCases(t *testing.T) {
 	execArgs(t, config, `INSERT INTO policy_sets (tenant, id, status, type, domain, document) VALUES ('acme', $1, 'ACTIVE', 'SIMPLIFIED', 'dupDom', $2::jsonb)`,
 		dupSets["dupDom"][0].PolicySetID, string(dupRaw))
 
-	// Byte-identical re-upload of 3-rule duplicate set is a 0-rev no-op!
+	// Re-uploading a body with duplicate rule IDs is refused (ADR-0112 R4 Clause 1, R17) and leaves revision unchanged.
 	revDup := policySetRev(t, config)
-	if r := request(t, mux, http.MethodPut, allDomainsPath, `{"domainPolicies":[
+	refusedWith(t, request(t, mux, http.MethodPut, allDomainsPath, `{"domainPolicies":[
 		{"domain":"dupDom","component":"c","resourceType":"Dup","operation":"READ","roles":["ROLE_1"],"id":"`+dupRule+`"},
 		{"domain":"dupDom","component":"c","resourceType":"Dup","operation":"READ","roles":["ROLE_2"],"id":"`+dupRule+`"},
 		{"domain":"dupDom","component":"c","resourceType":"Dup","operation":"READ","roles":["ROLE_3"],"id":"`+dropRule+`"}
-	]}`); r.Code != http.StatusOK || policySetRev(t, config) != revDup {
-		t.Errorf("byte-identical duplicate re-upload = %d (rev %d vs %d), want 200 no-op", r.Code, policySetRev(t, config), revDup)
+	]}`), "DUPLICATE_ELEMENT "+dupRule)
+	if policySetRev(t, config) != revDup {
+		t.Errorf("refused duplicate re-upload changed rev %d -> %d", revDup, policySetRev(t, config))
 	}
-	// Transaction-wide R17 for buildDupErrs: removing rec3 while ALSO adding an unrelated PIP
-	// makes overallRemovalOnly == false -> 400 DUPLICATE_ELEMENT for dupRule and atomic rollback of BOTH collections.
+	// Duplicate in body alongside a new PIP refuses and atomically rolls back BOTH collections.
 	dupPlusPIP := request(t, mux, http.MethodPut, allDomainsPath, `{
 		"domainPolicies": [
 			{"domain":"dupDom","component":"c","resourceType":"Dup","operation":"READ","roles":["ROLE_1"],"id":"`+dupRule+`"},
@@ -938,59 +956,60 @@ func TestAllDomains_RepeatableReadBudgetsAndMigratedEdgeCases(t *testing.T) {
 		`SELECT count(*) FROM pips WHERE tenant = 'acme' AND name = 'subject.addedWithDup'`).Scan(&addedDupPIPs); err != nil || addedDupPIPs != 0 {
 		t.Errorf("failed dup+PIP write left %d PIP rows (err=%v), want 0", addedDupPIPs, err)
 	}
-	// Removing only rec3 succeeds via R17 AND preserves distinct Unknown on both retained duplicate-ID rules!
+	// Dropping both rec2 and rec3 leaves a body with unique IDs -> succeeds via R17 and preserves Unknown on rec1!
 	if r := request(t, mux, http.MethodPut, allDomainsPath, `{"domainPolicies":[
-		{"domain":"dupDom","component":"c","resourceType":"Dup","operation":"READ","roles":["ROLE_1"],"id":"`+dupRule+`"},
-		{"domain":"dupDom","component":"c","resourceType":"Dup","operation":"READ","roles":["ROLE_2"],"id":"`+dupRule+`"}
+		{"domain":"dupDom","component":"c","resourceType":"Dup","operation":"READ","roles":["ROLE_1"],"id":"`+dupRule+`"}
 	]}`); r.Code != http.StatusOK {
-		t.Fatalf("R17 removal on duplicate-ID set = %d %s", r.Code, r.Body)
+		t.Fatalf("R17 removal leaving unique rule ID = %d %s", r.Code, r.Body)
 	}
-	var u0, u1 string
+	var u0 string
 	if err := pgtest.Connect(t, config).QueryRow(context.Background(),
-		`SELECT document->'policies'->0->'rules'->0->>'u', document->'policies'->0->'rules'->1->>'u'
-		 FROM policy_sets WHERE tenant = 'acme' AND domain = 'dupDom'`).Scan(&u0, &u1); err != nil || u0 != "r1" || u1 != "r2" {
-		t.Errorf("retained duplicate rule Unknowns = (%q, %q, err=%v), want (r1, r2)", u0, u1, err)
+		`SELECT document->'policies'->0->'rules'->0->>'u'
+		 FROM policy_sets WHERE tenant = 'acme' AND domain = 'dupDom'`).Scan(&u0); err != nil || u0 != "r1" {
+		t.Errorf("retained rule Unknown = (%q, err=%v), want r1", u0, err)
 	}
 
-	// 4b. Genuinely sparse migrated duplicate-rule-ID ACTIVE SIMPLIFIED root:
-	// raw SQL JSON omits "status" and "domain" keys and uses uppercase hex-letter UUIDs.
-	// First PUT qualifies for R17 (ordinary validation would refuse DUPLICATE_ELEMENT!), normalizes stored JSON
+	// 4b. Genuinely sparse migrated ACTIVE SIMPLIFIED root (omitting JSON "status" and "domain",
+	// uppercase hex UUIDs, distinct rule IDs with Unknown fields): first PUT normalizes stored JSON
 	// (+1 rev bump) while preserving both Unknown maps; second PUT is a 0-rev byte-identical no-op.
-	const sparseDupRule = "ba000000-1111-4111-8111-1111111111ab"
-	sd1 := model.Record{Component: strPtr("c"), ResourceType: "SparseDup", Operation: "READ", Roles: []string{"ROLE_S1"}, ID: strPtr(sparseDupRule)}
-	sd2 := model.Record{Component: strPtr("c"), ResourceType: "SparseDup", Operation: "READ", Roles: []string{"ROLE_S2"}, ID: strPtr(sparseDupRule)}
+	const (
+		sparseRule1 = "ba000000-1111-4111-8111-1111111111ab"
+		sparseRule2 = "ba000000-2222-4222-8222-2222222222ab"
+	)
+	sd1 := model.Record{Component: strPtr("c"), ResourceType: "SparseDup", Operation: "READ", Roles: []string{"ROLE_S1"}, ID: strPtr(sparseRule1)}
+	sd2 := model.Record{Component: strPtr("c"), ResourceType: "SparseDup", Operation: "READ", Roles: []string{"ROLE_S2"}, ID: strPtr(sparseRule2)}
 	sdBuilt, _, _ := model.BuildAllDomains([]model.DomainRecord{{Domain: "sparseDupDom", Record: sd1}, {Domain: "sparseDupDom", Record: sd2}})
 	sdSet := sdBuilt["sparseDupDom"][0]
 	sdRaw := `{"policySetId":"` + strings.ToUpper(sdSet.PolicySetID) + `","name":` + mustJSONStr(t, sdSet.Name) +
 		`,"type":"SIMPLIFIED","component":"c","combiningAlgorithm":"DENY_UNLESS_PERMIT","target":` + mustJSONStr(t, *sdSet.Target) +
 		`,"policies":[{"policyId":"` + strings.ToUpper(sdSet.Policies[0].PolicyID) + `","name":` + mustJSONStr(t, sdSet.Policies[0].Name) +
 		`,"combiningAlgorithm":"DENY_UNLESS_PERMIT","target":` + mustJSONStr(t, *sdSet.Policies[0].Target) + `,"rules":[` +
-		`{"ruleId":"` + strings.ToUpper(sparseDupRule) + `","ruleType":"DEFAULT","effect":"ALLOW","target":` + mustJSONStr(t, *sdSet.Policies[0].Rules[0].Target) + `,"condition":"true","u":"s1"},` +
-		`{"ruleId":"` + strings.ToUpper(sparseDupRule) + `","ruleType":"DEFAULT","effect":"ALLOW","target":` + mustJSONStr(t, *sdSet.Policies[0].Rules[1].Target) + `,"condition":"true","u":"s2"}` +
+		`{"ruleId":"` + strings.ToUpper(sparseRule1) + `","ruleType":"DEFAULT","effect":"ALLOW","target":` + mustJSONStr(t, *sdSet.Policies[0].Rules[0].Target) + `,"condition":"true","u":"s1"},` +
+		`{"ruleId":"` + strings.ToUpper(sparseRule2) + `","ruleType":"DEFAULT","effect":"ALLOW","target":` + mustJSONStr(t, *sdSet.Policies[0].Rules[1].Target) + `,"condition":"true","u":"s2"}` +
 		`]}]}`
 	execArgs(t, config, `INSERT INTO policy_sets (tenant, id, status, type, domain, document) VALUES ('acme', $1, 'ACTIVE', 'SIMPLIFIED', 'sparseDupDom', $2::jsonb)`,
 		sdSet.PolicySetID, sdRaw)
-	sparseDupBody := `{"domainPolicies":[` +
-		`{"domain":"sparseDupDom","component":"c","resourceType":"SparseDup","operation":"READ","roles":["ROLE_S1"],"id":"` + sparseDupRule + `"},` +
-		`{"domain":"sparseDupDom","component":"c","resourceType":"SparseDup","operation":"READ","roles":["ROLE_S2"],"id":"` + sparseDupRule + `"}` +
+	sparseBody := `{"domainPolicies":[` +
+		`{"domain":"sparseDupDom","component":"c","resourceType":"SparseDup","operation":"READ","roles":["ROLE_S1"],"id":"` + sparseRule1 + `"},` +
+		`{"domain":"sparseDupDom","component":"c","resourceType":"SparseDup","operation":"READ","roles":["ROLE_S2"],"id":"` + sparseRule2 + `"}` +
 		`]}`
 	revSD := policySetRev(t, config)
-	if r := request(t, mux, http.MethodPut, allDomainsPath, sparseDupBody); r.Code != http.StatusOK {
-		t.Fatalf("first PUT sparse duplicate-ID root = %d %s, want 200 via R17", r.Code, r.Body)
+	if r := request(t, mux, http.MethodPut, allDomainsPath, sparseBody); r.Code != http.StatusOK {
+		t.Fatalf("first PUT sparse migrated root = %d %s, want 200", r.Code, r.Body)
 	}
 	if policySetRev(t, config) != revSD+1 {
-		t.Errorf("first PUT sparse duplicate-ID rev = %d, want %d", policySetRev(t, config), revSD+1)
+		t.Errorf("first PUT sparse migrated rev = %d, want %d", policySetRev(t, config), revSD+1)
 	}
 	var sdU0, sdU1, sdStatus, sdDom string
 	if err := pgtest.Connect(t, config).QueryRow(context.Background(),
 		`SELECT document->>'status', document->>'domain', document->'policies'->0->'rules'->0->>'u', document->'policies'->0->'rules'->1->>'u'
 		 FROM policy_sets WHERE tenant = 'acme' AND id = $1`, sdSet.PolicySetID).Scan(&sdStatus, &sdDom, &sdU0, &sdU1); err != nil ||
 		sdStatus != "ACTIVE" || sdDom != "sparseDupDom" || sdU0 != "s1" || sdU1 != "s2" {
-		t.Errorf("normalized sparse duplicate root = (status=%q dom=%q u0=%q u1=%q err=%v), want (ACTIVE, sparseDupDom, s1, s2)",
+		t.Errorf("normalized sparse migrated root = (status=%q dom=%q u0=%q u1=%q err=%v), want (ACTIVE, sparseDupDom, s1, s2)",
 			sdStatus, sdDom, sdU0, sdU1, err)
 	}
-	if r := request(t, mux, http.MethodPut, allDomainsPath, sparseDupBody); r.Code != http.StatusOK || policySetRev(t, config) != revSD+1 {
-		t.Errorf("second PUT sparse duplicate-ID root = %d (rev %d vs %d), want 200 no-op", r.Code, policySetRev(t, config), revSD+1)
+	if r := request(t, mux, http.MethodPut, allDomainsPath, sparseBody); r.Code != http.StatusOK || policySetRev(t, config) != revSD+1 {
+		t.Errorf("second PUT sparse migrated root = %d (rev %d vs %d), want 200 no-op", r.Code, policySetRev(t, config), revSD+1)
 	}
 
 	// 4c. Unchanged migrated >65536-rune ACTIVE SIMPLIFIED root resubmitted alongside a conflicting PIP:
@@ -1595,7 +1614,10 @@ func TestConfigImportAndDomainPolicies_MigratedUnknownAndPrecedenceRegressions(t
 			}]
 		}`)
 	exec(t, config, `UPDATE collection_sizes SET item_bytes = 5000, item_count = 1 WHERE form = 'v3_policySets'`)
-	if r := request(t, mux, http.MethodPost, importPath, `[{
+	// Request-body duplicates in config/import are refused under ADR-0112 R4 Clause 1 / R17,
+	// whereas PATCH /access/v1/policySets/{id} deactivates the migrated root via R17 without
+	// repeating duplicate IDs in the request body and preserves all nested Unknown fields.
+	refusedWith(t, request(t, mux, http.MethodPost, importPath, `[{
 		"policySetId":"`+dupRoot+`","name":"MigDup","type":"DEFAULT","status":"INACTIVE",
 		"combiningAlgorithm":"DENY_UNLESS_PERMIT","target":"true",
 		"iterate":{"foreach":"subject.items","combiningAlgorithm":"DENY_UNLESS_PERMIT"},
@@ -1606,8 +1628,9 @@ func TestConfigImportAndDomainPolicies_MigratedUnknownAndPrecedenceRegressions(t
 				{"ruleId":"`+dupRule+`","ruleType":"DEFAULT","effect":"DENY","target":"true","condition":"true","customPredicate":{"predicate":"q","params":{}}}
 			]
 		}]
-	}]`); r.Code != http.StatusOK {
-		t.Fatalf("R17 deactivate migrated dup root via config/import = %d %s", r.Code, r.Body)
+	}]`), "DUPLICATE_ELEMENT "+dupRule)
+	if r := request(t, mux, http.MethodPatch, policySetBase+dupRoot, `{"status":"INACTIVE"}`); r.Code != http.StatusOK {
+		t.Fatalf("R17 deactivate migrated dup root via PATCH = %d %s", r.Code, r.Body)
 	}
 	var rawAfter []byte
 	if err := pgtest.Connect(t, config).QueryRow(context.Background(),
@@ -1964,4 +1987,54 @@ func TestAllDomains_WarningsCountersMultiPIPAndLimits(t *testing.T) {
 		t.Errorf("PUT over pips MaxCollectionBytes = %d %s, want 400 LIMIT_EXCEEDED", r.Code, r.Body)
 	}
 	srv.st.limits = saved
+}
+
+func TestPolicySetCRUDAndAllDomains_ADR0112R2R17R20(t *testing.T) {
+	config := migratedDatabase(t)
+	mux := serverOn(t, config, discardLog{})
+
+	// Seed a MAPPING PIP and a HEADER PIP plus a GENERAL PIP referencing the HEADER PIP.
+	if r := request(t, mux, http.MethodPut, allDomainsPath, `{"domainPIPs":[
+		{"domain":"d1","name":"subject.permissions.billing","pipType":"MAPPING","productMapping":{"subject.roles":{"ROLE_A":["p1"]}}},
+		{"domain":"d1","name":"subject.hdr","pipType":"HEADER","header":"X-Hdr"},
+		{"domain":"d2","name":"subject.gen","pipType":"GENERAL","url":"http://svc/g","requestAttributes":{"h":"${subject.hdr}"}}
+	]}`); r.Code != http.StatusOK {
+		t.Fatalf("seed PIPs = %d %s", r.Code, r.Body)
+	}
+
+	// ADR-0112 R2: CRUD policy set routes and putAllDomains refuse references to MAPPING PIP names.
+	const refMapID = "89000000-0000-4000-8000-000000000001"
+	refusedWith(t, request(t, mux, http.MethodPost, policySetBase[:len(policySetBase)-1], `{
+		"policySetId":"`+refMapID+`","name":"RefMapping","type":"DEFAULT","status":"ACTIVE","combiningAlgorithm":"DENY_UNLESS_PERMIT",
+		"target":"subject.permissions.billing == 'x'"
+	}`), "PIP_NOT_DECLARED "+refMapID)
+	if r := request(t, mux, http.MethodPut, allDomainsPath, `{
+		"domainPolicies":[{"domain":"d1","component":"c","resourceType":"Order","operation":"READ","roles":["ROLE_A"],"condition":"subject.permissions.billing == 'x'"}]
+	}`); r.Code != http.StatusBadRequest || !strings.Contains(r.Body.String(), `"code":"PIP_NOT_DECLARED"`) {
+		t.Errorf("PUT allDomains referencing MAPPING PIP = %d %s, want 400 PIP_NOT_DECLARED", r.Code, r.Body)
+	}
+
+	// Create valid root + nested set referencing an undeclared PIP via SQL to test R17 nested deactivation.
+	const (
+		rootID   = "8a000000-0000-4000-8000-000000000001"
+		nestedID = "8b000000-0000-4000-8000-000000000002"
+	)
+	execArgs(t, config, `INSERT INTO policy_sets (tenant, id, status, type, domain, document) VALUES ('acme', $1, 'ACTIVE', 'DEFAULT', NULL, $2::jsonb)`,
+		rootID, `{"policySetId":"`+rootID+`","name":"Root","type":"DEFAULT","status":"ACTIVE","combiningAlgorithm":"DENY_UNLESS_PERMIT","target":"subject.missing == 'x'","policySets":[{"policySetId":"`+nestedID+`","name":"Nested","type":"DEFAULT","status":"ACTIVE","combiningAlgorithm":"DENY_UNLESS_PERMIT","target":"true"}]}`)
+
+	// ADR-0112 R17: deactivating a nested policy set does NOT waive validation of the parent tree.
+	refusedWith(t, request(t, mux, http.MethodPatch, policySetBase+nestedID, `{"status":"INACTIVE"}`), "PIP_NOT_DECLARED "+rootID)
+	// Deactivating the top-level policy set DOES succeed under R17.
+	if r := request(t, mux, http.MethodPatch, policySetBase+rootID, `{"status":"INACTIVE"}`); r.Code != http.StatusOK {
+		t.Fatalf("PATCH root status INACTIVE under R17 = %d %s, want 200", r.Code, r.Body)
+	}
+
+	// ADR-0112 R17, R20: putAllDomains refuses removing or re-typing subject.hdr while subject.gen in d2 depends on it.
+	refusedWith(t, request(t, mux, http.MethodPut, allDomainsPath, `{"domainPIPs":[
+		{"domain":"d1","name":"subject.permissions.billing","pipType":"MAPPING","productMapping":{"subject.roles":{"ROLE_A":["p1"]}}}
+	]}`), "PIP_NOT_DECLARED subject.gen")
+	refusedWith(t, request(t, mux, http.MethodPut, allDomainsPath, `{"domainPIPs":[
+		{"domain":"d1","name":"subject.permissions.billing","pipType":"MAPPING","productMapping":{"subject.roles":{"ROLE_A":["p1"]}}},
+		{"domain":"d1","name":"subject.hdr","pipType":"GENERAL","url":"http://svc/retyped"}
+	]}`), "FORMAT_INVALID subject.gen")
 }

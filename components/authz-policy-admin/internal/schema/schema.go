@@ -28,6 +28,7 @@ import (
 	"github.com/uptrace/bun/migrate"
 
 	"authz-agent/components/authz-policy-admin/internal/model"
+	"authz-agent/components/authz-policy-admin/internal/roleform"
 )
 
 // stubTables creates the tables of the stub store: stub_domain_documents
@@ -287,7 +288,15 @@ func reconcilePIPIdentities(ctx context.Context, tx *sql.Tx) (int64, bool, error
 			if check.PipType == nil || *check.PipType != "MAPPING" {
 				anyNonMappingUpdated = true
 			}
-			sourceBytesDelta += int64(len(newCanon)) - int64(len(oldCanon))
+			oldSz, err := model.MeasurementBytes(oldCanon)
+			if err != nil {
+				return 0, false, fmt.Errorf("measuring pre-reconcile PIP %q: %w", inp.Name, err)
+			}
+			newSz, err := model.MeasurementBytes(newCanon)
+			if err != nil {
+				return 0, false, fmt.Errorf("measuring reconciled PIP %q: %w", inp.Name, err)
+			}
+			sourceBytesDelta += newSz - oldSz
 			inp.Raw = newCanon
 		}
 
@@ -400,7 +409,15 @@ func reconcilePolicySetIdentities(ctx context.Context, tx *sql.Tx) (int64, bool,
 		); err != nil {
 			return 0, false, fmt.Errorf("updating policy set document %s for %q: %w", r.id, r.tenant, err)
 		}
-		sourceBytesDelta += int64(len(newCanon)) - int64(len(oldCanon))
+		oldSz, err := model.MeasurementBytes(oldCanon)
+		if err != nil {
+			return 0, false, fmt.Errorf("measuring pre-reconcile policy set %s: %w", r.id, err)
+		}
+		newSz, err := model.MeasurementBytes(newCanon)
+		if err != nil {
+			return 0, false, fmt.Errorf("measuring reconciled policy set %s: %w", r.id, err)
+		}
+		sourceBytesDelta += newSz - oldSz
 		if r.status == "ACTIVE" {
 			activeChanged = true
 			tid, ok := tenantJSONCache[r.tenant]
@@ -412,10 +429,18 @@ func reconcilePolicySetIdentities(ctx context.Context, tx *sql.Tx) (int64, bool,
 				tenantJSONCache[r.tenant] = tid
 			}
 			oldV3, err := model.ExportPolicySetV3Bytes(oldCanon, tid, false)
+			if errors.Is(err, roleform.ErrNoRoleForm) {
+				v3BytesDelta += int64(len(newCanon)) - int64(len(oldCanon))
+				continue
+			}
 			if err != nil {
 				return 0, false, fmt.Errorf("sizing pre-reconcile policy set %s: %w", r.id, err)
 			}
 			newV3, err := model.ExportPolicySetV3Bytes(newCanon, tid, false)
+			if errors.Is(err, roleform.ErrNoRoleForm) {
+				v3BytesDelta += int64(len(newCanon)) - int64(len(oldCanon))
+				continue
+			}
 			if err != nil {
 				return 0, false, fmt.Errorf("sizing reconciled policy set %s: %w", r.id, err)
 			}

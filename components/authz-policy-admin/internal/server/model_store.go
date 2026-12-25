@@ -389,7 +389,7 @@ func storedPIPsUsage(rows []storedPIP) validate.Usage {
 func rawPIPsUsage(rows []rawPIPRow) validate.Usage {
 	var u validate.Usage
 	for i := range rows {
-		u.Bytes += int64(len(rows[i].canonical))
+		u.Bytes += rows[i].size
 	}
 	u.Elements = int64(len(rows))
 	return u
@@ -469,7 +469,11 @@ func readSetsUsageRaw(ctx context.Context, tx *sql.Tx, tenant string) (validate.
 		if err != nil {
 			return validate.Usage{}, fmt.Errorf("reading a policy set: %w", err)
 		}
-		u.Bytes += int64(len(canon))
+		sz, err := model.MeasurementBytes(doc)
+		if err != nil {
+			return validate.Usage{}, fmt.Errorf("measuring a policy set: %w", err)
+		}
+		u.Bytes += sz
 		u.Elements += int64(countPolicySetElementsRaw(canon))
 	}
 	return u, rows.Err()
@@ -539,6 +543,17 @@ func declaredPolicyPIPs(rows []storedPIP) map[string]struct{} {
 	declared := make(map[string]struct{}, len(rows))
 	for i := range rows {
 		if effectivePIPType(&rows[i].pip) == "MAPPING" {
+			continue
+		}
+		declared[rows[i].name] = struct{}{}
+	}
+	return declared
+}
+
+func declaredPolicyPIPsRaw(rows []rawPIPRow) map[string]struct{} {
+	declared := make(map[string]struct{}, len(rows))
+	for i := range rows {
+		if extractRawPIPType(rows[i].canonical) == "MAPPING" {
 			continue
 		}
 		declared[rows[i].name] = struct{}{}
@@ -1145,16 +1160,16 @@ func (s *store) createPolicySet(ctx context.Context, tenant string, incoming mod
 		if err != nil {
 			return fmt.Errorf("writing the policy set %s: %w", incoming.PolicySetID, err)
 		}
-		refused := model.StoredDuplicates([]model.PolicySet{incoming}, resolvedSets(stored))
-		declaredPIPs := make(map[string]struct{}, len(storedPIPs))
-		for _, p := range storedPIPs {
-			declaredPIPs[p.name] = struct{}{}
+		docSize, err := model.MeasurementBytes(doc)
+		if err != nil {
+			return fmt.Errorf("measuring the policy set %s: %w", incoming.PolicySetID, err)
 		}
-		refused = append(refused, validate.PolicySets(tenant, []model.PolicySet{incoming}, declaredPIPs, s.limits)...)
+		refused := model.StoredDuplicates([]model.PolicySet{incoming}, resolvedSets(stored))
+		refused = append(refused, validate.PolicySets(tenant, []model.PolicySet{incoming}, declaredPolicyPIPsRaw(storedPIPs), s.limits)...)
 
 		oldSetsUsage := storedSetsUsage(stored)
 		newSetsUsage := validate.Usage{
-			Bytes:    oldSetsUsage.Bytes + int64(len(doc)),
+			Bytes:    oldSetsUsage.Bytes + docSize,
 			Elements: oldSetsUsage.Elements + int64(model.CountPolicySetElements(&incoming)),
 		}
 		beforeTenant, afterTenant, afterTotal := computeUsageDelta(rawPIPsUsage(storedPIPs), oldSetsUsage, newSetsUsage, beforeTotal)
@@ -1268,24 +1283,24 @@ func (s *store) createChildPolicySet(ctx context.Context, tenant, parentID strin
 		if err != nil {
 			return fmt.Errorf("writing the policy set %s: %w", oldRoot.id, err)
 		}
+		newRootSize, err := model.MeasurementBytes(newRootDoc)
+		if err != nil {
+			return fmt.Errorf("measuring the policy set %s: %w", oldRoot.id, err)
+		}
 		childDoc, err := document(child)
 		if err != nil {
 			return fmt.Errorf("writing the policy set %s: %w", child.PolicySetID, err)
 		}
 
-		declaredPIPs := make(map[string]struct{}, len(storedPIPs))
-		for _, p := range storedPIPs {
-			declaredPIPs[p.name] = struct{}{}
-		}
-		refused = append(refused, validate.PolicySets(tenant, []model.PolicySet{updatedRoot}, declaredPIPs, s.limits)...)
+		refused = append(refused, validate.PolicySets(tenant, []model.PolicySet{updatedRoot}, declaredPolicyPIPsRaw(storedPIPs), s.limits)...)
 
 		oldSetsUsage := storedSetsUsage(stored)
 		rootOldUsage := validate.Usage{
-			Bytes:    int64(len(oldRoot.canonical)),
+			Bytes:    oldRoot.size,
 			Elements: int64(model.CountPolicySetElements(&oldRoot.set)),
 		}
 		rootNewUsage := validate.Usage{
-			Bytes:    int64(len(newRootDoc)),
+			Bytes:    newRootSize,
 			Elements: int64(model.CountPolicySetElements(&updatedRoot)),
 		}
 		newSetsUsage := validate.Usage{
@@ -1405,6 +1420,10 @@ func (s *store) patchPolicySet(ctx context.Context, tenant, id string, patch mod
 		if err != nil {
 			return fmt.Errorf("writing the policy set %s: %w", oldRoot.id, err)
 		}
+		newRootSize, err := model.MeasurementBytes(newRootDoc)
+		if err != nil {
+			return fmt.Errorf("measuring the policy set %s: %w", oldRoot.id, err)
+		}
 		targetDoc, err := document(updatedTarget)
 		if err != nil {
 			return fmt.Errorf("writing the policy set %s: %w", id, err)
@@ -1432,16 +1451,12 @@ func (s *store) patchPolicySet(ctx context.Context, tenant, id string, patch mod
 				}
 			}
 			refused = append(refused, model.CheckImportDuplicates(nil, []model.PolicySet{updatedRoot}, otherRoots)...)
-			declaredPIPs := make(map[string]struct{}, len(storedPIPs))
-			for _, p := range storedPIPs {
-				declaredPIPs[p.name] = struct{}{}
-			}
-			refused = append(refused, validate.PolicySets(tenant, []model.PolicySet{updatedRoot}, declaredPIPs, s.limits)...)
+			refused = append(refused, validate.PolicySets(tenant, []model.PolicySet{updatedRoot}, declaredPolicyPIPsRaw(storedPIPs), s.limits)...)
 		}
 
 		oldSetsUsage := storedSetsUsage(stored)
 		newSetsUsage := validate.Usage{
-			Bytes:    oldSetsUsage.Bytes - int64(len(oldRoot.canonical)) + int64(len(newRootDoc)),
+			Bytes:    oldSetsUsage.Bytes - oldRoot.size + newRootSize,
 			Elements: oldSetsUsage.Elements,
 		}
 		beforeTenant, afterTenant, afterTotal := computeUsageDelta(rawPIPsUsage(storedPIPs), oldSetsUsage, newSetsUsage, beforeTotal)
@@ -1666,16 +1681,21 @@ func (s *store) putAllDomains(ctx context.Context, tenant string,
 				if err != nil {
 					return fmt.Errorf("writing the PIP declaration %q: %w", p.Name, err)
 				}
-				nextPIPsBytes += totalBytes
 				if exceeded {
 					if !anyPIPExceeded {
 						clear(pipDocs)
 					}
 					anyPIPExceeded = true
 					remainingBuf = 0
+					nextPIPsBytes += totalBytes
 				} else {
 					pipDocs[i] = outDoc
 					remainingBuf -= totalBytes
+					sz, err := model.MeasurementBytes(outDoc)
+					if err != nil {
+						return fmt.Errorf("measuring the PIP declaration %q: %w", p.Name, err)
+					}
+					nextPIPsBytes += sz
 				}
 
 				dom := pipDomainCol(p)
@@ -1704,7 +1724,7 @@ func (s *store) putAllDomains(ctx context.Context, tenant string,
 				if conflictingPIPNames[r.name] {
 					continue
 				}
-				keptPIPsUsage.Bytes += int64(len(r.canonical))
+				keptPIPsUsage.Bytes += r.size
 				keptPIPsUsage.Elements++
 			}
 			newPIPsUsage = validate.Usage{
@@ -1746,10 +1766,14 @@ func (s *store) putAllDomains(ctx context.Context, tenant string,
 
 		declaredPIPsAfter := make(map[string]struct{}, len(keptPIPs)+len(incomingPIPs))
 		for _, r := range keptPIPs {
-			declaredPIPsAfter[r.name] = struct{}{}
+			if extractRawPIPType(r.canonical) != "MAPPING" {
+				declaredPIPsAfter[r.name] = struct{}{}
+			}
 		}
 		for i := range incomingPIPs {
-			declaredPIPsAfter[incomingPIPs[i].Name] = struct{}{}
+			if effectivePIPType(&incomingPIPs[i]) != "MAPPING" {
+				declaredPIPsAfter[incomingPIPs[i].Name] = struct{}{}
+			}
 		}
 		var afterPIPsMap map[string]string
 		if len(pipDomains) > 0 {
@@ -1782,7 +1806,11 @@ func (s *store) putAllDomains(ctx context.Context, tenant string,
 				if setDocs[i], err = document(nextSets[i]); err != nil {
 					return fmt.Errorf("writing the policy set %s: %w", nextSets[i].PolicySetID, err)
 				}
-				nextSetsUsage.Bytes += int64(len(setDocs[i]))
+				sz, err := model.MeasurementBytes(setDocs[i])
+				if err != nil {
+					return fmt.Errorf("measuring the policy set %s: %w", nextSets[i].PolicySetID, err)
+				}
+				nextSetsUsage.Bytes += sz
 				nextSetsUsage.Elements += int64(model.CountPolicySetElements(&nextSets[i]))
 				oldRow, existed := removedByID[nextSets[i].PolicySetID]
 				if nextRootCount[nextSets[i].PolicySetID] > 1 || !existed ||
@@ -1801,17 +1829,44 @@ func (s *store) putAllDomains(ctx context.Context, tenant string,
 
 		// Joint validation.
 		var refused []model.Error
+		if len(buildDupErrs) > 0 {
+			refused = append(refused, buildDupErrs...)
+		}
+		checkedWrittenPIPs := map[string]struct{}{}
 		if !overallRemovalOnly {
-			if len(buildDupErrs) > 0 {
-				refused = append(refused, buildDupErrs...)
-			}
 			if len(pipDomains) > 0 {
+				for i := range writtenPIPs {
+					checkedWrittenPIPs[writtenPIPs[i].Name] = struct{}{}
+				}
 				refused = append(refused, validate.PIPs(tenant, writtenPIPs, afterPIPsMap)...)
 			}
 			if len(policyDomains) > 0 {
 				refused = append(refused, model.StoredDuplicates(writtenSets, resolvedKeptSets)...)
 				refused = append(refused, validate.PolicySets(tenant, writtenSets, declaredPIPsAfter, s.limits)...)
 			}
+		}
+		if len(pipDomains) > 0 {
+			beforePIPs := make([]model.PIP, 0, len(storedPIPs))
+			for _, r := range storedPIPs {
+				var p model.PIP
+				if json.Unmarshal(r.canonical, &p) == nil {
+					p.Name = r.name
+					beforePIPs = append(beforePIPs, p)
+				}
+			}
+			afterPIPs := make([]model.PIP, 0, len(keptPIPs)+len(incomingPIPs))
+			for _, r := range keptPIPs {
+				if conflictingPIPNames[r.name] {
+					continue
+				}
+				var p model.PIP
+				if json.Unmarshal(r.canonical, &p) == nil {
+					p.Name = r.name
+					afterPIPs = append(afterPIPs, p)
+				}
+			}
+			afterPIPs = append(afterPIPs, incomingPIPs...)
+			refused = append(refused, validate.PIPDependencies(beforePIPs, afterPIPs, checkedWrittenPIPs)...)
 		}
 
 		// Joint usage and limits.
