@@ -22,6 +22,8 @@ vlsi
   where a list is refused; item 9 makes such a list a failed value.
 - [authz-agent-ADR-0090: Read the legacy configuration export through one strict reader](20261025-authz-agent-adr-0090-one-strict-reader-for-the-legacy-export.md):
   its rule 2, the PIPs and policy sets it isolates, whose values are unknown values here.
+- [authz-agent-ADR-0096: Choose the token the agent sends by `M2M_AUTH_MODE`](20261105-authz-agent-adr-0096-token-the-agent-sends.md):
+  the client credentials token of the agent, whose request R17 lets follow no redirect.
 - [authz-agent-ADR-0097: Answer as legacy access-control, and depart from it only to narrow access or by a recorded decision](20261107-authz-agent-adr-0097-departures-from-legacy.md):
   ADR-0097 R2 and R3, the departures this record makes, ADR-0097 R5, under which R12 names the
   departures that allow more, and this record's R19 item 2, an exception to ADR-0097 R3.
@@ -87,9 +89,10 @@ it, answer 200, and read each value from its source at most once per request and
      comparison in the condition of a rule is such a value too where the comparison reads a key of the permission scope
      and R21 gives it no scope;
   9. a value over a limit of R20, or a list that ADR-0083 R13 refuses, which a source other than the permission scope
-     service returned or the tenant's MAPPING tables grant as the subject's permissions.
-- **Failed value**: an unknown value of item 1, 2, 6, 8, or 9 of the list above. Items 4, 5, and 7 are unknown values
-  that are not failed values: R2 alone decides a resource that depends on them.
+     service returned or the tenant's MAPPING tables grant as the subject's permissions;
+  10. the selection of a jsonPath over the resource that stops at the work limit of the agent (R26).
+- **Failed value**: an unknown value of item 1, 2, 6, 8, 9, or 10 of the list above. Items 4, 5, and 7 are unknown
+  values that are not failed values: R2 alone decides a resource that depends on them.
 - **Key**: a source together with the request it sends: the URL, the method, the headers, and the body.
 
 ### Rules
@@ -127,11 +130,11 @@ it, answer 200, and read each value from its source at most once per request and
      allows them. Where a dialect cannot write the denied rows, that dialect gets `null`, and the answer follows
      ADR-0099 R5. ADR-0099 R14 states that no dialect writes rows that depend on a comparison of a condition or a target
      with an attribute of the resource.
-- **R4** (`translate`). A resource denied under R2 because of an unknown value, under R11, under R23, or under ADR-0099
-  R10 because a target is an unknown target through a failed value, gets the denial reason `PIP resolution failed`, with
-  the names of the sources that failed, of the policies and policy sets of item 5 or 7 whose decision it depends on, of
-  the operator and the operand of item 8, or of the source or the operand `subject.permissions` that gave a value of
-  item 9.
+- **R4** (`translate`). A resource denied under R2 because of an unknown value, under R11, under R23, or under
+  ADR-0099 R10 because a target is an unknown target through a failed value, gets the denial reason
+  `PIP resolution failed`, with the names of the sources that failed, of the policies and policy sets of item 5 or 7
+  whose decision it depends on, of the operator and the operand of item 8, of the source or the operand
+  `subject.permissions` that gave a value of item 9, or of the operand of item 10.
 - **R12** (`translate`). These departures can allow a resource that legacy denies, and they are departures that allow
   more under ADR-0097 R5:
   1. a condition whose value R1 settles without the failed value, such as `subject.x == 'v' OR resource.a == 'y'` with a
@@ -193,14 +196,16 @@ it, answer 200, and read each value from its source at most once per request and
   of the load.
 - **R17** (`client`). Every outgoing request of the agent, such as a call to a source, the pull from the policy source,
   or the lookup in tenant-manager, follows a redirect only to the scheme, host, and port of the URL it was sent to, and
-  follows a limited number of redirects. The exception is a request for the keys of a token issuer, which ADR-0104 R23
-  decides. A redirect to another scheme, host, or port, including from `http` to `https` on port 443, and a redirect
-  past the limit are not followed: the agent sends nothing to its `Location`, and the request fails, which for a source
-  is a source failure. A request whose method is not GET follows only a 303, which the agent sends again as a GET that
-  carries the body and the `Content-Type` of the first request, and does not follow a 301, 302, 307, or 308, as in
-  legacy (`p75s-301-loc`, `p75s-302-loc`, `p75s-303-loc`, `p75s-307-loc`, `p75s-308-loc`). Legacy follows a redirect of
-  the entitlements service to another host or port (`p75e-302-loc`, `p75e-303-loc`, `p75e-307-loc`), and the agent does
-  not: this is a narrowing departure, which allows nothing more under ADR-0097 R5.
+  follows a limited number of redirects. There are two exceptions. A request for the client credentials token of the
+  agent, as ADR-0096 defines it, follows no redirect: the agent sends nothing to the `Location` of any 3xx answer, and
+  the request fails. ADR-0104 R23 decides a request for the keys of a token issuer. A redirect to another scheme, host,
+  or port, including from `http` to `https` on port 443, and a redirect past the limit are not followed: the agent sends
+  nothing to its `Location`, and the request fails, which for a source is a source failure. A request whose method is
+  not GET follows only a 303, which the agent sends again as a GET that carries the body and the `Content-Type` of the
+  first request, and does not follow a 301, 302, 307, or 308, as in legacy (`p75s-301-loc`, `p75s-302-loc`,
+  `p75s-303-loc`, `p75s-307-loc`, `p75s-308-loc`). Legacy follows a redirect of the entitlements service to another host
+  or port (`p75e-302-loc`, `p75e-303-loc`, `p75e-307-loc`), and the agent does not: this is a narrowing departure, which
+  allows nothing more under ADR-0097 R5.
 - **R18** (`client`). The call that reads the permission scope and the call to the entitlements service put the value of
   `subject.id` into their path, and that value has to meet R16 as the value of `${subject.id}` does. The entitlements
   service is called for a subject of the type `USER` only. For `SERVICE` and `ANONYMOUS` the agent makes no call,
@@ -248,6 +253,19 @@ it, answer 200, and read each value from its source at most once per request and
   these limits: the agent makes no call, and sends no `null` in place of the value. The same holds for a jsonPath
   selection over the claims or the resource that stops at the agent's work limit. A value the agent does not have, such
   as a claim that the token lacks, goes in as `null`.
+- **R25** (`translate`, `handler`). A request to `check/resource`, `check/resource/bulk`, or
+  `check/resource/bulk/operations`, in v1 and in v2, is refused with 400 when a value of `resource` that a condition or
+  a target reads is over one of the limits of R20. One such value refuses the whole request, every other item of a bulk
+  request included, and no item gets a decision. The message names the operand, the limit, and, in a bulk request, the
+  item. A request reads the value in every condition and target of a node that R22 does not exclude, whatever the other
+  operands there give, so `resource.a == 'y' OR resource.b == 'z'` with an oversized `b` refuses the request also where
+  `a` is `y`. O2 asks about the other values that a request carries. The limit is new behavior under ADR-0097 R6, and
+  the goldens do not record the legacy answer to such a value.
+- **R26** (`translate`). A jsonPath over the resource that stops at the work limit of the agent gives a failed value
+  (item 10 of the unknown values) and does not refuse the request: only a resource whose decision depends on the value
+  is denied, under R2 or R11, and every other item of a bulk request gets its decision. The limit is new behavior under
+  ADR-0097 R6, and the goldens do not record the legacy answer to such a jsonPath. O2 asks about a jsonPath over the
+  claims of a token.
 - **R7** (`client`). Every outgoing call to a source has a timeout.
 - **R8** (`snapshot`). A policy set that reads a PIP the tenant's policy data does not declare is named in the `/health`
   of the internal listener. Only the conditions that read that PIP get an unknown value. The exception is the
@@ -259,7 +277,7 @@ it, answer 200, and read each value from its source at most once per request and
 - **R22** (`translate`). The agent decides from targets alone that a node cannot apply to a request because of its
   resource type or its operation: the target of the node and the targets of the nodes above it. A condition does not
   count: a rule with the target `true` and the condition `resourceType == 'doc' AND resource.b == 'z'` can apply to a
-  request for the type `user`, so the agent may check `resource.b` against its limits, and may call the sources that
+  request for the type `user`, so the agent checks `resource.b` against its limits (R25), and may call the sources that
   the condition reads, for that request.
 - **R23** (`translate`). A request reads the permission scope where the target of a set with `iterate` over it and the
   targets of the sets above it are not false. The targets of the nodes below that set do not count. Where the read
@@ -359,7 +377,8 @@ anonymous subject would send an identifier that names no user, and an outage of 
 legacy decides without it (R18). A redirect to another host or port would send the call, and the agent token with it,
 where the configuration did not point, and one from `http` to `https` changes the server that answers; limiting the
 number of redirects ends a loop. The owner decided on 2026-12-02 that this holds for the entitlements service too, where
-legacy follows such a redirect (R17).
+legacy follows such a redirect (R17). A request for the client credentials token carries the secret of the client, so
+the owner decided on 2026-12-26 that it follows no redirect, one to the same host and port included (R17).
 
 One decision request has to fit the memory and the time of one decision. The agent holds every answer of a request until
 the request ends, decoded, and builds one pass of every iterate for each policy of the permission scope, so a source
@@ -369,10 +388,13 @@ that affects only the resources that read it (R19). Comparing a value takes a re
 many small elements, so a value that a condition reads is bounded too, and only the conditions that read it fail, except
 in the permission scope, whose passes the agent builds for every iterate at once (R20). A PIP that got `null` in place
 of a value the agent refused would answer another question than the policy asks, and the agent would decide by that
-answer, so it does not make the call (R20). The owner decided on 2026-12-07 that the limit on the answers of one request
-may make the answer depend on when each call finishes reading its body and when each item of a bulk request derives its
-records, against ADR-0097 R3: the limit is a guard of the memory of the process, reached only by a request whose answers
-the agent estimates to be over it.
+answer, so it does not make the call (R20). A value of `resource` over a limit is an error of the caller, as a malformed
+body is, so it refuses the request instead of denying a resource. The owner decided on 2026-12-26 to refuse the whole
+bulk request for one such value (R25), and to deny only the resources that depend on a jsonPath that stops at the work
+limit (R26). The owner decided on 2026-12-07 that the limit on the answers of one request may make the answer depend on
+when each call finishes reading its body and when each item of a bulk request derives its records, against ADR-0097 R3:
+the limit is a guard of the memory of the process, reached only by a request whose answers the agent estimates to be
+over it.
 
 A call without a timeout can hold a request for as long as the source does not answer, so every call has one, and its
 expiry is a failure like any other (R7). An undeclared PIP is a configuration error that lasts until someone fixes the
@@ -431,7 +453,9 @@ Negative:
   can depend on when each call finishes reading its body and when each item of a bulk request derives its records (R19
   item 2).
 - A request for one resource type can check a value or call a source that only a rule for another type needs, where that
-  rule names its type in the condition. An attribute of the resource over a limit then refuses the request (R22).
+  rule names its type in the condition. An attribute of the resource over a limit then refuses the request (R22, R25).
+- One item of a bulk request whose `resource` holds a value over a limit of R20 refuses the whole request with 400, so
+  the caller gets no decision for the other items either (R25).
 - A failed permission scope service can deny a request that every node below the `iterate` excludes (R23).
 - A `subject.id` that is empty (`g75-url-sub-empty`), or that holds a character outside the set of R16, such as the `:`
   of an id that an identity provider builds from several parts, makes the permission scope, the entitlements, and each
@@ -456,3 +480,9 @@ Follow-ups:
 - **O1.** Whether a subject whose token has no roles gets 500 with `obligations=true`, as legacy answers, or 200 with a
   denial. The owner of the policy decision code (`vlsi`) decides when the path with obligations is designed. The point
   affects R3.
+- **O2.** What a check route, `check/filter` included, answers when a value that the request carries outside `resource`,
+  such as a claim of a token, a header, or the roles of the subject, is over a limit of R20, and when a jsonPath over
+  the claims stops at the work limit of the agent. The answers under consideration for the value over a limit: 400 for
+  the whole request, as R25 gives for `resource`; or a failed value, which denies only the resources that depend on it.
+  For the jsonPath: a failed value, as R26 gives for `resource`; or 400. The owner of the policy decision code (`vlsi`)
+  decides. The point affects R20, R25, and R26.
