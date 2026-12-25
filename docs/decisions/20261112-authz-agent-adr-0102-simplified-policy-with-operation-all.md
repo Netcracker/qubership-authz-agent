@@ -42,9 +42,9 @@ one with `a` equal to `n` (`check-resource-v1-outcome/isolated/oa1-operation-all
 
 The PAP of legacy stores a policy whose `component`, `resourceType`, and `operation` are all `ALL`, with no condition
 and no predicates (`load-simplified-policies-v1/isolated/r29pap-global-policy-with-predicates-ok`), and refuses the same
-policy with a predicate with 400 (`load-simplified-policies-v1/isolated/r29pap-global-policy-with-predicates-bad`). No
-golden records how it answers `resourceType: ALL` with a condition, or with a `component` or an `operation` other than
-`ALL`.
+policy with a predicate with 400 (`load-simplified-policies-v1/isolated/r29pap-global-policy-with-predicates-bad`). It
+also refuses with 400 `resourceType: ALL` with a condition, with another `component`, and with another `operation`
+(`with-a-condition`, `component-parity`, and `operation-read` under `load-simplified-policies-v1/resource-type-all/`).
 
 Legacy grants a policy whose `component`, `resourceType`, and `operation` are all `ALL`, with no condition and no
 predicates, to a subject that holds its role. In the tenant suite of #42, tenant A holds such a policy for
@@ -89,9 +89,8 @@ predicate on every operation. Granting the roles without the condition allows re
 ADR-0097 R1 requires the legacy answer (R1, R2). A global policy has no condition to drop, and legacy grants it, as
 `t9b-tenant-a-admin-wildcard` records for `READ` on a resource type no other policy names (R3).
 
-The owner decided on 2026-10-21 that the agent rejects `resourceType: ALL` outside the global form. No golden records
-legacy evaluating such a policy, so there is no legacy answer to reproduce, and rejecting the candidate keeps the agent
-from inventing a meaning for the data (R4). O1 covers the forms no golden records.
+The PAP of legacy refuses `resourceType: ALL` outside the global form, so there is no legacy decision to reproduce, and
+rejecting the candidate keeps the agent from inventing a meaning for the data (R4).
 
 ### Alternatives considered
 
@@ -100,8 +99,8 @@ from inventing a meaning for the data (R4). O1 covers the forms no golden record
   are dropped, and the agent allows where legacy denies, as issue #89 shows. Rejected by R4 for `resourceType: ALL`
   outside the global form: the grant would give such a policy a meaning that no legacy answer records. This reverses the
   fast path of the load-testing plan of 2026-03-30.
-- **A2. Read a policy with `resourceType: ALL` and a condition as a condition on every resource type.** Rejected by
-  R4: no golden records a legacy answer for such a policy, so this meaning would be the agent's own.
+- **A2. Read a policy with `resourceType: ALL` and a condition as a condition on every resource type.** Rejected by R4:
+  the PAP of legacy refuses such a policy, so this meaning would be the agent's own.
 
 ## Consequences
 
@@ -127,9 +126,3 @@ Follow-ups:
 - Issue #89 also names a policy set uploaded in the regular form and marked `"type": "SIMPLIFIED"`, whose rule target
   is `true` (golden `r29structure-type-simplified-top/read-a-n`). Such a set is not a simplified policy, so ADR-0097 R1
   decides its answer, and this record does not cover it.
-
-## Open points
-
-- **O1.** Whether the PAP of legacy refuses `resourceType: ALL` with a condition, or with a `component` or an
-  `operation` other than `ALL`. A golden of each form settles it. Where legacy accepts and evaluates a form, the owner
-  of the policy decision code (`vlsi`) decides whether R4 still rejects it. The point affects R4.
