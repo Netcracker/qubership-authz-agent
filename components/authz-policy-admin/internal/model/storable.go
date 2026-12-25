@@ -67,9 +67,6 @@ var (
 			"reason":                anyMemberSpec,
 			"applicableForFrontend": anyMemberSpec,
 			"id":                    anyMemberSpec,
-			"predicate":             anyMemberSpec,
-			"sqlPredicate":          anyMemberSpec,
-			"mongodbPredicate":      anyMemberSpec,
 		},
 	}
 	pipSpec = &memberSpec{
@@ -131,6 +128,8 @@ func init() {
 			"mongodbPredicate": anyMemberSpec,
 			"predicate":        anyMemberSpec,
 			"customPredicate":  customPredSpec,
+			"description":      anyMemberSpec,
+			"deprecated":       anyMemberSpec,
 		},
 	}
 	policyItemSpec = &memberSpec{
@@ -140,6 +139,8 @@ func init() {
 			"target":             anyMemberSpec,
 			"combiningAlgorithm": anyMemberSpec,
 			"rules":              {elem: ruleItemSpec},
+			"description":        anyMemberSpec,
+			"deprecated":         anyMemberSpec,
 		},
 	}
 	policySetSpec = &memberSpec{
@@ -155,6 +156,8 @@ func init() {
 			"iterate":            iterateItemSpec,
 			"policies":           {elem: policyItemSpec},
 			"externalId":         anyMemberSpec,
+			"description":        anyMemberSpec,
+			"deprecated":         anyMemberSpec,
 		},
 	}
 	policySetSpec.children["policySets"] = &memberSpec{elem: policySetSpec}

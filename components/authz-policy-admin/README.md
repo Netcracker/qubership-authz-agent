@@ -136,8 +136,9 @@ DELETE /access/v1/policySets/{id}
 
 All write validation rules and limits of [`api/openapi.yaml`](api/openapi.yaml) apply to
 `POST /access/v1/config/import`.
-A write whose every change removes elements or sets a policy set's status to a value other than `ACTIVE` is not refused
-by content, duplicate, tenant-size, or installation limits.
+A write whose every change removes elements or sets the status of a top-level policy set to a value other than `ACTIVE`
+is not refused by reader, PIP-reference, stored-duplicate, expression, depth, tenant-size, or installation limits;
+duplicate IDs within the request body and status changes on nested policy sets are not exempted.
 
 ### v3 config export (southbound, read by the agent's pull loop)
 
