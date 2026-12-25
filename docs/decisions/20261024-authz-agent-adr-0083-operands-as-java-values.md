@@ -81,8 +81,11 @@ needs a rule for what an operand is, and the parity goldens pin most of those ru
   the rule or is true. With a PIP whose whole body is `[null]` on the left, legacy fails the whole decision under `<`,
   `<=`, `>`, and `>=` (`o78ar-null-body-lt-deny`, `o78ar-null-body-le-deny`, `o78ar-null-body-gt-deny`,
   `o78ar-null-body-ge-deny`) and ends only the rule under `CONTAINS` and `NOT CONTAINS`
-  (`o78ar-null-body-contains-deny`, `o78ar-null-body-not-contains-deny`). No golden records a PIP on the left whose call
-  failed.
+  (`o78ar-null-body-contains-deny`, `o78ar-null-body-not-contains-deny`). No golden records two more cases, for which
+  the source code of legacy gives the answer. At `==` it reads the left operand first, so a failed call of the PIP in
+  `subject.p == resource.x` fails the whole decision. It reads the operands of `!=`, `NOT IN`, `NOT CONTAINS`,
+  `NOT CONTAINS ANY`, and `IS NOT SUBSET` before it compares them, so with a left operand that is `null` or an empty
+  list, as in `subject.p NOT CONTAINS resource.x` with the PIP body `[]`, legacy ends only the rule.
 - The right side of `MATCH` and `NOT MATCH` is the text of a pattern, also where it is written as an attribute:
   `operation MATCH resource.y` is false for the operation `READ` and a `y` of `READ` (`p15-match-operation-res-path`).
   So an attribute that the resource does not hold ends no rule there: `resource.v MATCH resource.x OR resource.a == 'y'`
@@ -158,7 +161,8 @@ The value of an operand:
 
 The operators, where R11, R12, R14, or R15 does not decide the comparison:
 
-- `==` between two numbers holds when `new BigDecimal(String.valueOf(v))` of each compares equal.
+- `==` between two numbers holds when `new BigDecimal(String.valueOf(v))` of each compares equal, and between two
+  numbers whose value is the same infinity.
 - `==` between a number and a string holds when `new BigDecimal` reads the string and the two values compare equal, so
   `"5.0"` equals `5`. A string that `new BigDecimal` refuses, such as `"abc"` or `"Infinity"`, equals no number.
 - `==` between two lists or two objects compares them as `Set.equals` and `Map.equals` do: the elements of a list in
@@ -246,14 +250,10 @@ that number alone.
   ALLOW rule whose condition holds without the comparison, such as one with the condition
   `resource.x == 'v' OR resource.a == 'y'` for a resource with `a` equal to `y` and no `x`, allows a resource that
   legacy denies. A rule, a policy, or a policy set whose target holds without the comparison can do so too. Where legacy
-  fails the whole decision at the comparison, as it does at `resource.x IN subject.p` with a failed `subject.p`, at
-  `resource.x IN subject.permissionScope.region` outside an `iterate`, and at `subject.p < resource.x` with the PIP body
-  `[null]`, the agent also allows a resource that the rest of the policies allow without that rule, whatever the effect
-  of the rule. No golden records whether legacy does so at a PIP on the left whose call failed, as in
-  `subject.p == resource.x`, and if it does, the same holds there. Nor does a golden record an absent attribute on the
-  right of a negated operator whose left operand is `null` or an empty list, as in `subject.p NOT CONTAINS resource.x`
-  with the PIP body `[]`. If legacy makes the comparison true there, a DENY rule with it applies in legacy and not in
-  the agent. All these departures allow more under ADR-0097 R5.
+  fails the whole decision at the comparison, as it does at `resource.x IN subject.p` and `subject.p == resource.x` with
+  a failed `subject.p`, at `resource.x IN subject.permissionScope.region` outside an `iterate`, and at
+  `subject.p < resource.x` with the PIP body `[null]`, the agent also allows a resource that the rest of the policies
+  allow without that rule, whatever the effect of the rule. All these departures allow more under ADR-0097 R5.
 - **R15** (`translate`). A comparison under `MATCH` or `NOT MATCH` is false where its left operand is not a string, such
   as a number, a boolean, `null`, a list, or an object, and the agent evaluates the rest of the condition or of the
   target. The exception is a number whose value under this record is `Infinity` or `-Infinity`, such as `1e400`: `MATCH`
@@ -272,8 +272,9 @@ that number alone.
 ### Justification
 
 - One reading per source, with operators defined over it, leaves no special case per operator other than those of R11,
-  R12, R14, and R15. The overflow case needs a rule only for `MATCH` (R15). For `==` and the order operators it needs
-  none, because `Infinity` is a text `BigDecimal` refuses, and the key and the number of one record cannot disagree.
+  R12, R14, and R15. The overflow case needs a rule only for `MATCH` (R15). For the order operators, and for `==` with a
+  string, it needs none, because `Infinity` is a text `BigDecimal` refuses, and the key and the number of one record
+  cannot disagree. The definition of `==` between two numbers names two equal infinities.
 - Legacy stops at a number that a jsonPath of a GENERAL PIP selected under the order operators, so whether an `OR`
   allows depends on which operand legacy reads first. ADR-0097 R3 does not let the agent reproduce that point. A false
   comparison gives the recorded answer of an ALLOW rule that the comparison alone decides, and legacy does not stop at a
