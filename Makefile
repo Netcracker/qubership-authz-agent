@@ -79,7 +79,7 @@ test-jayway:
 # packages run one after another, and the target fails where any of them does.
 # COMPLEXITY_TIMEOUT stops a hung test with a goroutine dump before the CI
 # job's own limit kills it without one.
-COMPLEXITY_TIMEOUT ?= 20m
+COMPLEXITY_TIMEOUT ?= 30m
 COMPLEXITY_FILES = $(shell git grep --untracked -lw -e '^//go:build .*complexity' -- '*_test.go')
 COMPLEXITY_PACKAGES = $(sort $(dir $(COMPLEXITY_FILES)))
 # complexity_tests is the -run alternation of the Test functions that the

@@ -17,12 +17,15 @@
 package regogen
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"strings"
 	"testing"
 
 	"authz-agent/internal/jsonvalue"
+	"authz-agent/internal/policyir"
+	"authz-agent/internal/regobuiltins"
 )
 
 // filterOverPasses is [filterOverGrants] over n passes, in each of which k has a
@@ -77,23 +80,55 @@ func TestThePassesOfANestedSetCompareAPredicateWithoutReadingItsValuesAgain(t *t
 	}
 }
 
-// The bound lies between the bytes that reading an element takes, about 344, and
-// what reading and sorting it takes, 400 to 430.
+// The bytes of a read and of a sort depend on the Go version, so the bound
+// comes from both measured in the same process.
 func TestAPIPListThatIsNotInTheAnswerIsReadWithoutOrderingIt(t *testing.T) {
-	const n, bound = 200_000, 370
+	const n = 200_000
 	ids := make([]string, n)
 	for i := range ids {
 		ids[i] = fmt.Sprintf(`"%06d"`, (i*7919)%n)
 	}
 	answers := map[string]fixedAnswer{"p": {http.StatusOK, "[" + strings.Join(ids, ",") + "]"}}
+	setOf := func(rules ...string) string {
+		return docSet("s", "DENY_UNLESS_PERMIT", "", []string{onePolicy("p", "DENY_UNLESS_PERMIT", rules...)})
+	}
 	filter := func(rules ...string) func() {
-		set := docSet("s", "DENY_UNLESS_PERMIT", "", []string{onePolicy("p", "DENY_UNLESS_PERMIT", rules...)})
-		return func() { filterCalls(t, set, pipsAtHosts("p"), "doc", "read", answers) }
+		return func() { filterCalls(t, setOf(rules...), pipsAtHosts("p"), "doc", "read", answers) }
 	}
 	const (
 		all  = `{"ruleId": "all", "target": "true", "effect": "ALLOW", "tenantId": "t1"}`
 		list = `{"ruleId": "r", "target": "true", "effect": "ALLOW", "tenantId": "t1", "rsqlPredicate": "o=in=(${subject.p})"}`
 	)
+	exp, err := policyir.FromRegular([]byte(`{"policySets": [`+setOf(list)+`]}`), []byte(pipsAtHosts("p")))
+	if err != nil {
+		t.Fatalf("FromRegular: %v", err)
+	}
+	m, err := GenerateFilter(exp.Trees["t1"], table(t), DefaultOptions())
+	if err != nil {
+		t.Fatalf("GenerateFilter: %v", err)
+	}
+	if len(m.plans) != 1 {
+		t.Fatalf("the module plans the calls of %d PIPs, want 1", len(m.plans))
+	}
+	var vals []jsonvalue.Value
+	read := measure(func() {
+		h := &regobuiltins.HTTP{Transport: &hostAnswers{answers: answers, hits: map[string]int{}},
+			Token: func() (string, error) { return "own", nil }}
+		sub := &substituter{m: m, ctx: regobuiltins.WithCalls(h.Context(context.Background())), req: &Request{
+			Body:   Body{Operation: "read", ResourceType: "doc"},
+			Values: map[string]Resolved{`["subj","id"]`: resolved(t, "VALUE", `"u1"`)}}}
+		for decl := range m.plans {
+			v, err := sub.callGeneral(decl, "")
+			if err != nil || v.list == nil || len(v.list.vals) != n {
+				t.Fatalf("the answer of the PIP is not read as a list of %d elements: %v, %v", n, v.list == nil, err)
+			}
+			if !v.list.unsorted {
+				t.Fatal("the list of the PIP is ordered as it is read, before a predicate writes it")
+			}
+			vals = v.list.vals
+		}
+	}, 1, false)
+	sorted := measure(func() { sortedItems(vals) }, 1, false)
 	filter(all)()
 	base := measure(filter(all), 1, false)
 	for _, tc := range []struct {
@@ -105,10 +140,10 @@ func TestAPIPListThatIsNotInTheAnswerIsReadWithoutOrderingIt(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got := measure(filter(tc.rules...), 1, false)
-			per := (got.bytes - base.bytes) / n
-			t.Logf("%d bytes per element", per)
-			if per > bound {
-				t.Errorf("the filter allocates %d bytes per element of the list, want at most %d", per, bound)
+			t.Logf("bytes per element: filter %d, read %d, sort %d", (got.bytes-base.bytes)/n, read.bytes/n, sorted.bytes/n)
+			if got.bytes-base.bytes > read.bytes+sorted.bytes/2 {
+				t.Errorf("the filter allocates %d bytes for the list, want at most the %d of reading it and half the %d of sorting it",
+					got.bytes-base.bytes, read.bytes, sorted.bytes)
 			}
 		})
 	}

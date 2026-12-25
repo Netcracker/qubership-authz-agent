@@ -201,7 +201,7 @@ var targetCases = []struct {
 	{"DENY_OVERRIDES policies of DENY rules whose targets read a failing PIP",
 		targetPolicySets("DENY", "DENY_OVERRIDES", false, func(i int) string {
 			return fmt.Sprintf("operation == 'read' AND subject.g == 'x%d'", i)
-		}), "ERROR", false, "unknown", []int{1024, 4096}, 20, 2048},
+		}), "ERROR", false, "unknown", []int{1024, 4096}, 35, 2048},
 	{"DENY_UNLESS_PERMIT policies whose targets read subject allowed over a decision a failing PIP leaves unknown",
 		targetPolicySets("ALLOW", "DENY_UNLESS_PERMIT", true, func(i int) string {
 			return fmt.Sprintf("subject.roles CONTAINS 'r%d' AND subject allowed 'write' on resource", i)
@@ -258,9 +258,10 @@ const maybeSlack = 5 * time.Millisecond
 // where it is true. The ratios are the costs measured at 1024 and 4096
 // policies with a margin: maybe of DENY_UNLESS_PERMIT policies over a GENERAL
 // PIP takes four to six times allow, and maybe of DENY_OVERRIDES policies of
-// DENY rules four to fourteen times, where it took 40 to 85 times when it
-// negated the false rail of each target. At 1024 policies whose targets read
-// subject allowed or denied, maybe takes 110 to 165 times allow.
+// DENY rules four to fourteen times on arm64 and up to 31 times on amd64, where
+// it took 40 to 85 times when it negated the false rail of each target. At
+// 1024 policies whose targets read subject allowed or denied, maybe takes 110
+// to 165 times allow.
 //
 // Those two cases are measured at 1024 policies only, and
 // TestRequestCostIsLinearInTheThreeValuedRulesItsTargetsAdmit checks their
@@ -268,8 +269,8 @@ const maybeSlack = 5 * time.Millisecond
 // per policy: at 4096 policies it takes two minutes to compile and about
 // 9 GB of heap, and collecting that heap during the measurement more than
 // doubles the CPU time maybe takes there. Checking their growth up to
-// 2048 policies takes 3 to 11 minutes, past the 20 minutes that make
-// complexity-tests gives the whole package.
+// 2048 policies takes 3 to 11 minutes, too long beside the 18 minutes that the
+// tests of the package take in CI under make complexity-tests.
 func TestMaybeOfTargetsOverAFailingSourceCostsABoundedMultipleOfAllow(t *testing.T) {
 	table(t)
 	for _, c := range targetCases {
