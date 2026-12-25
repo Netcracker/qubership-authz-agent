@@ -115,18 +115,18 @@ meaning and only toward less access, and record every other departure in an ADR 
 
 #### The size of a request
 
-- **R12** (`handler`). A check request asks about at most 1000 items. Each element of the request array of
-  `check/resource/bulk` counts as one item. In `check/resource/bulk/operations`, v1 and v2, each element of the
+- **R12** (`handler`). The number of items that a check request asks about has a limit. Each element of the request
+  array of `check/resource/bulk` counts as one item. In `check/resource/bulk/operations`, v1 and v2, each element of the
   `operations` array of every item or entry counts as one item, a `null` operation included, summed over all items of
-  the request. A request that asks about more is refused with 400 and the message `The request asks for more than 1000
+  the request. A request over the limit is refused with 400 and the message `The request asks for more than <limit>
   decisions: one for each element of a check/resource/bulk body, or one for each operation of every item or entry of a
   bulk/operations body. The limit bounds the memory and the time one request takes; split the request into requests of
-  at most 1000 decisions.`, before any decision is made. Legacy sets no such limit and answers 200 to a bulk request of
-  3000 items; the limit is new behavior under R6.
+  at most <limit> decisions.`, where `<limit>` is the number, before any decision is made. Legacy sets no such limit and
+  answers 200 to a bulk request of 3000 items; the limit is new behavior under R6.
 - **R14** (`handler`). In a request to `check/resource/bulk/operations`, v1 or v2, the length of the `id` of each item
-  or entry, in bytes of UTF-8, times the number of elements of its `operations`, summed over all items, is at most
-  1 MiB (1048576 bytes). A request over the limit is refused with 400, before any decision is made. Legacy sets no
-  such limit; the limit is new behavior under R6.
+  or entry, in bytes of UTF-8, times the number of elements of its `operations`, summed over all items, has a limit. A
+  request over the limit is refused with 400, before any decision is made. Legacy sets no such limit; the limit is new
+  behavior under R6.
 
 #### The body of a check request
 
@@ -139,10 +139,10 @@ meaning and only toward less access, and record every other departure in an ADR 
   check legacy does not make, under R6. The goldens do not record the legacy answer to invalid UTF-8, to an unpaired
   surrogate escape, or to a body that is not JSON; the three messages of 400 that follow are the agent's own.
 
-  A body is readable when it is one JSON value nested at most 10000 levels deep, with no key repeated within one
-  object, with text that is valid UTF-8 and holds no `\u` escape of an unpaired surrogate, and with nothing but
-  space, tab, line feed, or carriage return before or after the value. A body that is empty or holds only those four
-  characters gets `bad request`. Any other body that is not readable gets 400 with one of three messages:
+  A body is readable when it is one JSON value nested no deeper than the agent's limit, with no key repeated within one
+  object, with text that is valid UTF-8 and holds no `\u` escape of an unpaired surrogate, and with nothing but space,
+  tab, line feed, or carriage return before or after the value. A body that is empty or holds only those four characters
+  gets `bad request`. Any other body that is not readable gets 400 with one of three messages:
 
   1. A body that would be readable if a key could repeat gets `The request body repeats a key within one JSON object.
      Send each key once: parsers differ in which value of a repeated key they read, so a proxy in front of the agent
@@ -152,9 +152,10 @@ meaning and only toward less access, and record every other departure in an ADR 
      surrogate. Send the body as UTF-8, and escape a character outside the Basic Multilingual Plane as a pair of \u
      escapes.`
   3. Every other body that is not readable gets `The request body cannot be read. Send one JSON value, nested at most
-     10000 levels deep, that repeats no key within one JSON object and is valid UTF-8 with no \u escape of an unpaired
-     surrogate.` Examples are a body that is not JSON, is cut off, holds two values, nests deeper than 10000 levels,
-     holds both a repeated key and invalid text, or holds either of those together with a syntax error.
+     <limit> levels deep, that repeats no key within one JSON object and is valid UTF-8 with no \u escape of an unpaired
+     surrogate.`, where `<limit>` is the number. Examples are a body that is not JSON, is cut off, holds two values,
+     nests deeper than the limit, holds both a repeated key and invalid text, or holds either of those together with a
+     syntax error.
 
   A sentence that locates the fault follows each of the three messages: `The JSON reader stopped at byte offset 5 from
   the start of the decoded request body.` The offset counts from zero. Where the fault is in an item of a bulk request,
@@ -195,14 +196,14 @@ as an accepted departure, and keeps a profile that runs every case in CI from fa
 already filed. A defect that allows more could open data, so a list of defects never accepts it, and an entry that the
 fix makes stale fails the suite until it is removed (R11).
 
-One request of the agent has to fit the memory and the time of one decision, and a bulk request in production holds
-20 to 50 items, so a limit of 1000 items refuses no request a project sends today. The owner approved the limit on
-2026-12-02 (R12).
+One request of the agent has to fit the memory and the time of one decision. The limit is above the size of a bulk
+request in production, which `AGENTS.md` states, so it refuses no request a project sends today. The owner approved the
+limit on 2026-12-02 (R12).
 
 The answer of `check/resource/bulk/operations` names an item once under each operation it allows, so a body of 1 MiB
 with one long `id` and 200 operations got an answer of 200 MiB. The format fixes the repetition, so the limit is on the
-request. At 1000 operations it leaves about 1000 bytes for each `id`, and a UUID takes 36. The owner approved the limit
-on 2026-12-22 (R14).
+request. A request with as many operations as R12 allows still has room for an `id` many times longer than a UUID in
+each of them. The owner approved the limit on 2026-12-22 (R14).
 
 A proxy or a PEP in front of the agent may read the first value of a repeated key, where legacy reads the last. The PEP
 then checks one resource, and the agent decides about another. Invalid UTF-8 and an unpaired surrogate escape open the
@@ -232,13 +233,13 @@ the parser (R13).
 Negative:
 
 - Legacy defects that allow access stay in the agent until an ADR names each of them.
-- A check request that asks about more than 1000 items gets 400, where legacy answers it (R12).
-- A `check/resource/bulk/operations` request whose ids, each counted once per operation, take more than 1 MiB gets
-  400, where legacy answers it (R14).
+- A check request that asks about more items than the limit of the agent gets 400, where legacy answers it (R12).
+- A `check/resource/bulk/operations` request whose ids, each counted once per operation, take more bytes than the limit
+  of the agent gets 400, where legacy answers it (R14).
 - A check body with a key repeated in one object gets 400, where legacy decides it on the last value (R13). A body with
-  invalid UTF-8 or an unpaired surrogate escape gets 400 too, and the goldens do not show whether legacy decides it.
-  A body that is not JSON, is cut off, nests deeper than 10000 levels, or breaks several of these rules gets 400 with
-  a message of the agent's own; the goldens do not record the legacy answer to such a body (R13).
+  invalid UTF-8 or an unpaired surrogate escape gets 400 too, and the goldens do not show whether legacy decides it. A
+  body that is not JSON, is cut off, nests too deep, or breaks several of these rules gets 400 with a message of the
+  agent's own; the goldens do not record the legacy answer to such a body (R13).
 - A predicate value with special characters can still change the structure of the predicate, as it does in legacy
   (ADR-0099 R13).
 - A parity case whose legacy answer depends on the order of operands or on which source failed gets a different answer

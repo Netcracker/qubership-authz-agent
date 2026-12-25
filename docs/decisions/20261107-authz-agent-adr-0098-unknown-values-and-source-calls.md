@@ -180,13 +180,13 @@ it, answer 200, and read each value from its source at most once per request and
   the PIP among the failures of the load.
 - **R17** (`client`). Every outgoing request of the agent, a call to a source, the pull from the policy source, and the
   lookup in tenant-manager, follows a redirect only to the scheme, host, and port of the URL it was sent to, and follows
-  at most 5 redirects. A redirect to another scheme, host, or port, including from `http` to `https` on port 443, and a
-  sixth redirect are not followed: the agent sends nothing to its `Location`, and the request fails, which for a source
-  is a source failure. A request whose method is not GET follows only a 303, which the agent sends again as a GET that
-  carries the body and the `Content-Type` of the first request, and does not follow a 301, 302, 307, or 308, as in
-  legacy (`p75s-301-loc`, `p75s-302-loc`, `p75s-303-loc`, `p75s-307-loc`, `p75s-308-loc`). Legacy follows a redirect of
-  the entitlements service to another host or port (`p75e-302-loc`, `p75e-303-loc`, `p75e-307-loc`), and the agent does
-  not: this is a narrowing departure, which allows nothing more under ADR-0097 R5.
+  a limited number of redirects. A redirect to another scheme, host, or port, including from `http` to `https` on port
+  443, and a redirect past the limit are not followed: the agent sends nothing to its `Location`, and the request fails,
+  which for a source is a source failure. A request whose method is not GET follows only a 303, which the agent sends
+  again as a GET that carries the body and the `Content-Type` of the first request, and does not follow a 301, 302, 307,
+  or 308, as in legacy (`p75s-301-loc`, `p75s-302-loc`, `p75s-303-loc`, `p75s-307-loc`, `p75s-308-loc`). Legacy follows
+  a redirect of the entitlements service to another host or port (`p75e-302-loc`, `p75e-303-loc`, `p75e-307-loc`), and
+  the agent does not: this is a narrowing departure, which allows nothing more under ADR-0097 R5.
 - **R18** (`client`). The call that reads the permission scope and the call to the entitlements service put the value of
   `subject.id` into their path, and that value has to meet R16 as the value of `${subject.id}` does. The entitlements
   service is called for a subject of the type `USER` only. For `SERVICE` and `ANONYMOUS` the agent makes no call,
@@ -202,27 +202,27 @@ it, answer 200, and read each value from its source at most once per request and
 - **R19** (`client`, `translate`). A response with status 200 of a PIP, the permission scope service, or the
   entitlements service that exceeds a limit of the agent is a source failure. No setting changes the limits. The goldens
   do not record the legacy answer to such a response. The limits are:
-  1. a body longer than 2 MiB (2097152 bytes) after decompression;
-  2. a body that would take the memory of the answers one decision request keeps, and of the records the agent
-     derives from them, past 128 MiB (134217728 bytes). The agent estimates an answer from its body before decoding
-     it, and counts a record when an item of the request first derives it. The call whose body takes the sum past the
-     limit fails for that decision request, and the answers kept before it stay values, so a body that fits on its own
-     can fail after earlier calls of the request. A record that would take the sum past the limit fails its source for
-     each item of the request that reads it. Which source fails, and with it the answer, can depend on when each call
-     of the request finishes reading its body and when each item of a bulk request derives its records. The records
-     of the passes of the permission scope count once for the decision request, and where they do not fit, the
-     permission scope fails for the decision request. This item is an exception to ADR-0097 R3;
-  3. a body whose lists and objects are nested more than 10000 levels deep;
-  4. an answer of the permission scope service with more than 10000 policies.
-- **R20** (`client`, `translate`). A value that a condition reads, which a source returned or the tenant's MAPPING tables grant
-  as the subject's permissions, is a failed value of item 9 when it is over one of these limits. A value of a pass of
-  the permission scope that is over one of them, or a list of a pass that ADR-0083 R13 refuses, is instead a source
-  failure of the permission scope service for the decision request, so every iterate over the scope fails. No setting
-  changes the limits. The goldens do not record the legacy answer to such a value. The limits are:
-  1. more than 10000 elements, counting the elements of its lists and the members of its objects at every level of
+  1. a body whose length after decompression is over the limit;
+  2. a body that would take the memory of the answers one decision request keeps, and of the records the agent derives
+     from them, past the limit. The agent estimates an answer from its body before decoding it, and counts a record when
+     an item of the request first derives it. The call whose body takes the sum past the limit fails for that decision
+     request, and the answers kept before it stay values, so a body that fits on its own can fail after earlier calls of
+     the request. A record that would take the sum past the limit fails its source for each item of the request that
+     reads it. Which source fails, and with it the answer, can depend on when each call of the request finishes reading
+     its body and when each item of a bulk request derives its records. The records of the passes of the permission
+     scope count once for the decision request, and where they do not fit, the permission scope fails for the decision
+     request. This item is an exception to ADR-0097 R3;
+  3. a body whose lists and objects are nested deeper than the limit;
+  4. an answer of the permission scope service with more policies than the limit.
+- **R20** (`client`, `translate`). A value that a condition reads, which a source returned or the tenant's MAPPING
+  tables grant as the subject's permissions, is a failed value of item 9 when it is over one of the limits of this rule.
+  A value of a pass of the permission scope that is over one of them, or a list of a pass that ADR-0083 R13 refuses, is
+  instead a source failure of the permission scope service for the decision request, so every iterate over the scope
+  fails. No setting changes the limits. The goldens do not record the legacy answer to such a value. The limits cover:
+  1. the number of elements, counting the elements of its lists and the members of its objects at every level of
      nesting;
-  2. a string, a member key, or a number longer than 65536 bytes;
-  3. more than 1048576 bytes of strings, member keys, and numbers in all, at every level of nesting.
+  2. the length in bytes of one string, member key, or number;
+  3. the length in bytes of all strings, member keys, and numbers together, at every level of nesting.
 
   A PIP whose `requestAttributes` read the `defaultValue` of a HEADER or TOKEN PIP, directly or through a mapping key of
   `${subject.permissions}`, has a source failure on a request that takes that `defaultValue` where it is over one of
@@ -331,24 +331,24 @@ protects them. A subject without an identifier has no scope and no entitlements 
 2026-12-01 that the agent does not ask for the scope or the entitlements of a subject called `null`. Reading the answer
 of the entitlements service as an empty list would grant what a condition allows to a user with no entitlements (R18).
 The entitlements service stores the entitlements of users, so a call for a service or an anonymous subject would send an
-identifier that names no user, and an outage of the service would deny a subject that legacy decides without it (R18).
-A redirect to another host or port would send the call, and the agent token with it, where the configuration did
-not point, and one from `http` to `https` changes the server that answers; limiting the redirects to 5 ends a loop. The
+identifier that names no user, and an outage of the service would deny a subject that legacy decides without it (R18). A
+redirect to another host or port would send the call, and the agent token with it, where the configuration did not
+point, and one from `http` to `https` changes the server that answers; limiting the number of redirects ends a loop. The
 owner decided on 2026-12-02 that this holds for the entitlements service too, where legacy follows such a redirect
 (R17).
 
-One decision request has to fit the memory and the time of one decision. The agent holds every answer of a request
-until the request ends, decoded, and builds one pass of every iterate for each policy of the permission scope, so a
-source that answers 200 with a large or deeply nested body could make one request take the memory of the process.
-Bounding the body, its nesting, the answers of one request, and the passes of the scope turns such an answer into a
-source failure that affects only the resources that read it (R19). Comparing a value takes a record several times its
-size, more for many small elements, so a value that a condition reads is bounded too, and only the conditions that read
-it fail, except in the permission scope, whose passes the agent builds for every iterate at once (R20). A PIP that got
-`null` in place of a value the agent refused would answer another question than the policy asks, and the agent would
-decide by that answer, so it does not make the call (R20). The owner
-decided on 2026-12-07 that the limit on the answers of one request may make the answer depend on when each call finishes
-reading its body and when each item of a bulk request derives its records, against ADR-0097 R3: the limit is a guard of
-the memory of the process, reached only by a request whose answers the agent estimates at more than 128 MiB.
+One decision request has to fit the memory and the time of one decision. The agent holds every answer of a request until
+the request ends, decoded, and builds one pass of every iterate for each policy of the permission scope, so a source
+that answers 200 with a large or deeply nested body could make one request take the memory of the process. Bounding the
+body, its nesting, the answers of one request, and the passes of the scope turns such an answer into a source failure
+that affects only the resources that read it (R19). Comparing a value takes a record several times its size, more for
+many small elements, so a value that a condition reads is bounded too, and only the conditions that read it fail, except
+in the permission scope, whose passes the agent builds for every iterate at once (R20). A PIP that got `null` in place
+of a value the agent refused would answer another question than the policy asks, and the agent would decide by that
+answer, so it does not make the call (R20). The owner decided on 2026-12-07 that the limit on the answers of one request
+may make the answer depend on when each call finishes reading its body and when each item of a bulk request derives its
+records, against ADR-0097 R3: the limit is a guard of the memory of the process, reached only by a request whose answers
+the agent estimates to be over it.
 
 A call without a timeout can hold a request for as long as the source does not answer, so every call has one, and its
 expiry is a failure like any other (R7). An undeclared PIP is a configuration error that lasts until someone fixes the
@@ -371,8 +371,8 @@ request, and no source offers a way to invalidate it (R10).
 - **A5. Let a rule whose condition depends on a failed value deny only through the combining algorithm.** Rejected by
   R11: an allowing sibling under `PERMIT_UNLESS_DENY` would allow the resource, where legacy denies it
   (`failed-allow-beside-allow`).
-- **A6. Write a `WARN` line for each denied resource.** Rejected by R13: a bulk request of 1000 items during an outage
-  would write 1000 lines, at the rate of the traffic.
+- **A6. Write a `WARN` line for each denied resource.** Rejected by R13: during an outage, a bulk request would write a
+  line for each of its items, at the rate of the traffic.
 - **A7. Read the whole target as false wherever it is not true, when one of its comparisons reads the permission scope
   outside an `iterate`.** Rejected by R21: a failed PIP beside it then turns a denial into an allow.
 - **A8. Percent-encode `subject.id` in the path of the permission scope and entitlements calls instead of refusing it.**
@@ -397,12 +397,13 @@ Negative:
   With the PIP answering the text `v`, `subject.x IS NULL OR resource.a == 'y'` allows a resource with `a` equal to
   `n` in legacy and denies it in the agent; with `a` equal to `y` both allow. The parity case
   `isolated/q15-a-text-body-is-null/true-value` of `check-resource-v1-outcome` records the legacy answer.
-- A source that answers 200 with a body over 2 MiB, a body that would take the answers of the decision request past
-  128 MiB, a body nested more than 10000 levels deep, or a permission scope of more than 10000 policies, has a source
+- A source that answers 200 with a body, a nesting, or a number of policies of the permission scope over a limit of R19,
+  or with a body that would take the answers of the decision request past the limit on their memory, has a source
   failure (R19). A value over a limit of R20 fails the conditions that read it, and one in the permission scope fails
   the scope. The goldens do not record the legacy answer to either.
-- When the answers of one decision request pass 128 MiB, which source fails, and with it the answer, can depend on when
-  each call finishes reading its body and when each item of a bulk request derives its records (R19 item 2).
+- When the answers of one decision request pass the limit on their memory, which source fails, and with it the answer,
+  can depend on when each call finishes reading its body and when each item of a bulk request derives its records (R19
+  item 2).
 - A request for one resource type can check a value or call a source that only a rule for another type needs, where that
   rule names its type in the condition. An attribute of the resource over a limit then refuses the request (R22).
 - A failed permission scope service can deny a request that every node below the `iterate` excludes (R23).

@@ -135,12 +135,12 @@ that number alone.
   ADR-0097 R5.
 - **R13** (`translate`). A **crowded list** holds elements that are written differently and can all equal one value
   under this record, such as the numbers `"1"`, `"1.0"`, and `"01"` written as strings, or a list and a string with the
-  same text, so many of them that looking that value up among the elements takes more than 16 steps. Sixteen strings
-  that spell one number make a list crowded, and 15 do not. A repeated element counts once, and so do two strings that
-  differ only in case. The agent refuses a crowded list on the left of `IS SUBSET` or `IS NOT SUBSET` where the value on
-  the right can change while the list stays the same. A value can change with the item of a bulk request, with the
-  operation, and with the pass of the permission scope; the operands of the condition decide it, not the number of
-  items, operations, or passes that a request has. The refusal depends on where the list comes from:
+  same text, so many of them that looking that value up among the elements takes more steps than the agent's limit
+  allows. A repeated element counts once, and so do two strings that differ only in case. The agent refuses a crowded
+  list on the left of `IS SUBSET` or `IS NOT SUBSET` where the value on the right can change while the list stays the
+  same. A value can change with the item of a bulk request, with the operation, and with the pass of the permission
+  scope; the operands of the condition decide it, not the number of items, operations, or passes that a request has. The
+  refusal depends on where the list comes from:
   1. a list that the request carries, in its body, its token, or its headers, fails the request with 400 and a message
      that starts with the operand and names the elements that equal one value;
   2. a list that a pass of the permission scope holds is a source failure of the permission scope service, as ADR-0098
