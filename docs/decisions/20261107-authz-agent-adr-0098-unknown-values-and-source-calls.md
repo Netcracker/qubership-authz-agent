@@ -17,8 +17,8 @@ vlsi
 #### Related ADRs
 
 - [authz-agent-ADR-0083: Compare operands as the Java values legacy reads, and a number by value](20261024-authz-agent-adr-0083-operands-as-java-values.md):
-  the comparisons it makes false, which item 8 of the unknown values leaves out, and ADR-0083 R13, which says where a
-  list is refused; item 9 makes such a list a failed value.
+  the comparisons it makes false, which R1 names, and ADR-0083 R13, which says where a list is refused; item 9 makes
+  such a list a failed value.
 - [authz-agent-ADR-0090: Read the legacy configuration export through one strict reader](20261025-authz-agent-adr-0090-one-strict-reader-for-the-legacy-export.md):
   its rule 2, the PIPs and policy sets it isolates, whose values are unknown values here.
 - [authz-agent-ADR-0097: Answer as legacy access-control, and depart from it only to narrow access or by a recorded decision](20261107-authz-agent-adr-0097-departures-from-legacy.md):
@@ -78,9 +78,7 @@ it, answer 200, and read each value from its source at most once per request and
      R13 isolates;
   8. the result of a comparison on which legacy fails with an exception, over a value that the source returned
      normally or an attribute of the resource, such as `IS EMPTY` or `IS NOT EMPTY` over a PIP body `null`, or an
-     operator that legacy cannot apply to an attribute of the resource that is `null`. A comparison under `<`, `<=`,
-     `>`, or `>=` with a number or a boolean that a GENERAL PIP returned is not an unknown value of this item:
-     ADR-0083 R12 decides it;
+     operator that legacy cannot apply to an attribute of the resource that is `null`;
   9. a value over a limit of R20, or a list that ADR-0083 R13 refuses, which a source other than the permission scope
      service returned or the tenant's MAPPING tables grant as the subject's permissions.
 - **Failed value**: an unknown value of item 1, 2, 6, 8, or 9 of the list above. Items 4, 5, and 7 are unknown values
@@ -92,7 +90,8 @@ it, answer 200, and read each value from its source at most once per request and
 #### Evaluation
 
 - **R1** (`translate`). A condition is evaluated in Kleene's three-valued logic. A comparison with an unknown value is
-  unknown, `AND` is false when any operand is false, and `OR` is true when any operand is true.
+  unknown, `AND` is false when any operand is false, and `OR` is true when any operand is true. A comparison that
+  ADR-0083 R12 makes false is false, also where an operand or its result would otherwise be an unknown value.
 - **R2** (`translate`). A resource is allowed only if it is allowed for every value that each unknown value could take.
   Otherwise it is denied. R11 and R23 deny some resources that this rule alone would allow.
 - **R21** (`translate`). A comparison that reads `subject.permissionScope.<key>` at a node that no set with `iterate`
@@ -287,12 +286,10 @@ are a nested decision that is unknown, so R2 decides them: a resource is allowed
 on that decision.
 
 A comparison on which legacy throws, such as `IS EMPTY` over a PIP body `null`, drops the decision of the resource in
-legacy as a failed PIP does, although the source answered normally. Reading it as `false` would make a DENY rule over
-it inapplicable and open access that legacy denies, so the owner decided on 2026-11-10 that its result is a failed
-value (item 8), and R11 denies through it. A number that a GENERAL PIP returned ends a rule in legacy under `<`, `<=`,
-`>`, and `>=`, and a DENY rule whose condition is that comparison alone then does not apply. ADR-0083 R12 makes the
-comparison false, which gives the same answer, where a failed value would make that DENY rule deny, so item 8 leaves
-the comparison out.
+legacy as a failed PIP does, although the source answered normally. Reading it as `false` would make a DENY rule over it
+inapplicable and open access that legacy denies, so the owner decided on 2026-11-10 that its result is a failed value
+(item 8), and R11 denies through it. ADR-0083 gives the reason why its R12 makes one kind of such a comparison false
+instead.
 
 Legacy throws on a read of the permission scope before any `iterate` has loaded it, and in a target the exception makes
 the node not applicable, as the golden `r14-scope-outside-iterate-in-a-rule-target-deny` and its neighbors record.
