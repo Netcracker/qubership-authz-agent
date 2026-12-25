@@ -33,7 +33,7 @@ kichasov
   ADR-0094 R14, R16 to R18, and R25, the refusals of a Kubernetes token.
 - [authz-agent-ADR-0097: Answer as legacy access-control, and depart from it only to narrow access or by a recorded decision](20261107-authz-agent-adr-0097-departures-from-legacy.md):
   ADR-0097 R6, under which R19 and R21 add checks that legacy does not make, and ADR-0097 R12, ADR-0097 R13, and
-  ADR-0097 R14, the refusals of a body that come after the check of the token in `Authorization` (ADR-0095 R22).
+  ADR-0097 R14, the refusals of a body, whose place among the steps ADR-0095 R22 gives.
 - [authz-agent-ADR-0098: Treat a value the agent could not read as unknown, and read each value once per request](20261107-authz-agent-adr-0098-unknown-values-and-source-calls.md):
   the unknown value that a failed User Management lookup gives, which the implementation notes name.
 - [authz-agent-ADR-0099: Answer check/filter with exactly the rows that a check of each row would allow](20261107-authz-agent-adr-0099-filter-as-a-check-of-each-row.md):
@@ -82,19 +82,21 @@ is not `null` (`ic72-sub-number/`). With an absent `sub` or one that is `null`, 
 
 ## Decision
 
-We will run the checks of a request in one order before policy evaluation, and refuse a request there with an empty body
-and the reason code in the audit and a metric.
+We will run the checks of a request in one order before policy evaluation, the parsing of its body included. A refusal
+there has an empty response body, and its reason code goes to the audit and a metric. A request body that the agent
+cannot accept gets a 400 with a message instead.
 
 ### Terms
 
 - **Refusal**: the end of a check request before policy evaluation, with a status and a reason code of R16. A token can
-  be refused without a refusal of the request, as R3 states.
+  be refused without a refusal of the request, as R3 states. The 400 of a body that ADR-0097 R12, ADR-0097 R13, or
+  ADR-0097 R14 refuses has a message and no reason code, so it is not a refusal in this sense.
 
 ### Rules
 
 #### The steps before policy evaluation
 
-- **R1** (`handler`). The agent runs these steps in this order:
+- **R1** (`handler`). The agent runs these steps in this order, and parses the body where R22 states:
   1. Read and verify the token in `Authorization`: ADR-0092 R1, the checks of ADR-0091, ADR-0094, and ADR-0104, R19, and
      R21.
   2. Verify the token in `Incoming-Token`: the checks of ADR-0091, ADR-0094, and ADR-0104, R19, and R21.
@@ -102,10 +104,11 @@ and the reason code in the audit and a metric.
   4. Compare a caller that is not M2M with that tenant (ADR-0092 R4, R5).
   5. Refuse a request that ADR-0093 R22 item 2 names, and evaluate the policies of that tenant for every other one.
 - **R2** (`handler`). A refusal in step 1 is a 401, or a 503 for `TOKEN_KEYS_UNAVAILABLE`.
-- **R22** (`handler`). The agent finishes step 1 of R1 before it parses the body of the request. A request that step 1
-  refuses gets the refusal of R2 whatever its body holds, also a body that ADR-0097 R12, ADR-0097 R13, or ADR-0097 R14
-  refuses. The exception is a body that the HTTP server refuses for its size before the handler runs. O1 asks where the
-  refusal of the body stands among the steps after step 1.
+- **R22** (`handler`). The agent parses the body of the request after step 1 of R1 and before step 2. A request that
+  step 1 refuses gets the refusal of R2 whatever its body holds, also a body that ADR-0097 R12, ADR-0097 R13, or
+  ADR-0097 R14 refuses. A request that passes step 1 and whose body one of these three rules refuses gets the 400 of
+  that rule, and no later step runs, whatever that step would answer, such as a 503, a 403, or the denial of every
+  resource. A body that the HTTP server refuses for its size is refused before step 1.
 - **R3** (`handler`). A failure in step 2 does not end the request: R18 gives its answer in step 5. The exception is
   `TOKEN_KEYS_UNAVAILABLE`, which ends the request with a 503, because the tenant of step 3 cannot be known.
 - **R18** (`handler`). In step 5, a request that is not refused and whose `Incoming-Token` failed in step 2 with a
@@ -118,8 +121,8 @@ and the reason code in the audit and a metric.
   names a tenant equal to no other tenant, the default tenant included, and equal to no key of the policy data. A claim
   that is `null` counts as absent. Two results follow:
   1. where the claim of the `Incoming-Token` selects the tenant of the decision under ADR-0093 R1 item 1, a request that
-     step 4 does not refuse gets status 200 and the denial of every resource of ADR-0103 R1, whatever `tenant_id`, the
-     `Tenant` header, and the policies hold, and the denial reason says that the claim is not a string;
+     reaches step 5 gets status 200 and the denial of every resource of ADR-0103 R1, whatever `tenant_id`, the `Tenant`
+     header, and the policies hold, and the denial reason says that the claim is not a string;
   2. a caller that is not M2M gets the 403 of ADR-0092 R4 with `CALLER_TENANT_MISMATCH` where its own claim or the claim
      of item 1 has such a value, also where both tokens hold the same value.
 
@@ -198,7 +201,8 @@ Terms define it, so the translator still needs a branch for it.
 
 The order of the steps follows what each needs: the tenant depends on the verified `Incoming-Token`, and the check of a
 caller depends on the tenant (R1). The owner decided on 2026-12-26 that the token in `Authorization` comes before the
-body, so the agent parses no body of a caller whose token it did not verify (R22).
+body, so the agent parses no body of a caller whose token it did not verify, and that the body comes before every other
+step, so a body that the agent refuses gets the same 400 whatever the user token and the tenant are (R22).
 
 An empty body gives a caller nothing to build on and nothing to format twice (R6). The reason stays where an operator
 looks, under the `X-Request-Id` (R9, R10).
@@ -292,14 +296,3 @@ Negative:
 Follow-ups:
 
 - When this record is accepted, the status of ADR-0080 names the statement it supersedes.
-
-## Open points
-
-- **O1.** What a request gets whose token in `Authorization` passes step 1 of R1, whose body ADR-0097 R12, ADR-0097 R13,
-  or ADR-0097 R14 refuses, and which a later step answers without evaluating a policy: with the 503 of R3, the 403 or
-  the 503 of R4, the 503 of ADR-0093 R22 in step 5, or the denial of every resource that R18, R20, or, for a tenant
-  without a snapshot, R5 gives. The answers under consideration: the 400 of the body, because the agent parses it right
-  after step 1; or the answer of the later step, because the agent parses the body only for policy evaluation. Under the
-  second answer a denial of every resource still needs a body the agent can read on bulk operations, because ADR-0103 R1
-  answers them with a list for each operation. The owner of the policy decision code (`vlsi`) decides. The point affects
-  R1, R3, R4, R5, R18, R20, R22, ADR-0093 R22, and ADR-0103 R1.

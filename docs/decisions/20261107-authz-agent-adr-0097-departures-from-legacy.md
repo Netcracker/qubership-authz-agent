@@ -26,7 +26,7 @@ vlsi
   its Negative consequences, a departure without a numbered rule.
 - [authz-agent-ADR-0095: Refuse a check request before policy evaluation](20261029-authz-agent-adr-0095-refuse-before-policy-evaluation.md):
   ADR-0095 R19 and ADR-0095 R21, checks of the claims `realm_access.roles` and `sub` that legacy does not make,
-  narrowing departures under ADR-0097 R6, and ADR-0095 R22, the order of the token in `Authorization` and the body.
+  narrowing departures under ADR-0097 R6, and ADR-0095 R22, the point at which the body is parsed.
 - [authz-agent-ADR-0098: Treat a value the agent could not read as unknown, and read each value once per request](20261107-authz-agent-adr-0098-unknown-values-and-source-calls.md):
   the departure for a failed source, and ADR-0098 R19 item 2, an exception to R3.
 - [authz-agent-ADR-0099: Answer check/filter with exactly the rows that a check of each row would allow](20261107-authz-agent-adr-0099-filter-as-a-check-of-each-row.md):
@@ -126,25 +126,25 @@ meaning and only toward less access, and record every other departure in an ADR 
   the request. A request over the limit is refused with 400 and the message `The request asks for more than <limit>
   decisions: one for each element of a check/resource/bulk body, or one for each operation of every item or entry of a
   bulk/operations body. The limit bounds the memory and the time one request takes; split the request into requests of
-  at most <limit> decisions.`, where `<limit>` is the number, before any decision is made and after the check that
-  ADR-0095 R22 puts first. Legacy sets no such limit and answers 200 to a bulk request of 3000 items; the limit is new
-  behavior under R6.
+  at most <limit> decisions.`, where `<limit>` is the number, before any decision is made and at the point among the
+  checks of the request that ADR-0095 R22 gives. Legacy sets no such limit and answers 200 to a bulk request of 3000
+  items; the limit is new behavior under R6.
 - **R14** (`handler`). In a request to `check/resource/bulk/operations`, v1 or v2, the length of the `id` of each item
   or entry, in bytes of UTF-8, times the number of elements of its `operations`, summed over all items, has a limit. A
-  request over the limit is refused with 400, before any decision is made and after the check that ADR-0095 R22 puts
-  first. Legacy sets no such limit; the limit is new behavior under R6.
+  request over the limit is refused with 400, before any decision is made and at the point among the checks of the
+  request that ADR-0095 R22 gives. Legacy sets no such limit; the limit is new behavior under R6.
 
 #### The body of a check request
 
 - **R13** (`handler`). A body of `check/resource`, `check/resource/bulk`, or `check/resource/bulk/operations`, in v1 and
-  in v2, is refused with 400, before any decision is made and after the check that ADR-0095 R22 puts first, when it
-  holds a key that appears twice in one object at any depth, bytes that are not valid UTF-8, or a `\u` escape that is
-  one half of a surrogate pair without the other. The same key in two different objects is not a repeat. Keys are
-  compared after their escapes are decoded, so `"a"` and `"\u0061"` are one key and `type` and `Type` are two, and a
-  repeated key is refused whether or not it names a field of the request. Legacy decides a body with a repeated key on
-  the last value of that key; the refusal is a check legacy does not make, under R6. The goldens do not record the
-  legacy answer to invalid UTF-8, to an unpaired surrogate escape, or to a body that is not JSON; the three messages of
-  400 that follow are the agent's own.
+  in v2, is refused with 400, before any decision is made and at the point among the checks of the request that
+  ADR-0095 R22 gives, when it holds a key that appears twice in one object at any depth, bytes that are not valid UTF-8,
+  or a `\u` escape that is one half of a surrogate pair without the other. The same key in two different objects is not
+  a repeat. Keys are compared after their escapes are decoded, so `"a"` and `"\u0061"` are one key and `type` and `Type`
+  are two, and a repeated key is refused whether or not it names a field of the request. Legacy decides a body with a
+  repeated key on the last value of that key; the refusal is a check legacy does not make, under R6. The goldens do not
+  record the legacy answer to invalid UTF-8, to an unpaired surrogate escape, or to a body that is not JSON; the three
+  messages of 400 that follow are the agent's own.
 
   A body is readable when it is one JSON value nested no deeper than the agent's limit, with no key repeated within one
   object, with text that is valid UTF-8 and holds no `\u` escape of an unpaired surrogate, and with nothing but space,

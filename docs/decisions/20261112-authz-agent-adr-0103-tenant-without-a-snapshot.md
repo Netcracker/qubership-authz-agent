@@ -72,8 +72,9 @@ status of `/health`.
 
 #### The answer
 
-- **R1** (`handler`). A request that passes the checks of ADR-0095 and whose tenant of the decision is a tenant without
-  a snapshot gets status 200 and a denial of every resource, without waiting for a snapshot:
+- **R1** (`handler`). A request that passes the checks of ADR-0095, with a body that no rule named in ADR-0095 R22
+  refuses, and whose tenant of the decision is a tenant without a snapshot gets status 200 and a denial of every
+  resource, without waiting for a snapshot:
   1. `check/resource` answers `false`;
   2. `check/resource/bulk` answers an empty list, because it lists the ids of the items it allows;
   3. bulk operations answer empty lists;
