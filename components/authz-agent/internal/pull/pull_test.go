@@ -35,6 +35,7 @@ import (
 	"sync/atomic"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"authz-agent/components/authz-agent/internal/urltext"
@@ -557,6 +558,60 @@ func (l *sequence) LoadSnapshots(context.Context, []byte, []byte) error {
 		return l.errs[l.n-1]
 	}
 	return nil
+}
+
+// answers is the transport of a source that serves the v3 responses without a
+// connection, so that a synctest bubble holds no goroutine of one.
+type answers struct{}
+
+func (answers) RoundTrip(r *http.Request) (*http.Response, error) {
+	body := policySets
+	if strings.HasSuffix(r.URL.Path, "/pips") {
+		body = pipsResponse
+	}
+	return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(body)), Request: r}, nil
+}
+
+func TestPullNow_TheSuccessTimesAreThoseOfTheLoadsThatLeaveNoTenantWaiting(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		loads := &sequence{errs: []error{unserved("a"), nil, unserved("b"), kept("b")}}
+		p := New(Config{SourceURL: "http://source", Interval: time.Hour, Snapshots: loads}, nil, quiet{})
+		p.client = httpclient.New(time.Second, answers{}, nil)
+		type times struct{ first, last string }
+		// the clock of the bubble starts at 2000-01-01T00:00:00Z
+		for _, load := range []struct {
+			outcome string
+			want    times
+		}{
+			{"a has no snapshot", times{}},
+			{"every tenant is published", times{"2000-01-01T00:01:00Z", "2000-01-01T00:01:00Z"}},
+			{"b has no snapshot", times{"2000-01-01T00:01:00Z", "2000-01-01T00:01:00Z"}},
+			{"b keeps its snapshot", times{"2000-01-01T00:01:00Z", "2000-01-01T00:03:00Z"}},
+		} {
+			if err := p.PullNow(t.Context()); err != nil {
+				t.Fatalf("PullNow() of the load where %s = %v", load.outcome, err)
+			}
+			status := p.Status()
+			if got := (times{status.FirstSuccessAt, status.LastSuccessAt}); got != load.want {
+				t.Errorf("first and last success after the load where %s = %q, want %q", load.outcome, got, load.want)
+			}
+			time.Sleep(time.Minute)
+		}
+	})
+}
+
+func TestPullNow_ALoadClearsTheReasonOfADisabledPull(t *testing.T) {
+	srv, _ := source(t, http.StatusOK)
+	p := New(Config{SourceURL: srv.URL, Interval: 0, Snapshots: &loader{}}, nil, quiet{})
+	p.Run(context.Background())
+
+	if err := p.PullNow(context.Background()); err != nil {
+		t.Fatalf("PullNow() = %v", err)
+	}
+
+	if got := p.Status(); !got.PoliciesLoaded || got.Reason != "" {
+		t.Errorf("Status() = %+v, want loaded without a reason", got)
+	}
 }
 
 // Two concurrent PullNow calls record their outcomes in the order of their
