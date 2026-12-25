@@ -170,11 +170,6 @@ func (s *Server) checkResourceBulkOperations(v2 bool) func(*fiber.Ctx, []byte) e
 		if err != nil {
 			return s.refuse(c, err)
 		}
-		if len(entries) == 0 {
-			// A request without a single operation has nothing to decide;
-			// the Lua filter answered it without calling OPA.
-			return sendJSON(c, http.StatusOK, legacy.CheckResourceBulkOperationsResponse(nil, nil, v2))
-		}
 		return s.decide(c, snapshot.Request{Entries: entries, Bulk: true}, func(result any) []byte {
 			return legacy.CheckResourceBulkOperationsResponse(result, asked, v2)
 		})

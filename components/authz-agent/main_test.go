@@ -686,7 +686,8 @@ func TestBothPortsAnswerABodyOverMaxRequestBodyWith413(t *testing.T) {
 }
 
 // The limit of the port bounds the body after each coding the public port
-// undoes.
+// undoes. The requests carry no token, and the route reads the body before it
+// refuses them, so a body within the limit gets 401.
 func TestThePublicPortLimitsTheBodyAfterEachDecoding(t *testing.T) {
 	public := fiber.New(publicConfig())
 	server.Register(fiber.New(internalConfig()), server.Options{}).RegisterPublic(public, nil)
@@ -715,7 +716,7 @@ func TestThePublicPortLimitsTheBodyAfterEachDecoding(t *testing.T) {
 					t.Fatal(err)
 				}
 				defer func() { _ = resp.Body.Close() }()
-				want := http.StatusOK
+				want := http.StatusUnauthorized
 				if size > maxRequestBody {
 					want = http.StatusRequestEntityTooLarge
 				}

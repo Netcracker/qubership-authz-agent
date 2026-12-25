@@ -45,3 +45,39 @@ func TestBulkOperations_EachItemIsDecidedOnItsOwnResource(t *testing.T) {
 		})
 	}
 }
+
+// Tenant a has policies, and tenant b has none.
+func TestBulkOperations_AnEmptyListIsAnsweredOnlyAfterTheTokensAreChecked(t *testing.T) {
+	reg := registry(t, `{"policySets": [`+tenantSet("a", "resource.b == 'x'")+`]}`)
+	app := newPublicAppOver(t, parityTokens, inTenantA(reg))
+	routes := []struct{ path, body, empty string }{
+		{"/access/v1/check/resource/bulk/operations", `[]`, `{}`},
+		{"/access/v2/check/resource/bulk/operations", `{"type":"doc","entries":[]}`, `{"decision":{}}`},
+	}
+	callers := []struct {
+		name    string
+		headers map[string]string
+		status  int
+	}{
+		{"without a token", nil, http.StatusUnauthorized},
+		{"with an expired token", map[string]string{"Authorization": "Bearer expired"}, http.StatusUnauthorized},
+		{"from a user of another tenant", map[string]string{"Authorization": "Bearer of-b", "Tenant": "a"}, http.StatusForbidden},
+		{"about a tenant with policies", admin, http.StatusOK},
+		{"about a tenant without policies", map[string]string{"Authorization": "Bearer m2m", "Tenant": "b"}, http.StatusOK},
+		{"with an expired Incoming-Token", map[string]string{"Authorization": "Bearer m2m", "Incoming-Token": "Bearer expired"}, http.StatusOK},
+	}
+	for _, r := range routes {
+		for _, c := range callers {
+			t.Run(r.path+" "+c.name, func(t *testing.T) {
+				want := ""
+				if c.status == http.StatusOK {
+					want = r.empty
+				}
+				code, got, _ := call(t, app, http.MethodPost, r.path, r.body, c.headers)
+				if code != c.status || got != want {
+					t.Errorf("POST %s with body %s = %d %q, want %d %q", r.path, r.body, code, got, c.status, want)
+				}
+			})
+		}
+	}
+}

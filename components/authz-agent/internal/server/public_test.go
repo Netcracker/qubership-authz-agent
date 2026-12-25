@@ -313,9 +313,7 @@ func TestPublic_CheckResource_AnUnreadableBodyIsRefusedForTheRuleItBreaks(t *tes
 }
 
 // TestPublic_Bulk: the bulk route lists the allowed ids and the
-// bulk/operations routes group them by operation; a bulk/operations request
-// without a single operation is answered without the policy, so it needs no
-// token.
+// bulk/operations routes group them by operation.
 func TestPublic_Bulk(t *testing.T) {
 	app := newPublicApp(t)
 	cases := []struct {
@@ -339,10 +337,6 @@ func TestPublic_Bulk(t *testing.T) {
 			`{"type":"ORDER","entries":[{"id":"a","operations":["READ","DELETE"]}]}`, admin, 200, `{"decision":{"DELETE":[],"READ":["a"]}}`},
 		{"v2 preview is the same route", "/preview/v2/check/resource/bulk/operations",
 			`{"type":"ORDER","entries":[{"id":"a","operations":["DELETE"]}]}`, admin, 200, `{"decision":{"DELETE":[]}}`},
-		{"v1 without an operation needs no token", "/access/v1/check/resource/bulk/operations",
-			`[]`, nil, 200, `{}`},
-		{"v2 without an operation needs no token", "/access/v2/check/resource/bulk/operations",
-			`{"type":"ORDER","entries":[]}`, nil, 200, `{"decision":{}}`},
 		{"v1 refuses a request with a null operation", "/access/v1/check/resource/bulk/operations",
 			`[{"id":"a","type":"ORDER","operations":[null,"READ"]},{"id":"b","type":"ORDER","operations":["READ"]}]`,
 			admin, 400, `{"message":"bad request"}`},
