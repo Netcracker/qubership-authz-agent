@@ -264,9 +264,12 @@ func (s *Server) handleDeleteDomainPIPs(c fiber.Ctx) error {
 	if !ok {
 		return err
 	}
-	found, err := s.st.deleteDomainPIPs(c.Context(), tenant, domain)
+	found, errs, err := s.st.deleteDomainPIPs(c.Context(), tenant, domain)
 	if err != nil {
 		return s.internalError(c, err)
+	}
+	if len(errs) > 0 {
+		return refused(c, bodyRefused, errs)
 	}
 	if !found {
 		return answerEmpty(c, http.StatusNotFound)
@@ -461,8 +464,12 @@ func (s *Server) handleDeletePIP(c fiber.Ctx) error {
 	if name == "" || !utf8.ValidString(name) || strings.ContainsFunc(name, unicode.IsControl) {
 		return answerEmpty(c, http.StatusOK)
 	}
-	if err := s.st.deletePIP(c.Context(), tenant, name); err != nil {
+	errs, err := s.st.deletePIP(c.Context(), tenant, name)
+	if err != nil {
 		return s.internalError(c, err)
+	}
+	if len(errs) > 0 {
+		return refused(c, bodyRefused, errs)
 	}
 	return answerEmpty(c, http.StatusOK)
 }
