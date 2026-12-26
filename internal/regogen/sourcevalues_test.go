@@ -19,6 +19,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/open-policy-agent/opa/v1/ast"
 	"github.com/open-policy-agent/opa/v1/rego"
 
 	"authz-agent/internal/jsonvalue"
@@ -89,6 +90,13 @@ func TestARecordStopsAtTheFirstDistinctElementPastTheLimit(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestPIPResolve_AnAnswerThatIsNotAnObjectIsAnError(t *testing.T) {
+	got, err := pipResolve(rego.BuiltinContext{}, ast.StringTerm("a"), "")
+	if err == nil {
+		t.Errorf(`pipResolve("a") = %+v, nil, want an error`, got)
 	}
 }
 

@@ -775,10 +775,8 @@ func (g *gen) byValue(rails *leafRails, op spectables.Operator, L, R *side, cell
 	lp, rp = odd(lp), odd(rp)
 	// the cell compares no elements: the other side, such as a list of several
 	// values on the left of IN, gives one outcome whatever its elements are
-	aside := !slices.ContainsFunc(cell.ValueRule, func(r spectables.ValueRule) bool {
-		return r != spectables.RuleSingleOdd && r != spectables.RuleRightListScalarOps
-	})
-	if oddL != oddR && (lp.st != spectables.StateValue || R != nil && rp.st != spectables.StateValue || aside) {
+	aside := slices.Equal(cell.ValueRule, []spectables.ValueRule{spectables.RuleSingleOdd})
+	if oddL != oddR && (rp.st != spectables.StateValue || aside) {
 		// the other side has no value, or one whose elements do not take
 		// part, so only a null element of the odd list decides: it fails
 		// the PIP (ERR), and any other element gives the cell's one
@@ -800,12 +798,8 @@ func (g *gen) byValue(rails *leafRails, op spectables.Operator, L, R *side, cell
 		// the other side reads as an empty list, so a collection rule
 		// compares the odd list with nothing, or with a resource list no
 		// element equals, and gives that one outcome
-		have := []spectables.ValueRule{spectables.RuleSingleOdd, spectables.RuleNullElementEnds,
-			spectables.RuleContainsAny, spectables.RuleInAny, spectables.RuleContainsRightAttributeList}
-		if aside {
-			have = append(have, spectables.RuleRightListScalarOps)
-		}
-		if r, ok := uncovered(cell.ValueRule, have...); ok {
+		if r, ok := uncovered(cell.ValueRule, spectables.RuleSingleOdd, spectables.RuleContainsAny,
+			spectables.RuleContainsRightAttributeList); ok {
 			g.stats.NoTemplate[fmt.Sprintf("%s(%s %s, %s %s) rule %s", op, L.kind, lps[i].st, kindOf(R), rps[j].st, r)]++
 			return "", gap(FormGenerator, fmt.Errorf("%s: value rule %s of a SINGLE_ODD cell has no template", op, r))
 		}
