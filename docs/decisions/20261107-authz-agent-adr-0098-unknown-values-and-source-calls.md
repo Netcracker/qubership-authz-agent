@@ -102,8 +102,9 @@ it, answer 200, and read each value from its source at most once per request and
      result that ADR-0083 R11 or R21 makes a failed value. A number or a boolean that a PIP returned does not by itself
      make the result such a value, because ADR-0083 R12 compares it as an attribute of the resource. The result of a
      comparison that ADR-0083 R14 decides, because it reads an absent attribute, that ADR-0083 R15 decides, because it
-     is `MATCH` or `NOT MATCH` over an operand that is not a string, or that R27 decides, because it reads a PIP that
-     the agent does not call for an anonymous subject, is not such a value;
+     is `MATCH` or `NOT MATCH` over an operand that is not a string, that R18 decides, because it reads the entitlements
+     of a subject of the type `SERVICE` or `ANONYMOUS`, or that R27 decides, because it reads a PIP that the agent does
+     not call for an anonymous subject, is not such a value;
   9. a value over a limit of R20, or a list that ADR-0083 R13 refuses, which a source other than the permission scope
      service returned, the tenant's MAPPING tables grant as the subject's permissions, or the `defaultValue` of a HEADER
      or TOKEN PIP gives;
@@ -184,9 +185,12 @@ it, answer 200, and read each value from its source at most once per request and
      resource with `a` equal to `y`, so an ALLOW rule under it can allow, where legacy stops at the first operand and
      does not apply the node (R21);
   6. for a subject of the type `SERVICE` or `ANONYMOUS`, a condition over `subject.entitledResources` can hold through
-     another operand of an `OR`, such as `subject.entitledResources.of('doc').as('owner') CONTAINS resource.id OR
-     subject.type == 'SERVICE'`, so an ALLOW rule with it can allow, where legacy stops at the entitlements and does not
-     apply the rule (R18);
+     the operator `IS NULL`, or through another operand of an `OR`, such as
+     `subject.entitledResources.of('doc').as('owner') CONTAINS resource.id OR subject.type == 'SERVICE'`, so an ALLOW
+     rule with it can allow, where legacy, by its source code, ends the rule at the entitlements. A rule, a policy, or a
+     policy set whose target holds in one of these ways can apply in the same way. Where the other operand of the
+     comparison is a failed value, the false result allows more too if legacy fails the whole decision there. No golden
+     records any of these cases (R18);
   7. for a subject of the type `ANONYMOUS`, a condition over a GENERAL or FILTERED PIP can hold through another operand
      of an `OR`, such as `subject.p == 'v' OR resource.a == 'y'` with `a` equal to `y`, so an ALLOW rule with it can
      allow, where legacy ends the rule at the PIP (`r29pipfield-remote-allow`, `r30open-remote-filtered-allow`, requests
@@ -255,20 +259,22 @@ it, answer 200, and read each value from its source at most once per request and
   `p75s-303-loc`, `p75s-307-loc`, `p75s-308-loc`). Legacy follows a redirect of the entitlements service to another host
   or port (`p75e-302-loc`, `p75e-303-loc`, `p75e-307-loc`), and the agent does not: this is a narrowing departure, which
   allows nothing more under ADR-0097 R5.
-- **R18** (`client`). The call that reads the permission scope and the call to the entitlements service put the value of
-  `subject.id` into their path, and that value has to meet R16 as the value of `${subject.id}` does. The entitlements
-  service is called for a subject of the type `USER` only. For `SERVICE` and `ANONYMOUS` the agent makes no call,
-  whatever `subject.id` holds and whether or not the service is configured. This is not a source failure: a comparison
-  that reads `subject.entitledResources` is false, and every other comparison of the condition keeps its value. A rule
-  whose condition is that comparison alone then does not apply, as in legacy (`SubjectEntitledResourcesDataProvider`),
-  and R12 item 6 states where the answers differ; no golden records either. The type of the subject does not affect the
-  permission scope. Where `subject.id` is `null` or absent, the agent makes neither the call that reads the permission
-  scope nor, for a `USER`, the call to the entitlements service, and the source has a source failure. Legacy puts the
-  string `null` into the path: the permission scope service then fails, and the entitlements service answers with no
-  entitlements, which legacy reads as an empty list. The check is new behavior under ADR-0097 R6. For the entitlements
-  of a `USER` it is a narrowing departure, which allows nothing more under ADR-0097 R5: the agent denies where a
-  condition over an empty list allows. For the permission scope service legacy fails too, and R12 item 2 states the
-  answer.
+- **R18** (`client`, `translate`). The call that reads the permission scope and the call to the entitlements service put
+  the value of `subject.id` into their path, and that value has to meet R16 as the value of `${subject.id}` does. The
+  entitlements service is called for a subject of the type `USER` only. For `SERVICE` and `ANONYMOUS` the agent makes no
+  call, whatever `subject.id` holds and whether or not the service is configured. This is not a source failure: a
+  comparison that reads `subject.entitledResources` is false under every operator other than `IS NULL`, the negated
+  operators such as `!=` and `NOT CONTAINS` included, `IS NULL` is true, and the agent evaluates the rest of the
+  condition or of the target. The comparison is false also where the other operand is a failed value or an attribute of
+  the resource during `check/filter`. By its source code (`SubjectEntitledResourcesDataProvider`), legacy ends the rule
+  at a comparison over the entitlements of such a subject under every operator, `IS NULL` included, and R12 item 6
+  states where the agent allows more; no golden records it. The type of the subject does not affect the permission
+  scope. Where `subject.id` is `null` or absent, the agent makes neither the call that reads the permission scope nor,
+  for a `USER`, the call to the entitlements service, and the source has a source failure. Legacy puts the string `null`
+  into the path: the permission scope service then fails, and the entitlements service answers with no entitlements,
+  which legacy reads as an empty list. The check is new behavior under ADR-0097 R6. For the entitlements of a `USER` it
+  is a narrowing departure, which allows nothing more under ADR-0097 R5: the agent denies where a condition over an
+  empty list allows. For the permission scope service legacy fails too, and R12 item 2 states the answer.
 - **R27** (`client`, `translate`). For a subject of the type `ANONYMOUS` the agent calls no GENERAL or FILTERED PIP, as
   in legacy. This is not a source failure: a comparison that reads a value of the PIP is false under every operator
   other than `IS NULL`, the negated operators such as `!=` and `NOT IN` included, `IS NULL` is true, and the agent
@@ -477,18 +483,20 @@ the owner decided on 2026-12-01 that the agent does not ask for the scope or the
 `null`. Reading the answer of the entitlements service as an empty list would grant what a condition allows to a user
 with no entitlements (R18). The entitlements service stores the entitlements of users, so a call for a service or an
 anonymous subject would send an identifier that names no user, and an outage of the service would deny a subject that
-legacy decides without it (R18). A PIP that the agent does not call for an anonymous subject has not failed, and whether
-legacy allows through an `OR` over it depends on which operand it reads first, so the owner decided on 2026-12-26 that a
-comparison over it is false, as over an absent attribute (R27). For the subjects of the type `SERVICE` that the goldens
-record, legacy does not call the PIP either, but it denies the resource as it does for a PIP that failed, so for every
-subject of that type the agent treats the value as failed and not as absent. The source is healthy there, so the owner
-decided on 2026-12-26 that no `WARN` line reports it (R28). The type follows the claims that the goldens record and not
-the name of the account, because `ts72-service` shows that legacy reads a service account without them as a `USER`
-(R30). A redirect to another host or port would send the call, and the agent token with it, where the configuration did
-not point, and one from `http` to `https` changes the server that answers; limiting the number of redirects ends a loop.
-The owner decided on 2026-12-02 that this holds for the entitlements service too, where legacy follows such a redirect
-(R17). A request for the client credentials token carries the secret of the client, so the owner decided on 2026-12-26
-that it follows no redirect, one to the same host and port included (R17).
+legacy decides without it (R18). The owner decided on 2026-12-26 that a comparison over the entitlements of such a
+subject has the same result as one over an absent attribute: true under `IS NULL` and false under every other operator
+(R18). A PIP that the agent does not call for an anonymous subject has not failed, and whether legacy allows through an
+`OR` over it depends on which operand it reads first, so the owner decided on 2026-12-26 that a comparison over it is
+false, as over an absent attribute (R27). For the subjects of the type `SERVICE` that the goldens record, legacy does
+not call the PIP either, but it denies the resource as it does for a PIP that failed, so for every subject of that type
+the agent treats the value as failed and not as absent. The source is healthy there, so the owner decided on 2026-12-26
+that no `WARN` line reports it (R28). The type follows the claims that the goldens record and not the name of the
+account, because `ts72-service` shows that legacy reads a service account without them as a `USER` (R30). A redirect to
+another host or port would send the call, and the agent token with it, where the configuration did not point, and one
+from `http` to `https` changes the server that answers; limiting the number of redirects ends a loop. The owner decided
+on 2026-12-02 that this holds for the entitlements service too, where legacy follows such a redirect (R17). A request
+for the client credentials token carries the secret of the client, so the owner decided on 2026-12-26 that it follows no
+redirect, one to the same host and port included (R17).
 
 The check that a requester may act for another user asks about the requester, and the requester's token describes the
 requester, so a policy can grant that right by a claim, such as a department. Legacy does not read the claim there, so
