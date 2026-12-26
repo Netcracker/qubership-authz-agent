@@ -58,7 +58,8 @@ type TenantHealth struct {
 	Dropped []string `json:"dropped,omitempty"`
 	// Warnings lists the parts of the tenant's tree that the agent
 	// evaluates otherwise than their author likely meant, as
-	// policyir.Tree.Warnings finds them.
+	// policyir.Tree.Warnings finds them, and then the DENY rules that
+	// [regogen.EmptyListWarnings] finds.
 	Warnings []string `json:"warnings,omitempty"`
 }
 

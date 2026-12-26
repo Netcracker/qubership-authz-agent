@@ -364,7 +364,7 @@ func (r *Registry) Load(ctx context.Context, policySets, pips []byte) (LoadSumma
 			th.Dropped = append(th.Dropped, d.String())
 		}
 		if tree, ok := exp.Trees[t]; ok {
-			next.warnings[t] = tree.Warnings()
+			next.warnings[t] = append(tree.Warnings(), regogen.EmptyListWarnings(tree, r.tab)...)
 			for _, w := range next.warnings[t] {
 				th.Warnings = append(th.Warnings, w.String())
 			}

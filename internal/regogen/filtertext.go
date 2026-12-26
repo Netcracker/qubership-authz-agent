@@ -55,8 +55,6 @@ type fterm struct {
 	sub  *substituter
 }
 
-func hasPredicate(p policyir.Predicates) bool { return len(p.Text) > 0 || p.Custom != nil }
-
 // orOf is the OR of terms, the term alone where there is one.
 func orOf(terms []*fexpr) *fexpr {
 	if len(terms) == 1 {

@@ -67,7 +67,8 @@ func loadCost(t *testing.T, doc []byte) (kept uint64, notes, text int) {
 		t.Fatalf("no tree of t: failed %v", e.Failed)
 	}
 	var lines []string
-	for _, w := range tree.Warnings() {
+	asWritten := func(a Algorithm) Algorithm { return a }
+	for _, w := range append(tree.Warnings(), tree.EmptyListWarnings(asWritten, func(e Effect) Effect { return e })...) {
 		lines = append(lines, w.String())
 	}
 	for _, d := range e.Dropped["t"] {
@@ -107,6 +108,9 @@ func TestFromRegularKeepsBoundedTextPerNotedNode(t *testing.T) {
 			repeated(n, `{"ruleId": "r%d", "tenantId": "t", "target": "true", "effect": "ALLOW", "x": 0}`)+`]}`), n},
 		{"rules without an effect 8 sets deep", deepExport(MaxSetDepth, `{"policyId": "p", "rules": [`+
 			repeated(n, `{"ruleId": "r%d", "tenantId": "t", "target": "true"}`)+`]}`), n},
+		{"DENY rules without a predicate 8 sets deep", deepExport(MaxSetDepth, `{"policyId": "p",
+			"combiningAlgorithm": "PERMIT_UNLESS_DENY", "rules": [`+
+			repeated(n, `{"ruleId": "r%d", "tenantId": "t", "target": "true", "effect": "DENY", "condition": "resource.a == 'x'"}`)+`]}`), n},
 		{"rules with an unknown key 8 sets deep", deepExport(MaxSetDepth, `{"policyId": "p", "rules": [`+
 			repeated(n, `{"ruleId": "r%d", "tenantId": "t", "target": "true", "effect": "ALLOW", "x": 0}`)+`]}`), n},
 		{"a policy with 10000 unknown keys 500 sets deep", deepExport(depth, `{"policyId": "p", `+

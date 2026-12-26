@@ -141,8 +141,8 @@ func eachUnsupported(c *Condition, f func(Unsupported)) {
 	}
 }
 
-// WarningKind names why the agent evaluates a part of a tree otherwise than
-// its author likely meant.
+// WarningKind names why the agent warns of a part of a tree: its author likely
+// did not mean what the agent does with it.
 type WarningKind string
 
 const (
@@ -153,10 +153,13 @@ const (
 	// WarnNoEffect is a rule with no effect, which counts as NOT_APPLICABLE
 	// and neither permits nor denies.
 	WarnNoEffect WarningKind = "no-effect"
+	// WarnEmptiesList is a DENY rule without a predicate because of which
+	// check/filter can answer DENY.
+	WarnEmptiesList WarningKind = "empties-list"
 )
 
-// Warning is a part of a [Tree] that the agent evaluates otherwise than its
-// author likely meant. A Warning is comparable; two loads of an export
+// Warning is a part of a [Tree] whose author likely did not mean what the agent
+// does with it. A Warning is comparable; two loads of an export
 // compare their warnings by [Warning.Identity].
 type Warning struct {
 	// Where is the path of the node, as in [Finding].
@@ -177,6 +180,9 @@ func (w Warning) String() string {
 			"the condition subject.isM2M alone tests whether the token is M2M", w.Where, w.Atom)
 	case WarnNoEffect:
 		return w.Where.String() + ": names no effect, so the rule counts as NOT_APPLICABLE and neither permits nor denies"
+	case WarnEmptiesList:
+		return w.Where.String() + ": the DENY rule depends on the resource and has no predicate, " +
+			"so check/filter can answer DENY because of it"
 	}
 	return fmt.Sprintf("%s: %s", w.Where, w.Kind)
 }

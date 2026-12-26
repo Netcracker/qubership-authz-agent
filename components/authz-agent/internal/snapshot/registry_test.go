@@ -1948,7 +1948,7 @@ func TestALoadWarnsOfARuleWithNoEffect(t *testing.T) {
 		"target": "resourceType == 'doc'", "combiningAlgorithm": "DENY_UNLESS_PERMIT",
 		"policies": [{"policyId": "p", "target": "true", "combiningAlgorithm": "PERMIT_UNLESS_DENY", "tenantId": "a",
 			"rules": [{"ruleId": "r-none", "target": "true", "condition": "resource.a == 'y'", "tenantId": "a"},
-				{"ruleId": "r-deny", "target": "true", "condition": "resource.a == 'z'", "effect": "DENY",
+				{"ruleId": "r-deny", "target": "true", "condition": "operation == 'z'", "effect": "DENY",
 					"tenantId": "a"}]}]}`)
 
 	want := []string{`policies: tenant a: set "s-a" > policy "p" > rule "r-none": names no effect, ` +
@@ -1995,7 +1995,7 @@ func TestALoadWarnsOfATreeWarningByItsNodeNotItsPosition(t *testing.T) {
 	const m2m = `subject.isM2M EQ "yes" reads subject.isM2M as absent whatever the token; ` +
 		`the condition subject.isM2M alone tests whether the token is M2M`
 	none := warnedRule("resource.a == 'y'", "")
-	deny := warnedRule("resource.a == 'z'", "DENY")
+	deny := warnedRule("operation == 'z'", "DENY")
 	m2mRule := warnedRule("subject.isM2M == 'yes'", "ALLOW")
 	plain := warnedPolicy("true", deny)
 	for _, tc := range []struct {

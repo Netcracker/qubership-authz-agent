@@ -74,7 +74,7 @@ type templates map[policyir.Key]*predTemplate
 
 // of returns the template of p, nil where p has no predicate.
 func (ts templates) of(p policyir.Predicates) *predTemplate {
-	if !hasPredicate(p) {
+	if !p.Present() {
 		return nil
 	}
 	key := p.Key()

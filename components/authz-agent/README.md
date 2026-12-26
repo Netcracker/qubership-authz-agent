@@ -544,6 +544,31 @@ resource it was written to deny is allowed. The internal `/health` lists each su
 The load that finds it logs it once, and a later load logs it again only where a policy or a rule with no ID is
 inserted before it.
 
+### A DENY rule that empties a list
+
+A `DENY` rule without a predicate, such as `rsqlPredicate`, can make `check/filter` answer `DENY`, so that the
+application shows an empty list. This happens where the target or the condition of the rule reads an attribute of the
+resource, or holds `subject allowed` or `subject denied`: the agent knows that the rule may deny some rows, and not
+which. The load that finds such a rule writes a warning:
+
+```text
+policies: tenant default: set "s" > policy "p" > rule "r": the DENY rule depends on the resource and has no predicate, so check/filter can answer DENY because of it
+```
+
+To keep the other rows in the list, give the rule a predicate that selects the rows it denies. A predicate removes the
+warning but does not keep the rows in two cases:
+
+- The target of a policy or a set above the rule reads an attribute of the resource. Move that comparison to the target
+  of the rule.
+- The condition of the rule holds `subject allowed` or `subject denied`, and the decision it asks for depends on the
+  resource. Write the comparisons with the resource that decide it into the condition instead.
+
+The agent warns where a policy or a set above the rule is `PERMIT_UNLESS_DENY`, which allows every row that nothing
+denies, or is `DENY_OVERRIDES` and holds something else that can allow rows. It evaluates no condition for this, so the
+rule may leave the answer as it is for some subjects, or for all. The warning changes no decision. The internal
+`/health` lists each such rule under the tenant's `warnings`. The load that finds it logs it once, and a later load logs
+it again only where a policy or a rule with no ID is inserted before it.
+
 ## Limits
 
 The agent bounds what one request, one source call, and one pull may cost, and what it writes about them. Of the limits
