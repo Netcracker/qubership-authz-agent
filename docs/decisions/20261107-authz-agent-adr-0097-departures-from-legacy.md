@@ -16,24 +16,12 @@ vlsi
 
 #### Related ADRs
 
-- [authz-agent-ADR-0082: Evaluate jsonPath with our own Go package instead of a third-party library](20261023-authz-agent-adr-0082-own-jsonpath-evaluator.md):
-  its first Negative table, departures without a numbered rule.
-- [authz-agent-ADR-0083: Compare operands as the Java values legacy reads, and a number by value](20261024-authz-agent-adr-0083-operands-as-java-values.md):
-  how the agent reproduces a legacy comparison.
-- [authz-agent-ADR-0090: Read the legacy configuration export through one strict reader](20261025-authz-agent-adr-0090-one-strict-reader-for-the-legacy-export.md):
-  its rule 5, the differences from legacy at the boundary where the export is read.
-- [authz-agent-ADR-0093: Take the tenant of a decision from the verified user token, then from the request](20261029-authz-agent-adr-0093-tenant-of-a-decision.md):
-  its Negative consequences, a departure without a numbered rule.
-- [authz-agent-ADR-0095: Refuse a check request before policy evaluation](20261029-authz-agent-adr-0095-refuse-before-policy-evaluation.md):
-  ADR-0095 R19 and ADR-0095 R21, checks of the claims `realm_access.roles` and `sub` that legacy does not make,
-  narrowing departures under ADR-0097 R6, and ADR-0095 R22, the point at which the body is parsed.
-- [authz-agent-ADR-0098: Treat a value the agent could not read as unknown, and read each value once per request](20261107-authz-agent-adr-0098-unknown-values-and-source-calls.md):
-  the departure for a failed source, ADR-0098 R19 item 2, an exception to ADR-0097 R3, and ADR-0098 R29, a departure
-  from ADR-0097 R1 in the check that a requester may act for another user.
-- [authz-agent-ADR-0099: Answer check/filter with exactly the rows that a check of each row would allow](20261107-authz-agent-adr-0099-filter-as-a-check-of-each-row.md):
-  the departures of `check/filter`, and the exceptions to ADR-0097 R7 there.
-- [authz-agent-ADR-0100: Reject a tenant's candidate snapshot whole when it holds a form the agent cannot evaluate](20261107-authz-agent-adr-0100-forms-the-agent-cannot-evaluate.md):
-  the forms that legacy evaluates and the agent does not.
+- [authz-agent-ADR-0082: Evaluate jsonPath with our own Go package instead of a third-party library](20261023-authz-agent-adr-0082-own-jsonpath-evaluator.md)
+- [authz-agent-ADR-0083: Compare operands as the Java values legacy reads, and a number by value](20261024-authz-agent-adr-0083-operands-as-java-values.md)
+- [authz-agent-ADR-0093: Take the tenant of a decision from the verified user token, then from the request](20261029-authz-agent-adr-0093-tenant-of-a-decision.md)
+- [authz-agent-ADR-0095: Refuse a check request before policy evaluation](20261029-authz-agent-adr-0095-refuse-before-policy-evaluation.md)
+- [authz-agent-ADR-0098: Treat a value the agent could not read as unknown, and read each value once per request](20261107-authz-agent-adr-0098-unknown-values-and-source-calls.md)
+- [authz-agent-ADR-0099: Answer check/filter with exactly the rows that a check of each row would allow](20261107-authz-agent-adr-0099-filter-as-a-check-of-each-row.md)
 
 ## Context
 
@@ -43,8 +31,7 @@ legacy, and their applications append the text of a `check/filter` predicate to 
 The parity suite records the answers of a live access-control 6.1.6 as goldens and compares the agent with them. Some
 recorded answers are defects: for the same policy data and the same request, the answer depends on the order in which
 legacy evaluates the operands of a condition, or on which of two sources failed. The suite lists each case where the
-agent answers differently in `test/parity/suite/accepted_divergences.go`, and each entry needs a decision that allows
-the difference. Until now the policy for such decisions lived outside the repository, so an entry could not cite it.
+agent answers differently, still runs it, and compares the agent with the recorded entry.
 
 ## Decision
 
@@ -201,25 +188,17 @@ A project that tuned its policies against legacy relies on today's denials as mu
 is the legacy answer, the defects of legacy included (R1). A legacy defect that allows access is still kept until
 someone decides to remove it, because removing it can break a project that, knowingly or not, depends on it.
 
-A defect of meaning is different: the same request gets different answers from equivalent policy data, so no project
-can rely on any one of them. Removing it toward less access cannot open anything a project expects closed (R2). The
-order of operands is the main case. In the agent, the order of clauses comes from the generated module and from the
-evaluator's early exit, so reproducing the legacy order would make an answer change when the module is regenerated
-(R3).
+A defect of meaning is different: the same request gets different answers from equivalent policy data, so no project can
+rely on any one of them. Removing it toward less access cannot open anything a project expects closed (R2).
 
 Every other departure changes an answer that a project could have relied on, so it needs a decision that a reviewer can
 find and argue with (R4). A departure that allows more is the one that can open data, so it is named as such wherever it
 is recorded, including when it follows from a rule about unknown values (R5, R9). New behavior is a departure too: a
 policy that works only on the agent cannot move back to legacy (R6).
 
-Applications append the predicate text to their queries and parse it as legacy writes it. Escaping a value, adding
-brackets, or turning a mongodb predicate into valid JSON would change what the query matches, so the bytes stay (R7).
-ADR-0099 states why a substituted value is not escaped either.
+Escaping a value or adding brackets would change what the query of an application matches, so the bytes stay (R7).
 
-The parity suite runs every case, including a departed one, and compares the agent with the recorded entry. Naming a
-rule in each entry turns the list of entries into a list of decisions, and a reviewer of a new entry checks the rule
-rather than a free-text reason (R8). The goldens are the evidence of what legacy did, so they are never edited to match
-the agent (R10).
+The goldens are the evidence of what legacy did, so they are never edited to match the agent (R10).
 
 A defect of the agent is not a decision, so its entry names no rule. Keeping it apart, with its issue, stops the defect
 from reading as an accepted departure, and keeps a profile that runs every case in CI from failing on a difference whose
@@ -227,9 +206,8 @@ fix is already filed. A list that also took a case that the change itself broke 
 issue in place of a fix, so only an older defect gets an entry. For the same reason a listed case may not change from
 one wrong answer to another: that the case was wrong before does not show that the new answer is no worse. The suite
 therefore accepts the recorded answer alone, which also catches an entry that a fix makes stale. A case can have several
-defects, and a fix of one of them is worth merging before the others are fixed, so the entry takes a new answer that is
-shown to correct a part of the difference from the golden and to add no new difference. The owner approved this
-exception and its conditions on 2026-12-26. A defect of the agent that allows more could open data, so the list never
+defects, and a fix of one of them is worth merging before the others are fixed, so the owner approved the exception for
+such a fix and its conditions on 2026-12-26. A defect of the agent that allows more could open data, so the list never
 accepts it (R11).
 
 One request of the agent has to fit the memory and the time of one decision. The limit is above the size of a bulk
@@ -243,22 +221,23 @@ each of them. The owner approved the limit on 2026-12-22 (R14).
 
 A proxy or a PEP in front of the agent may read the first value of a repeated key, where legacy reads the last. The PEP
 then checks one resource, and the agent decides about another. Invalid UTF-8 and an unpaired surrogate escape open the
-same gap, because JSON parsers differ in whether they replace such text, keep it, or refuse it. Refusing the body
-leaves one reading of every body the agent decides, and it allows nothing that legacy denies. The owner decided on
-2026-12-07 to keep the refusal (R13).
+same gap, because JSON parsers differ in whether they replace such text, keep it, or refuse it. Refusing the body leaves
+one reading of every body the agent decides, and it allows nothing that legacy denies. The owner decided on 2026-12-07
+to keep the refusal (R13).
 
 A body that a parser reads whole once one kind of fault is allowed gets a message that names that kind, so the client
-can fix the body. Every other unreadable body gets one message that lists every rule: which fault a parser reports
-first depends on how it recovers from the faults before it, so a message chosen by the first fault would change with
-the parser (R13).
+can fix the body. Every other unreadable body gets one message that lists every rule: which fault a parser reports first
+depends on how it recovers from the faults before it, so a message chosen by the first fault would change with the
+parser (R13).
 
 ### Alternatives considered
 
 - **A1. Fix every legacy defect the team finds, including those that allow less than intended.** Rejected by R1 and
   R4: a project whose policies rely on such a defect would lose access on migration with no decision anyone can point
   to.
-- **A2. Reproduce the order in which legacy evaluates a condition.** Rejected by R3: the answer would depend on the
-  order of clauses in the generated module.
+- **A2. Reproduce the order in which legacy evaluates a condition.** Rejected by R3: in the agent, the order of clauses
+  comes from the generated module and from the evaluator's early exit, so the answer would change when the module is
+  regenerated.
 - **A3. Write a mongodb predicate as valid JSON.** Rejected by R7: an application that appends or parses the predicate
   would get a different query. ADR-0099 A12 rejects escaping a substituted value.
 - **A4. Accept a divergence with a free-text reason or a design note outside the ADRs.** Rejected by R8: the reason
@@ -272,15 +251,12 @@ Negative:
 - A check request that asks about more items than the limit of the agent gets 400, where legacy answers it (R12).
 - A `check/resource/bulk/operations` request whose ids, each counted once per operation, take more bytes than the limit
   of the agent gets 400, where legacy answers it (R14).
-- A check body with a key repeated in one object gets 400, where legacy decides it on the last value (R13). A body with
-  invalid UTF-8 or an unpaired surrogate escape gets 400 too, and the goldens do not show whether legacy decides it. A
-  body that is not JSON, is cut off, nests too deep, or breaks several of these rules gets 400 with a message of the
-  agent's own; the goldens do not record the legacy answer to such a body (R13).
+- A check body with a key repeated in one object gets 400, where legacy decides it on the last value (R13). A body that
+  has invalid UTF-8 or an unpaired surrogate escape, is not JSON, is cut off, or nests too deep gets 400 too, and the
+  goldens do not record the legacy answer to it (R13).
 - A fix of some of the defects of a listed parity case waits for the fixes of the others where nobody can establish that
   the new answer corrects a part of the difference from the golden and adds no new one, as can happen with two
   predicates of `check/filter` (R11).
-- A predicate value with special characters can still change the structure of the predicate, as it does in legacy
-  (ADR-0099 R13).
 - A parity case whose legacy answer depends on the order of operands or on which source failed gets a different answer
   from the agent. Its entry in `accepted_divergences.go` names `ADR-0097 R3` for a narrowing departure in the order of
   operands, `ADR-0097 R2` for another narrowing departure, and the rule under R5 that names it otherwise, such as
@@ -293,7 +269,6 @@ Follow-ups:
   departure is the one that ADR-0083 R12 names, so R8 requires the entries to cite that rule.
 - The substitution of `${subject.isM2M}` in `requestAttributes`, which legacy does not perform, is a decision of the
   owner without a record. It needs an ADR rule under R6.
-- The checks that R8, R9, and R11 describe need a change of the suite.
 - Three records depart from legacy without a numbered rule that names the departure, so their parity entries have no
   rule to cite under R8: ADR-0082, whose first Negative table lists the bugs of Jayway 2.9.0 that the agent does not
   repeat, some of which allow more, such as `=~` over a missing member in the condition of a DENY rule; ADR-0093, whose
