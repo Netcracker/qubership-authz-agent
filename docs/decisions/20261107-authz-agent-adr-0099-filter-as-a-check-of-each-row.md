@@ -201,11 +201,12 @@ predicate of each rule as its condition on the row, and narrow that set where a 
   predicate and that `check/filter` can answer `DENY` because of it. The line changes neither the candidate snapshot nor
   an answer. A DENY rule can empty the list when all of these hold:
   1. the rule has no predicate in any dialect;
-  2. its condition or its own target reads an attribute of the resource, such as `resource.x`;
+  2. its condition or its own target reads an attribute of the resource, such as `resource.x`, or holds
+     `subject allowed` or `subject denied`, whose decision can depend on one;
   3. some policy or set above the rule has the algorithm `PERMIT_UNLESS_DENY` and is a node that can list rows, or has
      the algorithm `DENY_OVERRIDES` and holds, at any depth, a node that can list rows;
-  4. no node between the rule and that policy or set has the algorithm `DENY_UNLESS_PERMIT`, except one where its own
-     target, or the target of a node between it and that policy or set, reads an attribute of the resource.
+  4. every node between the rule and that policy or set that has the algorithm `DENY_UNLESS_PERMIT` has a target that
+     reads an attribute of the resource, or lies below another node between them whose target reads one.
 
   The `combiningAlgorithm` of an `iterate` counts as the algorithm of one more node, with the target of the set that
   holds the `iterate`, between that set and its parent. The check evaluates no condition and no target, so a rule that
