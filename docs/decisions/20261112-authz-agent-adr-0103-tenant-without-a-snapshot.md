@@ -140,8 +140,7 @@ Follow-ups:
 
 - #205 exports `authz_agent_policy_tenants` with the label `snapshot="none"` for the tenants without a snapshot,
   which counts the tenants R7 names, and has no measurement for the wait on tenant-manager that ADR-0093 R12 asks for.
-- When this record is accepted, ADR-0093 gains a line under Related ADRs that names R16 and R18 as replaced, and its
-  R19 and R20 name their tenant, a tenant whose candidate snapshot was rejected at the first pull after the start,
-  instead of pointing at R18.
+- When this record is accepted, ADR-0093 gains a line under Related ADRs that names R16 and R18 as replaced, and its R19
+  and R20 name their tenant, a tenant without a snapshot that the policy source names, instead of pointing at R18.
 - The release notes of #205 state that the default `AUTHZ_TENANT_MANAGER_URL` keeps an installation without
   tenant-manager not ready until the variable is set empty.

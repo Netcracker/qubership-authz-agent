@@ -76,9 +76,9 @@ predicate of each rule as its condition on the row, and narrow that set where a 
 #### The set of rows
 
 - **R1** (`translate`). The rows that a `check/filter` answer admits are the rows that `check/resource` would allow for
-  the same subject and operation, where the predicate of each rule is its condition on the row. R5, R6, R9, R12, and
-  ADR-0098 R23 are the exceptions. ADR-0098 R11 gives the rows of a rule whose condition stays unknown through a failed
-  value.
+  the same subject and operation, where the predicate of each rule is its condition on the row. R3, for a condition that
+  stays unknown, R5, R6, R9, R12, and ADR-0098 R23 are the exceptions. ADR-0098 R11 gives the rows of a rule whose
+  condition stays unknown through a failed value.
 - **R2** (`translate`). With A the allowed rows and D the denied rows of the children of a node, the node gets these
   sets:
 
@@ -104,8 +104,13 @@ predicate of each rule as its condition on the row, and narrow that set where a 
 
   A rule with a predicate whose condition is false for the subject gives no rows, even where legacy returns its
   predicate. R9 gives its rows to a rule whose target is an unknown target, and ADR-0098 R11 to a rule whose condition
-  stays unknown because of a failed value. A condition that holds a failed value and that R1 of ADR-0098 settles
-  without it, such as an `OR` with a true operand, gets its row here.
+  stays unknown because of a failed value. A condition that holds a failed value and that R1 of ADR-0098 settles without
+  it, such as an `OR` with a true operand, gets its row here.
+
+  The result of `subject allowed` or `subject denied` over a decision that depends on an unknown value is itself another
+  unknown value of ADR-0098 (item 4 of its list), also where that decision depends only on attributes of the resource. A
+  condition that is unknown through such a result is therefore never "unknown only through attributes of the resource",
+  in the table and in R9 item 1.
 - **R9** (`translate`). In `check/filter`, a rule, a policy, or a set whose target is an unknown target gets its rows
   as follows, whatever made the target unknown:
   1. a DENY rule with a predicate keeps it where the condition of the rule is true, or is unknown only through
@@ -345,6 +350,9 @@ Negative:
   `null` (R8).
 - A node that can deny and whose target reads the resource makes the answer `DENY` under a `DENY_OVERRIDES` or
   `PERMIT_UNLESS_DENY` parent (R9, R5), where legacy leaves the node out and returns the predicates of its siblings.
+- A rule with a predicate whose condition stays unknown through `subject allowed` or `subject denied` over a decision
+  that depends on the resource gives no allowed rows, and as a DENY rule denied rows that are unknown (R3), where legacy
+  writes its predicate without evaluating the condition.
 - A tree whose answer passes the bound on the size of a text gets `DENY` (R12), where legacy, which has no such bound,
   answers with a predicate.
 - Where the template of a DENY rule selects fewer rows than its condition denies, `check/filter` admits rows that
