@@ -63,9 +63,10 @@ meaning and only toward less access, and record every other departure in an ADR 
      taken as its condition on the row, as in ADR-0099 R1.
 - **Narrowing departure**: a departure where every resource the agent allows, legacy allows too, and every row the
   agent's filter admits, the legacy filter admits too.
-- **Defect of the agent**: an answer of the agent that differs from the legacy answer where neither R2 nor a rule of an
-  ADR allows the difference. A defect of meaning, and any other defect of legacy, is a property of the legacy answer and
-  not a defect of the agent.
+- **Defect of the agent**: a fault of the agent that makes its answer differ from the legacy answer where neither R2 nor
+  a rule of an ADR allows the difference. One parity case can have several such defects, and a fault that another one
+  hides is a defect of the agent too. A defect of meaning, and any other defect of legacy, is a property of the legacy
+  answer and not a defect of the agent.
 
 ### Rules
 
@@ -122,9 +123,23 @@ meaning and only toward less access, and record every other departure in an ADR 
   change adds is such a case where the agent without the rest of the change answers it wrongly too. Where the agent,
   before the change, answered a case as its golden or as its entry under R8 records, the case gets no entry in this
   list, whether or not an issue reports the defect. The entry names the issue that reports the defect, and an entry
-  without an issue fails the suite. The entry records the agent's answer to each of its cases, and any other answer
-  fails the suite, the answer of the golden included, so the change that fixes the defect removes the case from the
-  list. An agent answer that allows a resource or a row that the golden denies fails the suite whatever the list holds.
+  without an issue fails the suite. The entry records the answer that the agent gave to each of its cases before the
+  change that adds the entry, and any other answer fails the suite, the answer of the golden included. A change after
+  which the agent gives the answer of the golden, or an answer that has an entry under R8, removes the case from the
+  list. Any other answer in place of the recorded one is a regression, and the entry does not take it. The one exception
+  is a change that fixes some of the defects of the case but not all of them. The entry then records the new answer,
+  provided that all of these hold:
+  1. A part of the difference from the golden is gone, and no new difference has appeared. Where the golden allows A, B,
+     and C, and the agent allowed only A, the answer that allows A and B meets this item. The answer that allows only B
+     loses A and does not meet it, and neither does a 500 or an answer that allows nothing.
+  2. The entry names an issue for each remaining defect.
+  3. The change shows that the agent had each remaining defect before it. A defect that came to light only once the
+     first one was fixed can meet this item too.
+
+  Under the same conditions, such a change may add an entry with the new answer for a case that had none. Where item 1
+  cannot be established, as can happen with two predicates of `check/filter`, the recorded answer stays until a change
+  removes the case from the list. An agent answer that allows a resource or a row that the golden denies fails the suite
+  whatever the list holds, also after a change that fixes only some of the defects.
 
 #### The size of a request
 
@@ -209,9 +224,13 @@ the agent (R10).
 A defect of the agent is not a decision, so its entry names no rule. Keeping it apart, with its issue, stops the defect
 from reading as an accepted departure, and keeps a profile that runs every case in CI from failing on a difference whose
 fix is already filed. A list that also took a case that the change itself broke would let a regression pass with an
-issue in place of a fix, so only an older defect gets an entry. The recorded answer catches a listed case whose answer
-changes a third way, and an entry that the fix makes stale. A defect of the agent that allows more could open data, so
-the list never accepts it (R11).
+issue in place of a fix, so only an older defect gets an entry. For the same reason a listed case may not change from
+one wrong answer to another: that the case was wrong before does not show that the new answer is no worse. The suite
+therefore accepts the recorded answer alone, which also catches an entry that a fix makes stale. A case can have several
+defects, and a fix of one of them is worth merging before the others are fixed, so the entry takes a new answer that is
+shown to correct a part of the difference from the golden and to add no new difference. The owner approved this
+exception and its conditions on 2026-12-26. A defect of the agent that allows more could open data, so the list never
+accepts it (R11).
 
 One request of the agent has to fit the memory and the time of one decision. The limit is above the size of a bulk
 request in production, which `AGENTS.md` states, so it refuses no request a project sends today. The owner approved the
@@ -257,6 +276,9 @@ Negative:
   invalid UTF-8 or an unpaired surrogate escape gets 400 too, and the goldens do not show whether legacy decides it. A
   body that is not JSON, is cut off, nests too deep, or breaks several of these rules gets 400 with a message of the
   agent's own; the goldens do not record the legacy answer to such a body (R13).
+- A fix of some of the defects of a listed parity case waits for the fixes of the others where nobody can establish that
+  the new answer corrects a part of the difference from the golden and adds no new one, as can happen with two
+  predicates of `check/filter` (R11).
 - A predicate value with special characters can still change the structure of the predicate, as it does in legacy
   (ADR-0099 R13).
 - A parity case whose legacy answer depends on the order of operands or on which source failed gets a different answer

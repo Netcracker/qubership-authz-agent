@@ -102,18 +102,28 @@ applies:
   and mark it as allowing more if the agent allows what the golden denies
   (ADR-0097 R9). Until an entry has a field for that mark, say so in its
   `Reason`. A legacy bug that allows access is kept until a rule names it (ADR-0097 R1).
-- No ADR rule allows the difference, and before your change the agent answered
-  the case as its golden records, or differed from it only as an ADR rule
-  allows: this is a regression. Fix it. It gets no entry, even if an issue
-  reports it.
-- No ADR rule allows the difference, and the agent answered the case wrongly
-  before your change too, as it can for a golden that your change adds: this is
-  an older defect of the agent. File an issue unless one already reports it. If
+- No ADR rule allows the difference, and the agent gave the same wrong answer
+  before your change, as it can for a golden that your change adds: this is an
+  older defect of the agent. File an issue unless one already reports it. If
   the agent allows nothing that the golden denies, add an entry to the list of
   known defects that names the issue and records the agent's answer
   (ADR-0097 R11). The change that fixes the defect removes the case from the
   list. If the agent allows more, or the suite does not have that list yet,
   leave the case failing until the defect is fixed.
+- No ADR rule allows the difference, and your change fixes some of the defects
+  of the case but not all: the entry in the list of known defects, old or new,
+  may record the new answer if the change meets every condition of
+  ADR-0097 R11. In short, the new answer corrects a part of the difference from
+  the golden and adds no new one, it allows nothing that the golden denies, and
+  each remaining defect has an issue and is shown to be older than your
+  change. If you cannot tell whether the answer adds a new difference, as can
+  happen with two predicates of `check/filter`, the recorded answer stays, and
+  the fix waits for the fixes of the other defects.
+- No ADR rule allows the difference, and your change gave the case a new wrong
+  answer that the previous item does not let you record: this is a regression,
+  also when your change fixes another defect of the case. Fix it. It gets no
+  entry, even if an issue reports it, and an existing entry is not updated to
+  it.
 
 The golden files themselves should not be edited — they are the record of
 what the legacy service did, not a living test spec.
