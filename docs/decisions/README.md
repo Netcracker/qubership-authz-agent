@@ -9,12 +9,23 @@ other earlier records are prose and stay as they were accepted.
 - **Terms** define the words the rules depend on. A term keeps one meaning in every record. ADR-0104 defines the words
   for providers, realms, sources, issuers, and the two kinds of token, and ADR-0091 the words for keys and loads, which
   the other records share.
-- **R1, R2** are the rules. Outside its record, cite a rule with its record, as `ADR-0091 R22`, because each record
-  numbers its own rules. A number is never reused, so a rule added later can sit out of order under its topic.
+- **R1, R2** are the rules. Each record numbers its own rules. A number is never reused, so a rule added later can sit
+  out of order under its topic.
 - **A1, A2** are rejected alternatives, each with the rule that rejects it. Code that implements one violates the
   record.
 - **O1, O2** are open points: questions a record does not settle yet. A record with an open point cannot be accepted.
 - **Negative** consequences are costs the decision accepts, so they are not defects.
+
+Cite a rule or another numbered element of a record, such as a premise, a goal, an alternative, or an open point, by its
+whole address, because a search for the address has to find every text that depends on it. The form holds in the records,
+code comments, documentation, commit messages, and descriptions:
+
+- The address is the record and the number, as `ADR-0091 R22`. Inside its own record the number alone is enough, except
+  under **Related ADRs** and in a series that also names an element of another record.
+- Each element of a series gets its own address, as `ADR-0091 R17, ADR-0091 R18, and ADR-0091 R19`: never write a range,
+  or the record once for several numbers.
+- An address stays on one line, with one space between the record and the number. Where the citation is a link, the link
+  text is the whole address.
 
 A rule names the layer where its check runs, or several layers, in parentheses:
 
@@ -49,7 +60,7 @@ Anything no rule states is the implementer's choice.
 A pull request that changes code under a record says which rules it covers, in its description:
 
 ```text
-Implements: ADR-0092 R6, R21; ADR-0091 R54.
+Implements: ADR-0092 R6; ADR-0092 R21; ADR-0091 R54.
 Defers: ADR-0091 R38 to #208; ADR-0095 R2 to the wiring change.
 ```
 

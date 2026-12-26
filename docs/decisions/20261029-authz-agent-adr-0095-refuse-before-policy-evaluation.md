@@ -18,38 +18,39 @@ kichasov
 #### Related ADRs
 
 - [authz-agent-ADR-0080: Replace Envoy, the Lua filters, and the OPA container with one Go service that embeds OPA](20260907-authz-agent-adr-0080-single-go-service-with-embedded-opa.md):
-  this record supersedes its statement that the check family keeps its legacy error bodies, for a 401 and a 403 (R6).
+  this record supersedes its statement that the check family keeps its legacy error bodies, for a 401 and a 403
+  (ADR-0095 R6).
 - [authz-agent-ADR-0091: Verify tokens before policy evaluation against the keys of trusted issuers](20261029-authz-agent-adr-0091-verify-tokens-before-policy-evaluation.md):
-  the checks of a token, each with its reason code, and ADR-0091 R23 and R38, the code of a token whose key is not
-  found.
+  the checks of a token, each with its reason code, and ADR-0091 R23 and ADR-0091 R38, the code of a token whose key is
+  not found.
 - [authz-agent-ADR-0092: Accept any verified token in Authorization and limit a caller that is not M2M to its tenant](20261029-authz-agent-adr-0092-tokens-in-authorization.md):
-  ADR-0092 R1 and R2, the refusals of a missing or wrong token, and ADR-0092 R4, a caller outside its tenant, which R20
-  applies to a claim that is not a string.
+  ADR-0092 R1 and ADR-0092 R2, the refusals of a missing or wrong token, and ADR-0092 R4, a caller outside its tenant,
+  which ADR-0095 R20 applies to a claim that is not a string.
 - [authz-agent-ADR-0093: Take the tenant of a decision from the verified user token, then from the request](20261029-authz-agent-adr-0093-tenant-of-a-decision.md):
-  ADR-0093 R1, the tenant that the steps of this record compare with and that R20 selects from a claim that is not a
-  string, and ADR-0093 R22, the 503 in steps 4 and 5
-  before the default tenant is translated.
+  ADR-0093 R1, the tenant that the steps of this record compare with and that ADR-0095 R20 selects from a claim that is
+  not a string, and ADR-0093 R22, the 503 in steps 4 and 5 before the default tenant is translated.
 - [authz-agent-ADR-0094: Accept Kubernetes service account tokens from the namespaces of the installation](20261029-authz-agent-adr-0094-kubernetes-service-account-tokens.md):
-  ADR-0094 R14, R16 to R18, and R25, the refusals of a Kubernetes token.
+  ADR-0094 R14, ADR-0094 R16, ADR-0094 R17, ADR-0094 R18, and ADR-0094 R25, the refusals of a Kubernetes token.
 - [authz-agent-ADR-0097: Answer as legacy access-control, and depart from it only to narrow access or by a recorded decision](20261107-authz-agent-adr-0097-departures-from-legacy.md):
-  ADR-0097 R6, under which R19 and R21 add checks that legacy does not make, and ADR-0097 R12, ADR-0097 R13, and
-  ADR-0097 R14, the refusals of a body, whose place among the steps ADR-0095 R22 gives.
+  ADR-0097 R6, under which ADR-0095 R19 and ADR-0095 R21 add checks that legacy does not make, and ADR-0097 R12,
+  ADR-0097 R13, and ADR-0097 R14, the refusals of a body, whose place among the steps ADR-0095 R22 gives.
 - [authz-agent-ADR-0098: Treat a value the agent could not read as unknown, and read each value once per request](20261107-authz-agent-adr-0098-unknown-values-and-source-calls.md):
   the unknown value that a failed User Management lookup gives, which the implementation notes name.
 - [authz-agent-ADR-0099: Answer check/filter with exactly the rows that a check of each row would allow](20261107-authz-agent-adr-0099-filter-as-a-check-of-each-row.md):
-  ADR-0099 R1, which R18 keeps for a request whose `Incoming-Token` failed, and the unknown target that its Terms
-  define, which a target over the roles of a token that R19 refuses would be.
+  ADR-0099 R1, which ADR-0095 R18 keeps for a request whose `Incoming-Token` failed, and the unknown target that its
+  Terms define, which a target over the roles of a token that ADR-0095 R19 refuses would be.
 - [authz-agent-ADR-0103: Deny every request of a tenant without a published snapshot, and keep readiness on /ready](20261112-authz-agent-adr-0103-tenant-without-a-snapshot.md):
-  ADR-0103 R1, the denial of every resource on each check route, which R5, R18, and R20 use.
+  ADR-0103 R1, the denial of every resource on each check route, which ADR-0095 R5, ADR-0095 R18, and ADR-0095 R20 use.
 - [authz-agent-ADR-0104: Describe the two trusted providers in a fixed directory of provider files](20261123-authz-agent-adr-0104-trusted-provider-files.md):
-  ADR-0104 R21 and R26, the refusals of a token by its issuer and of an identity-provider token by its audience, and
-  ADR-0104 R30, the `iss` that the log line of a refusal with `TOKEN_ISSUER_UNKNOWN` names.
+  ADR-0104 R21 and ADR-0104 R26, the refusals of a token by its issuer and of an identity-provider token by its
+  audience, and ADR-0104 R30, the `iss` that the log line of a refusal with `TOKEN_ISSUER_UNKNOWN` names.
 
 ## Context
 
-A check request carries a caller's token, optionally a user's token, and a tenant. ADR-0091 to ADR-0094 and ADR-0104
-decide how each is verified and what each may reach, and each of them can refuse the request. The tenant depends on the
-verified `Incoming-Token`, and the check of a caller depends on the tenant, so the steps need one order.
+A check request carries a caller's token, optionally a user's token, and a tenant. ADR-0091, ADR-0092, ADR-0093,
+ADR-0094, and ADR-0104 decide how each is verified and what each may reach, and each of them can refuse the request. The
+tenant depends on the verified `Incoming-Token`, and the check of a caller depends on the tenant, so the steps need one
+order.
 
 Policies read the roles of the subject from the claim `realm_access.roles`, which Keycloak writes as a list of strings
 by default. The goldens record two kinds of token whose claim is a string, each sent in `Incoming-Token` beside an M2M
@@ -97,11 +98,12 @@ cannot accept gets a 400 with a message instead.
 #### The steps before policy evaluation
 
 - **R1** (`handler`). The agent runs these steps in this order, and parses the body where R22 states:
-  1. Read and verify the token in `Authorization`: ADR-0092 R1, the checks of ADR-0091, ADR-0094, and ADR-0104, R19, and
-     R21.
-  2. Verify the token in `Incoming-Token`: the checks of ADR-0091, ADR-0094, and ADR-0104, R19, and R21.
+  1. Read and verify the token in `Authorization`: ADR-0092 R1, the checks of ADR-0091, ADR-0094, and ADR-0104,
+     ADR-0095 R19, and ADR-0095 R21.
+  2. Verify the token in `Incoming-Token`: the checks of ADR-0091, ADR-0094, and ADR-0104, ADR-0095 R19, and
+     ADR-0095 R21.
   3. Take the tenant of the decision (ADR-0093 R1) and log a mismatch (ADR-0093 R8).
-  4. Compare a caller that is not M2M with that tenant (ADR-0092 R4, R5).
+  4. Compare a caller that is not M2M with that tenant (ADR-0092 R4, ADR-0092 R5).
   5. Refuse a request that ADR-0093 R22 item 2 names, and evaluate the policies of that tenant for every other one.
 - **R2** (`handler`). A refusal in step 1 is a 401, or a 503 for `TOKEN_KEYS_UNAVAILABLE`.
 - **R22** (`handler`). The agent parses the body of the request after step 1 of R1 and before step 2. A request that
@@ -174,19 +176,19 @@ cannot accept gets a 400 with a message instead.
   | --- | --- | --- |
   | 401 | `TOKEN_MISSING`, `TOKEN_SCHEME_INVALID` | ADR-0092 R1 |
   | 401 | `TOKEN_FORMAT_INVALID` | ADR-0091 R40 |
-  | 401 | `TOKEN_ALG_NOT_ALLOWED` | ADR-0091 R41, R79 |
+  | 401 | `TOKEN_ALG_NOT_ALLOWED` | ADR-0091 R41, ADR-0091 R79 |
   | 401 | `TOKEN_ISSUER_UNKNOWN` | ADR-0104 R21 |
   | 401 | `TOKEN_KID_MISSING` | ADR-0091 R22 |
-  | 401 | `TOKEN_KID_UNKNOWN` | ADR-0091 R23, R39 |
+  | 401 | `TOKEN_KID_UNKNOWN` | ADR-0091 R23, ADR-0091 R39 |
   | 401 | `TOKEN_SIGNATURE_INVALID` | ADR-0091 R43 |
   | 401 | `TOKEN_AUDIENCE_MISSING`, `TOKEN_AUDIENCE_INVALID` | ADR-0094 R14; ADR-0104 R26 |
-  | 401 | `TOKEN_EXP_MISSING`, `TOKEN_EXPIRED`, `TOKEN_NOT_YET_VALID` | ADR-0091 R44, R45 |
-  | 401 | `TOKEN_IAT_MISSING`, `TOKEN_IAT_INVALID` | ADR-0091 R46, R47, R48 |
+  | 401 | `TOKEN_EXP_MISSING`, `TOKEN_EXPIRED`, `TOKEN_NOT_YET_VALID` | ADR-0091 R44, ADR-0091 R45 |
+  | 401 | `TOKEN_IAT_MISSING`, `TOKEN_IAT_INVALID` | ADR-0091 R46, ADR-0091 R47, ADR-0091 R48 |
   | 401 | `TOKEN_NAMESPACE_NOT_ALLOWED` | ADR-0094 R25 |
-  | 401 | `TOKEN_SUBJECT_INVALID` | ADR-0094 R16; R21 |
+  | 401 | `TOKEN_SUBJECT_INVALID` | ADR-0094 R16; ADR-0095 R21 |
   | 401 | `TOKEN_ROLES_INVALID` | R19 |
-  | 403 | `CALLER_TENANT_MISMATCH` | ADR-0092 R4; R20 |
-  | 503 | `TOKEN_KEYS_UNAVAILABLE` | ADR-0091 R23, R37, R38, for either header |
+  | 403 | `CALLER_TENANT_MISMATCH` | ADR-0092 R4; ADR-0095 R20 |
+  | 503 | `TOKEN_KEYS_UNAVAILABLE` | ADR-0091 R23, ADR-0091 R37, ADR-0091 R38, for either header |
   | 503 | `DEFAULT_TENANT_NOT_TRANSLATED` | ADR-0093 R22 |
 
 ### Implementation notes
@@ -208,11 +210,11 @@ An empty body gives a caller nothing to build on and nothing to format twice (R6
 looks, under the `X-Request-Id` (R9, R10).
 
 A code of its own for keys that could not be loaded keeps an outage of Keycloak from reading like an invented token. A
-404 does not count as such an outage: a token whose `kid` matches no loaded key then gets `TOKEN_KID_UNKNOWN` (ADR-0091
-R23, R39). The 503 says that the fault is not the caller's token, and `Retry-After` keeps a client from adding traffic
-during the outage (R2, R7). Its 60 seconds is the minute in which a source of keys is not asked again. A user token
-whose keys cannot be loaded ends the request, because otherwise the same request would move to another tenant for as
-long as the outage lasts (R3).
+404 does not count as such an outage: a token whose `kid` matches no loaded key then gets `TOKEN_KID_UNKNOWN`
+(ADR-0091 R23, ADR-0091 R39). The 503 says that the fault is not the caller's token, and `Retry-After` keeps a client
+from adding traffic during the outage (R2, R7). Its 60 seconds is the minute in which a source of keys is not asked
+again. A user token whose keys cannot be loaded ends the request, because otherwise the same request would move to
+another tenant for as long as the outage lasts (R3).
 
 A user token that fails a check names no user the agent can trust, so no route may answer as if it named someone (R18).
 One denial on every check route keeps `check/filter` from admitting a row that `check/resource` denies for the same

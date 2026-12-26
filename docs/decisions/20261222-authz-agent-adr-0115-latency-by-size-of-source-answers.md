@@ -17,9 +17,9 @@ vlsi
 #### Related ADRs
 
 - [authz-agent-ADR-0097: Answer as legacy access-control, and depart from it only to narrow access or by a recorded decision](20261107-authz-agent-adr-0097-departures-from-legacy.md):
-  its R12 defines how the items of a request are counted.
+  ADR-0097 R12 defines how the items of a request are counted.
 - [authz-agent-ADR-0098: Treat a value the agent could not read as unknown, and read each value once per request](20261107-authz-agent-adr-0098-unknown-values-and-source-calls.md):
-  it defines the word source, and its R19 and R20 limit the answer of a source.
+  it defines the word source, and ADR-0098 R19 and ADR-0098 R20 limit the answer of a source.
 
 ## Context
 
@@ -88,7 +88,7 @@ The owner does not want to hold a merge, or to spend much work, on rare cases (R
 at once.
 
 These targets do not relax any limit on the size of an input. An answer over 1200 entries has no latency target (R3),
-and the limits of ADR-0098 R19 and R20 still bound the memory it takes.
+and the limits of ADR-0098 R19 and ADR-0098 R20 still bound the memory it takes.
 
 ### Alternatives considered
 

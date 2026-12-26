@@ -17,15 +17,16 @@ vlsi
 #### Related ADRs
 
 - [authz-agent-ADR-0091: Verify tokens before policy evaluation against the keys of trusted issuers](20261029-authz-agent-adr-0091-verify-tokens-before-policy-evaluation.md):
-  ADR-0091 R17, the conditions that the 503 of `/ready` names, and ADR-0091 R18, liveness, which R4 and R5 build on.
+  ADR-0091 R17, the conditions that the 503 of `/ready` names, and ADR-0091 R18, liveness, which ADR-0103 R4 and
+  ADR-0103 R5 build on.
 - [authz-agent-ADR-0093: Take the tenant of a decision from the verified user token, then from the request](20261029-authz-agent-adr-0093-tenant-of-a-decision.md):
   the tenant of the decision, the default tenant and its translation (ADR-0093 R11), which ADR-0093 R22 answers for a
-  request that needs the default tenant before the translation, and readiness (ADR-0093 R17, R19, R21). R1 here
-  replaces ADR-0093 R16 and R18.
+  request that needs the default tenant before the translation, and readiness (ADR-0093 R17, ADR-0093 R19,
+  ADR-0093 R21). ADR-0103 R1 replaces ADR-0093 R16 and ADR-0093 R18.
 - [authz-agent-ADR-0095: Refuse a check request before policy evaluation](20261029-authz-agent-adr-0095-refuse-before-policy-evaluation.md):
-  the refusals that come before the answer of R1, and ADR-0095 R5, which uses R1.
+  the refusals that come before the answer of ADR-0103 R1, and ADR-0095 R5, which uses ADR-0103 R1.
 - [authz-agent-ADR-0097: Answer as legacy access-control, and depart from it only to narrow access or by a recorded decision](20261107-authz-agent-adr-0097-departures-from-legacy.md):
-  ADR-0097 R1, the legacy answer, which R1 here gives for a tenant that the policy data does not name.
+  ADR-0097 R1, the legacy answer, which ADR-0103 R1 gives for a tenant that the policy data does not name.
 - [authz-agent-ADR-0100: Reject a tenant's candidate snapshot whole when it holds a form the agent cannot evaluate](20261107-authz-agent-adr-0100-forms-the-agent-cannot-evaluate.md):
   the candidate snapshot, a candidate rejected at the first pull, and ADR-0100 R6, what the public `/health` returns.
 
@@ -140,7 +141,8 @@ Follow-ups:
 
 - #205 exports `authz_agent_policy_tenants` with the label `snapshot="none"` for the tenants without a snapshot,
   which counts the tenants R7 names, and has no measurement for the wait on tenant-manager that ADR-0093 R12 asks for.
-- When this record is accepted, ADR-0093 gains a line under Related ADRs that names R16 and R18 as replaced, and its R19
-  and R20 name their tenant, a tenant without a snapshot that the policy source names, instead of pointing at R18.
+- When this record is accepted, ADR-0093 gains a line under Related ADRs that names ADR-0093 R16 and ADR-0093 R18 as
+  replaced, and ADR-0093 R19 and ADR-0093 R20 name their tenant, a tenant without a snapshot that the policy source
+  names, instead of pointing at ADR-0093 R18.
 - The release notes of #205 state that the default `AUTHZ_TENANT_MANAGER_URL` keeps an installation without
   tenant-manager not ready until the variable is set empty.

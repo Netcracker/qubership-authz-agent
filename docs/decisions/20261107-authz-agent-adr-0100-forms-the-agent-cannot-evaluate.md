@@ -18,18 +18,18 @@ vlsi
 
 - [authz-agent-ADR-0090: Read the legacy configuration export through one strict reader](20261025-authz-agent-adr-0090-one-strict-reader-for-the-legacy-export.md):
   its rule 2, the elements that fail the candidate and the sets it isolates, which ADR-0098 treats like a policy set
-  that legacy never evaluates, and whose target R15 keeps.
+  that legacy never evaluates, and whose target ADR-0100 R15 keeps.
 - [authz-agent-ADR-0093: Take the tenant of a decision from the verified user token, then from the request](20261029-authz-agent-adr-0093-tenant-of-a-decision.md):
-  ADR-0093 R19 and R21, readiness, and the snapshot a tenant keeps after its candidate is rejected.
+  ADR-0093 R19 and ADR-0093 R21, readiness, and the snapshot a tenant keeps after its candidate is rejected.
 - [authz-agent-ADR-0097: Answer as legacy access-control, and depart from it only to narrow access or by a recorded decision](20261107-authz-agent-adr-0097-departures-from-legacy.md):
-  ADR-0097 R1, the legacy answer that a partial evaluation would break, ADR-0097 R4, under which R12 names the
-  departures of a pattern that does not compile, and ADR-0097 R5, under which R7, R12, and R13 name the departures that
-  allow more.
+  ADR-0097 R1, the legacy answer that a partial evaluation would break, ADR-0097 R4, under which ADR-0100 R12 names the
+  departures of a pattern that does not compile, and ADR-0097 R5, under which ADR-0100 R7, ADR-0100 R12, and
+  ADR-0100 R13 name the departures that allow more.
 - [authz-agent-ADR-0098: Treat a value the agent could not read as unknown, and read each value once per request](20261107-authz-agent-adr-0098-unknown-values-and-source-calls.md):
   the unknown values that a policy set legacy never evaluates gives, and item 7 of its unknown values, the decision of a
-  node that R10 or R13 isolates.
+  node that ADR-0100 R10 or ADR-0100 R13 isolates.
 - [authz-agent-ADR-0099: Answer check/filter with exactly the rows that a check of each row would allow](20261107-authz-agent-adr-0099-filter-as-a-check-of-each-row.md):
-  ADR-0099 R12 item 1, the depth bound of the filter that R14 keeps every loaded tree within.
+  ADR-0099 R12 item 1, the depth bound of the filter that ADR-0100 R14 keeps every loaded tree within.
 - [authz-agent-ADR-0102: Evaluate the condition and the predicates of a simplified policy with operation ALL on every operation](20261112-authz-agent-adr-0102-simplified-policy-with-operation-all.md):
   ADR-0102 R4, a cause of a rejected candidate.
 - [authz-agent-ADR-0103: Deny every request of a tenant without a published snapshot, and keep readiness on /ready](20261112-authz-agent-adr-0103-tenant-without-a-snapshot.md):
@@ -96,10 +96,9 @@ a tenant whose policy sets nest deeper than 8 levels.
 - **R6** (`handler`). The `/health` of the public listener returns the status and counts only. It names no tenant, no
   policy set, no reason, and no form.
 - **R7** (`snapshot`). A tenant that keeps its previous snapshot under ADR-0093 R21 because a candidate was rejected,
-  under R1, under ADR-0090 rule 2, under ADR-0102 R4, or for any other reason, keeps the grants that the rejected
-  candidate revokes.
-  This is a departure that allows more under ADR-0097 R5: legacy evaluates the new policy data and denies where the
-  agent allows.
+  under ADR-0100 R1, under ADR-0090 rule 2, under ADR-0102 R4, or for any other reason, keeps the grants that the
+  rejected candidate revokes. This is a departure that allows more under ADR-0097 R5: legacy evaluates the new policy
+  data and denies where the agent allows.
 - **R8** (`snapshot`). For each tenant, the agent exports the time it last accepted a snapshot, whether its latest
   candidate was rejected, and the time the first of the current run of rejections arrived. The measurements answer how
   long a tenant has served a snapshot that its policy data has moved past.
@@ -155,10 +154,10 @@ a tenant whose policy sets nest deeper than 8 levels.
   `status` is INACTIVE, DRAFT, or ARCHIVED is dropped before any check. Every other set counts, whatever its target, its
   `status`, or its `iterate`. Legacy evaluates a set at any depth. The list of R5 names this bound with the forms the
   agent cannot evaluate.
-- **R15** (`translate`, `snapshot`). A node isolated for a reason other than blank text in its own target, under R10,
-  R13, or ADR-0090 rule 2, keeps its target, except that a target holding a form the agent does not translate, one that
-  the agent refuses or lists as unsupported, becomes `true` and matches every request that reaches the node. Such a
-  target does not reject the candidate snapshot under R1.
+- **R15** (`translate`, `snapshot`). A node isolated for a reason other than blank text in its own target, under
+  ADR-0100 R10, ADR-0100 R13, or ADR-0090 rule 2, keeps its target, except that a target holding a form the agent does
+  not translate, one that the agent refuses or lists as unsupported, becomes `true` and matches every request that
+  reaches the node. Such a target does not reject the candidate snapshot under R1.
 
 ### Justification
 

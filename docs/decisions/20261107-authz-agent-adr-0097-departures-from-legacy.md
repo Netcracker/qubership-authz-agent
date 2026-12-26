@@ -28,10 +28,10 @@ vlsi
   ADR-0095 R19 and ADR-0095 R21, checks of the claims `realm_access.roles` and `sub` that legacy does not make,
   narrowing departures under ADR-0097 R6, and ADR-0095 R22, the point at which the body is parsed.
 - [authz-agent-ADR-0098: Treat a value the agent could not read as unknown, and read each value once per request](20261107-authz-agent-adr-0098-unknown-values-and-source-calls.md):
-  the departure for a failed source, ADR-0098 R19 item 2, an exception to R3, and ADR-0098 R29, a departure from R1 in
-  the check that a requester may act for another user.
+  the departure for a failed source, ADR-0098 R19 item 2, an exception to ADR-0097 R3, and ADR-0098 R29, a departure
+  from ADR-0097 R1 in the check that a requester may act for another user.
 - [authz-agent-ADR-0099: Answer check/filter with exactly the rows that a check of each row would allow](20261107-authz-agent-adr-0099-filter-as-a-check-of-each-row.md):
-  the departures of `check/filter`, and the exceptions to R7 there.
+  the departures of `check/filter`, and the exceptions to ADR-0097 R7 there.
 - [authz-agent-ADR-0100: Reject a tenant's candidate snapshot whole when it holds a form the agent cannot evaluate](20261107-authz-agent-adr-0100-forms-the-agent-cannot-evaluate.md):
   the forms that legacy evaluates and the agent does not.
 

@@ -22,12 +22,12 @@ kichasov
 - [authz-agent-ADR-0091: Verify tokens before policy evaluation against the keys of trusted issuers](20261029-authz-agent-adr-0091-verify-tokens-before-policy-evaluation.md):
   the verification that makes the claim `tenant-id` usable, and ADR-0091 R14, the readiness conditions.
 - [authz-agent-ADR-0092: Accept any verified token in Authorization and limit a caller that is not M2M to its tenant](20261029-authz-agent-adr-0092-tokens-in-authorization.md):
-  ADR-0092 R4 and R5 compare a caller that is not M2M with the tenant of this record, and ADR-0092 R4 names R22 as its
-  exception before the translation.
+  ADR-0092 R4 and ADR-0092 R5 compare a caller that is not M2M with the tenant of this record, and ADR-0092 R4 names
+  ADR-0093 R22 as its exception before the translation.
 - [authz-agent-ADR-0095: Refuse a check request before policy evaluation](20261029-authz-agent-adr-0095-refuse-before-policy-evaluation.md):
   ADR-0095 R1, the order of the steps before policy evaluation, ADR-0095 R3, the 503 for an `Incoming-Token` whose keys
-  cannot be loaded, ADR-0095 R4, which names R22 as its exception, ADR-0095 R6 and R7, the form of the refusal of R22,
-  and ADR-0095 R16, which indexes its reason code.
+  cannot be loaded, ADR-0095 R4, which names ADR-0093 R22 as its exception, ADR-0095 R6 and ADR-0095 R7, the form of the
+  refusal of ADR-0093 R22, and ADR-0095 R16, which indexes its reason code.
 - [authz-agent-ADR-0096: Choose the token the agent sends by `M2M_AUTH_MODE`](20261105-authz-agent-adr-0096-token-the-agent-sends.md):
   the agent's token, which the call to tenant-manager carries.
 
@@ -48,7 +48,7 @@ evaluation.
 ### Terms
 
 - **Tenant of the decision**: the tenant that R1 selects for a request.
-- **Default tenant**: the tenant that R10 to R14 name.
+- **Default tenant**: the tenant that R10, R11, R13, and R14 name.
 - **Policy source**: the service that the agent pulls policy snapshots from.
 - **Key of the policy data**: the key under which the policy data of a tenant is stored.
 
@@ -134,12 +134,12 @@ rule for every deployment, and a namespace or a kind cluster without tenant-mana
 Before the translation, the key of the default tenant's policy data is not known. A tenant whose key happens to equal
 the untranslated name is a different tenant, and deciding with its policy data could allow what the default tenant's
 policies deny. The comparison of ADR-0092 R4 with the default tenant cannot be made either, because R5 of this record
-compares only with the translated key. The agent cannot answer such a request yet, so it refuses with 503, as ADR-0095
-R3 does when the keys of an `Incoming-Token` cannot be loaded and the tenant of the request cannot be known. The
-translation either finishes or keeps the agent not ready under R11, so a client that reaches the agent in that window
-gets the answer `/ready` gives, and a retry succeeds once the translation is done. A 403 would tell the caller that it
-is outside its tenant, and a denial would read as the decision of a policy; neither is true yet, and a caller retries
-neither (R22).
+compares only with the translated key. The agent cannot answer such a request yet, so it refuses with 503, as
+ADR-0095 R3 does when the keys of an `Incoming-Token` cannot be loaded and the tenant of the request cannot be known.
+The translation either finishes or keeps the agent not ready under R11, so a client that reaches the agent in that
+window gets the answer `/ready` gives, and a retry succeeds once the translation is done. A 403 would tell the caller
+that it is outside its tenant, and a denial would read as the decision of a policy; neither is true yet, and a caller
+retries neither (R22).
 
 Sending the tenant of the decision on outgoing calls keeps a PIP from answering for another tenant than the policies
 evaluate (R7).

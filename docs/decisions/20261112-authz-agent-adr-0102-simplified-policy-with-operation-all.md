@@ -24,7 +24,7 @@ vlsi
 - [authz-agent-ADR-0099: Answer check/filter with exactly the rows that a check of each row would allow](20261107-authz-agent-adr-0099-filter-as-a-check-of-each-row.md):
   the rows that the predicate of a rule gives in `check/filter`.
 - [authz-agent-ADR-0100: Reject a tenant's candidate snapshot whole when it holds a form the agent cannot evaluate](20261107-authz-agent-adr-0100-forms-the-agent-cannot-evaluate.md):
-  the candidate snapshot that R4 rejects, and ADR-0100 R7, the grants a tenant keeps after such a rejection.
+  the candidate snapshot that ADR-0102 R4 rejects, and ADR-0100 R7, the grants a tenant keeps after such a rejection.
 - [authz-agent-ADR-0103: Deny every request of a tenant without a published snapshot, and keep readiness on /ready](20261112-authz-agent-adr-0103-tenant-without-a-snapshot.md):
   ADR-0103 R1, the answer to a tenant whose candidate was rejected at the first pull.
 

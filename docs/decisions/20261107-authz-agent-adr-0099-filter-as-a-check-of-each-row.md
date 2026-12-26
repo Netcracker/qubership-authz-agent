@@ -17,12 +17,12 @@ vlsi
 #### Related ADRs
 
 - [authz-agent-ADR-0097: Answer as legacy access-control, and depart from it only to narrow access or by a recorded decision](20261107-authz-agent-adr-0097-departures-from-legacy.md):
-  ADR-0097 R7, the text of an answer, ADR-0097 R5, the departures that allow more, which R8 here names, and the third
-  defect of meaning.
+  ADR-0097 R7, the text of an answer, ADR-0097 R5, the departures that allow more, which ADR-0099 R8 names, and the
+  third defect of meaning.
 - [authz-agent-ADR-0098: Treat a value the agent could not read as unknown, and read each value once per request](20261107-authz-agent-adr-0098-unknown-values-and-source-calls.md):
-  ADR-0098 R1, the three-valued logic that R3 and R9 here use for the attributes of a resource, ADR-0098 R11, the
-  denial of a resource whose rule depends on a failed source, and ADR-0098 R27, a comparison over a PIP that the agent
-  does not call.
+  ADR-0098 R1, the three-valued logic that ADR-0099 R3 and ADR-0099 R9 use for the attributes of a resource,
+  ADR-0098 R11, the denial of a resource whose rule depends on a failed source, and ADR-0098 R27, a comparison over a
+  PIP that the agent does not call.
 - [authz-agent-ADR-0100: Reject a tenant's candidate snapshot whole when it holds a form the agent cannot evaluate](20261107-authz-agent-adr-0100-forms-the-agent-cannot-evaluate.md):
   ADR-0100 R14, the load bound on the depth of nested sets.
 
@@ -60,10 +60,10 @@ predicate of each rule as its condition on the row, and narrow that set where a 
   gives ALLOW and DENY. A node that gives neither on a row is not applicable to it.
 - **All rows** and **no rows**: the two sets that need no predicate.
 - **Node that can deny**: a rule, a policy, or a set whose outcome, evaluated on this request with its own target taken
-  as true, can be DENY under ADR-0098 R1 or R11. A decision of item 5 or 7 of the unknown values of ADR-0098 can be
-  DENY, so a node with such a decision of its own is a node that can deny, and so is a policy or a set that such a child
-  can make deny. The values of the request are known, and in `check/filter` the attributes of the resource are unknown.
-  A DENY rule whose condition is not false for the subject, and a policy or a set with the algorithm
+  as true, can be DENY under ADR-0098 R1 or ADR-0098 R11. A decision of item 5 or 7 of the unknown values of ADR-0098
+  can be DENY, so a node with such a decision of its own is a node that can deny, and so is a policy or a set that such
+  a child can make deny. The values of the request are known, and in `check/filter` the attributes of the resource are
+  unknown. A DENY rule whose condition is not false for the subject, and a policy or a set with the algorithm
   `DENY_UNLESS_PERMIT` whose children do not allow every row, are such nodes. A DENY rule whose condition is false for
   the subject, and a `DENY_UNLESS_PERMIT` node with a child that allows every row, are not. An ALLOW rule whose
   condition can stay unknown through a failed value is such a node under ADR-0098 R11, and so is a policy or a set with
@@ -84,9 +84,9 @@ predicate of each rule as its condition on the row, and narrow that set where a 
 #### The set of rows
 
 - **R1** (`translate`). The rows that a `check/filter` answer admits are the rows that `check/resource` would allow for
-  the same subject and operation, where the predicate of each rule is its condition on the row. R3, for a condition that
-  stays unknown, R5, R6, R9, R12, and ADR-0098 R23 are the exceptions. ADR-0098 R11 gives the rows of a rule whose
-  condition stays unknown through a failed value.
+  the same subject and operation, where the predicate of each rule is its condition on the row. ADR-0099 R3, for a
+  condition that stays unknown, ADR-0099 R5, ADR-0099 R6, ADR-0099 R9, ADR-0099 R12, and ADR-0098 R23 are the
+  exceptions. ADR-0098 R11 gives the rows of a rule whose condition stays unknown through a failed value.
 - **R2** (`translate`). With A the allowed rows and D the denied rows of the children of a node, the node gets these
   sets:
 
@@ -112,7 +112,7 @@ predicate of each rule as its condition on the row, and narrow that set where a 
 
   A rule with a predicate whose condition is false for the subject gives no rows, even where legacy returns its
   predicate. R9 gives its rows to a rule whose target is an unknown target, and ADR-0098 R11 to a rule whose condition
-  stays unknown because of a failed value. A condition that holds a failed value and that R1 of ADR-0098 settles without
+  stays unknown because of a failed value. A condition that holds a failed value and that ADR-0098 R1 settles without
   it, such as an `OR` with a true operand, gets its row here.
 
   The result of `subject allowed` or `subject denied` over a decision that depends on an unknown value is itself another
