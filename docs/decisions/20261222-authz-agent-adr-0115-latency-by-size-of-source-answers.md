@@ -16,16 +16,12 @@ vlsi
 
 #### Related ADRs
 
-- [authz-agent-ADR-0097: Answer as legacy access-control, and depart from it only to narrow access or by a recorded decision](20261107-authz-agent-adr-0097-departures-from-legacy.md):
-  ADR-0097 R12 defines how the items of a request are counted.
-- [authz-agent-ADR-0098: Treat a value the agent could not read as unknown, and read each value once per request](20261107-authz-agent-adr-0098-unknown-values-and-source-calls.md):
-  it defines the word source, and ADR-0098 R19 and ADR-0098 R20 limit the answer of a source.
+- [authz-agent-ADR-0097: Answer as legacy access-control, and depart from it only to narrow access or by a recorded decision](20261107-authz-agent-adr-0097-departures-from-legacy.md)
+- [authz-agent-ADR-0098: Treat a value the agent could not read as unknown, and read each value once per request](20261107-authz-agent-adr-0098-unknown-values-and-source-calls.md)
 
 ## Context
 
-Until this record, `AGENTS.md` gave every request, bulk included, a budget of 5 ms, and did not say how many entries a
-source returns within it. Legacy access-control states no latency target for a check and no limit on the entries of a
-PIP answer.
+Legacy access-control states no latency target for a check and no limit on the entries of a PIP answer.
 
 The time grows with the entries. The review of PR #205 measured these times at commit `f62df832` with two CPUs:
 
@@ -48,6 +44,7 @@ answer of more than 1200 entries or for a long list in the resource.
 
 ### Terms
 
+- **Source**: as ADR-0098 defines it.
 - **Entry**: one element of the list that a PIP or the entitlements service returns, one permission that the tenant's
   MAPPING tables grant to the subject, or one policy in the answer of the permission scope service.
 - **Decision time**: the median, over repeated runs of a request on two CPUs, of the time from the moment the agent has
@@ -77,8 +74,8 @@ every size to 5 ms would spend work on those cases and delay the release, so the
 the target for them (R2). The 50 ms cover the slowest single check in the table of the Context, a permission scope of
 1200 policies with nine IDs each.
 
-The agent does not control how long a source takes to answer, so the target leaves that wait out. The times in the
-Context were measured on two CPUs, and a benchmark on two CPUs repeats a median without a load-test stand (R1, R2).
+The agent does not control how long a source takes to answer, so the target leaves that wait out. A benchmark on two
+CPUs repeats a median without a load-test stand (R1, R2).
 
 The targets follow the entries that sources return. The caller sends a list in the resource, and a condition that
 compares it with a source answer reads both, so a request with a long one gets no target (R3) instead of a size class of
@@ -87,13 +84,14 @@ its own. A list counts as long above the 50 elements that a source may give in a
 The owner does not want to hold a merge, or to spend much work, on rare cases (R4). A simple fix is still worth making
 at once.
 
-These targets do not relax any limit on the size of an input. An answer over 1200 entries has no latency target (R3),
-and the limits of ADR-0098 R19 and ADR-0098 R20 still bound the memory it takes.
+These targets do not relax any limit on the size of an input. The limits of ADR-0098 R19 and ADR-0098 R20 still bound
+the memory of an answer over 1200 entries, which has no latency target (R3).
 
 ### Alternatives considered
 
-- **A1. Keep 5 ms for every request.** Rejected by R2: a single check over 1200 entries of a GENERAL PIP or 1200
-  policies of a permission scope misses it.
+- **A1. Keep 5 ms for every request, bulk included, whatever the number of entries.** `AGENTS.md` set this budget
+  before, without saying how many entries a source returns within it, and this record reverses it. Rejected by R2: a
+  single check over 1200 entries of a GENERAL PIP or 1200 policies of a permission scope misses it.
 - **A2. Refuse a source answer of more than 50 or 1200 entries.** Legacy decides such a request, and the
   refusal would deny access that legacy grants.
 
@@ -105,6 +103,6 @@ Negative:
 - A request over more than 1200 entries can take any time that the limits on its input allow.
 - A bulk request whose `iterate` compares the permission scope with the resource of the item takes 16 ms for 50 items
   and 32 policies, over R1 (#421).
-- A request with a list of more than 50 elements in a resource can take longer than R2 gives a large request, and has no
-  target (R3). A `check/resource/bulk/operations` request that compares a resource list of 1200 elements with a source
-  answer of the same size, such as `resource.b IS SUBSET subject.g`, takes 146 ms for 50 operations.
+- A request with a list of more than 50 elements in a resource can take longer than R2 gives a large request (R3). A
+  `check/resource/bulk/operations` request that compares a resource list of 1200 elements with a source answer of the
+  same size, such as `resource.b IS SUBSET subject.g`, takes 146 ms for 50 operations.
