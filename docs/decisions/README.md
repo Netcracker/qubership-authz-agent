@@ -11,8 +11,8 @@ other earlier records are prose and stay as they were accepted.
   the other records share.
 - **R1, R2** are the rules. Each record numbers its own rules. A number is never reused, so a rule added later can sit
   out of order under its topic.
-- **A1, A2** are rejected alternatives, each with the rule that rejects it. Code that implements one violates the
-  record.
+- **A1, A2** are rejected alternatives. Where a rule of the record forbids one, the alternative names that rule, and
+  code that implements it violates the rule. An alternative that names no such rule only explains the choice.
 - **O1, O2** are open points: questions a record does not settle yet. A record with an open point cannot be accepted.
 - **Negative** consequences are costs the decision accepts, so they are not defects.
 
@@ -79,7 +79,7 @@ rejects with it, so a change that defers ADR-0091 R21 does not violate ADR-0091 
 | Verdict | Meaning |
 | --- | --- |
 | Conforms | The code meets the rule. |
-| Violates | The change touches the rule and does not meet it. Code that implements a rejected alternative counts too. |
+| Violates | The change touches the rule and does not meet it. Code that implements an alternative that the rule rejects counts too. |
 | Deferred | The change names the rule under `Defers`. |
 | Not touched | The change does not touch the rule. |
 | Cannot tell | The rule does not decide the case, or an open point covers it. |

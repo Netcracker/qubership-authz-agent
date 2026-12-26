@@ -185,8 +185,8 @@ and `PERMIT_OVERRIDES` or `DENY_UNLESS_PERMIT`, so it grows exponentially with t
 2026-11-30 that the load limit and the bound of ADR-0099 R12 item 1 are both 8 levels. Refusing the tenant at load
 refuses `check/resource` with it, so one bound decides both endpoints, and every set that applies counts because the
 load cannot know which targets a request makes true. The owner decided on 2026-12-26 that policy data with a set deeper
-than the limit is invalid as a whole: the agent rejects the candidate, and authz-policy-admin does not accept such data
-in a write, by the same limit (R14).
+than the limit is invalid as a whole, so the agent rejects the candidate (R14). The owner wants the same limit for a
+write to authz-policy-admin, and the rule for that write belongs to a record about that service.
 
 The `status` of a nested set does not take it out of the count, because legacy evaluates a nested set whose `status` is
 DRAFT, ARCHIVED, or INACTIVE (`r29structure-status-draft-nested-*`, `r29structure-status-archived-nested-*`,

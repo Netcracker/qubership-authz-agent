@@ -318,26 +318,26 @@ number that prints as `Infinity` too (R15).
 
 ### Alternatives considered
 
-- **A1. Compare every number by its text, as legacy does.** `5.50` against `5.5` and `5` against `5.0` would then depend
-  on formatting.
-- **A2. Read only the literals as a `Double`.** It makes `5.50` equal `5.5` and keeps `5` unequal to `5.0`, which
-  depends on formatting just the same.
-- **A3. Read every number from the document's text exactly.** It makes `1e400 > 5` true, and the golden
-  `r28reach-num-greater` pins it false.
-- **A4. Compare two strings by value.** `"007"` would equal `"7"`, and identifiers are strings. Two numeric strings
+- **A1. Compare two strings by value.** `"007"` would equal `"7"`, and identifiers are strings. Two numeric strings
   therefore keep the legacy gap where `"5.0" <= "5"` and `"5.0" >= "5"` hold and `"5.0" == "5"` does not.
-- **A5. Fall back to text for a string that `new BigDecimal` refuses.** It differs from the strict rule only for
+- **A6. Fall back to text for a string that `new BigDecimal` refuses.** It differs from the strict rule only for
   `1e400 == 'Infinity'`, which holds in legacy because `Double.toString` prints an overflow as `Infinity`.
-- **A6. Read only ASCII digits in a string.** `new BigDecimal` reads digits of any script, and a second reader for `==`
+- **A7. Read only ASCII digits in a string.** `new BigDecimal` reads digits of any script, and a second reader for `==`
   would let it disagree with `<` on such a string.
-- **A7. Make an order comparison over a number from a PIP always false.** Rejected by R12: it makes a limit from a PIP
+- **A8. Compare every number by its text, as legacy does.** `5.50` against `5.5` and `5` against `5.0` would then depend
+  on formatting.
+- **A9. Read only the literals as a `Double`.** It makes `5.50` equal `5.5` and keeps `5` unequal to `5.0`, which
+  depends on formatting just the same.
+- **A10. Read every number from the document's text exactly.** It makes `1e400 > 5` true, and the golden
+  `r28reach-num-greater` pins it false.
+- **A11. Make an order comparison over a number from a PIP always false.** Rejected by R12: it makes a limit from a PIP
   unusable and gives `<=` another meaning than `==` over one value. This reverses the choice of the owner on 2026-11-29,
   made because such a comparison grants nothing through itself.
-- **A8. Give a comparison over a number from a PIP a failed value of ADR-0098.** Rejected by R12: it denies the resource
+- **A12. Give a comparison over a number from a PIP a failed value of ADR-0098.** Rejected by R12: it denies the resource
   although the source answered normally.
-- **A9. Test the text of a number that prints as `Infinity` against the pattern of `MATCH`, as legacy does.** Rejected
+- **A13. Test the text of a number that prints as `Infinity` against the pattern of `MATCH`, as legacy does.** Rejected
   by R15: a pattern would then match one number and no other.
-- **A10. Make `NOT MATCH` over an operand that is not a string the opposite of `MATCH`.** Rejected by R15: an ALLOW rule
+- **A14. Make `NOT MATCH` over an operand that is not a string the opposite of `MATCH`.** Rejected by R15: an ALLOW rule
   whose only comparison is `resource.x NOT MATCH secret*` would allow a resource with `x` equal to `5`, which legacy
   denies.
 
