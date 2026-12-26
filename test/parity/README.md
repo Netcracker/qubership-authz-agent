@@ -15,9 +15,11 @@ They cannot be regenerated from this repository. If you change authz-agent
 behaviour in a way that alters the answers to these cases, leave the goldens
 as recorded and add an entry to
 [`suite/accepted_divergences.go`](suite/accepted_divergences.go) that names
-the ADR rule allowing the departure, as ADR-0097 R8 and R10 require. A
-defect of the agent goes to the list of known defects instead, as
-"Goldens, accepted divergences, and the divergence backlog" describes. The
+the ADR rule allowing the departure, as ADR-0097 R8 and ADR-0097 R10
+require. A change that moves an answer away from its golden without such a
+rule is a regression: fix it. "Goldens, accepted divergences, and the
+divergence backlog" says what to do with a case that the agent answered
+wrongly before the change. The
 goldens are evidence of which cases the authz-agent matches the legacy service
 on; they are not a test oracle that can be refreshed
 without access to the original service.
@@ -92,22 +94,29 @@ differs are listed in
 [`suite/accepted_divergences.go`](suite/accepted_divergences.go), each with
 a `Decision` that names the ADR rule allowing the departure.
 
-When authz-agent behaviour changes in a way that affects a previously-green
-case:
+When the agent answers a case differently from its golden, one of these
+applies:
 
-- If an ADR rule allows the departure: add an entry to
+- An ADR rule allows the departure: add an entry to
   `accepted_divergences.go` whose `Decision` names that rule (ADR-0097 R8),
   and mark it as allowing more if the agent allows what the golden denies
   (ADR-0097 R9). Until an entry has a field for that mark, say so in its
   `Reason`. A legacy bug that allows access is kept until a rule names it (ADR-0097 R1).
-- If the difference is a defect of the agent that an open issue reports and
-  the agent allows nothing the golden denies: add an entry to the list of
-  known defects that names the issue (ADR-0097 R11). The change that fixes
-  the defect removes the entry. Until the suite has that list, file the issue
-  and leave the case failing.
-- If the new behaviour is a regression: fix the regression.
-- The golden files themselves should not be edited — they are the record of
-  what the legacy service did, not a living test spec.
+- No ADR rule allows the difference, and before your change the agent answered
+  the case as its golden records, or differed from it only as an ADR rule
+  allows: this is a regression. Fix it. It gets no entry, even if an issue
+  reports it.
+- No ADR rule allows the difference, and the agent answered the case wrongly
+  before your change too, as it can for a golden that your change adds: this is
+  an older defect of the agent. File an issue unless one already reports it. If
+  the agent allows nothing that the golden denies, add an entry to the list of
+  known defects that names the issue and records the agent's answer
+  (ADR-0097 R11). The change that fixes the defect removes the case from the
+  list. If the agent allows more, or the suite does not have that list yet,
+  leave the case failing until the defect is fixed.
+
+The golden files themselves should not be edited — they are the record of
+what the legacy service did, not a living test spec.
 
 ## Directory layout
 

@@ -63,6 +63,9 @@ meaning and only toward less access, and record every other departure in an ADR 
      taken as its condition on the row, as in ADR-0099 R1.
 - **Narrowing departure**: a departure where every resource the agent allows, legacy allows too, and every row the
   agent's filter admits, the legacy filter admits too.
+- **Defect of the agent**: an answer of the agent that differs from the legacy answer where neither R2 nor a rule of an
+  ADR allows the difference. A defect of meaning, and any other defect of legacy, is a property of the legacy answer and
+  not a defect of the agent.
 
 ### Rules
 
@@ -108,16 +111,20 @@ meaning and only toward less access, and record every other departure in an ADR 
   `test/parity/suite/accepted_divergences.go`, and the `Decision` of the entry names the ADR and the rule that allow the
   departure, as `ADR-0097 R3`. An entry without such a rule fails the suite. A normalization in the comparison of the
   suite that removes only an order that R7 excludes from the legacy answer is not a departure and needs no entry; any
-  other normalization that hides a difference needs one. R11 states the exception for a known defect.
+  other normalization that hides a difference needs one. R11 states the exception for a known defect of the agent.
 - **R9** (`parity`). An entry whose agent answer allows a resource or a row that the golden denies is marked as allowing
   more (`AllowsMore`), and its `Decision` names a rule under R5.
 - **R10** (`parity`). A golden stays as it was recorded when the agent departs from it. The agent's answer goes into
   the entry, never into the golden.
 - **R11** (`parity`). A parity case that the agent answers differently from its golden because of a defect of the agent
-  may have an entry in a list of known defects, kept apart from the entries of R8, instead of an entry under R8. The
-  entry names the issue that reports the defect, and an entry without an issue fails the suite. An agent answer that
-  allows a resource or a row that the golden denies fails the suite whatever the list holds. An entry whose cases the
-  agent all answers as their goldens fails the suite, so the change that fixes the defect removes the entry.
+  may have an entry in a list of known defects, kept apart from the entries of R8, instead of an entry under R8. Only a
+  case that the agent already answered wrongly before the change that adds the entry may have one. A golden that the
+  change adds is such a case where the agent without the rest of the change answers it wrongly too. Where the agent,
+  before the change, answered a case as its golden or as its entry under R8 records, the case gets no entry in this
+  list, whether or not an issue reports the defect. The entry names the issue that reports the defect, and an entry
+  without an issue fails the suite. The entry records the agent's answer to each of its cases, and any other answer
+  fails the suite, the answer of the golden included, so the change that fixes the defect removes the case from the
+  list. An agent answer that allows a resource or a row that the golden denies fails the suite whatever the list holds.
 
 #### The size of a request
 
@@ -175,9 +182,9 @@ meaning and only toward less access, and record every other departure in an ADR 
 
 ### Justification
 
-A project that tuned its policies against legacy relies on today's denials as much as on its permissions, so the
-default is the legacy answer, defects included (R1). A defect that allows access is still kept until someone decides to
-remove it, because removing it can break a project that, knowingly or not, depends on it.
+A project that tuned its policies against legacy relies on today's denials as much as on its permissions, so the default
+is the legacy answer, the defects of legacy included (R1). A legacy defect that allows access is still kept until
+someone decides to remove it, because removing it can break a project that, knowingly or not, depends on it.
 
 A defect of meaning is different: the same request gets different answers from equivalent policy data, so no project
 can rely on any one of them. Removing it toward less access cannot open anything a project expects closed (R2). The
@@ -199,10 +206,12 @@ rule in each entry turns the list of entries into a list of decisions, and a rev
 rather than a free-text reason (R8). The goldens are the evidence of what legacy did, so they are never edited to match
 the agent (R10).
 
-A defect is not a decision, so its entry names no rule. Keeping it apart, with its issue, stops a defect from reading
-as an accepted departure, and keeps a profile that runs every case in CI from failing on a difference whose fix is
-already filed. A defect that allows more could open data, so a list of defects never accepts it, and an entry that the
-fix makes stale fails the suite until it is removed (R11).
+A defect of the agent is not a decision, so its entry names no rule. Keeping it apart, with its issue, stops the defect
+from reading as an accepted departure, and keeps a profile that runs every case in CI from failing on a difference whose
+fix is already filed. A list that also took a case that the change itself broke would let a regression pass with an
+issue in place of a fix, so only an older defect gets an entry. The recorded answer catches a listed case whose answer
+changes a third way, and an entry that the fix makes stale. A defect of the agent that allows more could open data, so
+the list never accepts it (R11).
 
 One request of the agent has to fit the memory and the time of one decision. The limit is above the size of a bulk
 request in production, which `AGENTS.md` states, so it refuses no request a project sends today. The owner approved the
