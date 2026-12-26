@@ -22,12 +22,12 @@ is reviewed.
   the same document model, `internal/jsonvalue`, keeps the text of every number, from which this record reads the
   value, and its evaluator decides which paths find nothing, by which R14 defines an absent attribute.
 - [authz-agent-ADR-0097: Answer as legacy access-control, and depart from it only to narrow access or by a recorded decision](20261107-authz-agent-adr-0097-departures-from-legacy.md):
-  ADR-0097 R3 and ADR-0097 R5, under which R12, R14, and R15 depart from legacy.
+  ADR-0097 R3 and ADR-0097 R5, under which R14 and R15 depart from legacy, and R12 under ADR-0097 R5 alone.
 - [authz-agent-ADR-0098: Treat a value the agent could not read as unknown, and read each value once per request](20261107-authz-agent-adr-0098-unknown-values-and-source-calls.md):
-  the failed values, which R11 gives to some comparisons and R12 leaves to ADR-0098 R1, item 9 of the unknown values,
-  the lists from a source or the MAPPING tables that R13 refuses, ADR-0098 R20, which states what such a list does in
-  the permission scope, and ADR-0098 R18 and ADR-0098 R21, the comparisons over entitlements and over the permission
-  scope that R11, R14, and R15 name.
+  the failed values, which R11 gives to some comparisons, item 9 of the unknown values, the lists from a source or the
+  MAPPING tables that R13 refuses, ADR-0098 R20, which states what such a list does in the permission scope, and
+  ADR-0098 R18 and ADR-0098 R21, the comparisons over entitlements and over the permission scope that R11, R12, R14, and
+  R15 name.
 
 ## Context
 
@@ -106,24 +106,40 @@ needs a rule for what an operand is, and the parity goldens pin most of those ru
   right (`g16-in-037`, `g16-not-in-044`). In each case the comparison stands in the only ALLOW rule, so none of them
   shows whether legacy ends only the rule there or fails the whole decision. The cases declare no jsonPath either, so
   none of them shows what legacy does with a list that a jsonPath selected.
-- `<`, `<=`, `>`, and `>=` with a number that a jsonPath of a GENERAL PIP selected, on either side, stop the condition
-  there. So `resource.amount <= subject.limit OR resource.a == 'y'` denies, while
-  `resource.a == 'y' OR resource.amount <= subject.limit` allows the same resource (`nv-number-amount-at-most-the-pip`,
-  `nv-number-pip-at-least-the-amount`, each with its `-control` case). With a PIP that reads `$.maxAmount` from
+- Legacy stops the condition at some comparisons over a number or a boolean that a GENERAL PIP returned, where the same
+  number or boolean of a resource attribute lets it go on. It stops under `<=`, `>=`, `==` with a string, and
+  `IS NOT NULL` at a number that a jsonPath selected: `resource.amount <= subject.limit OR resource.a == 'y'` denies,
+  while `resource.a == 'y' OR resource.amount <= subject.limit` allows the same resource
+  (`nv-number-amount-at-most-the-pip`, `nv-number-pip-at-least-the-amount`, `nv-number-pip-equals-the-string`,
+  `nv-number-pip-is-not-null`, each with its `-control` case). With a PIP that reads `$.maxAmount` from
   `{"maxAmount": 1000}`, `resource.amount <= subject.parityMetaMaxAmount` denies a resource with `amount` equal to 500
-  (`general-pip-dict`). The same selected number stops the condition under `==` with a string and under `IS NOT NULL`
-  too (`nv-number-pip-equals-the-string`, `nv-number-pip-is-not-null`). Under `!=` with a string, a selected number and
-  a selected boolean each deny the resource even beside an ALLOW rule whose condition is `true`
+  (`general-pip-dict`). In these cases the comparison stands in the only ALLOW rule, so none of them shows whether
+  legacy ends only the rule there or fails the whole decision. Under `!=` with a string, a selected number and a
+  selected boolean each deny the resource even beside an ALLOW rule whose condition is `true`
   (`non-string-pip-beside-allow-permit-unless-deny` and `non-string-pip-beside-allow-deny-overrides`, requests
-  `number-allow-beside-allow` and `boolean-allow-beside-allow`), so there legacy fails the whole decision. A GENERAL PIP
-  whose whole body is `true` does not stop the condition under the order operators:
-  `'v' < subject.p OR resource.a == 'y'` allows a resource with `a` equal to `y` (`z26-g-002`). No golden records a
-  boolean that a jsonPath selected under them. With a PIP whose whole body is the number `5` and a resource attribute
-  that is an empty list, `resource.x <= subject.p OR resource.a == 'y'` allows with `a` equal to `y` (`z26-g-012`); no
-  golden compares such a body with a number. In the `nv-number-*` cases and in `general-pip-dict` the comparison stands
-  in the only ALLOW rule, so none of them shows whether legacy ends only the rule there or fails the whole decision. The
-  legacy code reads the answer of a FILTERED PIP by the same path as the answer of a GENERAL PIP, but no golden records
-  a number or a boolean of a FILTERED PIP.
+  `number-allow-beside-allow` and `boolean-allow-beside-allow`), so there legacy fails the whole decision. No golden
+  records a selected number or boolean under another operator, or a selected boolean under any operator but `!=`.
+- A number or a boolean that is the whole body of the answer of a GENERAL PIP does not stop the condition under the
+  order operators (`z26-g-002`, `z26-g-012`), `==` and `!=` (`z26-g-009`, `z26-g-028`), `IN` and `NOT IN`
+  (`g21-num-in-in-an-allow-rule`, `op58-scalar-body-not-in`), `CONTAINS` and `NOT CONTAINS`
+  (`g21-num-contains-in-an-allow-rule`, `z26-g-065`), or `IS SUBSET` and `IS NOT SUBSET` (`q18-five-body-is-subset`,
+  `q19-five-body-is-not-subset`). Under `IN`, `CONTAINS`, `CONTAINS ANY`, and `IS SUBSET` it matches nothing, not even
+  its own text: with the body `5`, `subject.p IN '5','x'`, `subject.p CONTAINS '5'`, `subject.p CONTAINS ANY '5','x'`,
+  and `subject.p IS SUBSET resource.x` with an `x` of `["5"]` are false (`g21-num-in-in-an-allow-rule`,
+  `g21-num-contains-in-an-allow-rule`, `g21-num-contains-any-in-an-allow-rule`, `q18-five-body-is-subset`), and so is
+  `resource.x CONTAINS subject.p` with that `x` (`q19-five-body-on-the-right-of-contains`). `NOT IN`, `NOT CONTAINS`,
+  and `IS NOT SUBSET` are true there (`op58-scalar-body-not-in`, `op58-scalar-body-not-in-deny`,
+  `g21-num-not-contains-in-an-allow-rule`, `q19-five-body-is-not-subset`). The number `5` of a resource attribute
+  matches `'5'` under these operators (`v16-contains-101`, `v16-not-contains-017`, `v17-is-subset-038`,
+  `v17-is-not-subset-041`). No golden compares such a body with a number under an order operator, or with an equal value
+  under `==` or `!=`. Legacy does stop at such a body on the right of `CONTAINS ANY` and `NOT CONTAINS ANY`
+  (`z26-g-066`, `z26-g-064`, `z26-g-072`, `z26-g-070`), where it fails the whole decision under `NOT CONTAINS ANY`: a
+  DENY rule whose only condition is `resource.items[0].x NOT CONTAINS ANY subject.p`, with `5` on both sides, denies the
+  resource (`x19-r17-residual-030-in-a-deny-rule`). It stops too at the body `true` under `IS NOT EMPTY` (`c20-006775`)
+  and on the left of `NOT MATCH` (`z26-g-016`). The number 5 of a resource attribute on the right of `CONTAINS ANY` does
+  not stop the condition (`v16-contains-any-121`), and `IS NOT EMPTY` over a number or a boolean of a resource attribute
+  is true (`vm-is-not-empty-alone`). The legacy code reads the answer of a FILTERED PIP by the same path as the answer
+  of a GENERAL PIP, but no golden records a number or a boolean of a FILTERED PIP.
 
 These goldens are consistent with one assumption: legacy reads the request with Jackson in its default configuration, an
 integer as `Integer`, `Long`, or `BigInteger` and any other number as `Double`, and each operator works on that object:
@@ -143,11 +159,11 @@ that holds a number reads as one value.
 ## Decision
 
 We will read every operand once into the Java value legacy holds, and define every operator over that value. There are
-five exceptions. We will compare a number with a number or a string by value, where legacy compares their texts. The
-order operators over a number or a boolean that a GENERAL or FILTERED PIP returned are false (R12), and so are a
-comparison over an attribute that the resource does not hold (R14) and `MATCH` or `NOT MATCH` over an operand that is
-neither a string nor a number whose value is infinite (R15). A comparison that reads one value from a PIP answer that is
-a list of one element other than a string is a failed value (R11).
+five exceptions. We will compare a number with a number or a string by value, where legacy compares their texts. A
+number or a boolean that a GENERAL or FILTERED PIP returned compares as the same number or boolean of a resource
+attribute, where legacy denies at some of these comparisons and finds no match at others. A comparison over an attribute
+that the resource does not hold is false, and so is `MATCH` or `NOT MATCH` over an operand that is not a string. A
+comparison that reads one value from a PIP answer that is a list of one element other than a string is a failed value.
 
 The value of an operand:
 
@@ -159,7 +175,7 @@ The value of an operand:
   exceptions for a list of a PIP;
 - a string, a boolean, and an object are themselves.
 
-The operators, where R11, R12, R14, or R15 does not decide the comparison:
+The operators, where R11, R14, or R15 does not decide the comparison:
 
 - `==` between two numbers holds when `new BigDecimal(String.valueOf(v))` of each compares equal, and between two
   numbers whose value is the same infinity.
@@ -204,19 +220,27 @@ that number alone.
   values, where the agent compares the value `5`. No golden records a list that repeats an element other than a string,
   such as `[true, true]`. If legacy fails on it as on `[true]`, reading it as one value allows more under ADR-0097 R5
   too.
-- **R12** (`translate`). A comparison under `<`, `<=`, `>`, or `>=` is false where either operand is a number or a
-  boolean that a GENERAL or FILTERED PIP returned and the other operand is neither a failed value of ADR-0098 nor a key
-  of the permission scope for which ADR-0098 R21 makes the result a failed value, and the agent evaluates the rest of
-  the condition. The exception is a comparison whose other operand is a list for which R11 makes the result a failed
-  value: that result stays a failed value. An attribute of the resource during `check/filter` is not a failed value, so
-  the comparison is false there too. Where legacy stops at such a comparison of a number, an ALLOW rule whose condition
-  ADR-0098 R1 settles as true without the comparison, such as `resource.amount <= subject.limit OR resource.a == 'y'`
-  with `a` equal to `y`, allows a resource that legacy denies, and this departure allows more under ADR-0097 R5. No
-  golden records whether legacy ends only the rule there or fails the whole decision. If it fails the decision, the
-  agent also allows a resource that the rest of the policies allow without that rule, whatever the effect of the rule,
-  and legacy denies it: the departure allows more there too. No golden records what legacy does at a boolean that a
-  jsonPath selected, or at a value that a FILTERED PIP returned. Where legacy stops there, the departure allows more in
-  the same cases as for a number of a GENERAL PIP.
+- **R12** (`translate`). The agent compares a number or a boolean that a GENERAL or FILTERED PIP returned, as the whole
+  body of the answer or as the value that its jsonPath selects, under every operator as it compares the same number or
+  boolean of a resource attribute. With the number `1000` from the PIP, `subject.p == '1000'`, `subject.p IS NOT NULL`,
+  and `resource.amount <= subject.p` for an `amount` of `500` are true, and `subject.p NOT IN '1000','x'` and
+  `subject.p MATCH 1*` are false (R15 for `MATCH`). A result that is a failed value because of the other operand, under
+  R11, ADR-0098 R21, or item 8 of the unknown values of ADR-0098, stays one. Legacy denies at some of these comparisons,
+  so the agent can allow a resource that legacy denies, and this departure allows more under ADR-0097 R5: an ALLOW rule
+  can hold through the comparison or through another operand of an `OR`, and where legacy fails the whole decision, the
+  rest of the policies can allow the resource whatever the comparison gives. Legacy also finds no match for a whole body
+  that is a number or a boolean where the agent finds one, under `IN`, `NOT IN`, `CONTAINS`, `NOT CONTAINS`,
+  `CONTAINS ANY`, `IS SUBSET`, and `IS NOT SUBSET`. With the body `5`, the ALLOW rule `subject.p IN '5','x'` applies in
+  the agent and not in legacy (`g21-num-in-in-an-allow-rule`), and the DENY rule `subject.p NOT IN '5','b'` applies in
+  legacy and not in the agent (`op58-scalar-body-not-in-deny`), so both allow more. An ALLOW rule with that `NOT IN`
+  allows less (`op58-scalar-body-not-in`). The goldens record the denial of legacy at a number that a jsonPath selected
+  under `<=`, `>=`, `==`, and `IS NOT NULL` (`nv-number-*`, `general-pip-dict`), at a number and a boolean that a
+  jsonPath selected under `!=` (`non-string-pip-beside-allow-permit-unless-deny`,
+  `non-string-pip-beside-allow-deny-overrides`), and at a whole body that is a number or a boolean on the right of
+  `CONTAINS ANY` and `NOT CONTAINS ANY` (`z26-g-066`, `z26-g-064`, `z26-g-072`, `z26-g-070`) and the boolean `true`
+  under `IS NOT EMPTY` (`c20-006775`). No golden records a number or a boolean that a jsonPath selected under the other
+  operators, or one that a FILTERED PIP returned. Where legacy denies or finds no match there, the departure allows more
+  there too.
 - **R13** (`translate`). A **crowded list** holds elements that are written differently and can all equal one value
   under this record, such as the numbers `"1"`, `"1.0"`, and `"01"` written as strings, or a list and a string with the
   same text, so many of them that looking that value up among the elements takes more steps than the agent's limit
@@ -255,33 +279,34 @@ that number alone.
   `subject.p < resource.x` with the PIP body `[null]`, the agent also allows a resource that the rest of the policies
   allow without that rule, whatever the effect of the rule. All these departures allow more under ADR-0097 R5.
 - **R15** (`translate`). A comparison under `MATCH` or `NOT MATCH` is false where its left operand is not a string, such
-  as a number, a boolean, `null`, a list, or an object, and the agent evaluates the rest of the condition or of the
-  target. The exception is a number whose value under this record is `Infinity` or `-Infinity`, such as `1e400`: `MATCH`
-  and `NOT MATCH` test that text, as in legacy, and O3 asks whether they should. An integer is its digits however long
-  it is, so the comparison over it is false. A comparison whose left operand is a failed value of ADR-0098, or whose
-  result R11 or ADR-0098 R21 makes a failed value, stays one. During `check/filter` an attribute of the resource is an
-  unknown value of ADR-0098, so the comparison over it is unknown. Where legacy ends the rule at the comparison, or does
-  not apply the node whose target holds it, an ALLOW rule whose condition holds without the comparison, such as one with
-  the condition `resource.x MATCH v* OR resource.a == 'y'` for a resource with `x` equal to the number `5` and `a` equal
-  to `y`, allows a resource that legacy denies. A rule, a policy, or a policy set whose target holds without the
-  comparison can do so too. No golden records `MATCH` or `NOT MATCH` over a number or a boolean that a jsonPath of a
-  GENERAL PIP selected or that a FILTERED PIP returned. If legacy fails the whole decision there, the agent also allows
-  a resource that the rest of the policies allow without that rule, whatever the effect of the rule. These departures
-  allow more under ADR-0097 R5.
+  as a number, a boolean, `null`, a list, or an object, whichever source it comes from, and the agent evaluates the rest
+  of the condition or of the target. A number is not a string whatever its value prints as, so both are false over
+  `1e400`, whose text is `Infinity`. A comparison whose left operand is a failed value of ADR-0098, or whose result R11
+  or ADR-0098 R21 makes a failed value, stays one. During `check/filter` an attribute of the resource is an unknown
+  value of ADR-0098, so the comparison over it is unknown. Where legacy ends the rule at the comparison, or does not
+  apply the node whose target holds it, an ALLOW rule whose condition holds without the comparison, such as one with the
+  condition `resource.x MATCH v* OR resource.a == 'y'` for a resource with `x` equal to the number `5` and `a` equal to
+  `y`, allows a resource that legacy denies. A rule, a policy, or a policy set whose target holds without the comparison
+  can do so too. Legacy tests the text of a number whose value is `Infinity` or `-Infinity`, so there a DENY rule with
+  the condition `resource.x MATCH Inf.*` applies to an `x` of `1e400` (`ol69-match-infinity-deny`). In the agent that
+  rule does not apply, and an ALLOW rule beside it can allow the resource. No golden records `MATCH` or `NOT MATCH` over
+  a number or a boolean that a jsonPath of a GENERAL PIP selected or that a FILTERED PIP returned. If legacy fails the
+  whole decision there, the agent also allows a resource that the rest of the policies allow without that rule, whatever
+  the effect of the rule. These departures allow more under ADR-0097 R5.
 
 ### Justification
 
 - One reading per source, with operators defined over it, leaves no special case per operator other than those of R11,
-  R12, R14, and R15. The overflow case needs a rule only for `MATCH` (R15). For the order operators, and for `==` with a
-  string, it needs none, because `Infinity` is a text `BigDecimal` refuses, and the key and the number of one record
-  cannot disagree. The definition of `==` between two numbers names two equal infinities.
-- Legacy stops at a number that a jsonPath of a GENERAL PIP selected under the order operators, so whether an `OR`
-  allows depends on which operand legacy reads first. ADR-0097 R3 does not let the agent reproduce that point. A false
-  comparison gives the recorded answer of an ALLOW rule that the comparison alone decides, and legacy does not stop at a
-  whole body `true` either. Comparing by value would open access that legacy never gave, such as `500 <= 1000` with the
-  limit from a PIP. The owner chose a false comparison on 2026-11-29 over a failed value of ADR-0098, which would make a
-  DENY rule over the comparison alone deny, where legacy does not apply it if it ends only the rule. With a failed value
-  on the other side, the comparison stays unknown, so ADR-0098 R11 still denies through the failed source (R12).
+  R14, and R15. The overflow case needs no rule for the order operators or for `==` with a string, because `Infinity` is
+  a text `BigDecimal` refuses, and the key and the number of one record cannot disagree. The definition of `==` between
+  two numbers names two equal infinities.
+- A policy author should not have to know where a number came from: `resource.amount <= subject.limit` reads the same
+  whether the limit is a claim, an attribute, or an answer of a PIP. The owner decided on 2026-12-26 that one rule
+  covers them all, although the agent then allows what legacy denied, such as an `amount` of 500 under a limit of 1000
+  from a PIP (R12). Two other answers were rejected. An order comparison over such a number that is always false, which
+  the owner had chosen on 2026-11-29 because it grants nothing through the comparison itself, makes a limit from a PIP
+  unusable and gives `<=` another meaning than `==` over one value. A failed value of ADR-0098 denies the resource
+  although the source answered normally.
 - Whether an `OR` over an absent attribute allows depends in legacy on which operand it reads first, and ADR-0097 R3
   does not let the agent reproduce that point. The owner decided on 2026-09-22 that a comparison over an absent
   attribute is false. A negated operator is false too, because legacy does not apply a rule whose only comparison is
@@ -289,9 +314,10 @@ that number alone.
   owner decided on 2026-12-26 that the comparison is false beside a failed operand too, in any order: it would be false
   for every value of the other operand, so the failure does not change its result, as in `false AND unknown` (R14).
 - Whether an `OR` over `MATCH` allows depends in legacy on the order of its operands too, where the left operand of
-  `MATCH` is not a string. The owner decided on 2026-12-26 that `MATCH` and `NOT MATCH` are both false there. If
-  `NOT MATCH` were the opposite of `MATCH`, an ALLOW rule whose only comparison is `resource.x NOT MATCH secret*` would
-  allow a resource with `x` equal to `5`, which legacy denies (R15).
+  `MATCH` is not a string. The owner decided on 2026-12-26 that `MATCH` and `NOT MATCH` are both false there, over a
+  number that prints as `Infinity` too. Testing that text, as legacy does, was rejected: a pattern would then match one
+  number and no other. If `NOT MATCH` were the opposite of `MATCH`, an ALLOW rule whose only comparison is
+  `resource.x NOT MATCH secret*` would allow a resource with `x` equal to `5`, which legacy denies (R15).
 - Two numbers compared by value match what a policy author writes. JSON serializers differ on whether 5 prints as `5`
   or `5.0`, and a decision should not change with the serializer.
 - A string compared with a number by value makes `==` agree with `<` and `>`, which read the string as a number
@@ -339,7 +365,7 @@ that number alone.
 - A number that is not written as an integer and has more digits than a `Double` holds is the `Double` under every
   operator: `0.300000000000000010` equals `0.3` and is not greater than it, and `1e-400` is `0`.
 - A number whose value is `Infinity` or `-Infinity`, such as `1e400`, prints as that text, which `BigDecimal` refuses.
-  It orders against nothing, and equals another such number of the same sign.
+  It orders against nothing, equals another such number of the same sign, and matches no pattern (R15).
 - The agent gives a different answer from legacy wherever a golden compares a number with a number or a string of
   another spelling. A replay of the executable specification counts 64 such answers. Two numbers account for 35, among
   them `c1-number-literal/float`, `vn2-*`, `vm-*-decimal-integral`, and the `sp44` and `sp46` trailing-zero and
@@ -347,13 +373,12 @@ that number alone.
   `x16-decimal-text-*`, and the `sp46` HEADER and GENERAL string cases. `r28reach-num-infinity-text` and
   `r28reach-num-negative-infinity-text` account for the last 2. The parity suite has to record them as accepted
   divergences.
-- A number that a GENERAL or FILTERED PIP returned gets a different answer under `<`, `<=`, `>`, and `>=` wherever the
-  rest of the condition decides the rule (R12). A DENY rule whose condition is the comparison alone does not apply. With
-  `a` equal to `y`, the DENY rule `resource.amount <= subject.limit OR resource.a == 'y'` applies, where legacy stops at
-  the comparison, and the ALLOW rule with that condition allows, where legacy denies. The parity cases
-  `nv-number-amount-at-most-the-pip` and `nv-number-pip-at-least-the-amount` record the legacy answer for a GENERAL PIP.
-  A whole body `true` gets the legacy answer, and no golden records the legacy answer for a boolean that a jsonPath
-  selected.
+- A comparison over a number or a boolean that a GENERAL or FILTERED PIP returned gets a different answer wherever
+  legacy denies at it or finds no match for it (R12). With the limit `1000` from a jsonPath of a PIP, the ALLOW rule
+  `resource.amount <= subject.limit` allows an `amount` of 500, where legacy denies, and a DENY rule with that condition
+  applies. With the whole body `5`, the ALLOW rule `subject.p NOT IN '5','b'` denies, where legacy allows
+  (`op58-scalar-body-not-in`). The parity suite has to record `general-pip-dict`, the `nv-number-*` cases, and the other
+  cases that R12 names as accepted divergences wherever the two answers differ.
 - A rule that compares an absent attribute gets a different answer wherever the rest of its condition or target holds
   (R14). With `a` equal to `y` and no `x`, the ALLOW rule `resource.x == 'v' OR resource.a == 'y'` allows, where legacy
   denies (`s10-absent-or-true`), and the DENY rule with that condition applies, where legacy ends it. With a failed
@@ -362,29 +387,12 @@ that number alone.
 - A rule with `MATCH` or `NOT MATCH` over an operand that is not a string gets a different answer wherever the rest of
   its condition or target holds (R15). With `x` equal to `5` and `a` equal to `y`, the ALLOW rule
   `resource.x MATCH v* OR resource.a == 'y'` allows, where legacy denies (`vm-match-or`), and the DENY rule with that
-  condition applies, where legacy ends it.
+  condition applies, where legacy ends it. With `x` equal to `1e400`, the ALLOW rule
+  `resource.x MATCH Inf.* OR resource.a == 'y'` denies a resource with `a` equal to `n`, where legacy allows
+  (`ol69-match-infinity`), and the DENY rule `resource.x MATCH Inf.*` does not apply (`ol69-match-infinity-deny`).
 - The rule that a list of the subject or of a PIP compares without order or repeats follows the reading of a resource
   attribute, not a golden. A golden that shows legacy comparing such a list in order revises that rule.
 - The Java text of a list that a structure compares with a string keeps the document's order and repeats, where the
   text of a `HashSet` follows its hash order and drops repeats. The agent does not reproduce that text: `[2, 1]`
   equals `"[2, 1]"` and `[1, 1]` equals `"[1, 1]"`, where legacy prints `[1, 2]` and `[1]`. The parity suite has to
   record a golden that depends on that text as an accepted divergence.
-
-## Open points
-
-- **O1.** What the agent does with a number or a boolean that a jsonPath of a GENERAL PIP selected or that a FILTERED
-  PIP returned, under `==` or `!=` with a string and under `IS NOT NULL`. Legacy stops at a selected number under `==`
-  and `IS NOT NULL` as well as under the order operators (`nv-number-pip-equals-the-string`,
-  `nv-number-pip-is-not-null`). Under `!=` it denies for a number and for a boolean, also beside an ALLOW rule that
-  holds (`non-string-pip-beside-allow-permit-unless-deny` and `non-string-pip-beside-allow-deny-overrides`, requests
-  `number-allow-beside-allow` and `boolean-allow-beside-allow`). No golden records a FILTERED PIP there. The answers
-  under consideration for these three operators: compare the value, as the operators of the Decision state, which allows
-  more than legacy; make the result a failed value under ADR-0098 item 8; or make it false, as R12 does for the order
-  operators, which also allows more, because another operand or another ALLOW rule can then allow the resource. The
-  owner of the policy decision code (`vlsi`) decides. No golden compares a whole PIP body that is a number with a number
-  under the order operators; R12 makes that comparison false. The point affects R12 and ADR-0098 item 8.
-- **O3.** Whether `MATCH` and `NOT MATCH` over a number whose value is `Infinity` or `-Infinity`, such as `1e400`, test
-  its text, as R15 states and legacy does (`ol69-match-infinity`, `ol69-match-infinity-deny`), or are false, as over any
-  other number. If they are false, the DENY rule `resource.x MATCH Inf.*` does not apply to `1e400`, and the agent
-  allows a resource that legacy denies although no other operand makes a condition true. The owner of the policy
-  decision code (`vlsi`) decides. The point affects R15.

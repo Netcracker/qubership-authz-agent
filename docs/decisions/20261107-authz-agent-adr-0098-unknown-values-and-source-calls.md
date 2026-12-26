@@ -18,8 +18,9 @@ vlsi
 
 - [authz-agent-ADR-0083: Compare operands as the Java values legacy reads, and a number by value](20261024-authz-agent-adr-0083-operands-as-java-values.md):
   the comparisons it makes false, which ADR-0098 R1 names, ADR-0083 R11, whose failed results item 8 includes,
-  ADR-0083 R14 and ADR-0083 R15, which decide comparisons that item 8 leaves out, and ADR-0083 R13, which says where a
-  list is refused; item 9 makes such a list a failed value.
+  ADR-0083 R12, which item 8 names for a number or a boolean from a PIP, ADR-0083 R14 and ADR-0083 R15, which decide
+  comparisons that item 8 leaves out, and ADR-0083 R13, which says where a list is refused; item 9 makes such a list a
+  failed value.
 - [authz-agent-ADR-0090: Read the legacy configuration export through one strict reader](20261025-authz-agent-adr-0090-one-strict-reader-for-the-legacy-export.md):
   its rule 2, the PIPs and policy sets it isolates, whose values are unknown values here.
 - [authz-agent-ADR-0096: Choose the token the agent sends by `M2M_AUTH_MODE`](20261105-authz-agent-adr-0096-token-the-agent-sends.md):
@@ -94,10 +95,11 @@ it, answer 200, and read each value from its source at most once per request and
   8. the result of a comparison on which legacy fails with an exception that drops its decision for the resource, over a
      value that the source returned normally or an attribute of the resource, such as `IS EMPTY` or `IS NOT EMPTY` over
      a PIP body `null`, or an operator that legacy cannot apply to an attribute of the resource that is `null`, and the
-     result that ADR-0083 R11 or R21 makes a failed value. The result of a comparison that ADR-0083 R14 decides, because
-     it reads an absent attribute, that ADR-0083 R15 decides, because it is `MATCH` or `NOT MATCH` over an operand that
-     is not a string, or that R27 decides, because it reads a PIP that the agent does not call for an anonymous subject,
-     is not such a value;
+     result that ADR-0083 R11 or R21 makes a failed value. A number or a boolean that a PIP returned does not by itself
+     make the result such a value, because ADR-0083 R12 compares it as an attribute of the resource. The result of a
+     comparison that ADR-0083 R14 decides, because it reads an absent attribute, that ADR-0083 R15 decides, because it
+     is `MATCH` or `NOT MATCH` over an operand that is not a string, or that R27 decides, because it reads a PIP that
+     the agent does not call for an anonymous subject, is not such a value;
   9. a value over a limit of R20, or a list that ADR-0083 R13 refuses, which a source other than the permission scope
      service returned, the tenant's MAPPING tables grant as the subject's permissions, or the `defaultValue` of a HEADER
      or TOKEN PIP gives;
@@ -115,8 +117,8 @@ it, answer 200, and read each value from its source at most once per request and
 
 - **R1** (`translate`). A condition is evaluated in Kleene's three-valued logic. A comparison with an unknown value is
   unknown, `AND` is false when any operand is false, and `OR` is true when any operand is true. A comparison that
-  ADR-0083 R12, ADR-0083 R14, ADR-0083 R15, R18, R27, or, in a target, R21 makes false is false, also where an operand
-  or its result would otherwise be an unknown value.
+  ADR-0083 R14, ADR-0083 R15, R18, R27, or, in a target, R21 makes false is false, also where an operand or its result
+  would otherwise be an unknown value.
 - **R2** (`translate`). A resource is allowed only if it is allowed for every value that each unknown value could take.
   Otherwise it is denied. R11 and R23 deny some resources that this rule alone would allow.
 - **R21** (`translate`). A comparison that reads `subject.permissionScope.<key>` at a node that no set with `iterate`
