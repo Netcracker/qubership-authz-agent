@@ -146,9 +146,10 @@ it, answer 200, and read each value from its source at most once per request and
      with an attribute of the resource.
 - **R4** (`translate`). A resource denied under ADR-0098 R2 because of an unknown value, under ADR-0098 R11, under
   ADR-0098 R23, or under ADR-0099 R10 because a target is an unknown target through a failed value, gets the denial
-  reason `PIP resolution failed`, with the names of the sources that failed, of the PIPs that R28 leaves uncalled, of
-  the policies and policy sets of item 5 or 7 whose decision it depends on, of the operator and the operand of item 8,
-  of the source or the operand `subject.permissions` that gave a value of item 9, or of the operand of item 10.
+  reason `PIP resolution failed`, with the names of the sources that failed, of the PIPs of item 2 or 6, of the PIPs
+  that R28 leaves uncalled, of the policies and policy sets of item 5 or 7 whose decision it depends on, of the operator
+  and the operand of item 8, of the source or the operand `subject.permissions` that gave a value of item 9, or of the
+  operand of item 10.
 - **R12** (`translate`). These departures can allow a resource that legacy denies, and they are departures that allow
   more under ADR-0097 R5:
   1. a condition whose value R1 settles without the failed value, such as `subject.x == 'v' OR resource.a == 'y'` with a
