@@ -3,7 +3,7 @@
 [tools]
 # Linters that test/scripts/lint-images-and-charts.sh runs, for make lint and
 # for the Chart lint and render CI job.
-"aqua:hadolint/hadolint" = "2.16.1"
+"aqua:hadolint/hadolint" = "2.17.0"
 "aqua:yannh/kubeconform" = "0.8.0"
 "aqua:aquasecurity/trivy" = "0.77.0"
 # OPA CLI for test/scripts/test-opa.sh and the test/svt/profiler scripts. It
