@@ -202,13 +202,14 @@ The text of a `check/filter` answer doubles with every two levels whose algorith
 and `PERMIT_OVERRIDES` or `DENY_UNLESS_PERMIT`, so it grows exponentially with the depth. The owner decided on
 2026-11-30 that the load limit and the bound of ADR-0099 R12 item 1 are both 8 levels. Refusing the tenant at load
 refuses `check/resource` with it, so one bound decides both endpoints, and every set that applies counts because the
-load cannot know which targets a request makes true (R14). The `status` of a nested set does not take it out of the
-count, because legacy evaluates a nested set whose `status` is DRAFT, ARCHIVED, or INACTIVE
-(`r29structure-status-draft-nested-*`, `r29structure-status-archived-nested-*`, `i25-nested-inactive-set-*`). Legacy
-leaves a set of one of these statuses out only at the top level (`r29structure-status-draft-top-*`,
-`r29structure-status-archived-top-deny-unless-permit`, `i25-top-level-inactive-set-around-an-active-one`). The owner
-decided on 2026-12-05 that a top-level set of status INACTIVE, DRAFT, or ARCHIVED never reaches policy evaluation, so no
-check reads it, this bound included (R14).
+load cannot know which targets a request makes true (R14). The owner decided on 2026-12-26 that policy data with a set
+deeper than the limit is invalid as a whole: the agent rejects the candidate (R14), and authz-policy-admin does not
+accept such data in a write, by the same limit. The `status` of a nested set does not take it out of the count, because
+legacy evaluates a nested set whose `status` is DRAFT, ARCHIVED, or INACTIVE (`r29structure-status-draft-nested-*`,
+`r29structure-status-archived-nested-*`, `i25-nested-inactive-set-*`). Legacy leaves a set of one of these statuses out
+only at the top level (`r29structure-status-draft-top-*`, `r29structure-status-archived-top-deny-unless-permit`,
+`i25-top-level-inactive-set-around-an-active-one`). The owner decided on 2026-12-05 that a top-level set of status
+INACTIVE, DRAFT, or ARCHIVED never reaches policy evaluation, so no check reads it, this bound included (R14).
 
 The decision of an isolated node is unknown whatever its target is, so a wider target can make the node deny more and
 never makes it allow. The owner decided on 2026-12-02 that a target the agent does not translate becomes `true` rather
@@ -236,8 +237,9 @@ check its policies before migration (R5).
   the agent, while the syntax of a pattern was never documented and policy evaluation matches a pattern in the RE2
   syntax (R9).
 - **A9. Isolate a policy set at level 9, and publish the rest of the tenant.** Rejected by R14. It would give
-  `check/resource` and `check/filter` one bound too, but it would publish a tree in which a whole branch is unknown. The
-  tenant keeps its previous snapshot instead.
+  `check/resource` and `check/filter` one bound too, but policy data with a set deeper than 8 levels is invalid as a
+  whole, so no part of it is published. R10 and R13 isolate a node for the text of one field in it. The depth of a set
+  is not a fault in the text of any field.
 
 ## Consequences
 
