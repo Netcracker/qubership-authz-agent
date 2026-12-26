@@ -1,20 +1,31 @@
 # Architecture decision records
 
 The records in this directory state what the agent and authz-policy-admin must do and why. Records from ADR-0091 on use
-numbered rules, so that a person or an agent can check a change against each rule. Earlier records are prose and stay as
-they were accepted.
+numbered rules, so that a person or an agent can check a change against each rule. ADR-0083 has numbered rules too. The
+other earlier records are prose and stay as they were accepted.
 
 ## Read a record with numbered rules
 
 - **Terms** define the words the rules depend on. A term keeps one meaning in every record. ADR-0104 defines the words
   for providers, realms, sources, issuers, and the two kinds of token, and ADR-0091 the words for keys and loads, which
   the other records share.
-- **R1, R2** are the rules. Outside its record, cite a rule with its record, as `ADR-0091 R22`, because each record
-  numbers its own rules. A number is never reused, so a rule added later can sit out of order under its topic.
-- **A1, A2** are rejected alternatives, each with the rule that rejects it. Code that implements one violates the
-  record.
+- **R1, R2** are the rules. Each record numbers its own rules. A number is never reused, so a rule added later can sit
+  out of order under its topic.
+- **A1, A2** are rejected alternatives. Where a rule of the record forbids one, the alternative names that rule, and
+  code that implements it violates the rule. An alternative that names no such rule only explains the choice.
 - **O1, O2** are open points: questions a record does not settle yet. A record with an open point cannot be accepted.
 - **Negative** consequences are costs the decision accepts, so they are not defects.
+
+Cite a rule or another numbered element of a record, such as a premise, a goal, an alternative, or an open point, by its
+whole address, because a search for the address has to find every text that depends on it. The form holds in the records,
+code comments, documentation, commit messages, and descriptions:
+
+- The address is the record and the number, as `ADR-0091 R22`. Inside its own record the number alone is enough, except
+  under **Related ADRs** and in a series that also names an element of another record.
+- Each element of a series gets its own address, as `ADR-0091 R17, ADR-0091 R18, and ADR-0091 R19`: never write a range,
+  or the record once for several numbers.
+- An address stays on one line, with one space between the record and the number. Where the citation is a link, the link
+  text is the whole address.
 
 A rule names the layer where its check runs, or several layers, in parentheses:
 
@@ -30,6 +41,10 @@ A rule names the layer where its check runs, or several layers, in parentheses:
 | `chart` | The Helm chart and its values schema | `helm-templates/authz-agent` |
 | `image` | The image of the agent and its entrypoint | `build/authz-agent` |
 | `container` | The Compose example, the page for running the agent without Kubernetes, and the links to that page | `deploy/docker`, and the links to `deploy/docker/README.md` in `README.md` and `components/authz-agent/README.md` |
+| `translate` | The translation of a tenant's policy data into the module that decides its requests | `internal/legacyvalue`, `internal/policyir`, `internal/regobuiltins`, and `internal/regogen` (added by PR #205) |
+| `snapshot` | Building, publishing, and rejecting a tenant's snapshot, and its state in `/health` | `components/authz-agent/internal/snapshot` (added by PR #205) |
+| `parity` | The parity suite, its goldens, and the departures it accepts | `test/parity` |
+| `docs` | The documentation of a release | `docs/`, the `README.md` of each component |
 | `policy-admin` | The service that stores tenant configurations and serves them: its routes, storage, and background work | `components/authz-policy-admin` |
 
 A layer says where to look first. Another layer may meet a rule, provided the behavior the rule states holds.
@@ -45,7 +60,7 @@ Anything no rule states is the implementer's choice.
 A pull request that changes code under a record says which rules it covers, in its description:
 
 ```text
-Implements: ADR-0092 R6, R21; ADR-0091 R54.
+Implements: ADR-0092 R6; ADR-0092 R21; ADR-0091 R54.
 Defers: ADR-0091 R38 to #208; ADR-0095 R2 to the wiring change.
 ```
 
@@ -64,7 +79,7 @@ rejects with it, so a change that defers ADR-0091 R21 does not violate ADR-0091 
 | Verdict | Meaning |
 | --- | --- |
 | Conforms | The code meets the rule. |
-| Violates | The change touches the rule and does not meet it. Code that implements a rejected alternative counts too. |
+| Violates | The change touches the rule and does not meet it. Code that implements an alternative that the rule rejects counts too. |
 | Deferred | The change names the rule under `Defers`. |
 | Not touched | The change does not touch the rule. |
 | Cannot tell | The rule does not decide the case, or an open point covers it. |

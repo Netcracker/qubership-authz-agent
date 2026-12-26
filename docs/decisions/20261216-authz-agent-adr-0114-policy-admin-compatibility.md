@@ -17,7 +17,7 @@ kichasov
 #### Related ADRs
 
 - [authz-agent-ADR-0090: Read the legacy configuration export through one strict reader](20261025-authz-agent-adr-0090-one-strict-reader-for-the-legacy-export.md)
-- ADR-0097 in [#226](https://github.com/Netcracker/qubership-authz-agent/pull/226)
+- [authz-agent-ADR-0097: Answer as legacy access-control, and depart from it only to narrow access or by a recorded decision](20261107-authz-agent-adr-0097-departures-from-legacy.md)
 
 ## Context
 

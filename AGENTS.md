@@ -10,11 +10,12 @@ keeps it linear. Cost should stay polynomial in policy size. Input too big or to
 the process. The Rego in `policies/` stays exempt.
 
 A production installation serves at most 3 tenants and up to 10000 policies, a subject holds up to 1200 permissions, and
-a bulk request carries 20 to 50 items. A request, bulk included, has a budget of 5 ms. Size designs, limits, and caches
-for these numbers. In a review, leave out a cost that appears only beyond them, such as the start time of an
-installation with 100 tenants. This covers cost only: a correctness defect, such as one tenant reading the policies of
-another, stays in scope. A count that a caller or a PIP controls, such as the items of a bulk request, the bytes of a
-PIP response, the tenants that requests name, or the realms in `iss` claims, needs a bound at any size.
+a bulk request carries 20 to 50 items. ADR-0115 sets the latency targets by the number of entries a source returns. Size
+designs, limits, and caches for these numbers and targets. In a review, leave out a cost that appears only beyond them,
+such as the start time of an installation with 100 tenants. This covers cost only: a correctness defect, such as one
+tenant reading the policies of another, stays in scope. A count that a caller or a PIP controls, such as the items of a
+bulk request, the bytes of a PIP response, the tenants that requests name, or the realms in `iss` claims, needs a bound
+at any size.
 
 When adding, changing, documenting, or reviewing a limit, timeout, or interval that a service applies in its own code,
 read [Numeric limits and timeouts](docs/AGENTS.md#numeric-limits-and-timeouts).
@@ -22,14 +23,14 @@ read [Numeric limits and timeouts](docs/AGENTS.md#numeric-limits-and-timeouts).
 authz-agent runs with the chart in `helm-templates/authz-agent` and without it: in an OCI container runtime
 ([ADR-0101](docs/decisions/20261110-authz-agent-adr-0101-run-in-a-container-runtime-without-kubernetes.md)) or from the
 operator's own manifests. Where the chart sets a default for an agent variable, checks its value, or normalizes it,
-[ADR-0107](docs/decisions/20261125-authz-agent-adr-0107-agent-checks-its-own-settings.md) R1 and R3 state what the agent
-does with that variable. Anything else Kubernetes or the chart gives the running agent, such as a probe or a mounted
-secret, needs a row in ADR-0101 R33. A review reports a change that departs from ADR-0107 R1 or R3, and a change that
-adds such a thing, or makes the agent use one, without a row in ADR-0101 R33. Values that only Kubernetes reads, such as
-labels, need nothing. A chart value that has no row in the agent's settings table (ADR-0107 R4) and from which the chart
-computes agent variables, such as a parameter the platform's deployer passes to every service, is an input of the chart
-alone: without the chart, the operator sets those variables. A new input of this kind says why the agent cannot read the
-value itself.
+[ADR-0107 R1](docs/decisions/20261125-authz-agent-adr-0107-agent-checks-its-own-settings.md) and ADR-0107 R3 state what
+the agent does with that variable. Anything else Kubernetes or the chart gives the running agent, such as a probe or a
+mounted secret, needs a row in ADR-0101 R33. A review reports a change that departs from ADR-0107 R1 or ADR-0107 R3, and
+a change that adds such a thing, or makes the agent use one, without a row in ADR-0101 R33. Values that only Kubernetes
+reads, such as labels, need nothing. A chart value that has no row in the agent's settings table (ADR-0107 R4) and from
+which the chart computes agent variables, such as a parameter the platform's deployer passes to every service, is an
+input of the chart alone: without the chart, the operator sets those variables. A new input of this kind says why the
+agent cannot read the value itself.
 
 Tests: Go `testing` from the standard library, with `testing/synctest` for code that waits on goroutines or timers. testify is used only in `test/integration/testify`, `test/parity/suite`, and `test/suitecheck`, and go-cmp only in `test/parity/suite`; new tests elsewhere use neither. Mutation: mutago, through `make mutation-diff`.
 
@@ -41,7 +42,7 @@ It mutates the lines changed since the merge base with `MUTATION_BASE`, `origin/
 
 The preferences below apply by default to a design, to code, to an ADR you write or update, and to a review. A
 requirement, an ADR, another rule of this file, or compatibility with legacy access-control as
-ADR-0097 in [#226](https://github.com/Netcracker/qubership-authz-agent/pull/226) defines it outranks them, and a shape
+[ADR-0097](docs/decisions/20261107-authz-agent-adr-0097-departures-from-legacy.md) defines it outranks them, and a shape
 that one of these prescribes is not a defect under this section. Where a rule you write or change in an ADR departs from
 them, the record says why. A choice that no rule of [the decision records](docs/decisions/README.md) states is left to
 the implementer, and these preferences guide it.

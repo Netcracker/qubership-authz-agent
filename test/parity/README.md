@@ -12,11 +12,16 @@ were recorded against a running instance of the legacy service (which is not
 part of this repository) and committed as the reference baseline.
 
 They cannot be regenerated from this repository. If you change authz-agent
-behaviour in a way that alters the answers to these cases, the affected
-goldens must be updated by hand (or the divergence recorded in
-[`suite/accepted_divergences.go`](suite/accepted_divergences.go) with a
-rationale). The goldens are evidence of which cases the authz-agent matches
-the legacy service on; they are not a test oracle that can be refreshed
+behaviour in a way that alters the answers to these cases, leave the goldens
+as recorded and add an entry to
+[`suite/accepted_divergences.go`](suite/accepted_divergences.go) that names
+the ADR rule allowing the departure, as ADR-0097 R8 and ADR-0097 R10
+require. A change that moves an answer away from its golden without such a
+rule is a regression: fix it. "Goldens, accepted divergences, and the
+divergence backlog" says what to do with a case that the agent answered
+wrongly before the change. The
+goldens are evidence of which cases the authz-agent matches the legacy service
+on; they are not a test oracle that can be refreshed
 without access to the original service.
 
 ## Prerequisites
@@ -86,17 +91,42 @@ the management endpoints too, which is why the probes hit `/auth/health/ready`.
 The 129 committed goldens represent the legacy service's answers. The
 authz-agent is expected to match all of them; cases where it intentionally
 differs are listed in
-[`suite/accepted_divergences.go`](suite/accepted_divergences.go) with a
-recorded rationale (decision ID + reason string).
+[`suite/accepted_divergences.go`](suite/accepted_divergences.go), each with
+a `Decision` that names the ADR rule allowing the departure.
 
-When authz-agent behaviour changes in a way that affects a previously-green
-case:
+When the agent answers a case differently from its golden, one of these
+applies:
 
-- If the new behaviour is correct (i.e. the legacy answer was a bug): add an
-  entry to `accepted_divergences.go` with the rationale.
-- If the new behaviour is a regression: fix the regression.
-- The golden files themselves should not be edited — they are the record of
-  what the legacy service did, not a living test spec.
+- An ADR rule allows the departure: add an entry to
+  `accepted_divergences.go` whose `Decision` names that rule (ADR-0097 R8),
+  and mark it as allowing more if the agent allows what the golden denies
+  (ADR-0097 R9). Until an entry has a field for that mark, say so in its
+  `Reason`. A legacy bug that allows access is kept until a rule names it (ADR-0097 R1).
+- No ADR rule allows the difference, and the agent gave the same wrong answer
+  before your change, as it can for a golden that your change adds: this is an
+  older defect of the agent. File an issue unless one already reports it. If
+  the agent allows nothing that the golden denies, add an entry to the list of
+  known defects that names the issue and records the agent's answer
+  (ADR-0097 R11). The change that fixes the defect removes the case from the
+  list. If the agent allows more, or the suite does not have that list yet,
+  leave the case failing until the defect is fixed.
+- No ADR rule allows the difference, and your change fixes some of the defects
+  of the case but not all: the entry in the list of known defects, old or new,
+  may record the new answer if the change meets every condition of
+  ADR-0097 R11. In short, the new answer corrects a part of the difference from
+  the golden and adds no new one, it allows nothing that the golden denies, and
+  each remaining defect has an issue and is shown to be older than your
+  change. If you cannot tell whether the answer adds a new difference, as can
+  happen with two predicates of `check/filter`, the recorded answer stays, and
+  the fix waits for the fixes of the other defects.
+- No ADR rule allows the difference, and your change gave the case a new wrong
+  answer that the previous item does not let you record: this is a regression,
+  also when your change fixes another defect of the case. Fix it. It gets no
+  entry, even if an issue reports it, and an existing entry is not updated to
+  it.
+
+The golden files themselves should not be edited — they are the record of
+what the legacy service did, not a living test spec.
 
 ## Directory layout
 

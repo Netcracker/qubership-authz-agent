@@ -26,6 +26,10 @@ is reviewed.
   the semantics of a jsonPath, which the reader keeps as written.
 - [authz-agent-ADR-0083: Compare operands as the Java values legacy reads, and a number by value](20261024-authz-agent-adr-0083-operands-as-java-values.md):
   the semantics of a value, which the reader keeps as written.
+- [authz-agent-ADR-0098: Treat a value the agent could not read as unknown, and read each value once per request](20261107-authz-agent-adr-0098-unknown-values-and-source-calls.md):
+  the unknown value that the decision of a set isolated by rule 2 is.
+- [authz-agent-ADR-0100: Reject a tenant's candidate snapshot whole when it holds a form the agent cannot evaluate](20261107-authz-agent-adr-0100-forms-the-agent-cannot-evaluate.md):
+  ADR-0100 R13, the node that blank text isolates, and a set that legacy never evaluates.
 
 ## Context
 
@@ -86,17 +90,23 @@ follows five rules.
    usable `tenantId` belongs to no tree and is reported in `Export.Orphans`. A nested element without `tenantId` takes
    the tenant of its top-level set. Where the export breaks the tenant properties above, the reader isolates the
    damaged element, and the tenant keeps the rest of its tree. A top-level set that holds an element of another tenant,
-   or whose `policySetId` the tenant has more than once, becomes an isolated set: it fails every request under its
-   target and holds nothing else. A PIP name the tenant declares more than once becomes an isolated declaration, which
-   a condition reads as a failed PIP. Each isolation is listed in `Export.Dropped`. An element the reader cannot read,
-   such as one with an unknown combining algorithm, fails the tenant's candidate snapshot (`Export.Failed`) and keeps
-   the previous snapshot. The Rego generator and the evaluator rely on these invariants and carry no fallback rule
-   such as "the first declaration wins".
+   or whose `policySetId` the tenant has more than once, becomes an isolated set, which holds nothing but the target
+   that ADR-0100 R15 gives it, and whose decision is an unknown value of ADR-0098. A PIP name the tenant declares more
+   than once becomes an isolated declaration, which a condition reads as a failed PIP. Each isolation is listed in
+   `Export.Dropped`. An element the reader cannot read, such as a policy or a set with an unknown combining algorithm
+   that is not blank, fails the tenant's candidate snapshot (`Export.Failed`) and keeps the previous snapshot. A
+   condition or a target that is not blank and does not parse, such as `resource.a ==`, is read into the tree as an
+   unsupported form, which rejects the candidate and keeps the previous snapshot too. Such text does not reject the
+   candidate in an isolated node, whose target ADR-0100 R15 decides, in a top-level set that ADR-0100 R14 drops, or in a
+   set that legacy never evaluates. An `iterate` whose `foreach` or combining algorithm legacy cannot evaluate is read,
+   and makes its set one that legacy never evaluates, as ADR-0100 defines it. The Rego generator and the evaluator rely
+   on these invariants and carry no fallback rule such as "the first declaration wins".
 3. **Text is normalized once, in the reader.** A whole condition equal to `true` or `false`, ignoring ASCII case and
-   the characters up to U+0020 around it, which Java's `String.trim` removes, becomes a constant node. Every other
-   condition is parsed into the tree. The Rego generator never reads the text of a condition. The legacy PDP compares
-   the text before trimming it, so trimming is a difference from legacy and is recorded under rule 5: PAP 6.1.6
-   stores the trimmed text, but an older PAP stored it as written.
+   the characters up to U+0020 around it, which Java's `String.trim` removes, becomes a constant node. A condition that
+   is blank after that trim isolates its node under ADR-0100 R13; every other condition is parsed into the tree. The
+   Rego generator never reads the text of a condition. The legacy PDP compares the text before trimming it, so
+   trimming is a difference from legacy and is recorded under rule 5: PAP 6.1.6 stores the trimmed text, but an older
+   PAP stored it as written.
 4. **The reader carries no semantics.** It keeps values, paths, and absent fields as written. What they mean belongs to
    ADR-0082 for jsonPath, ADR-0083 for values, and the Rego generator for everything else, such as an absent combining
    algorithm or an effect other than `ALLOW` and `DENY`.
@@ -133,10 +143,6 @@ We considered four alternatives:
   declaration without a usable tenant in `Export.Orphans`; legacy never exports one, so only a hand-made input reaches
   that path. It lists every unknown key it drops in `Export.Dropped`, maps `externalId`, `cacheable`, and
   `cachePeriod` as written, and trims a constant condition as rule 3 says.
-- A configuration that legacy would not store fails to load in the agent. The failure names the tenant and the element,
-  and the tenant keeps its previous snapshot. A damaged export, which legacy does produce, loads with the damaged
-  elements isolated.
-- New questions about legacy input go to rule 1 or rule 2 first. A question gets a local rule only if legacy really
-  stores the input.
+- New questions about legacy input go to rule 1 or rule 2 first.
 - The runtime reader `internal/acconfig` is replaced by `internal/policyir` once the Rego generator reads the tree.
   Until then, the runtime reader follows rule 1 for predicate fields.
