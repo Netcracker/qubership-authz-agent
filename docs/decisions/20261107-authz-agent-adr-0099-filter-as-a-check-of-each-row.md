@@ -70,6 +70,14 @@ predicate of each rule as its condition on the row, and narrow that set where a 
   such a node among its children. Any other node can only allow or not apply.
 - **Unknown target**: a target that is neither true nor false, under ADR-0098 R1, on the request or on a row: it reads
   an attribute of the resource during `check/filter`, or another unknown value of ADR-0098.
+- **Expression that can hold without the resource**: a condition or a target that ADR-0098 R1 can make true while every
+  comparison that reads an attribute of the resource is unknown, where each other comparison may be true or false. An
+  `OR` is such an expression when one of its operands is, and an `AND` when all of them are:
+  `subject.x == 'admin' OR resource.owner == 'v'` is one, and the same with `AND` is not. `resourceType` and `operation`
+  are not attributes of the resource.
+- **Node that can list rows**: a node of the policy tree that is an ALLOW rule with a predicate, an ALLOW rule whose
+  condition can hold without the resource, or a policy or a set with the algorithm `PERMIT_UNLESS_DENY`, where its own
+  target and the target of every node above it can hold without the resource.
 
 ### Rules
 
@@ -188,6 +196,22 @@ predicate of each rule as its condition on the row, and narrow that set where a 
   the target of a policy or a set above it. Where the rows that ADR-0098 R11 item 2 denies depend on a comparison of
   such a condition or target with an attribute of the resource, every dialect gets `null` for that subtraction, and the
   answer follows R5.
+- **R15** (`snapshot`). When a load first brings a DENY rule that can empty the list, the agent writes one `WARN` line
+  for the rule, which names the tenant, the policy set, the policy, and the rule, and says that the rule has no
+  predicate and that `check/filter` can answer `DENY` because of it. The line changes neither the candidate snapshot nor
+  an answer. A DENY rule can empty the list when all of these hold:
+  1. the rule has no predicate in any dialect;
+  2. its condition or its own target reads an attribute of the resource, such as `resource.x`;
+  3. some policy or set above the rule has the algorithm `PERMIT_UNLESS_DENY` and is a node that can list rows, or has
+     the algorithm `DENY_OVERRIDES` and holds, at any depth, a node that can list rows;
+  4. no node between the rule and that policy or set has the algorithm `DENY_UNLESS_PERMIT`, except one where its own
+     target, or the target of a node between it and that policy or set, reads an attribute of the resource.
+
+  The `combiningAlgorithm` of an `iterate` counts as the algorithm of one more node, with the target of the set that
+  holds the `iterate`, between that set and its parent. The check evaluates no condition and no target, so a rule that
+  it names can leave the answer as it is for some subjects, or for all of them, for example where the targets of the
+  DENY rule and of the node that can list rows never hold together. The line covers no other cause of `DENY`, such as a
+  target of a policy or a set that reads the resource (R9).
 
 #### Departures that allow more
 
@@ -217,7 +241,10 @@ ADR-0098 R11, because a predicate cannot describe the value that failed (R3). A 
 add to a query (R4).
 
 The filter must never admit a row that `check/resource` denies, so where a dialect cannot express the exact set, the
-agent gives a smaller one (R5). A placeholder without a value would leave a predicate that matches the wrong rows (R6).
+agent gives a smaller one (R5). A DENY rule without a predicate whose condition reads the resource can empty the list
+this way, where legacy returns the ALLOW predicate. The owner decided on 2026-12-26 that the answer stays `DENY`, and
+that a warning at the load tells the policy author which rule empties the list (R15). A placeholder without a value
+would leave a predicate that matches the wrong rows (R6).
 
 Under R2 the allowed rows and the denied rows of a node both refer to both sets of each child. In nested sets that
 alternate `PERMIT_OVERRIDES` and `DENY_OVERRIDES`, the parts the two sets share grow exponentially with depth. In memory
@@ -345,7 +372,8 @@ Negative:
 - Where a DENY subtraction cannot be written in a dialect, the agent answers `null` in that dialect or `DENY`, where
   legacy answers with a predicate that admits more rows.
 - A DENY rule without a predicate next to a condition on the resource, under `DENY_OVERRIDES` or `PERMIT_UNLESS_DENY`,
-  makes the answer `DENY`, where legacy returns the ALLOW predicate.
+  makes the answer `DENY`, where legacy returns the ALLOW predicate (R5). An application that lists rows of such a
+  resource type gets an empty list until the author gives the rule a predicate, and the load names the rule (R15).
 - A tree whose allowed rows are all rows gets `ALLOW` where legacy answers `USE_FILTER_CONDITION` with every predicate
   `null` (R8).
 - A node that can deny and whose target reads the resource makes the answer `DENY` under a `DENY_OVERRIDES` or
@@ -384,9 +412,3 @@ Follow-ups:
   form for a value a caller controls (R13), is #268.
 - An option of a policy set that turns on escaping of substituted values, off by default, is a compatible way to fix
   R13 later (#269).
-
-## Open points
-
-- **O1.** Whether R5 may make the answer `DENY` for a DENY rule without a predicate next to a condition on the resource,
-  as the second negative consequence states. The owner of the policy decision code (`vlsi`) confirms it against data on
-  `check/filter` calls for resource types that use deny lists. The point affects R3 and R5.
