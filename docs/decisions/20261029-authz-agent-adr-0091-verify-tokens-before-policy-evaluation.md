@@ -20,30 +20,32 @@ kichasov
 
 - [authz-agent-ADR-0080: Replace Envoy, the Lua filters, and the OPA container with one Go service that embeds OPA](20260907-authz-agent-adr-0080-single-go-service-with-embedded-opa.md):
   this record supersedes these statements. Under "Handlers instead of Lua": the check routes refuse a missing or invalid
-  token in `Authorization` before the policies run (ADR-0092 R1, R2), the policies no longer validate the tokens (R58),
-  and the handlers no longer build the same input as before, because the compact tokens leave it (R76). Under
-  "In-process supporting logic": the JWKS bootstrap no longer writes keys into the store (R67), and the reload of the
-  trusted providers goes away (ADR-0104 R5).
+  token in `Authorization` before the policies run (ADR-0092 R1, ADR-0092 R2), the policies no longer validate the
+  tokens (ADR-0091 R58), and the handlers no longer build the same input as before, because the compact tokens leave it
+  (ADR-0091 R76). Under "In-process supporting logic": the JWKS bootstrap no longer writes keys into the store
+  (ADR-0091 R67), and the reload of the trusted providers goes away (ADR-0104 R5).
 - [authz-agent-ADR-0092: Accept any verified token in Authorization and limit a caller that is not M2M to its tenant](20261029-authz-agent-adr-0092-tokens-in-authorization.md):
-  ADR-0092 R6, R7, and R21, the M2M test whose result the verification returns.
+  ADR-0092 R6, ADR-0092 R7, and ADR-0092 R21, the M2M test whose result the verification returns.
 - [authz-agent-ADR-0093: Take the tenant of a decision from the verified user token, then from the request](20261029-authz-agent-adr-0093-tenant-of-a-decision.md):
-  ADR-0093 R10 to R14, the default tenant, and ADR-0093 R17, the policy snapshots that readiness waits for.
+  ADR-0093 R10, ADR-0093 R11, ADR-0093 R12, ADR-0093 R13, and ADR-0093 R14, the default tenant, and ADR-0093 R17, the
+  policy snapshots that readiness waits for.
 - [authz-agent-ADR-0094: Accept Kubernetes service account tokens from the namespaces of the installation](20261029-authz-agent-adr-0094-kubernetes-service-account-tokens.md):
-  ADR-0094 R3, R26, R31, and R32, the provider `kubernetes` and the tokens that the chart mounts, and ADR-0094 R14 to
-  R25, the extra checks of a Kubernetes token.
+  ADR-0094 R3, ADR-0094 R26, ADR-0094 R31, and ADR-0094 R32, the provider `kubernetes` and the tokens that the chart
+  mounts, and ADR-0094 R14, ADR-0094 R16, ADR-0094 R17, ADR-0094 R18, ADR-0094 R20, ADR-0094 R22, ADR-0094 R23, and
+  ADR-0094 R25, the extra checks of a Kubernetes token.
 - [authz-agent-ADR-0095: Refuse a check request before policy evaluation](20261029-authz-agent-adr-0095-refuse-before-policy-evaluation.md):
-    ADR-0095 R16, the index of the reason codes.
+  ADR-0095 R16, the index of the reason codes.
 - [authz-agent-ADR-0096: Choose the token the agent sends by `M2M_AUTH_MODE`](20261105-authz-agent-adr-0096-token-the-agent-sends.md):
   the agent's token, which liveness does not depend on.
 - [authz-agent-ADR-0104: Describe the two trusted providers in a fixed directory of provider files](20261123-authz-agent-adr-0104-trusted-provider-files.md):
   the provider files and the words for providers, realms, sources, issuers, and the two kinds of token (ADR-0104 R22);
-  the source of a token (ADR-0104 R19 to R21), the address of its keys (ADR-0104 R23), the required sources (ADR-0104
-  R25), the check of the `aud` of an identity-provider token (ADR-0104 R26), and the `iss` in the log line of a token
-  that fails with `TOKEN_ISSUER_UNKNOWN` (ADR-0104 R30) and in the start warning on the token for the API server
-  (ADR-0104 R29).
+  the source of a token (ADR-0104 R19, ADR-0104 R20, ADR-0104 R21), the address of its keys (ADR-0104 R23), the
+  required sources (ADR-0104 R25), the check of the `aud` of an identity-provider token (ADR-0104 R26), and the `iss` in
+  the log line of a token that fails with `TOKEN_ISSUER_UNKNOWN` (ADR-0104 R30) and in the start warning on the token
+  for the API server (ADR-0104 R29).
 - [authz-agent-ADR-0105: Let an operator override parts of the trusted providers through the Helm chart values](20261123-authz-agent-adr-0105-providers-through-chart-values.md):
-  the overrides of the providers through the chart values (ADR-0105 R3, R5), which take the place of
-  `AUTHZ_TRUSTED_PROVIDERS`.
+  the overrides of the providers through the chart values (ADR-0105 R3, ADR-0105 R5), which take the
+  place of `AUTHZ_TRUSTED_PROVIDERS`.
 
 ## Context
 
@@ -96,7 +98,7 @@ The word Keycloak names the server.
 - **R14** (`startup`). The agent is ready once it has all of these:
   1. the policy snapshot of every tenant of the policy source (ADR-0093 R17);
   2. a usable key of every required source (ADR-0104 R25);
-  3. the default tenant (ADR-0093 R10 to R14).
+  3. the default tenant (ADR-0093 R10, ADR-0093 R11, ADR-0093 R13, ADR-0093 R14).
 - **R16** (`keys`). A realm that is not a required source loads on the first token that names it and does not affect
   readiness.
 - **R17** (`startup`). The 503 of `/ready` names each unmet condition: the `single` provider by its key, the realm by
@@ -115,8 +117,8 @@ The word Keycloak names the server.
   publish one `kid`.
 - **R22** (`verify`). `kid` is required. A token without it is refused with `TOKEN_KID_MISSING`.
 - **R69** (`verify`). A token without `kid` starts no load.
-- **R23** (`verify`). A token whose `kid` matches no loaded key of its source after R29 to R33, R70, and R71 is refused
-  with the code of its result under R38:
+- **R23** (`verify`). A token whose `kid` matches no loaded key of its source after R29, R30, R31, R33, R70, and R71
+  is refused with the code of its result under R38:
 
   | Result | Code |
   | --- | --- |
@@ -142,7 +144,7 @@ The word Keycloak names the server.
 - **R28** (`keys`). A reload whose result is not an answer keeps the keys already loaded. A key is removed only when a
   load ends in an answer without it. A key the agent cannot use counts as absent.
 - **R29** (`keys`). A token that finds no key among those loaded starts an on-demand load of its source and of no other
-  source. R69, R31, R33, R37, and ADR-0104 R19 to R21 limit this rule.
+  source. R69, R31, R33, R37, ADR-0104 R19, ADR-0104 R20, and ADR-0104 R21 limit this rule.
 - **R70** (`keys`). A realm no token named before loads the same way.
 - **R30** (`keys`). The requests that arrive while an on-demand load runs share it.
 - **R71** (`keys`). Each of those requests waits at most 3 seconds.
@@ -203,8 +205,8 @@ The word Keycloak names the server.
   and ADR-0094 R14 included. The calling service is not trusted to have checked it.
 - **R53** (`handler`). An empty `Incoming-Token` counts as no header, and nothing is verified.
 - **R54** (`verify`). For a token that passes, the verification returns its verified claims whole, as the token carries
-  them, its kind, and the result of the M2M test of ADR-0092 R6, R7, and R21. The kinds are the two of ADR-0104 R22: an
-  identity-provider token and a Kubernetes token.
+  them, its kind, and the result of the M2M test of ADR-0092 R6, ADR-0092 R7, and ADR-0092 R21. The kinds are the two of
+  ADR-0104 R22: an identity-provider token and a Kubernetes token.
 - **R55** (`verify`). For a token that fails, the verification returns the reason code of the check it failed and no
   claims, so no reader can rely on them.
 - **R77** (`verify`). A token that fails several checks gets the code of the first check that runs. The order of the
@@ -233,8 +235,9 @@ The word Keycloak names the server.
 #### The verified-token cache
 
 - **R59** (`verify`). A verified token is cached under the SHA-256 of its compact form until `exp`.
-- **R60** (`verify`). A token that a check of this record, of ADR-0094 R14 or R16, or of ADR-0104 R21 or R26 refuses is
-  not cached. A token refused for its namespace stays in the cache, because ADR-0094 R22 checks it again.
+- **R60** (`verify`). A token that a check of this record, of ADR-0094 R14 or ADR-0094 R16, or of ADR-0104 R21 or
+  ADR-0104 R26 refuses is not cached. A token refused for its namespace stays in the cache, because ADR-0094 R22 checks
+  it again.
 - **R61** (`verify`). A cached token is returned only while the key that verified it is still loaded for its source, so
   a withdrawn key stops a cached token at once.
 - **R62** (`verify`). The cache holds the result of the verification and the claims, and nothing computed for a request.
@@ -255,10 +258,10 @@ A request with a bad token in `Authorization` is refused before any policy runs,
 keys are fetched (R58).
 
 The operator names where keys come from: the provider files name each provider, its issuer, and the address of its
-keys (ADR-0104 R19, R23). `iss` selects among the providers and their realms before the signature verifies and grants
-nothing, because a token can name neither a server nor a key of its own (R51; ADR-0104 R23). A token that names another
-realm than the one that signed it finds no key there or fails on its signature, so a token of a tenant cannot pass as a
-token of `cloud-common`.
+keys (ADR-0104 R19, ADR-0104 R23). `iss` selects among the providers and their realms before the signature verifies and
+grants nothing, because a token can name neither a server nor a key of its own (R51; ADR-0104 R23). A token that names
+another realm than the one that signed it finds no key there or fails on its signature, so a token of a tenant cannot
+pass as a token of `cloud-common`.
 
 Taking the realm from `iss` needs no list of tenants, it lets the agent run without tenant-manager, and the same `kid`
 in two realms stops being a conflict (R21; ADR-0104 R19).
@@ -266,12 +269,13 @@ in two realms stops being a conflict (R21; ADR-0104 R19).
 A realm or a provider signs with a new key as soon as the key is active, so a token that finds no key makes the agent
 look again (R29). That is how OpenID Connect Core 1.0, section 10.1.1, and the common clients find a rotated key. The
 load is per source, so one unknown `kid` costs one realm rather than every realm. The limits bound what invented tokens
-cost Keycloak, because a load happens before any signature is checked (R31, R33 to R35). Counting the limit of R33 per
-provider keeps a stream of tokens naming invented realms for the provider `identity-provider` from blocking an on-demand
-load of a rotated key for the provider `kubernetes` (R33). Logging a warning when R33 or R37 refuses an on-demand load,
-at most once a minute across all refused loads, shows that a limit fired without writing a line per invented token
-(R82, R75). When a load ends in an answer (R39), the hourly reload drops a key that the source withdrew (R25, R28). A
-source that is down keeps its keys, so an outage does not change which tokens the keys already loaded verify (R28).
+cost Keycloak, because a load happens before any signature is checked (R31, R33, R34, R35). Counting the limit of R33
+per provider keeps a stream of tokens naming invented realms for the provider `identity-provider` from blocking an
+on-demand load of a rotated key for the provider `kubernetes` (R33). Logging a warning when R33 or R37 refuses an
+on-demand load, at most once a minute across all refused loads, shows that a limit fired without writing a line per
+invented token (R82, R75). When a load ends in an answer (R39), the hourly reload drops a key that the source withdrew
+(R25, R28). A source that is down keeps its keys, so an outage does not change which tokens the keys already loaded
+verify (R28).
 
 A token that waited for a load counts only a result stored after the load started. In an older answer, an invented `kid`
 and a key that the source added since look the same, so a 401 would refuse a valid token. A token that R31 keeps from
@@ -417,10 +421,10 @@ Negative:
   then keeps the agent not ready (R14, R19).
 - An edit of a provider file outside Helm takes effect only at the next restart of the Pods (ADR-0104 R5).
 - An installation that sets a setting of R64 fails to render until the setting is removed (R65).
-  `AUTHZ_TRUSTED_PROVIDERS` gives way to the overrides of ADR-0105 R3 and R5, and an issuer outside the providers of
-  ADR-0104 can no longer be trusted through the chart. `AUTHZ_TRUSTED_PROVIDERS_FILE` gives way to the fixed directory
-  of ADR-0104 R1. `AUTHZ_JWKS_HTTP_TIMEOUT` gives way to a time limit of the implementation for a request for keys, and
-  R71 bounds how long a check request waits for a load.
+  `AUTHZ_TRUSTED_PROVIDERS` gives way to the overrides of ADR-0105 R3 and ADR-0105 R5, and an issuer outside the
+  providers of ADR-0104 can no longer be trusted through the chart. `AUTHZ_TRUSTED_PROVIDERS_FILE` gives way to the
+  fixed directory of ADR-0104 R1. `AUTHZ_JWKS_HTTP_TIMEOUT` gives way to a time limit of the implementation for a
+  request for keys, and R71 bounds how long a check request waits for a load.
 - A provider that signs tokens without `kid` cannot be used, because all its tokens are refused.
 - A token without `iat` passes the current policies, and an `iat` up to 300 seconds in the future passes for every
   token. This record refuses a token without `iat`, so a provider that does not set it cannot be used, and it checks a
