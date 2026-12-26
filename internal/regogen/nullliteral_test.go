@@ -116,21 +116,22 @@ func TestResourceNullAnswersAsAnOrdinaryPath(t *testing.T) {
 
 // The agent profile of the specification gives these outcomes, keeping the
 // path resource.null apart from the literal null, which reads the member
-// null of the resource where it has one.
+// null of the resource where it has one. A comparison with resource.null is
+// false where the resource has no such member (ADR-0083 R14).
 func TestResourceNullAndTheNullLiteralAnswerAsTheSpecification(t *testing.T) {
 	for _, tc := range []struct {
 		cond, body, want string
 	}{
-		{"resource.y != resource.null", `{"y": null}`, "T"},
-		{"resource.y NOT IN resource.null", `{"y": null}`, "T"},
-		{"resource.y IS NOT SUBSET resource.null", `{"y": null}`, "T"},
+		{"resource.y != resource.null", `{"y": null}`, "F"},
+		{"resource.y NOT IN resource.null", `{"y": null}`, "F"},
+		{"resource.y IS NOT SUBSET resource.null", `{"y": null}`, "F"},
 		{"resource.y != null", `{"y": null}`, "F"},
 		{"resource.y NOT IN null", `{"y": null}`, "F"},
 		{"resource.y != resource.null", `{"y": null, "null": null}`, "T"},
 		{"resource.y != null", `{"y": null, "null": null}`, "F"},
 		{"resource.y NOT CONTAINS resource.null", `{"y": null, "null": null}`, "T"},
 		{"resource.y NOT CONTAINS null", `{"y": null, "null": null}`, "F"},
-		{"resource.y CONTAINS resource.null", `{"y": null}`, "U"},
+		{"resource.y CONTAINS resource.null", `{"y": null}`, "F"},
 		{"resource.y == null", `{"y": "x", "null": "x"}`, "T"},
 		{"resource.y == resource.null", `{"y": "x", "null": "x"}`, "T"},
 	} {

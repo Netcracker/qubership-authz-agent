@@ -170,8 +170,8 @@ func subjectValues(t *testing.T, id string) map[string]Resolved {
 // response of its call as the agent profile does. A failed call, a status
 // other than 200, and a body that is not JSON, which the recorded answers
 // read as a null body, are ERROR. An empty body, null, an object, and a
-// string are PIP_NULL; a number and a boolean are SCALAR_ODD; a list of one
-// value other than a string is SINGLE_ODD. An empty list is PIP_EMPTY, and a
+// string are PIP_NULL; a number and a boolean are the value; a list of
+// one value other than a string is SINGLE_ODD. An empty list is PIP_EMPTY, and a
 // list of strings is the value, its duplicates dropped.
 func TestPIPFunction_ReadsTheResponse(t *testing.T) {
 	ok := func(raw string) string {
@@ -195,8 +195,8 @@ func TestPIPFunction_ReadsTheResponse(t *testing.T) {
 			{name: "a string", response: ok(`"acc-7"`), state: "PIP_NULL"},
 			{name: "a body that is not JSON", response: ok(`acc-7`), state: "ERROR"},
 			{name: "status 200 with an empty body", response: ok(``), state: "PIP_NULL"},
-			{name: "a boolean", response: ok(`true`), state: "SCALAR_ODD"},
-			{name: "a number", response: ok(`7`), state: "SCALAR_ODD"},
+			{name: "a boolean", response: ok(`true`), state: "VALUE"},
+			{name: "a number", response: ok(`7`), state: "VALUE"},
 			{name: "a list of one null", response: ok(`[null]`), state: "SINGLE_ODD"},
 			{name: "a list of one number", response: ok(`[7]`), state: "SINGLE_ODD"},
 			{name: "a list of one object", response: ok(`[{"id": "acc-7"}]`), state: "SINGLE_ODD"},
@@ -874,32 +874,6 @@ func evalPIPCondition(t *testing.T, condition, extra, answer, body string) bool 
 		t.Fatalf("Eval(%s): %v", condition, err)
 	}
 	return len(rs) == 1 && rs[0].Expressions[0].Value == true
-}
-
-// MATCH reads a number beyond the range of a double that a resource path
-// with an index reads, whose record [Record.term] builds apart from the
-// body's, as its text Infinity or -Infinity, as it reads the same number in
-// the body. A GENERAL PIP's scalar answer, the other form Record.term takes,
-// reads as SCALAR_ODD instead.
-func TestMATCHReadsANumberBeyondADoubleAtAnIndexAsInTheBody(t *testing.T) {
-	for _, tc := range []struct {
-		number, pattern string
-		want            bool
-	}{
-		{"1e400", "Inf.*", true},
-		{"-1e400", "-Inf.*", true},
-		{"-1e400", "Inf.*", false},
-		{"1e300", "Inf.*", false},
-	} {
-		fromPath := evalPIPCondition(t, "resource.l[0] MATCH "+tc.pattern, "", "null",
-			`{"operation": "read", "type": "doc", "resource": {"l": [`+tc.number+`]}}`)
-		fromBody := evalPIPCondition(t, "resource.a MATCH "+tc.pattern, "", "null",
-			`{"operation": "read", "type": "doc", "resource": {"a": `+tc.number+`}}`)
-		if fromPath != tc.want || fromBody != tc.want {
-			t.Errorf("%s MATCH %s: from resource.l[0] %v, from the body %v, want %v",
-				tc.number, tc.pattern, fromPath, fromBody, tc.want)
-		}
-	}
 }
 
 // urlValueError takes each end of the ranges of unreserved characters and

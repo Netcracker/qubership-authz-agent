@@ -124,26 +124,26 @@ body/null                      jsonPath      PIP_NULL
 body/null                      entitlements  EMPTY_COLL
 body/null                      scope         PASSES []
 
-body/false                     GENERAL       SCALAR_ODD false
-body/false                     FILTERED      SCALAR_ODD false
+body/false                     GENERAL       VALUE false
+body/false                     FILTERED      VALUE false
 body/false                     jsonPath      PIP_NULL
 body/false                     entitlements  EMPTY_COLL
 body/false                     scope         ERROR
 
-body/true                      GENERAL       SCALAR_ODD true
-body/true                      FILTERED      SCALAR_ODD true
+body/true                      GENERAL       VALUE true
+body/true                      FILTERED      VALUE true
 body/true                      jsonPath      PIP_NULL
 body/true                      entitlements  ERROR
 body/true                      scope         ERROR
 
-body/0                         GENERAL       SCALAR_ODD 0
-body/0                         FILTERED      SCALAR_ODD 0
+body/0                         GENERAL       VALUE 0
+body/0                         FILTERED      VALUE 0
 body/0                         jsonPath      PIP_NULL
 body/0                         entitlements  EMPTY_COLL
 body/0                         scope         ERROR
 
-body/1                         GENERAL       SCALAR_ODD 1
-body/1                         FILTERED      SCALAR_ODD 1
+body/1                         GENERAL       VALUE 1
+body/1                         FILTERED      VALUE 1
 body/1                         jsonPath      PIP_NULL
 body/1                         entitlements  ERROR
 body/1                         scope         ERROR

@@ -434,7 +434,7 @@ func (m *rowModel) conditionOn(text string, value func(atom string) valueSet) va
 // the states without one, in the attributes and as the resource itself.
 var witnessRows = func() []diffRow {
 	out := []diffRow{{name: "no attribute", resource: `{}`}}
-	for _, v := range []string{`null`, `""`, `"a"`, `"x"`, `"y"`, `"q"`, `"zz"`, `"3"`, `3`, `4`, `true`, `[]`, `"[]"`, `{}`, `[null]`, `["y"]`,
+	for _, v := range []string{`null`, `""`, `"a"`, `"x"`, `"y"`, `"q"`, `"zz"`, `"3"`, `2`, `3`, `4`, `true`, `[]`, `"[]"`, `{}`, `[null]`, `["y"]`,
 		`["y","z"]`, `["w"]`, `[3]`, `[true]`, `["y",null]`} {
 		out = append(out, diffRow{name: "every attribute " + v,
 			resource: fmt.Sprintf(`{"a": %[1]s, "b": %[1]s, "c": %[1]s, "d": %[1]s}`, v)},
@@ -970,8 +970,7 @@ func valueSubjects(t *testing.T) []diffSubject {
 		spectables.StateError:     {""},
 		spectables.StatePIPNull:   {""},
 		spectables.StatePIPEmpty:  {""},
-		spectables.StateValue:     {`"y"`, `["y","z"]`, `[null,"y"]`, `null`},
-		spectables.StateScalarOdd: {`3`},
+		spectables.StateValue:     {`"y"`, `["y","z"]`, `[null,"y"]`, `null`, `3`},
 		spectables.StateSingleOdd: {`[null]`, `[true]`},
 	}
 	dom, ok := table(t).Domain(spectables.KindPIPGeneral)

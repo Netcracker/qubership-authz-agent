@@ -264,7 +264,7 @@ func TestTheFilterOverAPathThatEndsInADotAnswersAsTheCheck(t *testing.T) {
 	for _, tc := range []struct{ condition, check, want string }{
 		{"resource.a. == 'x'", "unknown", FilterDeny},
 		{"resource.a. == resource.b", "unknown", FilterDeny},
-		{"resource.a. MATCH x*", "allow", FilterAllow},
+		{"resource.a. MATCH x*", "unknown", FilterDeny},
 	} {
 		t.Run(tc.condition, func(t *testing.T) {
 			set := inappSet("s1", "true", inappDO, inappPolicy("p1", "true", inappPUD, inappRule("r1", "true", tc.condition, "ALLOW")))

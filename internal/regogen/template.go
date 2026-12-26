@@ -196,7 +196,7 @@ var elementRule = map[spectables.Operator]spectables.ValueRule{
 // element ends IN and NOT IN on the right and CONTAINS and NOT CONTAINS on the
 // left. It ends CONTAINS ANY and NOT CONTAINS ANY on the left where the right
 // holds none; with a null on both sides the values decide, and a null equals
-// nothing. A SINGLE_ODD null on the left ends CONTAINS ANY beside a
+// nothing. A SINGLE_ODD null on the left ends both beside a
 // list_with_null whatever that list holds.
 func (t *tpl) endOnNull(op spectables.Operator, L, R *side, cl, cr spectables.Class, oddL, oddR, pipNulls bool) {
 	nullable := func(c spectables.Class) bool {
@@ -213,10 +213,9 @@ func (t *tpl) endOnNull(op spectables.Operator, L, R *side, cl, cr spectables.Cl
 			ends = L
 		}
 	case spectables.OpContainsAny, spectables.OpNotContainsAny:
-		always := op == spectables.OpContainsAny && oddL
 		switch {
 		case !nullable(cl):
-		case cr == spectables.ClassNullElement && always:
+		case cr == spectables.ClassNullElement && oddL:
 			ends = L
 		case cr == spectables.ClassNullElement && !oddR:
 			// list_with_null in state VALUE holds a null

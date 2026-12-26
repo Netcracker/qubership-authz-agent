@@ -60,6 +60,20 @@ type AcceptedDivergence struct {
 // Adding one to make an unexplained failure go away defeats the purpose of
 // the suite.
 var acceptedDivergences = map[string]AcceptedDivergence{
+	key(PSUITE_ROW_2_CHECK_RESOURCE_V1, "general-pip-dict/allow"): {
+		Reason: "The agent compares the number 1000 that a GENERAL PIP returns, so an amount of 500 " +
+			"is within the limit, where legacy denies at an order comparison with such a number.",
+		Decision: "ADR-0083 R12",
+	},
+	key(PSUITE_ROW_3_CHECK_RESOURCE_BULK_V1, "general-pip-dict"): {
+		Reason: "The same comparison as in row 2 on the bulk endpoint: the agent returns the ids of the " +
+			"two resources within the limit.",
+		Decision: "ADR-0083 R12",
+	},
+	key(PSUITE_ROW_7_CHECK_RESOURCE_V2, "general-pip-dict/allow"): {
+		Reason:   "The same comparison as in row 2, on the v2 response shape.",
+		Decision: "ADR-0083 R12",
+	},
 	key(PSUITE_ROW_6_CHECK_FILTER_V1, "full-use-filter"): {
 		Reason: "The test stand differs, not the agent: legacy renders the four predicates of the " +
 			"regular fixture beside the rsqlPredicate of the simplified one, while the authz-agent " +

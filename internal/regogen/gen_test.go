@@ -840,39 +840,42 @@ func TestMatchAPathPattern(t *testing.T) {
 	}
 }
 
-// A number beyond the range of a double is matched as the text it prints as,
-// Infinity or -Infinity, against a pattern written in the condition and
-// against the text of a resource path on the right of MATCH. A number in the
-// range, up to the largest double, takes the outcome the tables give every
-// number on the left of MATCH. Under an ALLOW rule a miss and a failed leaf
-// both deny; the DENY rule of a PERMIT_UNLESS_DENY set tells them apart, since
-// a miss allows there and a failed leaf denies.
-func TestANumberBeyondTheDoubleRangeMatchesAsItsText(t *testing.T) {
+// MATCH and NOT MATCH are false over a number, whatever its range and whether
+// the pattern is written in the condition or is the text of a resource path
+// (ADR-0083 R15). Under an ALLOW rule a comparison that is false and one that
+// is unknown both deny; the DENY rule of a PERMIT_UNLESS_DENY set tells them
+// apart, since the first allows there and the second denies.
+func TestMATCHAndNOTMATCHAreFalseOverANumber(t *testing.T) {
 	for _, tc := range []struct {
 		name, condition, a, b string
 		deny                  bool
 		want                  bool
 	}{
-		{"1e400 matches Inf.*", "resource.a MATCH Inf.*", `1e400`, `"n"`, false, true},
-		{"1e400 does not match 1.*", "resource.a MATCH 1.*", `1e400`, `"n"`, false, false},
-		{"-1e400 matches -Inf.*", "resource.a MATCH -Inf.*", `-1e400`, `"n"`, false, true},
-		{"-1e400 does not match Inf.*", "resource.a MATCH Inf.*", `-1e400`, `"n"`, false, false},
-		{"1e400 is not NOT MATCH Inf.*", "resource.a NOT MATCH Inf.*", `1e400`, `"n"`, false, false},
-		{"an ALLOW rule does not permit a number in range NOT MATCH Inf.*", "resource.a NOT MATCH Inf.*", `5`, `"n"`, false, false},
-		{"the largest double does not match Inf.*", "resource.a MATCH Inf.*", `1.7976931348623157e308`, `"n"`, false, false},
-		{"1.8e308, just past the largest double, matches Inf.*", "resource.a MATCH Inf.*", `1.8e308`, `"n"`, false, true},
-		{"1e400 decides MATCH in an OR", "resource.a MATCH Inf.* OR resource.b == 'y'", `1e400`, `"n"`, false, true},
-		{"1e400 is NOT MATCH the text of a resource path", "resource.a NOT MATCH resource.q", `1e400`, `"n"`, false, true},
-		{"the string Infinity is NOT MATCH the text of a resource path", "resource.a NOT MATCH resource.q", `"Infinity"`, `"n"`, false, true},
-		{"the text of the path itself matches it", "resource.a NOT MATCH resource.q", `"resource.q"`, `"n"`, false, false},
-		{"a DENY rule denies 1e400 MATCH Inf.*", "resource.a MATCH Inf.*", `1e400`, `"n"`, true, false},
-		{"a DENY rule allows -1e400 that misses Inf.*", "resource.a MATCH Inf.*", `-1e400`, `"n"`, true, true},
-		{"a DENY rule allows 1e400 that is not NOT MATCH Inf.*", "resource.a NOT MATCH Inf.*", `1e400`, `"n"`, true, true},
-		{"a DENY rule denies -1e400 NOT MATCH Inf.*", "resource.a NOT MATCH Inf.*", `-1e400`, `"n"`, true, false},
-		{"a DENY rule allows a number in range NOT MATCH Inf.*", "resource.a NOT MATCH Inf.*", `5`, `"n"`, true, true},
-		{"a DENY rule allows the largest double under MATCH Inf.*", "resource.a MATCH Inf.*", `1.7976931348623157e308`, `"n"`, true, true},
-		{"a DENY rule denies 1.8e308 MATCH Inf.*", "resource.a MATCH Inf.*", `1.8e308`, `"n"`, true, false},
-		{"-1e400 is NOT MATCH Inf.*", "resource.a NOT MATCH Inf.*", `-1e400`, `"n"`, false, true},
+		{"a DENY rule on a number selected by index MATCH 5*", "resource.l[0] MATCH 5*", `5`, `"n"`, true, true},
+		{"a DENY rule on a number selected by index NOT MATCH 5*", "resource.l[0] NOT MATCH 5*", `5`, `"n"`, true, true},
+		{"a DENY rule on a string selected by index MATCH 5*", "resource.l[0] MATCH 5*", `"5"`, `"n"`, true, false},
+		{"an ALLOW rule on 1e400 MATCH Inf.*", "resource.a MATCH Inf.*", `1e400`, `"n"`, false, false},
+		{"an ALLOW rule on 1e400 MATCH 1.*", "resource.a MATCH 1.*", `1e400`, `"n"`, false, false},
+		{"an ALLOW rule on -1e400 MATCH -Inf.*", "resource.a MATCH -Inf.*", `-1e400`, `"n"`, false, false},
+		{"an ALLOW rule on -1e400 MATCH Inf.*", "resource.a MATCH Inf.*", `-1e400`, `"n"`, false, false},
+		{"an ALLOW rule on 1e400 NOT MATCH Inf.*", "resource.a NOT MATCH Inf.*", `1e400`, `"n"`, false, false},
+		{"an ALLOW rule on -1e400 NOT MATCH Inf.*", "resource.a NOT MATCH Inf.*", `-1e400`, `"n"`, false, false},
+		{"an ALLOW rule on a number in range NOT MATCH Inf.*", "resource.a NOT MATCH Inf.*", `5`, `"n"`, false, false},
+		{"an ALLOW rule on the largest double MATCH Inf.*", "resource.a MATCH Inf.*", `1.7976931348623157e308`, `"n"`, false, false},
+		{"an ALLOW rule on 1.8e308, just past the largest double, MATCH Inf.*", "resource.a MATCH Inf.*", `1.8e308`, `"n"`, false, false},
+		{"an ALLOW rule on 1e400 MATCH Inf.* beside a false alternative", "resource.a MATCH Inf.* OR resource.b == 'y'", `1e400`, `"n"`, false, false},
+		{"an ALLOW rule on 1e400 NOT MATCH the text of a resource path", "resource.a NOT MATCH resource.q", `1e400`, `"n"`, false, false},
+		{"an ALLOW rule on the string Infinity NOT MATCH the text of a resource path", "resource.a NOT MATCH resource.q", `"Infinity"`, `"n"`, false, true},
+		{"an ALLOW rule on the string Infinity MATCH Inf.*", "resource.a MATCH Inf.*", `"Infinity"`, `"n"`, false, true},
+		{"an ALLOW rule on the text of the path itself NOT MATCH it", "resource.a NOT MATCH resource.q", `"resource.q"`, `"n"`, false, false},
+		{"a DENY rule on 1e400 MATCH Inf.*", "resource.a MATCH Inf.*", `1e400`, `"n"`, true, true},
+		{"a DENY rule on -1e400 MATCH Inf.*", "resource.a MATCH Inf.*", `-1e400`, `"n"`, true, true},
+		{"a DENY rule on 1e400 NOT MATCH Inf.*", "resource.a NOT MATCH Inf.*", `1e400`, `"n"`, true, true},
+		{"a DENY rule on -1e400 NOT MATCH Inf.*", "resource.a NOT MATCH Inf.*", `-1e400`, `"n"`, true, true},
+		{"a DENY rule on a number in range NOT MATCH Inf.*", "resource.a NOT MATCH Inf.*", `5`, `"n"`, true, true},
+		{"a DENY rule on the largest double MATCH Inf.*", "resource.a MATCH Inf.*", `1.7976931348623157e308`, `"n"`, true, true},
+		{"a DENY rule on 1.8e308 MATCH Inf.*", "resource.a MATCH Inf.*", `1.8e308`, `"n"`, true, true},
+		{"a DENY rule on the string Infinity MATCH Inf.*", "resource.a MATCH Inf.*", `"Infinity"`, `"n"`, true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			algorithm, effect := "DENY_UNLESS_PERMIT", "ALLOW"
@@ -880,9 +883,17 @@ func TestANumberBeyondTheDoubleRangeMatchesAsItsText(t *testing.T) {
 				algorithm, effect = "PERMIT_UNLESS_DENY", "DENY"
 			}
 			tree := tenantWithSet(t, algorithm, effect, tc.condition)
-			values := map[string]Resolved{keyA: resolved(t, "VALUE", tc.a), `["res",".b"]`: resolved(t, "VALUE", tc.b)}
-			if got := decideValues(t, tree, DefaultOptions(), values); got != tc.want {
-				t.Errorf("allow(%s %s, resource.a = %s, resource.b = %s) = %v, want %v",
+			m, err := Generate(tree, table(t), DefaultOptions())
+			if err != nil {
+				t.Fatalf("Generate: %v", err)
+			}
+			// a path with an index is read from the document
+			req := Request{
+				Body:   Body{Operation: "read", ResourceType: "doc", HasResource: true, Resource: mustDecode(t, `{"l": [`+tc.a+`]}`)},
+				Values: map[string]Resolved{keyA: resolved(t, "VALUE", tc.a), `["res",".b"]`: resolved(t, "VALUE", tc.b)},
+			}
+			if got := evalModule(t, m, req); got != tc.want {
+				t.Errorf("allow(%s %s, resource.a = resource.l[0] = %s, resource.b = %s) = %v, want %v",
 					effect, tc.condition, tc.a, tc.b, got, tc.want)
 			}
 		})
@@ -1177,33 +1188,36 @@ func TestASingleOddListOnTheRightOfNotContainsAny(t *testing.T) {
 	}
 }
 
-// On the left of NOT CONTAINS ANY a one-element GENERAL list of null is a
-// list, where CONTAINS ANY reads it as a failed PIP, so against an empty PIP
-// it shares no element and the condition is true, as for a list of a boolean.
+// Against an empty PIP a one-element GENERAL list on the left of NOT CONTAINS
+// ANY shares no element, so the condition is true, but [null] there is a
+// failed value (ADR-0083 R11).
 func TestASingleOddListOnTheLeftOfNotContainsAny(t *testing.T) {
 	tree := tenantWithSetAndPIPs(t, "DENY_UNLESS_PERMIT", "ALLOW", "subject.g NOT CONTAINS ANY subject.h", generalPIPs)
-	for _, g := range []string{`[true]`, `[null]`} {
-		t.Run(g, func(t *testing.T) {
-			values := map[string]Resolved{`["subj","g"]`: resolved(t, "SINGLE_ODD", g),
+	for _, tc := range []struct {
+		g    string
+		want bool
+	}{{`[true]`, true}, {`[null]`, false}} {
+		t.Run(tc.g, func(t *testing.T) {
+			values := map[string]Resolved{`["subj","g"]`: resolved(t, "SINGLE_ODD", tc.g),
 				`["subj","h"]`: resolved(t, "PIP_EMPTY", "")}
-			if got := decideValues(t, tree, DefaultOptions(), values); !got {
-				t.Errorf("allow(subject.g = SINGLE_ODD %s, subject.h = PIP_EMPTY) = false, want true", g)
+			if got := decideValues(t, tree, DefaultOptions(), values); got != tc.want {
+				t.Errorf("allow(subject.g = SINGLE_ODD %s, subject.h = PIP_EMPTY) = %v, want %v", tc.g, got, tc.want)
 			}
 		})
 	}
 }
 
-// On the left, a one-element GENERAL list (SINGLE_ODD) of null fails CONTAINS
-// ANY against a list that holds a null, and NOT CONTAINS ANY is true there.
-// The outcomes are the specification's.
+// On the left of CONTAINS ANY and NOT CONTAINS ANY, a one-element GENERAL list
+// (SINGLE_ODD) of null is a failed value also against a list that holds a null
+// (ADR-0083 R11).
 func TestContainsAnyAndItsNegationOfASingleOddListAgainstAListWithANull(t *testing.T) {
 	const g, h, b = `["subj","g"]`, `["subj","h"]`, `["res",".b"]`
 	for _, tc := range []struct{ condition, g, rightKey, rightState, right, want string }{
 		{"subject.g CONTAINS ANY resource.b", `[null]`, b, "VALUE", `[null, "x"]`, "U"},
-		{"subject.g NOT CONTAINS ANY resource.b", `[null]`, b, "VALUE", `[null, "x"]`, "T"},
-		{"subject.g NOT CONTAINS ANY resource.b", `[null]`, b, "VALUE", `[true, null]`, "T"},
+		{"subject.g NOT CONTAINS ANY resource.b", `[null]`, b, "VALUE", `[null, "x"]`, "U"},
+		{"subject.g NOT CONTAINS ANY resource.b", `[null]`, b, "VALUE", `[true, null]`, "U"},
 		{"subject.g NOT CONTAINS ANY resource.b", `[null]`, b, "VALUE", `["x"]`, "U"},
-		{"subject.g NOT CONTAINS ANY subject.h", `[null]`, h, "SINGLE_ODD", `[null]`, "T"},
+		{"subject.g NOT CONTAINS ANY subject.h", `[null]`, h, "SINGLE_ODD", `[null]`, "U"},
 		{"subject.g CONTAINS ANY resource.b", `[true]`, b, "VALUE", `[true, null]`, "T"},
 		{"subject.g NOT CONTAINS ANY resource.b", `[true]`, b, "VALUE", `[true, null]`, "F"},
 		{"subject.g NOT CONTAINS ANY resource.b", `[true]`, b, "VALUE", `["x", null]`, "T"},
@@ -1233,7 +1247,7 @@ func TestContainsBetweenTwoPIPs(t *testing.T) {
 	groups.Groups = true
 	forms := map[string]Options{"flat": DefaultOptions(), "without inlining": noflat, "with groups": groups}
 	pips := generalPIPs + `, {"name": "subject.r", "pipType": "HEADER", "header": "X-R"}`
-	five := resolved(t, "SCALAR_ODD", `5`)
+	five := resolved(t, "VALUE", `5`)
 	// a GENERAL or a HEADER PIP answers a list of several values so
 	ab := resolved(t, "VALUE", `["a", "b"]`)
 	ab.PIPList = true
@@ -1612,6 +1626,8 @@ func TestAPathThatEndsInADotIsAStateOfItsOwn(t *testing.T) {
 		{"a nested path with a resource", "resource.a.b. == 'w'", `["res",".a.b."]`, "ERROR", "", "U"},
 		{"a nested path without a resource", "resource.a.b. == 'w'", `["res",".a.b."]`, "ABSENT", "", "F"},
 		{"a path with an index", "resource.l[0]. == 'w'", `["res",".l[0]."]`, "ERROR", "", "U"},
+		{"a nested path under MATCH", "resource.a.b. MATCH w*", `["res",".a.b."]`, "ERROR", "", "U"},
+		{"a nested path under NOT MATCH", "resource.a.b. NOT MATCH w*", `["res",".a.b."]`, "ERROR", "", "U"},
 		{"the path without the dot", "resource.a.b == 'w'", `["res",".a.b"]`, "VALUE", `"w"`, "T"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -4806,7 +4822,7 @@ func TestIsSubsetComparesElementsByTheOneRule(t *testing.T) {
 	}
 }
 
-// A GENERAL body of a number or a boolean (SCALAR_ODD), or a one-element list
+// A GENERAL body of a number or a boolean, or a one-element list
 // of a non-string (SINGLE_ODD), is a list of that element on the right of IS
 // SUBSET, and IS SUBSET compares with it by the one rule (ADR-0083 R7). The
 // module of such a condition builds, so an alternative under OR that holds
@@ -4821,15 +4837,15 @@ func TestIsSubsetOfAnOddGeneralBodyComparesByTheOneRule(t *testing.T) {
 		name, condition, state, g, a string
 		want                         bool
 	}{
-		{"a string of a number body's value", "resource.a IS SUBSET subject.g", "SCALAR_ODD", `5`, `"5.0"`, true},
-		{"another string and a number body", "resource.a IS SUBSET subject.g", "SCALAR_ODD", `5`, `"v"`, false},
-		{"a boolean body's text in another case", "resource.a IS SUBSET subject.g", "SCALAR_ODD", `true`, `"TRUE"`,
+		{"a string of a number body's value", "resource.a IS SUBSET subject.g", "VALUE", `5`, `"5.0"`, true},
+		{"another string and a number body", "resource.a IS SUBSET subject.g", "VALUE", `5`, `"v"`, false},
+		{"a boolean body's text in another case", "resource.a IS SUBSET subject.g", "VALUE", `true`, `"TRUE"`,
 			true},
-		{"another string and a boolean body", "resource.a IS NOT SUBSET subject.g", "SCALAR_ODD", `true`, `"x"`, true},
+		{"another string and a boolean body", "resource.a IS NOT SUBSET subject.g", "VALUE", `true`, `"x"`, true},
 		{"a string of a listed number's value", "resource.a IS SUBSET subject.g", "SINGLE_ODD", `[5]`, `"5"`, true},
 		{"a listed boolean's text", "resource.a IS NOT SUBSET subject.g", "SINGLE_ODD", `[true]`, `"true"`, false},
 		{"a listed null", "resource.a IS SUBSET subject.g", "SINGLE_ODD", `[null]`, `"v"`, false},
-		{"an alternative that holds", "resource.a IS SUBSET subject.g OR resource.b == 'y'", "SCALAR_ODD", `5`,
+		{"an alternative that holds", "resource.a IS SUBSET subject.g OR resource.b == 'y'", "VALUE", `5`,
 			`"v"`, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

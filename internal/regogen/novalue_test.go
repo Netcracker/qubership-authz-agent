@@ -64,9 +64,6 @@ var noValueLegacy = []struct {
 	// a call that answers 500
 	{nvRemote, inFilter, []spectables.State{spectables.StateError}, formFail,
 		"interpreter/substitution.json substitution-general-failed filter", ""},
-	// a number as the value is written as its text
-	{nvRemote, inFilter, []spectables.State{spectables.StateScalarOdd}, formValue,
-		"interpreter/substitution.json substitution-general-number filter", ""},
 	{nvRemote, inFilter, []spectables.State{spectables.StateSingleOdd}, formValue, "", "ADR-0099 R13"},
 	// an anonymous request, for which no remote PIP is called
 	{nvRemote, inFilter, []spectables.State{spectables.StateAbsent}, formFail, "", "ADR-0099 R6"},

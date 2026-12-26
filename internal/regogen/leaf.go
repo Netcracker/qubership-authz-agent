@@ -502,7 +502,7 @@ func allOf(ds []dnf) dnf {
 func (g *gen) rails(op spectables.Operator, L, R *side, cells [][]spectables.Cell) (rails leafRails, cause dnf,
 	templates map[[2]int]string, err error) {
 	lps, rps := L.points(), rightPoints(R)
-	failedL, failedR := failedCells(op, cells, L, lps, R, rps)
+	failedL, failedR := failedCells(cells, L, lps, R, rps)
 
 	// unknownAll reports whether the leaf is unknown at the point i of the
 	// left side whatever the right side holds
@@ -559,15 +559,6 @@ func (g *gen) rails(op spectables.Operator, L, R *side, cells [][]spectables.Cel
 		if o, ok := constant(col); ok && R != nil && R.ref != nil {
 			coveredR[j] = true
 			add(o, R.at(rps[j]))
-		}
-	}
-	if (op == spectables.OpMatch || op == spectables.OpNotMatch) && R != nil && R.isPattern() && L.ref != nil {
-		if i := slices.Index(lps, point{spectables.StateValue, spectables.ClassScalar}); i >= 0 {
-			if o, ok := constant(cells[i]); ok {
-				coveredL[i] = true
-				add(o, conj(L.at(lps[i]), L.bind(), clause{L.check(fieldBeyondDouble, "not %s", vfact(L), nil)}))
-				matchBeyondDouble(&rails, op == spectables.OpNotMatch, L, R, lps[i])
-			}
 		}
 	}
 	for i := range lps {
@@ -630,41 +621,17 @@ func (g *gen) maybeNoValue(l leafRails) bool {
 	})
 }
 
-// matchBeyondDouble puts on the rails the MATCH, or the NOT MATCH when not is
-// set, of the pattern R against a number of L at the point lp that is beyond
-// the range of a double: the pattern, written in the condition or the text
-// of a resource path, is matched against the text the number prints as,
-// Infinity or -Infinity (CFG match_number_beyond_double text of the
-// specification). The tables give that point the outcome of every number,
-// which [gen.rails] keeps for the numbers in range.
-func matchBeyondDouble(rails *leafRails, not bool, L, R *side, lp point) {
-	rx, err := matchRegex(R.pattern)
-	if err != nil {
-		return
-	}
-	text := L.field(fieldBeyondDouble)
-	at := conj(L.at(lp), L.bind(), clause{{cls: L.cls(clsCheck), text: text, fact: vfact(L)}})
-	matches := dnf{conj(at, clause{{cls: L.cls(clsCheck), text: fmt.Sprintf("regex.match(%s, %s)", lit(rx), text),
-		fact: vfact(L)}})}
-	misses := dnf{conj(at, clause{{cls: L.cls(clsCheck), text: fmt.Sprintf("not regex.match(%s, %s)", lit(rx), text),
-		fact: vfact(L)}})}
-	if not {
-		matches, misses = misses, matches
-	}
-	rails.t, rails.f = union(rails.t, matches), union(rails.f, misses)
-}
-
 // failedCells replaces the cell of each point where a side's source failed
 // ([side.failed]): the source has no value, so the point gets the outcome
 // every value of the source gives against the other side's point, and U
 // where the values give different outcomes or depend on the value. A rule
 // over a failed source is then unknown wherever its outcome depends on the
-// source, whatever outcome the table gives the failure itself. A
-// point where both sides failed is U, and so is a point where one side failed
-// and the other is a number or a boolean of a PIP under an order operator,
-// although the values that the comparison reads give F there (ADR-0083 R12). failedCells returns, for
-// each point of each side, whether the side's source failed there.
-func failedCells(op spectables.Operator, cells [][]spectables.Cell, L *side, lps []point, R *side, rps []point) (failedL, failedR []bool) {
+// source, although the table gives the failure itself T or F. A point that the
+// table gives U stays U, though every value of the source may give F, as MATCH
+// does over a list (ADR-0083 R15). A point where both sides failed is U.
+// failedCells returns, for each point of each side, whether the side's source
+// failed there.
+func failedCells(cells [][]spectables.Cell, L *side, lps []point, R *side, rps []point) (failedL, failedR []bool) {
 	failedL = make([]bool, len(lps))
 	for i, p := range lps {
 		failedL[i] = L.failed(p)
@@ -674,8 +641,6 @@ func failedCells(op spectables.Operator, cells [][]spectables.Cell, L *side, lps
 		failedR[j] = R != nil && R.failed(p)
 	}
 	unknown := spectables.Cell{Outcome: spectables.OutcomeU}
-	_, order := relText[op]
-	orderedScalar := func(p point) bool { return order && p.st == spectables.StateScalarOdd }
 	// valueOutcome is the one constant outcome of the cells at, or U
 	valueOutcome := func(at [][2]int) spectables.Cell {
 		var o spectables.Outcome
@@ -697,7 +662,7 @@ func failedCells(op spectables.Operator, cells [][]spectables.Cell, L *side, lps
 		for j := range cells[i] {
 			var at [][2]int
 			switch {
-			case failedL[i] && (failedR[j] || orderedScalar(rps[j])), failedR[j] && orderedScalar(lps[i]):
+			case failedL[i] && failedR[j]:
 				out[i][j] = unknown
 				continue
 			case failedL[i]:
@@ -808,20 +773,12 @@ func (g *gen) byValue(rails *leafRails, op spectables.Operator, L, R *side, cell
 	}
 	oddL, oddR := lp.st == spectables.StateSingleOdd, rp.st == spectables.StateSingleOdd
 	lp, rp = odd(lp), odd(rp)
-	if (op == spectables.OpIsSubset || op == spectables.OpIsNotSubset) && rp.st == spectables.StateScalarOdd {
-		// a number or a boolean GENERAL body (SCALAR_ODD) is a scalar on
-		// the right of IS SUBSET, and its record carries the list
-		oddR, rp = true, point{spectables.StateValue, spectables.ClassScalar}
-	}
-	// a PIP list on the right of CONTAINS or NOT CONTAINS whose cell compares
-	// no elements gives the outcome of right_list_scalar_ops whatever its
-	// elements are; a cell that compares them (contains_any) has a GENERAL
-	// list on the right that may hold one element, which the template of
-	// the cell compares
-	pipListR := oddL && (op == spectables.OpContains || op == spectables.OpNotContains) &&
-		rp == point{spectables.StateValue, spectables.ClassPIPList} &&
-		!slices.Contains(cell.ValueRule, spectables.RuleContainsAny)
-	if oddL != oddR && (lp.st != spectables.StateValue || R != nil && rp.st != spectables.StateValue || pipListR) {
+	// the cell compares no elements: the other side, such as a list of several
+	// values on the left of IN, gives one outcome whatever its elements are
+	aside := !slices.ContainsFunc(cell.ValueRule, func(r spectables.ValueRule) bool {
+		return r != spectables.RuleSingleOdd && r != spectables.RuleRightListScalarOps
+	})
+	if oddL != oddR && (lp.st != spectables.StateValue || R != nil && rp.st != spectables.StateValue || aside) {
 		// the other side has no value, or one whose elements do not take
 		// part, so only a null element of the odd list decides: it fails
 		// the PIP (ERR), and any other element gives the cell's one
@@ -842,11 +799,10 @@ func (g *gen) byValue(rails *leafRails, op spectables.Operator, L, R *side, cell
 		}
 		// the other side reads as an empty list, so a collection rule
 		// compares the odd list with nothing, or with a resource list no
-		// element equals, and gives that one outcome; a PIP list of several
-		// values gives the outcome of right_list_scalar_ops
+		// element equals, and gives that one outcome
 		have := []spectables.ValueRule{spectables.RuleSingleOdd, spectables.RuleNullElementEnds,
 			spectables.RuleContainsAny, spectables.RuleInAny, spectables.RuleContainsRightAttributeList}
-		if pipListR {
+		if aside {
 			have = append(have, spectables.RuleRightListScalarOps)
 		}
 		if r, ok := uncovered(cell.ValueRule, have...); ok {
@@ -866,9 +822,6 @@ func (g *gen) byValue(rails *leafRails, op spectables.Operator, L, R *side, cell
 		}
 		rails.threeValued = true
 		rails.failed = union(rails.failed, dnf{conj(at, oddSide.bind(), clause{oddSide.check(fieldHasNull, "%s", fact{}, nil)})})
-		if pipListR {
-			return "single_odd against a PIP list", nil
-		}
 		return "single_odd against no value", nil
 	}
 	if (op == spectables.OpEQ || op == spectables.OpNE) && lp.st == spectables.StateValue &&
@@ -950,8 +903,8 @@ func (g *gen) byValue(rails *leafRails, op spectables.Operator, L, R *side, cell
 	// of s whose record carries the fields they read, with the other side at
 	// its point: the rows [gen.cellTemplate] builds there, value rules
 	// included. A SINGLE_ODD record carries element_keys,
-	// element_string_keys, and list too, and a SCALAR_ODD one list, so a row
-	// that reads them keeps its check where the domain has that state.
+	// element_string_keys, and list too, so a row that reads them keeps its
+	// check where the domain has that state.
 	same := func(s *side, isLeft bool) bool {
 		if s == nil || s.ref == nil {
 			return true
@@ -959,8 +912,7 @@ func (g *gen) byValue(rails *leafRails, op spectables.Operator, L, R *side, cell
 		fields := tp.fields[s]
 		if len(fields) == 0 || fields["guard"] ||
 			(fields[fieldElementKeys] || fields[fieldElementStringKeys] || fields[fieldList]) &&
-				slices.Contains(s.ref.domain.States, spectables.StateSingleOdd) ||
-			fields[fieldList] && slices.Contains(s.ref.domain.States, spectables.StateScalarOdd) {
+				slices.Contains(s.ref.domain.States, spectables.StateSingleOdd) {
 			return false
 		}
 		classes := tp.fieldClasses(s)

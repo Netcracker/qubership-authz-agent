@@ -38,9 +38,6 @@ type list struct {
 	// literal is set for a list of the module, whose numbers have the value
 	// of their own text.
 	literal bool
-	// rightOnly is set for a scalar answer that only the right side of IS
-	// SUBSET reads as a list.
-	rightOnly bool
 	// owner is what the value belongs to in a bulk request. It is ofRequest
 	// for the value of a pass too, which pass marks.
 	owner owner
@@ -567,9 +564,8 @@ var ListCompareDecl = &ast.Builtin{
 }
 
 // listCompareFunction is the implementation of nc.list.compare, which finds
-// the lists and the answers in the projection of the request. A list matches no
-// pattern. A call is undefined where a side is a scalar answer anywhere but on
-// the right of IS SUBSET.
+// the lists and the answers in the projection of the request. Only a string
+// matches a pattern. Only a call that fails has no value.
 func listCompareFunction() func(*rego.Rego) {
 	return rego.Function3(&rego.Function{Name: ListCompareDecl.Name, Decl: ListCompareDecl.Decl},
 		func(bctx rego.BuiltinContext, kind, x, y *ast.Term) (*ast.Term, error) {
@@ -597,9 +593,6 @@ func listCompareFunction() func(*rego.Rego) {
 			} else {
 				if b, k.y, err = t.side(y); err != nil {
 					return nil, err
-				}
-				if a.rightOnly || b.rightOnly && k.kind != compareSubset {
-					return nil, nil
 				}
 				compute = func() (bool, error) { return compareKinds[k.kind](t, a, b), nil }
 			}
@@ -720,7 +713,7 @@ func (t *test) listHolds(e *groupEval) bool {
 			continue
 		}
 		r, ok := e.rec(ref)
-		if !ok || r.List == nil || r.List.rightOnly && (i == 0 || t.val != compareSubset) {
+		if !ok || r.List == nil {
 			return false
 		}
 		ls[i] = r.List

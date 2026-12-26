@@ -699,15 +699,14 @@ func TestAGeneralListMeetsAResourceListOrALiteral(t *testing.T) {
 	}
 }
 
-// A SINGLE_ODD list of null on the left of CONTAINS ANY against a GENERAL
-// list that holds a null is undefined, and NOT CONTAINS ANY is true there:
-// legacy does not answer the negation as the opposite of CONTAINS ANY. The
-// outcomes are the specification's.
-func TestNotContainsAnyOfAnOddNullAndAGeneralListWithANullIsTrue(t *testing.T) {
+// A one-element GENERAL list of null (SINGLE_ODD) on the left is a failed
+// value, although the GENERAL list on the right holds a null too (ADR-0083
+// R11).
+func TestAnOddNullOnTheLeftOfContainsAnyIsUnknownBesideAListWithANull(t *testing.T) {
 	const g, h = `["subj","g"]`, `["subj","h"]`
 	for _, tc := range []struct{ cond, want string }{
 		{"subject.h CONTAINS ANY subject.g", "U"},
-		{"subject.h NOT CONTAINS ANY subject.g", "T"},
+		{"subject.h NOT CONTAINS ANY subject.g", "U"},
 	} {
 		t.Run(tc.cond, func(t *testing.T) {
 			values := map[string]Resolved{h: resolved(t, "SINGLE_ODD", `[null]`),

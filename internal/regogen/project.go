@@ -230,10 +230,6 @@ type Record struct {
 	// Number is the number <, <=, >, and >= compare a string or a scalar by,
 	// nil for a value they read as no number.
 	Number *jsonvalue.Decimal
-	// BeyondDouble is the text of a number beyond the range of a double,
-	// Infinity or -Infinity, which MATCH reads (matchBeyondDouble); nil for
-	// any other value.
-	BeyondDouble *string
 	// TooBig is set where the value is over a limit of recordLimits
 	// ([overLimits]), or where it is on the left of IS SUBSET, compared with
 	// many values, and too many of its elements equal one ([crowded]). The
@@ -882,15 +878,6 @@ func buildRecord(r Read, v Resolved) Record {
 		rec.list(r, v.Value)
 		return rec
 	}
-	if v.State == spectables.StateScalarOdd {
-		// a number or a boolean GENERAL body: IS SUBSET reads it on the
-		// right as a list of one element
-		rec.list(r, v.Value)
-		if rec.List != nil {
-			rec.List.rightOnly = true
-		}
-		return rec
-	}
 	if v.State != spectables.StateValue {
 		return rec
 	}
@@ -919,11 +906,6 @@ func buildRecord(r Read, v Resolved) Record {
 		}
 		if t.matchKey != "" {
 			rec.MatchKey = &t.matchKey
-		}
-		if _, ok := v.Value.(jsonvalue.Number); ok && lv.Number == nil {
-			// a number beyond the range of a double: its Double text,
-			// Infinity, is the only number text BigDecimal does not read
-			rec.BeyondDouble = lv.CaseKey
 		}
 		if r.reads(fieldElementKeys) {
 			rec.ElementKeys = t.match()
@@ -1281,7 +1263,6 @@ const (
 	fieldTextKey           = "text_key"
 	fieldLength            = "length"
 	fieldNumber            = "number"
-	fieldBeyondDouble      = "beyond_double"
 	// fieldSubsetLeft marks a list on the left of IS SUBSET that is compared
 	// with many others ([maxLookup]). No map holds it.
 	fieldSubsetLeft = "subset_left"
@@ -1307,7 +1288,7 @@ const (
 // recordFields names the maps of [fieldMaps].
 var recordFields = []string{fieldState, fieldClass, fieldKey, fieldElementKeys, fieldSegments,
 	fieldSegmentsFromEnd, fieldSegmentCount, fieldHasNull, fieldTextKey, fieldLength, fieldNumber,
-	fieldBeyondDouble, fieldValueKey, fieldMatchKey, fieldList, fieldElementStringKeys,
+	fieldValueKey, fieldMatchKey, fieldList, fieldElementStringKeys,
 	fieldSubsetLeft}
 
 // fieldSet holds names of recordFields, one bit each, and fieldsKnown.
@@ -1409,9 +1390,6 @@ func (rec Record) fields(t *lists, emit fieldSet, put func(field string, v *ast.
 	}
 	if rec.Number != nil && emit.has(fieldNumber) {
 		put(fieldNumber, orderKey(*rec.Number))
-	}
-	if rec.BeyondDouble != nil && emit.has(fieldBeyondDouble) {
-		put(fieldBeyondDouble, strTerm(*rec.BeyondDouble))
 	}
 	if rec.Segments != nil {
 		if emit.has(fieldSegments) {

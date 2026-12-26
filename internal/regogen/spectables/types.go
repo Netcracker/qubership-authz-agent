@@ -154,14 +154,13 @@ const (
 	StatePIPNull      State = "PIP_NULL"
 	StateError        State = "ERROR"
 	StateSingleOdd    State = "SINGLE_ODD"
-	StateScalarOdd    State = "SCALAR_ODD"
 	StateScopeOutside State = "SCOPE_OUTSIDE"
 )
 
 // States lists every operand state.
 var States = []State{
 	StateValue, StateAbsent, StateNull, StatePIPEmpty, StateEmptyColl, StateEmptySel,
-	StateIndexOOB, StatePIPNull, StateError, StateSingleOdd, StateScalarOdd, StateScopeOutside,
+	StateIndexOOB, StatePIPNull, StateError, StateSingleOdd, StateScopeOutside,
 }
 
 // Class is the class of value an operand in state VALUE holds.
@@ -241,17 +240,12 @@ const (
 	// RuleSingleOdd is a one-element GENERAL list of null, a boolean, or an
 	// object, read as a value.
 	RuleSingleOdd ValueRule = "single_odd"
-	// RuleScalarOddRel is a GENERAL body that is a number or a boolean
-	// (state SCALAR_ODD) on either side of <, <=, >, or >=: a boolean and a
-	// number each give the outcome their setting names, before the values
-	// are compared.
-	RuleScalarOddRel ValueRule = "scalar_odd_rel"
 )
 
 // ValueRules lists every value rule.
 var ValueRules = []ValueRule{RuleEq, RuleListEq, RuleStructureTextLeft, RuleArrayEq, RuleObjectEq, RuleRel,
 	RuleEmpty, RuleInAny, RuleContainsAny, RuleContainsRightAttributeList, RuleSubset, RuleMatch,
-	RuleNullElementEnds, RuleRightListScalarOps, RuleSingleOdd, RuleScalarOddRel}
+	RuleNullElementEnds, RuleRightListScalarOps, RuleSingleOdd}
 
 // NodeOutcome is the outcome of a node of the policy tree.
 type NodeOutcome string

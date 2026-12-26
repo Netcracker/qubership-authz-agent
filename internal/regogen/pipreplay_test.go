@@ -152,7 +152,7 @@ func pipAnswer(v Resolved, jp string) (int, string, error) {
 		return http.StatusOK, "null", nil
 	case spectables.StatePIPEmpty:
 		body = []jsonvalue.Value{}
-	case spectables.StateScalarOdd, spectables.StateSingleOdd:
+	case spectables.StateSingleOdd:
 		body = v.Value
 	case spectables.StateValue:
 		switch x := v.Value.(type) {
@@ -181,6 +181,8 @@ func pipAnswer(v Resolved, jp string) (int, string, error) {
 			if jp == "" {
 				return 0, "", fmt.Errorf("replay: no body without jsonPath gives the object %s", jsonvalue.Encode(x))
 			}
+			body = x
+		case bool, jsonvalue.Number:
 			body = x
 		default:
 			return 0, "", fmt.Errorf("replay: no body gives the value %s in state VALUE", jsonvalue.Encode(x))

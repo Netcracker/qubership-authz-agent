@@ -118,8 +118,6 @@ func generalPIP(pipType string) placeholderProducer {
 			v = resolved(t, "VALUE", `["x", "q"]`)
 		case spectables.StateSingleOdd:
 			v = resolved(t, "SINGLE_ODD", `[1]`)
-		case spectables.StateScalarOdd:
-			v = resolved(t, "SCALAR_ODD", `1`)
 		}
 		return placeholderSetup{name: "subject.g", answer: &v, pips: pips}, true
 	}

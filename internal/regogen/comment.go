@@ -395,10 +395,8 @@ const legend = `# Generated from the policies of one tenant; the comments name t
 # segments_from_end, and segment_count the path segments from the start, from
 # the end, and their count, has_null whether a list holds null, text_key the
 # key of the text a string equals a list or an object by, length, number the
-# key < and > compare a number by, a list that sorts as the numbers do,
-# beyond_double the text Infinity or -Infinity of a number beyond the range of
-# a double, which MATCH reads, and list the number of the value among those
-# nc.list.compare reads.
+# key < and > compare a number by, a list that sorts as the numbers do, and
+# list the number of the value among those nc.list.compare reads.
 # Two scalars are equal when the own tokens of one meet the match tokens of
 # the other. key is the folded text of a string or a boolean and N<value> of
 # a number, and is both an own and a match token; value_key, an own token of

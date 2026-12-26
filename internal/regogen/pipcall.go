@@ -1050,55 +1050,64 @@ func pipResolve(bctx rego.BuiltinContext, resp *ast.Term, jp string) (Resolved, 
 	return readPIPResponse(bctx, resp, path, maxValueElements+1)
 }
 
-// readPIPResponse keeps at most stop distinct elements for a record.
-// One past the limit is enough for sourceRecord to refuse the value.
-// A filter passes zero to read all distinct elements, those of a list that the
-// answer repeats included.
+// readPIPResponse keeps at most stop distinct elements for a record, as
+// [readPIPValue] does.
 func readPIPResponse(bctx rego.BuiltinContext, resp *ast.Term, path *jsonpath.Path, stop int) (Resolved, error) {
+	v, st, err := selectPIPValue(bctx, resp, path)
+	if err != nil || st != "" {
+		return Resolved{State: st}, err
+	}
+	return readPIPValue(v, stop), nil
+}
+
+// selectPIPValue returns the value of the answer resp that path selects, the
+// whole body for a nil path. An answer without a value has its state in place
+// of the value: ERROR for a failed call and PIP_NULL otherwise.
+func selectPIPValue(bctx rego.BuiltinContext, resp *ast.Term, path *jsonpath.Path) (jsonvalue.Value, spectables.State, error) {
 	ans, err := regobuiltins.ReadAnswer(bctx, resp)
 	if err != nil {
-		return Resolved{}, fmt.Errorf("nc.pip.record: %w", err)
+		return nil, "", fmt.Errorf("nc.pip.record: %w", err)
 	}
 	if ans.Failed {
-		return Resolved{State: spectables.StateError}, nil
+		return nil, spectables.StateError, nil
 	}
-	body := ans.Body
-	var v jsonvalue.Value
-	switch x := body.(type) {
-	case nil:
-		return Resolved{State: spectables.StatePIPNull}, nil
-	default:
-		if path != nil {
-			sel := path.Select(x)
-			if sel.Kind != jsonpath.KindOne || sel.Value == nil {
-				return Resolved{State: spectables.StatePIPNull}, nil
-			}
-			v = sel.Value
-			break
-		}
-		switch x.(type) {
-		case *jsonvalue.Object, string:
-			// an object or a string as the whole body reads as a null body
-			return Resolved{State: spectables.StatePIPNull}, nil
-		}
-		v = x
+	if ans.Body == nil {
+		return nil, spectables.StatePIPNull, nil
 	}
+	if path != nil {
+		sel := path.Select(ans.Body)
+		if sel.Kind != jsonpath.KindOne || sel.Value == nil {
+			return nil, spectables.StatePIPNull, nil
+		}
+		return sel.Value, "", nil
+	}
+	switch ans.Body.(type) {
+	case *jsonvalue.Object, string:
+		// an object or a string as the whole body reads as a null body
+		return nil, spectables.StatePIPNull, nil
+	}
+	return ans.Body, "", nil
+}
+
+// readPIPValue reads v, the value that the answer of a PIP gives, and keeps at
+// most stop distinct elements of a list. One past the limit is enough for
+// sourceRecord to refuse the value. A filter passes zero to read all distinct
+// elements, those of a list that the answer repeats included.
+func readPIPValue(v jsonvalue.Value, stop int) Resolved {
 	switch x := v.(type) {
-	case bool, jsonvalue.Number:
-		return Resolved{State: spectables.StateScalarOdd, Value: x}, nil
 	case []jsonvalue.Value:
 		if len(x) == 1 {
 			switch x[0].(type) {
 			case nil, bool, *jsonvalue.Object, jsonvalue.Number, []jsonvalue.Value:
 				// [null], [true], [{"k": "v"}], [5], [[1]]: a collection operator
 				// reads the list, any other operator a failed PIP
-				return Resolved{State: spectables.StateSingleOdd, Value: x}, nil
+				return Resolved{State: spectables.StateSingleOdd, Value: x}
 			}
 		}
 		l := dedupeUntil(x, stop)
 		switch len(l) {
 		case 0:
-			return Resolved{State: spectables.StatePIPEmpty}, nil
+			return Resolved{State: spectables.StatePIPEmpty}
 		case 1:
 			if inner, ok := l[0].([]jsonvalue.Value); ok {
 				// an answer that repeats one list, such as [["a"], ["a"]], is
@@ -1106,13 +1115,13 @@ func readPIPResponse(bctx rego.BuiltinContext, resp *ast.Term, path *jsonpath.Pa
 				if stop == 0 {
 					inner = dedupe(inner)
 				}
-				return Resolved{State: spectables.StateValue, Value: inner, PIPList: true}, nil
+				return Resolved{State: spectables.StateValue, Value: inner, PIPList: true}
 			}
-			return Resolved{State: spectables.StateValue, Value: l[0]}, nil
+			return Resolved{State: spectables.StateValue, Value: l[0]}
 		}
-		return Resolved{State: spectables.StateValue, Value: l, PIPList: true}, nil
+		return Resolved{State: spectables.StateValue, Value: l, PIPList: true}
 	}
-	return Resolved{State: spectables.StateValue, Value: v}, nil
+	return Resolved{State: spectables.StateValue, Value: v}
 }
 
 // dedupe returns l without the repeats of an element, the first of each

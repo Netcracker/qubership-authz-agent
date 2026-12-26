@@ -25,19 +25,18 @@ import (
 	"authz-agent/internal/regobuiltins"
 )
 
-// A number that a GENERAL PIP returns makes an ordering comparison false,
-// as in legacy, whichever side it is on and whatever the resource holds;
-// the same digits returned as a string compare by value. The parity cases
-// general-pip-dict of rows 2, 3, and 7 record this answer.
-func TestAnOrderingComparisonWithANumberFromAGeneralPIPIsFalse(t *testing.T) {
+// Legacy denies at an ordering comparison with a number that a GENERAL PIP
+// returns; the parity cases general-pip-dict of rows 2, 3, and 7 record it. The
+// agent compares the number (ADR-0083 R12).
+func TestAnOrderingComparisonReadsANumberFromAGeneralPIPByValue(t *testing.T) {
 	for _, tc := range []struct {
 		cond, maxAmount, amount string
 		allow                   bool
 	}{
-		{"resource.amount <= subject.m", `1000`, `500`, false},
+		{"resource.amount <= subject.m", `1000`, `500`, true},
 		{"resource.amount <= subject.m", `1000`, `1500`, false},
-		{"subject.m >= resource.amount", `1000`, `500`, false},
-		{"resource.amount < subject.m", `1000.5`, `500`, false},
+		{"subject.m >= resource.amount", `1000`, `500`, true},
+		{"resource.amount < subject.m", `1000.5`, `500`, true},
 		{"resource.amount <= subject.m", `"1000"`, `500`, true},
 		{"resource.amount <= subject.m", `"1000"`, `1500`, false},
 	} {

@@ -946,13 +946,10 @@ func TestADENYRuleWithAPredicateUnderAnUnknownTargetDeniesEveryRowOnceItsConditi
 // A comparison over the resource that the check finds unknown on every row
 // where the path holds a value, though no source failed, denies every row, as
 // a failed source does: a path that ends in a dot, permissionScope outside an
-// iterate, a PIP that answers a list of one number, and a PIP that answers a
-// number on the left of the comparison. On the right, a number is unknown
-// against some classes of the row value only; the filter has no leaf for
-// those rows and leaves them to the rule. A comparison of two paths and a PIP
-// that answers a list of strings leave no row unknown, so the probe rule,
-// which has no predicate, denies no row, and the filter is the predicate of
-// the sibling rule open.
+// iterate, and a PIP that answers a list of one number. A comparison of two
+// paths and a PIP that answers a number or a list of strings leave no row
+// unknown, so the probe rule, which has no predicate, denies no row, and the
+// filter is the predicate of the sibling rule open.
 func TestAComparisonUnknownOnEveryRowDeniesEveryRow(t *testing.T) {
 	open := answerOf("doc.allowed.eq(1)", `{"allowed": 1}`, "allowed==1", "allowed=1")
 	for _, tc := range []struct {
@@ -965,7 +962,7 @@ func TestAComparisonUnknownOnEveryRowDeniesEveryRow(t *testing.T) {
 		{"another path and a path ending in a dot", "resource.b == resource.a.", `["x"]`, deny},
 		{"two paths", "resource.a == resource.b", `["x"]`, open},
 		{"permissionScope outside an iterate", "resource.a == subject.permissionScope.k", `["x"]`, deny},
-		{"a PIP that answers a number, on the left", "subject.g == resource.a", `5`, deny},
+		{"a PIP that answers a number, on the left", "subject.g == resource.a", `5`, open},
 		{"a PIP that answers a number, on the right", "resource.a == subject.g", `5`, open},
 		{"a path ending in a dot AND a leaf over the resource", "resource.b == 'no' AND resource.a. == 'x'", `["x"]`,
 			deny},

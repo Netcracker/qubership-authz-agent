@@ -82,8 +82,8 @@ var noValueDefault = map[nvConsumer]nvForm{
 }
 
 // noValueTable lists the cells that differ from noValueDefault: the forms
-// legacy writes for a source without a value (ADR-0099 R13), and the states
-// of a remote PIP that hold a value of an odd shape.
+// legacy writes for a source without a value (ADR-0099 R13), and the state
+// SINGLE_ODD of a remote PIP, which holds a value.
 var noValueTable = func() map[nvKey]nvForm {
 	t := map[nvKey]nvForm{}
 	set := func(c nvConsumer, f nvForm, states []spectables.State, srcs ...nvSource) {
@@ -111,7 +111,7 @@ var noValueTable = func() map[nvKey]nvForm {
 	// and fails the filter (ADR-0099 R6).
 	set(inFilter, formKeep, []spectables.State{spectables.StatePIPNull}, nvRemote)
 	set(inFilter, formEmpty, []spectables.State{spectables.StatePIPEmpty}, nvRemote)
-	set(inFilter, formValue, []spectables.State{spectables.StateScalarOdd, spectables.StateSingleOdd}, nvRemote)
+	set(inFilter, formValue, []spectables.State{spectables.StateSingleOdd}, nvRemote)
 	// An empty collection or selection goes into a call as []; no roles go
 	// in as null.
 	set(inBody, formEmpty, []spectables.State{spectables.StateEmptyColl, spectables.StateEmptySel},

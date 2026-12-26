@@ -31,7 +31,6 @@ import (
 	"authz-agent/internal/legacyvalue"
 	"authz-agent/internal/policyir"
 	"authz-agent/internal/regobuiltins"
-	"authz-agent/internal/regogen/spectables"
 )
 
 // A placeholder ${…} of a predicate is replaced by the value of its source,
@@ -457,21 +456,25 @@ func (s *substituter) callGeneral(decl *policyir.PIP, expr string) (sourceValue,
 	if plan.replyErr != nil {
 		return sourceValue{}, errDenyAll
 	}
-	r, err := readPIPResponse(rego.BuiltinContext{Context: s.ctx}, resp, plan.reply, 0)
+	selected, st, err := selectPIPValue(rego.BuiltinContext{Context: s.ctx}, resp, plan.reply)
 	if err != nil {
 		return sourceValue{}, errDenyAll
 	}
-	if f := noValue(nvRemote, r.State, inFilter); f != formValue {
-		return filterForm(f, expr)
+	if st != "" {
+		return filterForm(noValue(nvRemote, st, inFilter), expr)
 	}
-	if r.State == spectables.StateScalarOdd {
+	switch selected.(type) {
+	case bool, jsonvalue.Number:
 		if decl.JSONPath == "" && decl.ReturnType != "JSON" {
 			// a number or a boolean as the whole body of a declaration
 			// without jsonPath and of a type other than JSON: the
 			// placeholder stays (scalar_body_placeholder=KEEP)
 			return sourceValue{kind: valKeep, text: expr}, nil
 		}
-		return sourceValue{kind: kind, list: &itemList{vals: []jsonvalue.Value{r.Value}}}, nil
+	}
+	r := readPIPValue(selected, 0)
+	if f := noValue(nvRemote, r.State, inFilter); f != formValue {
+		return filterForm(f, expr)
 	}
 	switch x := r.Value.(type) {
 	case *jsonvalue.Object:

@@ -236,8 +236,7 @@ func decodeMapping(text string) jsonvalue.Value {
 // subject.permissions ERROR (mapping_key_error=ERR); any other state
 // without a value grants nothing (mapping_key_nonvalue=EMPTY).
 var mappingErrorStates = map[spectables.State]bool{
-	spectables.StateError: true, spectables.StateScalarOdd: true, spectables.StateSingleOdd: true,
-	spectables.StateScopeOutside: true,
+	spectables.StateError: true, spectables.StateSingleOdd: true, spectables.StateScopeOutside: true,
 }
 
 // mappingKeyValues returns the values of the subject attribute a mapping

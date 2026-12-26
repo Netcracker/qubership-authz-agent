@@ -165,7 +165,7 @@ var specGeneral = map[string][][2]string{
 	"VALUE string": {{`["abc"]`, `"abc"`}, {`["ABC"]`, `"ABC"`}, {`["5"]`, `"5"`}, {`["5.0"]`, `"5.0"`}, {`["x"]`, `"x"`},
 		{`["true"]`, `"true"`}, {`["/a/b"]`, `"/a/b"`}, {`["[abc]"]`, `"[abc]"`}, {`["[abc, x]"]`, `"[abc, x]"`},
 		{`["{k=v}"]`, `"{k=v}"`}, {`["[null]"]`, `"[null]"`}, {`["[]"]`, `"[]"`}},
-	"VALUE scalar": {{`[5, 5]`, `5`}, {`[5, 5.0]`, `5`}, {`[10, 10]`, `10`}, {`[true, true]`, `true`}},
+	"VALUE scalar": {{`5`, `5`}, {`10`, `10`}, {`true`, `true`}, {`[5, 5]`, `5`}, {`[5, 5.0]`, `5`}, {`[true, true]`, `true`}},
 	"VALUE pip_list": {{`["abc", "x"]`, ``}, {`["ABC", "5"]`, ``}, {`[5, 10]`, ``}, {`[true, "x"]`, ``}, {`["true", "x"]`, ``},
 		{`[null, "abc"]`, ``}, {`["abc", null]`, ``}, {`[5, null]`, ``}, {`["[abc]", "x"]`, ``}, {`["{k=v}", "x"]`, ``},
 		{`["[null]", "x"]`, ``}, {`["[[\"abc\"]]", "x"]`, ``}, {`[["abc"], "x"]`, ``}, {`[{"k": "v"}, "x"]`, ``},
@@ -179,7 +179,6 @@ var specGeneral = map[string][][2]string{
 	"PIP_NULL":     {{`null`, ``}},
 	"ERROR":        {{``, ``}},
 	"SINGLE_ODD":   {{`[null]`, `[null]`}, {`[true]`, `[true]`}, {`[{"k": "v"}]`, `[{"k": "v"}]`}, {`[5]`, `[5]`}},
-	"SCALAR_ODD":   {{`5`, `5`}, {`10`, `10`}, {`true`, `true`}},
 }
 
 // specLiterals are the texts of the literal kinds and the value of each.
@@ -277,6 +276,11 @@ func specOperands(t *testing.T, kind spectables.Kind, side string) []specOperand
 					add(s, c, name, value, func(q *specRequest, _ Resolved) { q.pips[host] = body })
 				}
 			case spectables.KindEntitled:
+				if s == spectables.StateAbsent {
+					// entCall gives the state to no subject: it calls the
+					// service for each that has an id, and fails for the others
+					continue
+				}
 				values := at(s, c)
 				if s == spectables.StateEmptyColl {
 					values = []string{`[]`}
@@ -362,9 +366,7 @@ const specAborts spectables.Outcome = "ABORT"
 // tables where they give one, the rules of ADR-0083 and ADR-0098 over the
 // values where the tables leave the outcome to the values, and unknown over a
 // source that failed (ADR-0098 R1), unless every value the source could give
-// has one outcome (R2). An order comparison of a number or a boolean of a PIP
-// with a source that failed is unknown, although the values that the comparison
-// reads give false there (ADR-0083 R12).
+// has one outcome (R2).
 func specOutcome(t *testing.T, op spectables.Operator, l specOperand, r *specOperand, settled map[spectables.Key]specCell) specCell {
 	t.Helper()
 	k := spectables.Key{Op: op, Left: l.Point}
@@ -419,12 +421,6 @@ func specPointOutcome(t *testing.T, op spectables.Operator, l specOperand, r *sp
 		if lf && rf || c.Outcome == spectables.OutcomeU {
 			return specCell{spectables.OutcomeU, c}
 		}
-		switch op {
-		case spectables.OpLT, spectables.OpLE, spectables.OpGT, spectables.OpGE:
-			if l.State == spectables.StateScalarOdd || rp.State == spectables.StateScalarOdd {
-				return specCell{spectables.OutcomeU, c}
-			}
-		}
 		kind := l.Kind
 		if rf {
 			kind = rp.Kind
@@ -460,7 +456,7 @@ func specValueOutcome(t *testing.T, op spectables.Operator, l specOperand, r *sp
 	if !negated {
 		positive = op
 	}
-	o := specOddList(positive, negated, l, r)
+	o := specOddList(positive, l, r)
 	if o == "" {
 		// a list of one element that the operator reads is a value like the
 		// list of an answer of several values
@@ -521,13 +517,13 @@ func boolOutcome(b bool) spectables.Outcome {
 // or "" where it does not. Such a body is a list for an operator that reads a
 // collection on its side, and a failure for any other; a null element also
 // fails IN on the right, and CONTAINS and CONTAINS ANY on the left.
-func specOddList(op spectables.Operator, negated bool, l specOperand, r *specOperand) spectables.Outcome {
+func specOddList(op spectables.Operator, l specOperand, r *specOperand) spectables.Outcome {
 	null := func(o specOperand) bool { return slices.Contains(o.value.([]jsonvalue.Value), nil) }
 	if l.State == spectables.StateSingleOdd {
 		switch op {
 		case spectables.OpIsEmpty, spectables.OpIsSubset:
 		case spectables.OpContains, spectables.OpContainsAny:
-			if !null(l) || op == spectables.OpContainsAny && negated {
+			if !null(l) {
 				break
 			}
 			if slices.Contains(specResourceKinds, r.Kind) {
@@ -598,7 +594,7 @@ func specByValue(op spectables.Operator, l specOperand, r *specOperand) spectabl
 	hasValue := r.State == spectables.StateValue || r.State == spectables.StateSingleOdd
 	// a state without a value compares as an empty list
 	var rv jsonvalue.Value = []jsonvalue.Value{}
-	if hasValue || r.State == spectables.StateScalarOdd {
+	if hasValue {
 		rv = r.value
 	}
 	attribute := slices.Contains(specResourceKinds, r.Kind)
