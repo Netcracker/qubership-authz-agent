@@ -19,33 +19,18 @@ kichasov
 #### Related ADRs
 
 - [authz-agent-ADR-0080: Replace Envoy, the Lua filters, and the OPA container with one Go service that embeds OPA](20260907-authz-agent-adr-0080-single-go-service-with-embedded-opa.md):
-  this record supersedes these statements. Under "Handlers instead of Lua": the check routes refuse a missing or invalid
-  token in `Authorization` before the policies run (ADR-0092 R1, ADR-0092 R2), the policies no longer validate the
-  tokens (ADR-0091 R58), and the handlers no longer build the same input as before, because the compact tokens leave it
-  (ADR-0091 R76). Under "In-process supporting logic": the JWKS bootstrap no longer writes keys into the store
-  (ADR-0091 R67), and the reload of the trusted providers goes away (ADR-0104 R5).
-- [authz-agent-ADR-0092: Accept any verified token in Authorization and limit a caller that is not M2M to its tenant](20261029-authz-agent-adr-0092-tokens-in-authorization.md):
-  ADR-0092 R6, ADR-0092 R7, and ADR-0092 R21, the M2M test whose result the verification returns.
-- [authz-agent-ADR-0093: Take the tenant of a decision from the verified user token, then from the request](20261029-authz-agent-adr-0093-tenant-of-a-decision.md):
-  ADR-0093 R10, ADR-0093 R11, ADR-0093 R12, ADR-0093 R13, and ADR-0093 R14, the default tenant, and ADR-0093 R17, the
-  policy snapshots that readiness waits for.
-- [authz-agent-ADR-0094: Accept Kubernetes service account tokens from the namespaces of the installation](20261029-authz-agent-adr-0094-kubernetes-service-account-tokens.md):
-  ADR-0094 R3, ADR-0094 R26, ADR-0094 R31, and ADR-0094 R32, the provider `kubernetes` and the tokens that the chart
-  mounts, and ADR-0094 R14, ADR-0094 R16, ADR-0094 R17, ADR-0094 R18, ADR-0094 R20, ADR-0094 R22, ADR-0094 R23, and
-  ADR-0094 R25, the extra checks of a Kubernetes token.
-- [authz-agent-ADR-0095: Refuse a check request before policy evaluation](20261029-authz-agent-adr-0095-refuse-before-policy-evaluation.md):
-  ADR-0095 R16, the index of the reason codes.
-- [authz-agent-ADR-0096: Choose the token the agent sends by `M2M_AUTH_MODE`](20261105-authz-agent-adr-0096-token-the-agent-sends.md):
-  the agent's token, which liveness does not depend on.
-- [authz-agent-ADR-0104: Describe the two trusted providers in a fixed directory of provider files](20261123-authz-agent-adr-0104-trusted-provider-files.md):
-  the provider files and the words for providers, realms, sources, issuers, and the two kinds of token (ADR-0104 R22);
-  the source of a token (ADR-0104 R19, ADR-0104 R20, ADR-0104 R21), the address of its keys (ADR-0104 R23), the
-  required sources (ADR-0104 R25), the check of the `aud` of an identity-provider token (ADR-0104 R26), and the `iss` in
-  the log line of a token that fails with `TOKEN_ISSUER_UNKNOWN` (ADR-0104 R30) and in the start warning on the token
-  for the API server (ADR-0104 R29).
-- [authz-agent-ADR-0105: Let an operator override parts of the trusted providers through the Helm chart values](20261123-authz-agent-adr-0105-providers-through-chart-values.md):
-  the overrides of the providers through the chart values (ADR-0105 R3, ADR-0105 R5), which take the
-  place of `AUTHZ_TRUSTED_PROVIDERS`.
+  this record supersedes these statements. Under "Handlers instead of Lua": "The decision endpoints perform no
+  transport-level authentication" (ADR-0092 R1, ADR-0092 R2), "the policies validate the tokens" (ADR-0091 R58), and
+  "They build the same OPA input envelope the Lua built", for the compact tokens in it (ADR-0091 R76). Under "In-process
+  supporting logic": "The JWKS bootstrap", for the keys it writes into the store (ADR-0091 R67), and "the
+  trusted-provider reload" (ADR-0104 R5).
+- [authz-agent-ADR-0092: Accept any verified token in Authorization and limit a caller that is not M2M to its tenant](20261029-authz-agent-adr-0092-tokens-in-authorization.md)
+- [authz-agent-ADR-0093: Take the tenant of a decision from the verified user token, then from the request](20261029-authz-agent-adr-0093-tenant-of-a-decision.md)
+- [authz-agent-ADR-0094: Accept Kubernetes service account tokens from the namespaces of the installation](20261029-authz-agent-adr-0094-kubernetes-service-account-tokens.md)
+- [authz-agent-ADR-0095: Refuse a check request before policy evaluation](20261029-authz-agent-adr-0095-refuse-before-policy-evaluation.md)
+- [authz-agent-ADR-0096: Choose the token the agent sends by `M2M_AUTH_MODE`](20261105-authz-agent-adr-0096-token-the-agent-sends.md)
+- [authz-agent-ADR-0104: Describe the two trusted providers in a fixed directory of provider files](20261123-authz-agent-adr-0104-trusted-provider-files.md)
+- [authz-agent-ADR-0105: Let an operator override parts of the trusted providers through the Helm chart values](20261123-authz-agent-adr-0105-providers-through-chart-values.md)
 
 ## Context
 
@@ -58,9 +43,8 @@ Every tenant has its own realm in one Keycloak, and the name of the realm is the
 realm names that realm in `iss`: `<address>/auth/realms/<realm>`. The agent runs in Kubernetes and on plain Linux, where
 no tenant-manager may exist.
 
-This record and ADR-0092 to ADR-0096 replace the numbers ADR-0084 to ADR-0086, which are retired. ADR-0084 became
-ADR-0091, ADR-0092, and ADR-0095, ADR-0085 became ADR-0093 and the realms of ADR-0091, and ADR-0086 became ADR-0094 and
-ADR-0096.
+The numbers ADR-0084, ADR-0085, and ADR-0086 are retired: ADR-0084 became ADR-0091, ADR-0092, and ADR-0095, ADR-0085
+became ADR-0093 and the realms of ADR-0091, and ADR-0086 became ADR-0094 and ADR-0096.
 
 ## Decision
 
@@ -126,7 +110,7 @@ The word Keycloak names the server.
   | A 404 | `TOKEN_KID_UNKNOWN` |
   | A failure, or no result | `TOKEN_KEYS_UNAVAILABLE` |
 
-- **R24** (`keys`). A key in a JWKS without a `kid` is not loaded, because no token can name it.
+- **R24** (`keys`). A key in a JWKS without a `kid` is not loaded.
 - **R79** (`keys`, `verify`). The usable entries of a JWKS under one `kid` load as a list of keys, whatever their
   number. A key fits the `alg` of a token when its entry names that `alg`, or when its entry names no `alg` and its key
   type fits that `alg`, as its curve must for an EC or OKP key (R41). A token passes the check of its signature when a
@@ -145,9 +129,9 @@ The word Keycloak names the server.
   load ends in an answer without it. A key the agent cannot use counts as absent.
 - **R29** (`keys`). A token that finds no key among those loaded starts an on-demand load of its source and of no other
   source. R69, R31, R33, R37, ADR-0104 R19, ADR-0104 R20, and ADR-0104 R21 limit this rule.
-- **R70** (`keys`). A realm no token named before loads the same way.
+- **R70** (`keys`). A realm no token named before loads as R29 states.
 - **R30** (`keys`). The requests that arrive while an on-demand load runs share it.
-- **R71** (`keys`). Each of those requests waits at most 3 seconds.
+- **R71** (`keys`). Each request that waits for an on-demand load waits at most 3 seconds.
 - **R31** (`keys`). A source takes at most one on-demand load a minute. A request within that minute, when no load runs,
   is checked against the keys already loaded and sends no request.
 - **R32** (`keys`). A token whose key is loaded never waits.
@@ -155,10 +139,8 @@ The word Keycloak names the server.
   provider. Past that, a token of that provider is checked against the keys already loaded.
 - **R34** (`keys`). An agent process keeps at most 1000 realms of the provider `identity-provider`.
 - **R35** (`keys`). A realm that is not a required source, and that never loaded a key, is not asked again for a minute,
-  and then gives up its place, so names that exist on no Keycloak do not fill the list. The hourly reload of R25 may ask
-  it once more within that minute.
-- **R36** (`keys`). A realm that loaded keys keeps its place, and a reload whose result is not an answer leaves its
-  keys, as R28 states.
+  and then gives up its place among the realms of R34. The hourly reload of R25 may ask it once more within that minute.
+- **R36** (`keys`). A realm that loaded keys keeps its place among the realms of R34.
 - **R37** (`keys`). With 1000 realms of the provider `identity-provider` held, a token of another realm of that provider
   evicts none of them and is refused with `TOKEN_KEYS_UNAVAILABLE`.
 - **R38** (`keys`, `verify`). The result of a token under R23 is the last result of its source, with two exceptions.
@@ -202,13 +184,13 @@ The word Keycloak names the server.
 #### What the verification returns
 
 - **R52** (`handler`). `Incoming-Token` is verified as fully as `Authorization`, the checks of `aud` under ADR-0104 R26
-  and ADR-0094 R14 included. The calling service is not trusted to have checked it.
+  and ADR-0094 R14 included.
 - **R53** (`handler`). An empty `Incoming-Token` counts as no header, and nothing is verified.
 - **R54** (`verify`). For a token that passes, the verification returns its verified claims whole, as the token carries
   them, its kind, and the result of the M2M test of ADR-0092 R6, ADR-0092 R7, and ADR-0092 R21. The kinds are the two of
   ADR-0104 R22: an identity-provider token and a Kubernetes token.
 - **R55** (`verify`). For a token that fails, the verification returns the reason code of the check it failed and no
-  claims, so no reader can rely on them.
+  claims.
 - **R77** (`verify`). A token that fails several checks gets the code of the first check that runs. The order of the
   checks is the implementer's choice, within R51 and R69.
 - **R74** (`verify`). The verification result of a failed token names its source only when the signature of the token
@@ -220,7 +202,7 @@ The word Keycloak names the server.
      them, whatever the number of keys in its answer, and the limits of loads bound the number of loads (R19, R25, R31,
      R33, R34).
   3. The warning of R82, within the limit of that rule.
-  4. The warning of ADR-0104 R29, which the agent logs at most once, at start.
+  4. The warning of ADR-0104 R29, within the limit of that rule.
 - **R56** (`verify`). The verification result holds no token in its compact form.
 - **R76** (`handler`). The input of policy evaluation holds no token in its compact form.
 - **R57** (`verify`). The verification selects no claims by what a policy declares.
@@ -248,98 +230,83 @@ The word Keycloak names the server.
 - **R64** (`chart`). The settings of the current key loading go away: `AUTHZ_IDP_REALMS`,
   `AUTHZ_JWKS_BOOTSTRAP_REQUIRED`, `AUTHZ_JWKS_HTTP_RETRIES`, `AUTHZ_JWKS_HTTP_TIMEOUT`, `AUTHZ_TRUSTED_PROVIDERS`,
   `AUTHZ_TRUSTED_PROVIDERS_FILE`, and `AUTHZ_TRUSTED_PROVIDERS_RELOAD_INTERVAL`.
-- **R65** (`chart`). The values schema refuses those settings, so an installation that still sets one learns at render
-  that the chart no longer applies it.
+- **R65** (`chart`). The values schema refuses the settings of R64, so an installation that still sets one learns at
+  render that the chart no longer applies it.
 
 ### Justification
 
-Verifying in Go puts every token rule in one tested package, and the cache verifies a token once until it expires (R59).
-A request with a bad token in `Authorization` is refused before any policy runs, and the policies do not depend on how
-keys are fetched (R58).
+Verifying in Go puts every token rule in one tested package, and the policies do not depend on how keys are fetched
+(R58).
 
-The operator names where keys come from: the provider files name each provider, its issuer, and the address of its
-keys (ADR-0104 R19, ADR-0104 R23). `iss` selects among the providers and their realms before the signature verifies and
-grants nothing, because a token can name neither a server nor a key of its own (R51; ADR-0104 R23). A token that names
-another realm than the one that signed it finds no key there or fails on its signature, so a token of a tenant cannot
-pass as a token of `cloud-common`.
+`iss` selects among the configured providers and their realms before the signature verifies and grants nothing, because
+a token can name neither a server nor a key of its own (R51; ADR-0104 R23). A token that names another realm than the
+one that signed it finds no key there or fails on its signature, so a token of a tenant cannot pass as a token of
+`cloud-common`.
 
-Taking the realm from `iss` needs no list of tenants, it lets the agent run without tenant-manager, and the same `kid`
-in two realms stops being a conflict (R21; ADR-0104 R19).
+A source signs with a new key as soon as the key is active, so a token that finds no key makes the agent look again
+(R29). That is how OpenID Connect Core 1.0, section 10.1.1, and the common clients find a rotated key. The load is per
+source, so one unknown `kid` costs one realm rather than every realm. A load happens before any signature is checked, so
+the limits bound what invented tokens cost Keycloak and keep the names of realms that exist on no Keycloak from filling
+the list of realms (R31, R33, R34, R35). The warning of R82 shows that a limit fired without writing a line per invented
+token. A source that is down keeps its keys, so an outage does not change which tokens the keys already loaded verify
+(R28).
 
-A realm or a provider signs with a new key as soon as the key is active, so a token that finds no key makes the agent
-look again (R29). That is how OpenID Connect Core 1.0, section 10.1.1, and the common clients find a rotated key. The
-load is per source, so one unknown `kid` costs one realm rather than every realm. The limits bound what invented tokens
-cost Keycloak, because a load happens before any signature is checked (R31, R33, R34, R35). Counting the limit of R33
-per provider keeps a stream of tokens naming invented realms for the provider `identity-provider` from blocking an
-on-demand load of a rotated key for the provider `kubernetes` (R33). Logging a warning when R33 or R37 refuses an
-on-demand load, at most once a minute across all refused loads, shows that a limit fired without writing a line per
-invented token (R82, R75). When a load ends in an answer (R39), the hourly reload drops a key that the source withdrew
-(R25, R28). A source that is down keeps its keys, so an outage does not change which tokens the keys already loaded
-verify (R28).
-
-A token that waited for a load counts only a result stored after the load started. In an older answer, an invented `kid`
-and a key that the source added since look the same, so a 401 would refuse a valid token. A token that R31 keeps from
-starting a load counts the last result, which is at most a minute old, because the source was asked within that minute.
-When R33 refuses a load, the last result can be as old as the interval of the hourly reload (R25, R26), so a token whose
-load R33 refused counts none. A result stored during the wait decides as any last result does, because a 503 after an
-answer would report an outage that did not happen, and R23 gives a 404 the code of an answer (R23, R25, R26, R31, R33,
-R38, R39).
+A token that waited for a load counts only a result stored after the load started, because in an older answer an
+invented `kid` and a key that the source added since look the same, and a 401 would refuse a valid token (R38). A result
+stored during the wait decides as any last result does, because a 503 after an answer would report an outage that did
+not happen, and R23 gives a 404 the code of an answer. A token that R31 keeps from starting a load counts the last
+result, which is at most a minute old, because the source was asked within that minute. When R33 refuses a load, the
+last result can be as old as the interval of the hourly reload (R25, R26), so it does not count.
 
 A 404 says that no keys are at the address the agent asked, whether Keycloak does not hold the realm or a proxy has no
-route for the path. The agent does not count it as an outage, so a token whose `kid` matches no loaded key gets the 401
-of a token that names a key the source does not publish (R23, R39). The keys the agent holds stay, because the agent
-cannot tell which of the two sent the 404, and a fault of the path should not refuse the tokens that those keys verify
-(R28, R39). The agent does not read the body of the 404, because a check of the body would tie the agent to the error
-format of one Keycloak version (R39).
+route for the path, so the agent does not count it as an outage (R23, R39). The agent cannot tell the two apart: a check
+of the body would tie it to the error format of one Keycloak version. It keeps the keys it holds, because a fault of the
+path should not refuse the tokens that those keys verify (R28).
 
-A `single` provider has an address of its own, so a 404 for it most likely means a wrong `jwksUri` (R39). A wrong
-`jwksUri` of the provider `identity-provider`, or a proxy with no route for it, can give a 404 for every realm. The
-required sources show it at start, because the agent stays not ready until each of them has a usable key, and the 503 of
-`/ready` names them (R14, R17, R19). For a source that is not required, the warning of R81 names the address of the
-request that got the 404, and the limits of loads bound how many such warnings there are (R25, R31, R33, R34, R81).
+A `single` provider has an address of its own, so a 404 for it most likely means a wrong `jwksUri`. A wrong `jwksUri` of
+the provider `identity-provider`, or a proxy with no route for it, can give a 404 for every realm. A fault that is there
+at the start shows for a required source, because the agent stays not ready until the source has a usable key, and
+`/ready` names it (R14, R17). For any other source, the warning of R81 names the address of the request.
 
-A source may list several keys under one `kid`, as RFC 7517, section 4.5, allows for keys of different `kty`. The agent
-keeps them all and accepts a token that any of them verifies, so every JWKS that a source publishes loads, and the order
-of its entries decides nothing (R79). The `alg` of an entry names the algorithm that the key is meant for (RFC 7517,
-section 4.4), so an entry with an `alg` verifies only a token of that `alg`, and a key listed for RS256 does not verify
-a PS256 token. A token whose `kid` matches held keys, none of which fits its `alg`, gets `TOKEN_ALG_NOT_ALLOWED`, the
-code of an `alg` that no key accepts, rather than the code of a bad signature, and the order of the entries does not
-change it (R43, R79). The limit of 1 MiB bounds the memory that reading the body of one response takes, and with it the
-length of a list (R80).
+RFC 7517, section 4.5, allows several keys of different `kty` under one `kid`, so the agent keeps them all, and the
+order of the entries decides nothing (R79). The `alg` of an entry names the algorithm that the key is meant for (RFC
+7517, section 4.4), so a key listed for RS256 does not verify a PS256 token. A token whose `alg` fits no key under its
+`kid` gets the code of an `alg` that no key accepts rather than the code of a bad signature (R43, R79). The limit of R80
+bounds the memory that reading one response takes, and with it the length of a list.
 
-Readiness rather than the process keeps traffic away from a Pod without keys (R14, R19): a restart would ask a Keycloak
-that is already down, and the Pod would lose what it has loaded. Liveness stays apart for the same reason, because a
-probe that followed keys would restart the Pod anyway, with a back-off that delays the recovery (R18).
+Readiness rather than the process keeps traffic away from a Pod without keys, for the reasons that reject A5 (R14, R19).
+A liveness probe that followed keys would restart the Pod anyway, with a back-off that delays the recovery (R18).
 
 The jitter keeps the Pods of one rollout from reloading in step (R26).
 
-The cache holds the `Incoming-Token` of every user, and a Kubernetes token stays until an `exp` that its caller chose,
-so the bound keeps the memory of a Pod independent of how many tokens it sees (R63).
+The cache verifies a token once until it expires (R59). It holds the `Incoming-Token` of every user, and a Kubernetes
+token stays until an `exp` that its caller chose, so the bound keeps the memory of a Pod independent of how many tokens
+it sees (R63).
 
-Verifying `Incoming-Token` means that a service forwards the token as it is, and the agent does not rely on what the
-service says about its user (R52). The verification ends at verified claims, so it does not depend on what a policy
-declares (R57), and a failed token gives its readers a reason code instead of claims that nothing verified (R55).
+Verifying `Incoming-Token` means that a service forwards the token as it is, and the agent relies neither on a check by
+the service nor on what the service says about its user (R52). A failed token gives its readers a reason code and no
+claims, so no reader can rely on claims that nothing verified (R55).
 
 ### Alternatives considered
 
 - **A1. Keep the checks in Rego.** Rejected by R58: the rules stay split between Go and Rego, and a request with a bad
   token is evaluated before it is refused.
-- **A2. List the tenants from tenant-manager and keep one provider per realm.** Rejected by ADR-0104 R19: every
-  deployment would need tenant-manager, and a `kid` that two realms publish would need a rule of its own. This reverses
-  the choice of the meeting of 2026-10-28.
+- **A2. List the tenants from tenant-manager and keep one provider per realm.** Rejected by ADR-0104 R19: a token names
+  its realm in `iss`, so the agent needs no list of tenants, while with one every deployment would need tenant-manager,
+  and a `kid` that two realms publish would need a rule of its own. This reverses the choice of the meeting of
+  2026-10-28.
 - **A3. Find a key by `kid` alone.** Rejected by R21: nothing makes a `kid` unique across realms.
 - **A4. Make `kid` optional and select a key by `x5t` or as the one key of the issuer.** Rejected by R22: Keycloak and
   the API server set `kid` on every token they sign, so the extra selection rules would add code that no token reaches.
-  The owner of the policy decision code answered for this option on the questionnaire of 2026-11-03, and this record
-  keeps the required `kid` of the questionnaire of 2026-10-19.
+  This reverses the answer of the owner of the policy decision code on the questionnaire of 2026-11-03 and keeps the
+  required `kid` of the questionnaire of 2026-10-19.
 - **A5. Stop the start when a required source has no keys.** Rejected by R19: a restart would ask a Keycloak that is
   already down, and the Pod would lose what it has loaded.
 - **A6. Reload the keys every 24 hours.** Rejected by R25: a withdrawn key would stay accepted for up to a day.
 - **A7. Reload only on the hourly schedule, never on demand.** Rejected by R29: the tokens a rotated key signs would be
   refused for up to an hour.
-- **A8. Build the JWKS address of a realm from a path fixed in the agent.** Rejected by ADR-0104 R23: the agent would
-  carry the path of the keys of one Keycloak layout, and a Keycloak with another layout would need a change of the agent
-  rather than another provider file.
+- **A8. Build the JWKS address of a realm from a path fixed in the agent.** Rejected by ADR-0104 R23: a Keycloak with
+  another layout would need a change of the agent rather than another provider file.
 - **A9. Trust the service that sends `Incoming-Token`.** Rejected by R52: a user token that nothing checked would reach
   policy evaluation.
 - **A10. Pass the compact token to policy evaluation.** Rejected by R76: a raw credential would reach the input and
@@ -347,24 +314,20 @@ declares (R57), and a failed token gives its readers a reason code instead of cl
 - **A11. Compute the subject and the TOKEN PIP values in the verification.** Rejected by R57: the verification would
   have to read the PIP declarations of every tenant.
 - **A14. Count a 404 for a required source as a failure, so that a token whose `kid` matches no loaded key gets
-  `TOKEN_KEYS_UNAVAILABLE`.** Rejected by R39, under which a 404 for any source is a 404 rather than a failure, so that
-  R23 gives the tokens of every source the same code, whether or not the configuration names the source. A wrong address
-  of a required source still shows at start, because R14 keeps the agent not ready until the source has a usable key and
-  `/ready` names it (R17).
+  `TOKEN_KEYS_UNAVAILABLE`.** Rejected by R39: the tokens of every source get the same code under R23, whether or not
+  the configuration names the source.
 - **A15. Count only a 404 of the discovery document as a 404, and a 404 of the `jwks_uri` that the document names as a
-  failure.** Rejected by R39: R39 decides by a 404 to any request of a load, so the rule read the same when keys were
-  found through discovery and reads the same now that a load is one request to a configured JWKS address (ADR-0104 R23).
-  A `jwksUri` that returns 404 ends the load in a 404, so R23 refuses a token whose `kid` matches no loaded key with
-  `TOKEN_KID_UNKNOWN` rather than `TOKEN_KEYS_UNAVAILABLE`. This reverses the answer that the owner of the policy
+  failure.** Rejected by R39, which decides by a 404 to any request of a load. A load is now one request to a configured
+  JWKS address (ADR-0104 R23), and a `jwksUri` that returns 404 gives a token whose `kid` matches no loaded key
+  `TOKEN_KID_UNKNOWN` rather than `TOKEN_KEYS_UNAVAILABLE` (R23). This reverses the answer that the owner of the policy
   decision code gave on 2026-11-16.
 - **A16. Refuse a response whose JWKS lists two usable entries under one `kid` that differ in key material or `alg`.**
   Rejected by R79: while the source lists such entries, the agent would load none of the keys the source adds and would
-  keep the keys the source withdrew (R28), and RFC 7517, section 4.5, allows keys of different `kty` under one `kid`.
+  keep the keys the source withdrew (R28).
 - **A17. Give a token whose result under R38 is a 404 a reason code of its own that names a missing realm.** Rejected by
-  R23: the agent does not read the body of a 404, so the 404 of a proxy with no route and the 404 of a Keycloak that
-  does not hold the realm look the same, and such a code would claim more than the agent knows (R39).
-- **A18. Count the 10 on-demand loads a minute over all sources of every provider together.** Rejected by R29 and R33: a
-  stream of tokens naming invented realms for the provider `identity-provider` would consume the whole budget and block
+  R23: such a code would claim more than the agent knows, because the agent does not read the body of a 404 (R39).
+- **A18. Count the 10 on-demand loads a minute over all sources of every provider together.** Rejected by R33: a stream
+  of tokens naming invented realms for the provider `identity-provider` would consume the whole budget and block
   on-demand loads when the provider `kubernetes` rotates a key.
 
 ## Consequences
@@ -373,22 +336,20 @@ Negative:
 
 - Every realm of the Keycloak is trusted, so an installation that listed a few realms in `AUTHZ_IDP_REALMS` accepts more
   tokens than before.
-- Tokens reach Keycloak before any signature is checked. The limits bound the requests, but a stream of invented realms
-  can hold all 10 loads of the provider `identity-provider` for as long as it lasts, and the tokens of a realm not
-  loaded yet or of a rotated key of that provider can then be refused (R33). An hourly reload that loads the rotated key
-  ends its refusals even while the stream lasts (R25, R27).
+- A stream of tokens with invented realms can hold all 10 loads a minute of the provider `identity-provider` for as long
+  as it lasts, and the tokens of a realm not loaded yet or of a rotated key of that provider can then be refused (R33).
+  An hourly reload that loads the rotated key ends its refusals even while the stream lasts (R25, R27).
 - A Pod that cannot reach Keycloak stays not ready rather than failing, so the signal is the readiness probe and the
-  warnings.
+  warnings (R19).
 - Two requests with the same token at about the same time can get different codes, `TOKEN_KID_UNKNOWN` (401) and
-  `TOKEN_KEYS_UNAVAILABLE` (503), depending on whether each one waited for an on-demand load that had not ended, whether
-  R33 refused the load that one of them would have started, and on which result a load of the source had stored last
-  when each one was checked against the keys already loaded (R23, R31, R33, R38).
+  `TOKEN_KEYS_UNAVAILABLE` (503). The code depends on whether each one waited for an on-demand load that had not ended,
+  whether R33 refused its load, and which result of the source was stored last when it was checked against the keys
+  already loaded (R23, R31, R33, R38).
 - A key that a source activates under a new `kid` within a minute after an on-demand load of that source ended in an
-  answer gives its tokens `TOKEN_KID_UNKNOWN` until the minute ends, because R31 lets no token start another load and
-  the last result is that answer, without the key. The hourly reload ends this earlier when it loads the key, and gives
-  the tokens `TOKEN_KEYS_UNAVAILABLE` instead when it ends in a failure. A client that reacts to the 401 by fetching a
-  new token gets one signed by the same key, so the tokens of the new key are refused until the minute ends or the
-  hourly reload loads the key (R23, R25, R31, R38).
+  answer gives its tokens `TOKEN_KID_UNKNOWN` until the minute ends, because R31 lets no token start another load. The
+  hourly reload ends this earlier when it loads the key, and gives the tokens `TOKEN_KEYS_UNAVAILABLE` instead when it
+  ends in a failure. A client that reacts to the 401 by fetching a new token gets one signed by the same key (R23, R25,
+  R31, R38).
 - A 404 that something other than the server of the keys sends, such as a proxy with no route, gives `TOKEN_KID_UNKNOWN`
   (401) rather than `TOKEN_KEYS_UNAVAILABLE` (503) to a token whose `kid` matches no loaded key and whose result under
   R38 is that 404, for as long as the 404 lasts and up to a minute after it ends (R23, R31, R35, R39). A client then
@@ -402,33 +363,28 @@ Negative:
 - After a realm is deleted from Keycloak, a Pod that loaded its keys before keeps them and accepts the tokens of the
   realm until they expire, and the realm keeps its place in the list of R34 until a restart (R28, R36, R39). A Pod that
   holds no keys of the realm refuses the same tokens, with the code that R23 gives.
-- A token of a required source whose `kid` matches no loaded key and whose result under R38 is a 404 gets
-  `TOKEN_KID_UNKNOWN` (401) rather than `TOKEN_KEYS_UNAVAILABLE` (503), although the configuration names that source.
-  Before the source has a usable key, only a client that reaches a Pod that is not ready sees it (R14, R23, R39). After
-  the source has keys, a 404 that starts later leaves the Pod ready and logs no warning, because R19 warns only while
-  the agent is not ready and R81 only for a source that is not required, so only the refusals with `TOKEN_KID_UNKNOWN`
-  show it (R19, R20, R81).
+- A 404 for a required source gives `TOKEN_KID_UNKNOWN` (401) to a token whose `kid` matches no loaded key. Before the
+  source has a usable key, only a client that reaches a Pod that is not ready sees it (R14, R23, R39). Once the source
+  has keys, a later 404 leaves the Pod ready and logs no warning, because R19 warns only while the agent is not ready
+  and R81 only for a source that is not required, so only the refusals with `TOKEN_KID_UNKNOWN` show it (R19, R20, R81).
 - A key that a source adds under a `kid` the agent already holds starts no on-demand load, because a token signed by it
   finds a key under its `kid`. Such a token gets `TOKEN_ALG_NOT_ALLOWED` when no held key under its `kid` fits its
   `alg`, and `TOKEN_SIGNATURE_INVALID` when one fits and none verifies it, until a load of the source ends in an answer,
   such as the hourly reload of R25 (R25, R28, R29, R43, R79).
 - While a source returns a response that the agent refuses under R80, the agent keeps the keys it holds for that source
   (R28). A key that the source withdrew stays accepted. A token signed by a key that the source added gets
-  `TOKEN_KEYS_UNAVAILABLE` when its `kid` matches no key the agent holds (R23). When the source added the key under a
-  `kid` the agent already holds, the token is checked against the held keys without a load and gets
-  `TOKEN_ALG_NOT_ALLOWED` when no held key under its `kid` fits its `alg`, and `TOKEN_SIGNATURE_INVALID` when one fits
-  and none verifies it (R32, R43, R79). A source that has no keys loaded yet stays without keys, and a required source
-  then keeps the agent not ready (R14, R19).
-- An edit of a provider file outside Helm takes effect only at the next restart of the Pods (ADR-0104 R5).
+  `TOKEN_KEYS_UNAVAILABLE` when its `kid` matches no key the agent holds (R23), and the code of R43 or R79 when the
+  agent already holds a key under that `kid`. A source that has no keys loaded yet stays without keys, and a required
+  source then keeps the agent not ready (R14, R19).
 - An installation that sets a setting of R64 fails to render until the setting is removed (R65).
   `AUTHZ_TRUSTED_PROVIDERS` gives way to the overrides of ADR-0105 R3 and ADR-0105 R5, and an issuer outside the
   providers of ADR-0104 can no longer be trusted through the chart. `AUTHZ_TRUSTED_PROVIDERS_FILE` gives way to the
   fixed directory of ADR-0104 R1. `AUTHZ_JWKS_HTTP_TIMEOUT` gives way to a time limit of the implementation for a
   request for keys, and R71 bounds how long a check request waits for a load.
-- A provider that signs tokens without `kid` cannot be used, because all its tokens are refused.
+- A provider that signs tokens without `kid` cannot be used, because all its tokens are refused (R22).
 - A token without `iat` passes the current policies, and an `iat` up to 300 seconds in the future passes for every
-  token. This record refuses a token without `iat`, so a provider that does not set it cannot be used, and it checks a
-  future `iat` only for a Kubernetes token.
+  token. This record refuses a token without `iat`, so a provider that does not set it cannot be used (R46), and it
+  checks a future `iat` only for a Kubernetes token (R48).
 - The limits of 10 loads a minute per provider and 1000 realms have no measurement behind them. They fit the one or two
   tenants of most production installations. After a restart, a Pod of an installation with more than 10 active realms
   refuses the tokens of the realms past the limit, for about one minute per 10 realms.
