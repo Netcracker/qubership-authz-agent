@@ -16,19 +16,11 @@ vlsi
 
 #### Related ADRs
 
-- [authz-agent-ADR-0091: Verify tokens before policy evaluation against the keys of trusted issuers](20261029-authz-agent-adr-0091-verify-tokens-before-policy-evaluation.md):
-  ADR-0091 R17, the conditions that the 503 of `/ready` names, and ADR-0091 R18, liveness, which ADR-0103 R4 and
-  ADR-0103 R5 build on.
+- [authz-agent-ADR-0091: Verify tokens before policy evaluation against the keys of trusted issuers](20261029-authz-agent-adr-0091-verify-tokens-before-policy-evaluation.md)
 - [authz-agent-ADR-0093: Take the tenant of a decision from the verified user token, then from the request](20261029-authz-agent-adr-0093-tenant-of-a-decision.md):
-  the tenant of the decision, the default tenant and its translation (ADR-0093 R11), which ADR-0093 R22 answers for a
-  request that needs the default tenant before the translation, and readiness (ADR-0093 R17, ADR-0093 R19,
-  ADR-0093 R21). ADR-0103 R1 replaces ADR-0093 R16 and ADR-0093 R18.
-- [authz-agent-ADR-0095: Refuse a check request before policy evaluation](20261029-authz-agent-adr-0095-refuse-before-policy-evaluation.md):
-  the refusals that come before the answer of ADR-0103 R1, and ADR-0095 R5, which uses ADR-0103 R1.
-- [authz-agent-ADR-0097: Answer as legacy access-control, and depart from it only to narrow access or by a recorded decision](20261107-authz-agent-adr-0097-departures-from-legacy.md):
-  ADR-0097 R1, the legacy answer, which ADR-0103 R1 gives for a tenant that the policy data does not name.
-- [authz-agent-ADR-0100: Reject a tenant's candidate snapshot whole when it holds a form the agent cannot evaluate](20261107-authz-agent-adr-0100-forms-the-agent-cannot-evaluate.md):
-  the candidate snapshot, a candidate rejected at the first pull, and ADR-0100 R6, what the public `/health` returns.
+  ADR-0103 R1 replaces ADR-0093 R16 and ADR-0093 R18.
+- [authz-agent-ADR-0095: Refuse a check request before policy evaluation](20261029-authz-agent-adr-0095-refuse-before-policy-evaluation.md)
+- [authz-agent-ADR-0100: Reject a tenant's candidate snapshot whole when it holds a form the agent cannot evaluate](20261107-authz-agent-adr-0100-forms-the-agent-cannot-evaluate.md)
 
 ## Context
 
@@ -46,11 +38,6 @@ Legacy answers a request for a tenant that it does not know with 200 and denies 
 list for each operation on bulk operations (`g72-unknown-tenant-bulk-v2`). A rejected candidate snapshot and the time
 before the first pull that succeeds are states of the agent alone, so no golden records them.
 
-Readiness and health are separate probes. In #205 `/ready` answers 503 until the first pull is accepted for every tenant
-the policy source names and until the default tenant is translated, and `/health` answers 200 while the trusted
-providers are loaded, whatever the state of the tenants. A liveness probe that failed for a tenant without a snapshot
-would restart a process that is only waiting for its source.
-
 ## Decision
 
 We will answer every request of a tenant without a published snapshot at once, with 200 and a denial of each resource,
@@ -59,6 +46,7 @@ status of `/health`.
 
 ### Terms
 
+- **Candidate snapshot**: as ADR-0100 defines it.
 - **Tenant without a snapshot**: a tenant of the decision for which the agent has no published snapshot, whatever the
   reason. Examples are a tenant that the policy data does not name, a tenant whose every candidate snapshot since the
   start was rejected, and any tenant while no pull since the start has succeeded, because the first is still running or
@@ -101,33 +89,28 @@ status of `/health`.
 
 A tenant without a snapshot has nothing that could allow a request, so the answer is a denial in every case. One rule
 covers the three reasons a tenant can lack a snapshot, because a caller cannot tell them apart and the answer is the
-same (R1). Answering at once keeps a request from holding a connection for as long as the pull takes, and the status
-stays 200, so a caller does not retry a request that the next pull may not fix either (R1). Until a pull succeeds, the
-503 of `/ready` keeps traffic away from the agent, so that case needs no answer of its own (R1). The reason tells an
-operator who reads a denial that no policy was evaluated (R2).
+same. Until a pull succeeds, the 503 of `/ready` keeps traffic away from the agent, so that case needs no answer of its
+own (R1).
 
 A default tenant whose name is not translated yet gets the 503 of ADR-0093 R22 instead, because that window has one
-reason and always ends: the translation finishes, or ADR-0093 R11 keeps the agent not ready, so a retry succeeds. Of the
-three reasons that R1 covers, the window of a tenant that the policy data does not name never ends, so a 503 would make
-its caller retry forever (A1).
+reason and always ends: the translation finishes, or ADR-0093 R11 keeps the agent not ready, so a retry succeeds.
 
-`/health` is the liveness probe. A restart does not give a tenant a snapshot, and with one broken tenant a liveness
-probe that failed would restart every Pod and stop the other tenants as well (R4). Readiness is where a rollout waits,
-and ADR-0093 decides when it waits. The message of `/ready` tells the operator what it waits for, and it names tenants,
-so it stays on the internal listener, as ADR-0100 R6 keeps the public `/health` free of names (R5). The internal
-`/health` shows the state of every tenant after the agent becomes ready, when `/ready` no longer reports it (R6), and a
-measurement lets an operator alert on a tenant that is denied everything (R7). Together they are enough for now, so this
-record adds no readiness endpoint for each tenant.
+The message of `/ready` tells the operator what the agent waits for, and it names tenants, so it stays on the internal
+listener, as ADR-0100 R6 keeps the public `/health` free of names (R5). The internal `/health` shows the state of every
+tenant after the agent becomes ready, when `/ready` no longer reports it (R6), and a measurement lets an operator alert
+on a tenant that is denied everything (R7). Together they are enough for now, so this record adds no readiness endpoint
+for each tenant.
 
 ### Alternatives considered
 
 - **A1. Answer 503 to a request of a tenant without a snapshot, so that the caller retries.** Rejected by R1: a tenant
-  that the policy data does not name never gets a snapshot, so the caller would retry forever, and a bulk caller would
-  fail every item where a denial is enough.
-- **A2. Hold the request until the first pull finishes.** Rejected by R1: the request would wait for as long as the
-  policy source does not answer.
-- **A4. Answer 503 on `/health` while a tenant has no snapshot.** Rejected by R4: the liveness probe would restart
-  every Pod for one tenant's data.
+  that the policy data does not name never gets a snapshot, so the caller would retry forever, the next pull may not fix
+  a rejected candidate either, and a bulk caller would fail every item where a denial is enough.
+- **A2. Hold the request until the first pull finishes.** Rejected by R1: the request would hold its connection for as
+  long as the policy source does not answer.
+- **A4. Answer 503 on `/health` while a tenant has no snapshot.** Rejected by R4: `/health` is the liveness probe. A
+  restart does not give a tenant a snapshot, also where the agent only waits for its policy source, and with one broken
+  tenant the probe would restart every Pod and stop the other tenants as well.
 
 ## Consequences
 
@@ -139,8 +122,6 @@ Negative:
 
 Follow-ups:
 
-- #205 exports `authz_agent_policy_tenants` with the label `snapshot="none"` for the tenants without a snapshot,
-  which counts the tenants R7 names, and has no measurement for the wait on tenant-manager that ADR-0093 R12 asks for.
 - When this record is accepted, ADR-0093 gains a line under Related ADRs that names ADR-0093 R16 and ADR-0093 R18 as
   replaced, and ADR-0093 R19 and ADR-0093 R20 name their tenant, a tenant without a snapshot that the policy source
   names, instead of pointing at ADR-0093 R18.
