@@ -16,24 +16,13 @@ vlsi
 
 #### Related ADRs
 
-- [authz-agent-ADR-0090: Read the legacy configuration export through one strict reader](20261025-authz-agent-adr-0090-one-strict-reader-for-the-legacy-export.md):
-  its rule 2, the elements that fail the candidate and the sets it isolates, which ADR-0098 treats like a policy set
-  that legacy never evaluates, and whose target ADR-0100 R15 keeps.
-- [authz-agent-ADR-0093: Take the tenant of a decision from the verified user token, then from the request](20261029-authz-agent-adr-0093-tenant-of-a-decision.md):
-  ADR-0093 R19 and ADR-0093 R21, readiness, and the snapshot a tenant keeps after its candidate is rejected.
-- [authz-agent-ADR-0097: Answer as legacy access-control, and depart from it only to narrow access or by a recorded decision](20261107-authz-agent-adr-0097-departures-from-legacy.md):
-  ADR-0097 R1, the legacy answer that a partial evaluation would break, ADR-0097 R4, under which ADR-0100 R12 names the
-  departures of a pattern that does not compile, and ADR-0097 R5, under which ADR-0100 R7, ADR-0100 R12, and
-  ADR-0100 R13 name the departures that allow more.
-- [authz-agent-ADR-0098: Treat a value the agent could not read as unknown, and read each value once per request](20261107-authz-agent-adr-0098-unknown-values-and-source-calls.md):
-  the unknown values that a policy set legacy never evaluates gives, and item 7 of its unknown values, the decision of a
-  node that ADR-0100 R10 or ADR-0100 R13 isolates.
-- [authz-agent-ADR-0099: Answer check/filter with exactly the rows that a check of each row would allow](20261107-authz-agent-adr-0099-filter-as-a-check-of-each-row.md):
-  ADR-0099 R12 item 1, the depth bound of the filter that ADR-0100 R14 keeps every loaded tree within.
-- [authz-agent-ADR-0102: Evaluate the condition and the predicates of a simplified policy with operation ALL on every operation](20261112-authz-agent-adr-0102-simplified-policy-with-operation-all.md):
-  ADR-0102 R4, a cause of a rejected candidate.
-- [authz-agent-ADR-0103: Deny every request of a tenant without a published snapshot, and keep readiness on /ready](20261112-authz-agent-adr-0103-tenant-without-a-snapshot.md):
-  ADR-0103 R1, the answer to a tenant whose candidate was rejected at the first pull.
+- [authz-agent-ADR-0090: Read the legacy configuration export through one strict reader](20261025-authz-agent-adr-0090-one-strict-reader-for-the-legacy-export.md)
+- [authz-agent-ADR-0093: Take the tenant of a decision from the verified user token, then from the request](20261029-authz-agent-adr-0093-tenant-of-a-decision.md)
+- [authz-agent-ADR-0097: Answer as legacy access-control, and depart from it only to narrow access or by a recorded decision](20261107-authz-agent-adr-0097-departures-from-legacy.md)
+- [authz-agent-ADR-0098: Treat a value the agent could not read as unknown, and read each value once per request](20261107-authz-agent-adr-0098-unknown-values-and-source-calls.md)
+- [authz-agent-ADR-0099: Answer check/filter with exactly the rows that a check of each row would allow](20261107-authz-agent-adr-0099-filter-as-a-check-of-each-row.md)
+- [authz-agent-ADR-0102: Evaluate the condition and the predicates of a simplified policy with operation ALL on every operation](20261112-authz-agent-adr-0102-simplified-policy-with-operation-all.md)
+- [authz-agent-ADR-0103: Deny every request of a tenant without a published snapshot, and keep readiness on /ready](20261112-authz-agent-adr-0103-tenant-without-a-snapshot.md)
 
 ## Context
 
@@ -73,8 +62,8 @@ a tenant whose policy sets nest deeper than 8 levels.
      reaches the agent only from data that an older PAP stored.
 
   An unknown `combiningAlgorithm` of a policy or a set itself, outside `iterate`, is not such a form: it fails the
-  candidate under ADR-0090 rule 2, which reads the three forms above as such a set. A blank `combiningAlgorithm` of a
-  policy or a set is neither: R13 isolates its node.
+  candidate under ADR-0090 rule 2, which reads the forms of items 1, 2, and 3 as such a set. A blank
+  `combiningAlgorithm` of a policy or a set is neither: R13 isolates its node.
 
   A set that ADR-0090 rule 2 isolates is a fault of the export, not of this kind, and ADR-0098 gives its decision an
   unknown value as well.
@@ -169,44 +158,40 @@ the operator learns of it from the log and from `/health` (R2). The internal `/h
 forms, which tell an outsider how access is organized, so the public listener shows only whether the agent is healthy
 (R6).
 
-The previous snapshot is the safer of two wrong answers, but it is still wrong after a revocation: a grant the new
-data removes stays until the form is supported. That allows more than legacy, so it is named as such (R7), and an
-operator sees from R8 how long each tenant has served its older policies, and alerts on it.
+The previous snapshot is the safer of two wrong answers (R7), and an operator sees from R8 how long each tenant has
+served its older policies, and alerts on it.
 
 A policy set that legacy never evaluates fails in legacy too. Rejecting the tenant for it would stop every update of
 that tenant over a fault that legacy users already live with, so the set stays as a failure that affects only the
-requests that reach it (R4). The forms of such a set are known from the fields of `iterate` alone, so the translator
-finds them without evaluating anything.
+requests that reach it (R4).
 
-A pattern that does not compile is a fault of one string in one policy. Legacy answers 400 to every check of the
-tenant for a pattern that Java refuses, and rejecting the candidate would stop every update of the tenant for that
-string, so the agent isolates the smallest node that holds the pattern and leaves the rest of the tenant as it is
-(R10). The decision of an isolated node is an unknown value, so ADR-0098 R2 allows a resource or a row under its
-target only where every decision the node could give allows it, and the broken pattern allows nothing.
-A target that holds the pattern matches every request, because a target the agent cannot evaluate must not hide the
-failure from the requests it would have reached (R10). The tenant stays ready, so the operator learns of the fault from
-the log and the internal `/health` (R11). The syntax of a pattern was never documented, so the agent takes the RE2
-syntax that its policy evaluation uses, and names the departures that follow from it (R9, R12). The anchors would
-balance the parentheses of `a)|(b` and give it a meaning its author did not write, so the expression is compiled
-without them as well (R9).
+A pattern that does not compile is a fault of one string in one policy. Rejecting the candidate would stop every update
+of the tenant for that string, so the agent isolates the smallest node that holds the pattern and leaves the rest of the
+tenant as it is. The decision of the isolated node is an unknown value, so under ADR-0098 R2 the broken pattern allows
+nothing. A target that holds the pattern matches every request, because a target the agent cannot evaluate must not hide
+the failure from the requests it would have reached (R10). The tenant stays ready, so the operator learns of the fault
+from the log and the internal `/health` (R11). The anchors would balance the parentheses of `a)|(b` and give it a
+meaning its author did not write, so the expression is compiled without them as well (R9).
 
 Text that is blank once it is trimmed holds neither an expression nor a name, so there is no meaning in it that the
 agent could miss, and the owner decided on 2026-11-30 that it isolates its node rather than stopping the tenant. Text
-that is not blank can have a meaning that the agent would miss. A target, a condition, an algorithm, or an effect that
-is not blank therefore has to pass the strict reading of ADR-0090 rule 2, and an unknown algorithm or a condition that
-the reader cannot parse rejects the whole candidate (R13). A pattern that does not compile isolates its node too,
-because the reader has read the condition or the target around it, and only the pattern is at fault (R10).
+that is not blank can have a meaning that the agent would miss, so it has to pass the strict reading of ADR-0090 rule 2,
+and an unknown algorithm or a condition that the reader cannot parse rejects the whole candidate (R13). A pattern that
+does not compile isolates its node too, because the reader has read the condition or the target around it, and only the
+pattern is at fault (R10).
 
 The text of a `check/filter` answer doubles with every two levels whose algorithms alternate between `DENY_OVERRIDES`
 and `PERMIT_OVERRIDES` or `DENY_UNLESS_PERMIT`, so it grows exponentially with the depth. The owner decided on
 2026-11-30 that the load limit and the bound of ADR-0099 R12 item 1 are both 8 levels. Refusing the tenant at load
 refuses `check/resource` with it, so one bound decides both endpoints, and every set that applies counts because the
-load cannot know which targets a request makes true (R14). The owner decided on 2026-12-26 that policy data with a set
-deeper than the limit is invalid as a whole: the agent rejects the candidate (R14), and authz-policy-admin does not
-accept such data in a write, by the same limit. The `status` of a nested set does not take it out of the count, because
-legacy evaluates a nested set whose `status` is DRAFT, ARCHIVED, or INACTIVE (`r29structure-status-draft-nested-*`,
-`r29structure-status-archived-nested-*`, `i25-nested-inactive-set-*`). Legacy leaves a set of one of these statuses out
-only at the top level (`r29structure-status-draft-top-*`, `r29structure-status-archived-top-deny-unless-permit`,
+load cannot know which targets a request makes true. The owner decided on 2026-12-26 that policy data with a set deeper
+than the limit is invalid as a whole: the agent rejects the candidate, and authz-policy-admin does not accept such data
+in a write, by the same limit (R14).
+
+The `status` of a nested set does not take it out of the count, because legacy evaluates a nested set whose `status` is
+DRAFT, ARCHIVED, or INACTIVE (`r29structure-status-draft-nested-*`, `r29structure-status-archived-nested-*`,
+`i25-nested-inactive-set-*`). Legacy leaves a set of one of these statuses out only at the top level
+(`r29structure-status-draft-top-*`, `r29structure-status-archived-top-deny-unless-permit`,
 `i25-top-level-inactive-set-around-an-active-one`). The owner decided on 2026-12-05 that a top-level set of status
 INACTIVE, DRAFT, or ARCHIVED never reaches policy evaluation, so no check reads it, this bound included (R14).
 
