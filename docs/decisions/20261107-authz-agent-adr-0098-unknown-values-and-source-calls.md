@@ -207,8 +207,11 @@ it, answer 200, and read each value from its source at most once per request and
   the request ID. Lines with the same source and kind of failure are rate-limited, so an outage writes a bounded number
   of lines whatever the traffic.
 - **R14** (`client`, `translate`). The agent counts the calls to sources by the tenant, the source, and the outcome,
-  where the outcome is success or the kind of failure, one outcome per call. A second counter counts, by the tenant, the
-  source, and the reason, the values that the agent read from a successful call, or that the tenant's MAPPING tables
+  where the outcome is success or the kind of failure, one outcome per call. A call that the agent does not make because
+  its URL, or a value put into it, does not meet R16 counts too, with a kind of failure of its own, and so does a call
+  that R20 keeps the agent from making because of a value that its `requestAttributes` read. The exception is a call
+  that R18 keeps the agent from making because `subject.id` is `null` or absent. A second counter counts, by the tenant,
+  the source, and the reason, the values that the agent read from a successful call, or that the tenant's MAPPING tables
   grant under the source `subject.permissions`, and then refused: a record over the limit of R19 item 2, a value over a
   limit of R20, or a list that ADR-0083 R13 refuses. The rate of failed calls of a source is computable from the first
   counter, and the share of its successful calls whose value was refused from the two together. Together they answer how
@@ -236,9 +239,10 @@ it, answer 200, and read each value from its source at most once per request and
   PIP and kind of refusal, names the PIP and the placeholder, the first character it refuses, or that the value is
   empty, `.`, or `..`. The agent checks no value for a PIP that R27 or R28 leaves uncalled for the subject, and such a
   PIP has no source failure. A URL that, with the value put in, is not an absolute `http` or `https` URL with a host, or
-  that `java.net.URI` does not parse, such as one that holds a space or `{`, is a source failure on every call. Where
-  the URL itself is refused, the tenant still loads, and the internal `/health` names the PIP and the reason among the
-  failures of the load.
+  that `java.net.URI` does not parse, such as one that holds a space or `{`, is a source failure on every call. Each
+  call that this rule keeps the agent from making counts under R14, and the log record is apart from the line of R13,
+  which the agent writes as well where the source failure denied some resource. Where the URL itself is refused, the
+  tenant still loads, and the internal `/health` names the PIP and the reason among the failures of the load.
 - **R17** (`client`). Every outgoing request of the agent, such as a call to a source, the pull from the policy source,
   or the lookup in tenant-manager, follows a redirect only to the scheme, host, and port of the URL it was sent to, and
   follows a limited number of redirects. There are two exceptions. A request for the client credentials token of the
