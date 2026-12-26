@@ -36,37 +36,11 @@ if [[ ${#GO_FILES[@]} -gt 0 ]]; then
         ok "gofmt"
     fi
 
-    # golangci-lint: run per affected module root
-    declare -A MODULES_SEEN
-    MODULES=(
-        "."
-        "test/parity/suite"
-        "test/integration/testify"
-        "test/integration/pipstub"
-        "test/integration/tenantmanager"
-        "test/suitecheck"
-        "tools/mutationreport"
-    )
-    for f in "${GO_FILES[@]}"; do
-        for mod in "${MODULES[@]}"; do
-            if [[ "$f" == "$mod"/* || "$mod" == "." ]]; then
-                MODULES_SEEN["$mod"]=1
-            fi
-        done
-    done
-
-    for mod in "${!MODULES_SEEN[@]}"; do
-        build_tags=""
-        [[ "$mod" == "test/integration/testify" ]] && build_tags="--build-tags integration"
-        pushd "$REPO_ROOT/$mod" > /dev/null
-        # shellcheck disable=SC2086
-        if golangci-lint run $build_tags ./... 2>&1; then
-            ok "golangci-lint ($mod)"
-        else
-            fail "golangci-lint ($mod)"
-        fi
-        popd > /dev/null
-    done
+    if make -C "$REPO_ROOT" lint-go 2>&1; then
+        ok "golangci-lint"
+    else
+        fail "golangci-lint"
+    fi
 fi
 
 # ── 2. Shell — shellcheck ─────────────────────────────────────────────────────

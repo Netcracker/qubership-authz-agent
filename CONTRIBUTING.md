@@ -13,10 +13,13 @@ Please make sure to read and follow the [Code of Conduct](CODE-OF-CONDUCT.md).
 
 ## Local Lint Hooks
 
-Run `make install-hooks` once after cloning to wire the pre-commit hook. The hook
-runs golangci-lint, shellcheck, yamllint, markdownlint, and zizmor on staged files
-before every commit, matching the CI super-linter checks. Run `make lint` at any
-time to lint the full tree.
+Run `make install-hooks` once after cloning to wire the pre-commit hook. Before
+every commit, the hook runs gofmt, shellcheck, yamllint, markdownlint, zizmor, and
+an XML well-formedness check on the staged files they apply to, and actionlint on
+staged workflows where it is installed. When a Go file is staged, the hook also
+runs `make lint-go`, which lints every Go module with golangci-lint: a finding in
+a file that you did not change stops the commit too. Run `make lint` at any time to
+lint the full tree.
 
 `make lint` also lints the charts with `helm lint` and the Dockerfiles with
 hadolint, validates the rendered charts with kubeconform, and scans the rendered

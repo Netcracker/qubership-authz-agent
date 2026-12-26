@@ -19,6 +19,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"net"
 	"net/http"
@@ -26,49 +27,33 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
 	"testing"
+	"testing/iotest"
 	"testing/synctest"
 	"time"
 )
 
-type store struct {
-	mu     sync.Mutex
-	tokens []string
-	// err, when set, is what Put returns, and the token is not recorded.
-	err error
-	// refusals is the number of calls that Put refuses before it records a
-	// token.
-	refusals int
+// current returns the token src holds, expired or not, "" before the first.
+func current(src *Source) string {
+	src.mu.RLock()
+	defer src.mu.RUnlock()
+	return src.token
 }
 
-func (s *store) Put(ctx context.Context, path []string, value any) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if err := ctx.Err(); err != nil {
-		return err
+// expiresAtNs returns the expiry of the token src holds in Unix nanoseconds,
+// 0 when it has none or there is no token.
+func expiresAtNs(src *Source) int64 {
+	src.mu.RLock()
+	defer src.mu.RUnlock()
+	if src.expires.IsZero() {
+		return 0
 	}
-	if s.err != nil {
-		return s.err
-	}
-	if s.refusals > 0 {
-		s.refusals--
-		return errors.New("store unavailable")
-	}
-	if !reflect.DeepEqual(path, []string{"m2m"}) {
-		return fmt.Errorf("unexpected path %v", path)
-	}
-	s.tokens = append(s.tokens, value.(map[string]any)["bearerToken"].(string))
-	return nil
-}
-
-func (s *store) published() []string {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return append([]string(nil), s.tokens...)
+	return src.expires.UnixNano()
 }
 
 type quiet struct{}
@@ -153,8 +138,7 @@ func waitFor(t *testing.T, what string, cond func() bool) {
 }
 
 // TestClientCredentials_PublishesTheToken: the grant is posted with the id
-// and secret read from their files, and the token comes back through Token
-// and as data.m2m.bearerToken.
+// and secret read from their files, and the token becomes the current token.
 func TestClientCredentials_PublishesTheToken(t *testing.T) {
 	var form map[string][]string
 	idp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -165,12 +149,11 @@ func TestClientCredentials_PublishesTheToken(t *testing.T) {
 		_, _ = w.Write([]byte(`{"access_token":"tok1","expires_in":300}`))
 	}))
 	defer idp.Close()
-	st := &store{}
 	src := New(Config{
 		TokenURL:         idp.URL + "/token",
 		ClientIDFile:     writeFile(t, "username", "agent\n"),
 		ClientSecretFile: writeFile(t, "password", "s3cret"),
-	}, st, quiet{})
+	}, quiet{})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go src.Run(ctx)
@@ -180,11 +163,8 @@ func TestClientCredentials_PublishesTheToken(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("no token within 2s")
 	}
-	if got := src.Token(); got != "tok1" {
-		t.Errorf("Token() = %q, want tok1", got)
-	}
-	if got := st.published(); !reflect.DeepEqual(got, []string{"tok1"}) {
-		t.Errorf("published %v, want [tok1]", got)
+	if got := current(src); got != "tok1" {
+		t.Errorf("current token = %q, want tok1", got)
 	}
 	want := map[string][]string{"grant_type": {"client_credentials"}, "client_id": {"agent"}, "client_secret": {"s3cret"}}
 	if !reflect.DeepEqual(form, want) {
@@ -202,16 +182,42 @@ func TestClientCredentials_RefreshesBeforeExpiry(t *testing.T) {
 		_, _ = fmt.Fprintf(w, `{"access_token":"tok%d","expires_in":2}`, fetches)
 	}))
 	defer idp.Close()
-	st := &store{}
-	src := New(Config{TokenURL: idp.URL, ClientIDFile: writeFile(t, "id", "a"), ClientSecretFile: writeFile(t, "secret", "b"), RenewBefore: time.Second}, st, quiet{})
+	src := New(Config{TokenURL: idp.URL, ClientIDFile: writeFile(t, "id", "a"), ClientSecretFile: writeFile(t, "secret", "b"), RenewBefore: time.Second}, quiet{})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go src.Run(ctx)
 
-	waitFor(t, "the first token", func() bool { return src.Token() == "tok1" })
-	waitFor(t, "the refreshed token", func() bool { return src.Token() == "tok2" })
-	if got := st.published(); !reflect.DeepEqual(got, []string{"tok1", "tok2"}) {
-		t.Errorf("published %v, want [tok1 tok2]", got)
+	waitFor(t, "the first token", func() bool { return current(src) == "tok1" })
+	waitFor(t, "the refreshed token", func() bool { return current(src) == "tok2" })
+}
+
+// TestClientCredentials_TheTokenNeverExpiresWithRenewBeforeZero: with
+// RenewBefore 0, a token that lives two seconds and takes 20 ms to fetch is
+// refreshed before it expires, so Bearer, polled for three seconds, never
+// fails.
+func TestClientCredentials_TheTokenNeverExpiresWithRenewBeforeZero(t *testing.T) {
+	var fetches atomic.Int32
+	idp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		time.Sleep(20 * time.Millisecond)
+		_, _ = fmt.Fprintf(w, `{"access_token":"tok%d","expires_in":2}`, fetches.Add(1))
+	}))
+	defer idp.Close()
+	src := New(Config{TokenURL: idp.URL, ClientIDFile: writeFile(t, "id", "a"), ClientSecretFile: writeFile(t, "secret", "b"),
+		RenewBefore: 0}, quiet{})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go src.Run(ctx)
+	<-src.Ready()
+
+	var failures []string
+	for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline); time.Sleep(2 * time.Millisecond) {
+		if _, err := src.Bearer(); err != nil {
+			failures = append(failures, err.Error())
+		}
+	}
+	if len(failures) > 0 || fetches.Load() < 2 {
+		t.Errorf("Bearer failed %d times over 3s after %d fetches, first %q; want no failure and a refresh",
+			len(failures), fetches.Load(), append(failures, "")[0])
 	}
 }
 
@@ -228,24 +234,23 @@ func TestClientCredentials_RetriesAfterAFailure(t *testing.T) {
 		_, _ = w.Write([]byte(`{"access_token":"tok","expires_in":300}`))
 	}))
 	defer idp.Close()
-	st := &store{}
-	src := New(Config{TokenURL: idp.URL, ClientIDFile: writeFile(t, "id", "a"), ClientSecretFile: writeFile(t, "secret", "b")}, st, quiet{})
+	src := New(Config{TokenURL: idp.URL, ClientIDFile: writeFile(t, "id", "a"), ClientSecretFile: writeFile(t, "secret", "b")}, quiet{})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go src.Run(ctx)
 
 	deadline := time.Now().Add(initialBackoff + 2*time.Second)
-	for time.Now().Before(deadline) && src.Token() == "" {
+	for time.Now().Before(deadline) && current(src) == "" {
 		time.Sleep(20 * time.Millisecond)
 	}
-	if got := src.Token(); got != "tok" || fetches != 2 {
-		t.Errorf("Token() = %q after %d fetches, want tok after the retry", got, fetches)
+	if got := current(src); got != "tok" || fetches != 2 {
+		t.Errorf("current token = %q after %d fetches, want tok after the retry", got, fetches)
 	}
 }
 
 // TestFetchAndPublish_AFailedFetchKeepsTheCurrentToken: a fetch the
 // provider refuses returns its error and publishes nothing, so the token
-// published before it stays in data.m2m and in Token.
+// published before it stays current.
 func TestFetchAndPublish_AFailedFetchKeepsTheCurrentToken(t *testing.T) {
 	var fetches int
 	idp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -257,8 +262,7 @@ func TestFetchAndPublish_AFailedFetchKeepsTheCurrentToken(t *testing.T) {
 		_, _ = w.Write([]byte(`{"access_token":"tok1","expires_in":300}`))
 	}))
 	defer idp.Close()
-	st := &store{}
-	src := New(Config{TokenURL: idp.URL, ClientIDFile: writeFile(t, "id", "a"), ClientSecretFile: writeFile(t, "secret", "b")}, st, quiet{})
+	src := New(Config{TokenURL: idp.URL, ClientIDFile: writeFile(t, "id", "a"), ClientSecretFile: writeFile(t, "secret", "b")}, quiet{})
 	if _, err := src.fetchAndPublish(context.Background()); err != nil {
 		t.Fatalf("fetchAndPublish() of the first token: error = %v", err)
 	}
@@ -266,26 +270,8 @@ func TestFetchAndPublish_AFailedFetchKeepsTheCurrentToken(t *testing.T) {
 	if _, err := src.fetchAndPublish(context.Background()); err == nil || !strings.Contains(err.Error(), "HTTP 500") {
 		t.Errorf("fetchAndPublish() with the provider answering 500: error = %v, want one naming HTTP 500", err)
 	}
-	if got := src.Token(); got != "tok1" {
-		t.Errorf("Token() = %q, want tok1", got)
-	}
-	if got := st.published(); !reflect.DeepEqual(got, []string{"tok1"}) {
-		t.Errorf("published %v, want [tok1]", got)
-	}
-}
-
-// TestFetchAndPublish_AFailedPublishIsAnError: a token the store refuses is
-// reported as an error, and Token stays empty.
-func TestFetchAndPublish_AFailedPublishIsAnError(t *testing.T) {
-	idp := tokenEndpoint(t, http.StatusOK, `{"access_token":"tok1","expires_in":300}`)
-	refused := errors.New("store unavailable")
-	src := New(Config{TokenURL: idp.URL, ClientIDFile: writeFile(t, "id", "a"), ClientSecretFile: writeFile(t, "secret", "b")}, &store{err: refused}, quiet{})
-
-	if _, err := src.fetchAndPublish(context.Background()); !errors.Is(err, refused) {
-		t.Errorf("fetchAndPublish() error = %v, want %v", err, refused)
-	}
-	if got := src.Token(); got != "" {
-		t.Errorf("Token() = %q, want none", got)
+	if got := current(src); got != "tok1" {
+		t.Errorf("current token = %q, want tok1", got)
 	}
 }
 
@@ -315,8 +301,7 @@ func TestFetchAndPublish_AnUnusableClientFilePostsNoGrant(t *testing.T) {
 			defer idp.Close()
 			cfg := Config{TokenURL: idp.URL, ClientIDFile: writeFile(t, "id", "a"), ClientSecretFile: writeFile(t, "secret", "b")}
 			tt.spoil(t, &cfg)
-			st := &store{}
-			src := New(cfg, st, quiet{})
+			src := New(cfg, quiet{})
 
 			if _, err := src.fetchAndPublish(context.Background()); !errors.Is(err, tt.want) {
 				t.Errorf("fetchAndPublish() error = %v, want %v", err, tt.want)
@@ -324,8 +309,8 @@ func TestFetchAndPublish_AnUnusableClientFilePostsNoGrant(t *testing.T) {
 			if fetches != 0 {
 				t.Errorf("requests at the token endpoint = %d, want 0", fetches)
 			}
-			if got := st.published(); len(got) != 0 {
-				t.Errorf("published %v, want nothing", got)
+			if got := current(src); got != "" {
+				t.Errorf("current token = %q, want none", got)
 			}
 		})
 	}
@@ -343,7 +328,7 @@ func TestRun_TakesTheTokenThatOriginChooses(t *testing.T) {
 		wantFirst   string // the first line logged; %[1]s is the token endpoint, %[2]s the token file
 	}{
 		{"from client credentials", FromClientCredentials, "from-endpoint", 1,
-			"info: m2m token: client credentials from %[1]s, refreshed 0s before expiry"},
+			"info: m2m token: client credentials from %[1]s, refreshed 0s or a tenth of its lifetime before expiry, whichever is earlier"},
 		{"from the file", FromFile, "from-file", 0,
 			"info: m2m token: reading %[2]s every 15s"},
 	} {
@@ -362,7 +347,7 @@ func TestRun_TakesTheTokenThatOriginChooses(t *testing.T) {
 				ClientIDFile:     writeFile(t, "id", "a"),
 				ClientSecretFile: writeFile(t, "secret", "b"),
 				TokenFile:        tokenFile,
-			}, &store{}, log)
+			}, log)
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			go src.Run(ctx)
@@ -372,8 +357,8 @@ func TestRun_TakesTheTokenThatOriginChooses(t *testing.T) {
 			case <-time.After(5 * time.Second):
 				t.Fatal("no token within 5s")
 			}
-			if got := src.Token(); got != tt.want {
-				t.Errorf("Token() with Origin %d = %q, want %q", tt.origin, got, tt.want)
+			if got, err := src.Bearer(); got != tt.want || err != nil {
+				t.Errorf("Bearer() with Origin %d = %q, %v; want %q", tt.origin, got, err, tt.want)
 			}
 			if got := int(fetches.Load()); got != tt.wantFetches {
 				t.Errorf("requests at the token endpoint with Origin %d = %d, want %d", tt.origin, got, tt.wantFetches)
@@ -395,7 +380,9 @@ func TestRenewal(t *testing.T) {
 		{"the margin before expiry", 300 * time.Second, 60 * time.Second, 240 * time.Second},
 		{"no earlier than half the lifetime", 100 * time.Second, 60 * time.Second, 50 * time.Second},
 		{"never sooner than one second", time.Second, 60 * time.Second, time.Second},
-		{"at the expiry when RenewBefore is zero", 300 * time.Second, 0, 300 * time.Second},
+		{"a tenth of the lifetime before the expiry when RenewBefore is zero", 300 * time.Second, 0, 270 * time.Second},
+		{"a tenth of the lifetime before the expiry when RenewBefore is less", 300 * time.Second, 10 * time.Second, 270 * time.Second},
+		{"RenewBefore when it is more than a tenth", 300 * time.Second, 31 * time.Second, 269 * time.Second},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -450,6 +437,84 @@ func TestFetchToken_Refuses(t *testing.T) {
 	}
 }
 
+// roundTrip is an [http.RoundTripper] that answers each request itself.
+type roundTrip func(*http.Request) (*http.Response, error)
+
+func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// answer is a transport that answers every request with status, location in
+// the Location header, and body.
+func answer(status int, location string, body io.Reader) roundTrip {
+	return func(r *http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: status, Header: http.Header{"Location": {location}}, Body: io.NopCloser(body), Request: r}, nil
+	}
+}
+
+func TestRun_LogsNoPasswordOfTheTokenEndpoint(t *testing.T) {
+	const hidden = "<hidden: may hold a password>"
+	failing := func(err error) roundTrip {
+		return func(*http.Request) (*http.Response, error) { return nil, err }
+	}
+	refused := &net.OpError{Op: "dial", Net: "tcp", Addr: &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 123}, Err: syscall.ECONNREFUSED}
+	redirectThatFails := roundTrip(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Path == "/next" {
+			return nil, refused
+		}
+		return answer(http.StatusTemporaryRedirect, "/next", http.NoBody)(r)
+	})
+	for _, tt := range []struct {
+		name, tokenURL string
+		transport      roundTrip
+		shown          string // the token endpoint in the line logged at the start
+		failure        string // the error in the warning of the first fetch
+	}{
+		{"no password", "http://idp:123/token", failing(refused), "http://idp:123/token",
+			"Post http://idp:123/token: dial tcp 127.0.0.1:123: connection refused"},
+		{"a password before the host", "http://reader:s3cret@idp:123/token", failing(refused), "http://xxxxx:xxxxx@idp:123/token",
+			"Post http://xxxxx:xxxxx@idp:123/token: dial tcp 127.0.0.1:123: connection refused"},
+		{"a password that starts with a slash", "http://reader:/s3cret@idp/token", failing(refused), hidden,
+			"Post " + hidden + ": connection refused"},
+		{"a password whose digits before a slash are read as a port", "http://reader:123/x@idp/token", failing(refused), hidden,
+			"Post " + hidden + ": connection refused"},
+		{"a password in a URL that does not parse", "http://reader:s3cret@idp:port/token", failing(refused), hidden,
+			"parse " + hidden + ": the url does not parse"},
+		{"a redirect to the port that is part of a password", "http://reader:123/x@idp/token",
+			redirectThatFails, hidden, "Post " + hidden + ": connection refused"},
+		{"a redirect of a URL with no password", "http://idp:123/token", redirectThatFails, "http://idp:123/token",
+			"Post http://idp:123/next: dial tcp 127.0.0.1:123: connection refused"},
+		{"a redirect that repeats a password and does not parse", "http://reader:/s3cret@idp/token",
+			answer(http.StatusTemporaryRedirect, "http://h:port/s3cret@idp/token", http.NoBody), hidden,
+			"Post " + hidden + ": the request failed (*errors.errorString)"},
+		{"an answer that repeats a password", "http://reader:/s3cret@idp/token",
+			answer(http.StatusNotFound, "", strings.NewReader("no /s3cret@idp/token here")), hidden,
+			"HTTP 404 with a body left out, since it can repeat the URL of the token endpoint, which may hold a password"},
+		{"an answer that is cut short after a password was sent", "http://reader:123/x@idp/token",
+			answer(http.StatusOK, "", iotest.ErrReader(refused)), hidden, "read response: connection refused"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			id, secret := writeFile(t, "id", "a"), writeFile(t, "secret", "b")
+			synctest.Test(t, func(t *testing.T) {
+				log := &lines{}
+				src := New(Config{TokenURL: tt.tokenURL, ClientIDFile: id, ClientSecretFile: secret, RenewBefore: time.Minute}, log)
+				src.client.Transport = tt.transport
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				go src.Run(ctx)
+				synctest.Wait()
+
+				want := []string{
+					"info: m2m token: client credentials from " + tt.shown +
+						", refreshed 1m0s or a tenth of its lifetime before expiry, whichever is earlier",
+					"warn: m2m token: fetch failed: " + tt.failure + "; retrying in 2s",
+				}
+				if got := log.all(); !slices.Equal(got, want) {
+					t.Errorf("Run with the token endpoint %s logged\n%q\nwant\n%q", tt.tokenURL, got, want)
+				}
+			})
+		})
+	}
+}
+
 // TestFetchToken_ReadsTheLifetimeFromExpiresIn: expires_in gives the
 // lifetime, and it is seconds rather than an integer count of them, since a
 // provider may answer with a fraction.
@@ -497,33 +562,34 @@ func TestFetchToken_ReadsTheLifetimeFromExp(t *testing.T) {
 // that keeps the current token.
 func TestFile_PublishesEachChange(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "token")
-	st := &store{}
-	src := New(Config{Origin: FromFile, TokenFile: file, WatchInterval: 20 * time.Millisecond}, st, quiet{})
+	log := &lines{}
+	src := New(Config{Origin: FromFile, TokenFile: file, WatchInterval: 20 * time.Millisecond}, log)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go src.Run(ctx)
 
 	time.Sleep(60 * time.Millisecond)
-	if got := src.Token(); got != "" || len(st.published()) != 0 {
-		t.Fatalf("before the file exists: Token() = %q and %d published, want none", got, len(st.published()))
+	if got := current(src); got != "" {
+		t.Fatalf("before the file exists: current token = %q, want none", got)
 	}
 	if err := os.WriteFile(file, []byte("a\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	waitFor(t, "the first token", func() bool { return src.Token() == "a" })
+	waitFor(t, "the first token", func() bool { return current(src) == "a" })
 	if err := os.WriteFile(file, []byte("b"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	waitFor(t, "the changed token", func() bool { return src.Token() == "b" })
+	waitFor(t, "the changed token", func() bool { return current(src) == "b" })
 	if err := os.WriteFile(file, []byte("\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	time.Sleep(60 * time.Millisecond)
-	if got := st.published(); !reflect.DeepEqual(got, []string{"a", "b"}) {
-		t.Errorf("published %v, want [a b], once per change", got)
+	updated := "info: m2m token: updated from " + file
+	if got := slices.DeleteFunc(log.all(), func(line string) bool { return line != updated }); len(got) != 2 {
+		t.Errorf("lines logged for a published token = %q, want 2, one per change", got)
 	}
-	if got := src.Token(); got != "b" {
-		t.Errorf("Token() after the file was emptied = %q, want b", got)
+	if got := current(src); got != "b" {
+		t.Errorf("current token after the file was emptied = %q, want b", got)
 	}
 	select {
 	case <-src.Ready():
@@ -692,9 +758,8 @@ func TestPresent_RefusesAPathThatCannotBeResolved(t *testing.T) {
 func TestFile_WarnsWhereAFailedReadFollowsASuccessOrAnotherReason(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		file := writeFile(t, "token", "a")
-		st := &store{}
 		log := &lines{}
-		src := New(Config{Origin: FromFile, TokenFile: file, WatchInterval: time.Second}, st, log)
+		src := New(Config{Origin: FromFile, TokenFile: file, WatchInterval: time.Second}, log)
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		go src.Run(ctx)
@@ -730,35 +795,8 @@ func TestFile_WarnsWhereAFailedReadFollowsASuccessOrAnotherReason(t *testing.T) 
 		if got := log.all(); !reflect.DeepEqual(got, want) {
 			t.Errorf("lines logged =\n%q\nwant\n%q", got, want)
 		}
-		if got := st.published(); !reflect.DeepEqual(got, []string{"a", "b"}) {
-			t.Errorf("published %v, want [a b]", got)
-		}
-	})
-}
-
-// A token that the store refuses is not sent, and each read that finds it
-// logs the refusal, since the next read tries to publish it again.
-func TestFile_WarnsWhereTheStoreRefusesTheToken(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		file := writeFile(t, "token", "a")
-		log := &lines{}
-		src := New(Config{Origin: FromFile, TokenFile: file, WatchInterval: time.Second},
-			&store{err: errors.New("store unavailable")}, log)
-		ctx, cancel := context.WithCancel(t.Context())
-		defer cancel()
-		go src.Run(ctx)
-		time.Sleep(time.Second)
-		synctest.Wait()
-		cancel()
-		synctest.Wait()
-
-		refused := "warn: m2m token: publish data.m2m: store unavailable"
-		want := []string{"info: m2m token: reading " + file + " every 1s", refused, refused}
-		if got := log.all(); !reflect.DeepEqual(got, want) {
-			t.Errorf("lines logged =\n%q\nwant\n%q", got, want)
-		}
-		if got := src.Token(); got != "" {
-			t.Errorf("Token() = %q, want none", got)
+		if got := current(src); got != "b" {
+			t.Errorf("current token = %q, want b", got)
 		}
 	})
 }
@@ -768,23 +806,22 @@ func TestFile_WarnsWhereTheStoreRefusesTheToken(t *testing.T) {
 // read in Run that finds another content sends that content at once.
 func TestFile_KeepsTheTokenTheStartReadUntilAReadSucceeds(t *testing.T) {
 	for _, tt := range []struct {
-		name      string
-		content   string // of the token file when Run starts, "" for no file
-		want      string
-		published []string
-		logged    func(file string) []string
+		name    string
+		content string // of the token file when Run starts, "" for no file
+		want    string
+		logged  func(file string) []string
 	}{
-		{"the file is missing", "", "a", []string{"a"}, func(file string) []string {
+		{"the file is missing", "", "a", func(file string) []string {
 			return []string{
 				"info: m2m token: reading " + file + " every 1s",
 				"warn: m2m token: cannot use " + file + ": no such file or directory; the token stays as last read, and the file is read again every 1s",
 				"info: m2m token: sending the token read from " + file + " at the start",
 			}
 		}},
-		{"the file holds the same token", "a", "a", []string{"a"}, func(file string) []string {
+		{"the file holds the same token", "a", "a", func(file string) []string {
 			return []string{"info: m2m token: reading " + file + " every 1s", "info: m2m token: updated from " + file}
 		}},
-		{"the file holds another token", "b", "b", []string{"b"}, func(file string) []string {
+		{"the file holds another token", "b", "b", func(file string) []string {
 			return []string{"info: m2m token: reading " + file + " every 1s", "info: m2m token: updated from " + file}
 		}},
 	} {
@@ -794,89 +831,20 @@ func TestFile_KeepsTheTokenTheStartReadUntilAReadSucceeds(t *testing.T) {
 				if tt.content != "" {
 					overwrite(t, file, tt.content)
 				}
-				st := &store{}
 				log := &lines{}
-				src := New(Config{Origin: FromFile, TokenFile: file, WatchInterval: time.Second, StartToken: "a"}, st, log)
+				src := New(Config{Origin: FromFile, TokenFile: file, WatchInterval: time.Second, StartToken: "a"}, log)
 				ctx, cancel := context.WithCancel(t.Context())
 				defer cancel()
 				go src.Run(ctx)
 				synctest.Wait()
 
-				if got := src.Token(); got != tt.want {
-					t.Errorf("Token() = %q, want %q", got, tt.want)
+				if got, err := src.Bearer(); got != tt.want || err != nil {
+					t.Errorf("Bearer() = %q, %v; want %q", got, err, tt.want)
 				}
 				select {
 				case <-src.Ready():
 				default:
 					t.Error("Ready() is not closed")
-				}
-				if got := st.published(); !reflect.DeepEqual(got, tt.published) {
-					t.Errorf("published %v, want %v", got, tt.published)
-				}
-				if got, want := log.all(), tt.logged(file); !reflect.DeepEqual(got, want) {
-					t.Errorf("lines logged =\n%q\nwant\n%q", got, want)
-				}
-			})
-		})
-	}
-}
-
-// A token that the store refuses is published at the next read, even where
-// that read fails, so the agent is not left without a token. The line logged
-// for it says whether a read in Run found it or it is the start token.
-func TestFile_PublishesARefusedTokenAtTheNextRead(t *testing.T) {
-	every := "; the token stays as last read, and the file is read again every 1s"
-	refused := "warn: m2m token: publish data.m2m: store unavailable"
-	for _, tt := range []struct {
-		name    string
-		content string // of the token file when Run starts, removed after the first read; "" for no file
-		want    string
-		logged  func(file string) []string
-	}{
-		{"the start token, with the file missing", "", "a", func(file string) []string {
-			return []string{
-				"info: m2m token: reading " + file + " every 1s",
-				"warn: m2m token: cannot use " + file + ": no such file or directory" + every,
-				refused,
-				"info: m2m token: sending the token read from " + file + " at the start",
-			}
-		}},
-		{"a token that a read in Run found, with the file removed after it", "b", "b", func(file string) []string {
-			return []string{
-				"info: m2m token: reading " + file + " every 1s",
-				refused,
-				"warn: m2m token: cannot use " + file + ": no such file or directory" + every,
-				"info: m2m token: updated from " + file,
-			}
-		}},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
-				file := filepath.Join(t.TempDir(), "token")
-				if tt.content != "" {
-					overwrite(t, file, tt.content)
-				}
-				st := &store{refusals: 1}
-				log := &lines{}
-				src := New(Config{Origin: FromFile, TokenFile: file, WatchInterval: time.Second, StartToken: "a"}, st, log)
-				ctx, cancel := context.WithCancel(t.Context())
-				defer cancel()
-				go src.Run(ctx)
-				synctest.Wait()
-				if got := src.Token(); got != "" {
-					t.Fatalf("Token() after the refused publish = %q, want none", got)
-				}
-				if tt.content != "" {
-					removeFile(t, file)
-				}
-
-				time.Sleep(time.Second)
-				synctest.Wait()
-				if got := src.Token(); got != tt.want {
-					t.Errorf("Token() after the next read = %q, want %q", got, tt.want)
-				}
-				if got := st.published(); !reflect.DeepEqual(got, []string{tt.want}) {
-					t.Errorf("published %v, want [%s]", got, tt.want)
 				}
 				if got, want := log.all(), tt.logged(file); !reflect.DeepEqual(got, want) {
 					t.Errorf("lines logged =\n%q\nwant\n%q", got, want)
@@ -926,6 +894,93 @@ func TestJWTExpiry(t *testing.T) {
 			if err != nil || got.Unix() != tc.want {
 				t.Errorf("jwtExpiry(%q) = %v, %v; want exp %d", tc.token, got, err, tc.want)
 			}
+		})
+	}
+}
+
+// TestBearer_ClientCredentials: a call gets no token before the first grant,
+// the granted token until its expires_in passes, and none after that, also
+// when the refresh at that point fails.
+func TestBearer_ClientCredentials(t *testing.T) {
+	var fetches int
+	idp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		fetches++
+		if fetches > 1 {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		_, _ = w.Write([]byte(`{"access_token":"tok1","expires_in":300}`))
+	}))
+	defer idp.Close()
+	src := New(Config{TokenURL: idp.URL, ClientIDFile: writeFile(t, "id", "a"), ClientSecretFile: writeFile(t, "secret", "b")}, quiet{})
+	now := time.Date(2026, 11, 4, 12, 0, 0, 0, time.UTC)
+	src.now = func() time.Time { return now }
+
+	if tok, err := src.Bearer(); !errors.Is(err, ErrNoToken) {
+		t.Errorf("Bearer() before the first grant = %q, %v; want %v", tok, err, ErrNoToken)
+	}
+	if _, err := src.fetchAndPublish(context.Background()); err != nil {
+		t.Fatalf("fetchAndPublish() of the first token: error = %v", err)
+	}
+	if got, want := expiresAtNs(src), now.Add(300*time.Second).UnixNano(); got != want {
+		t.Errorf("expiry of the token = %d, want %d", got, want)
+	}
+	now = now.Add(299 * time.Second)
+	if tok, err := src.Bearer(); tok != "tok1" || err != nil {
+		t.Errorf("Bearer() a second before expires_in passes = %q, %v; want tok1", tok, err)
+	}
+	now = now.Add(time.Second)
+	if _, err := src.fetchAndPublish(context.Background()); err == nil {
+		t.Fatal("fetchAndPublish() with the provider answering 500: no error")
+	}
+	if tok, err := src.Bearer(); !errors.Is(err, ErrTokenExpired) {
+		t.Errorf("Bearer() once expires_in passed and the refresh failed = %q, %v; want %v", tok, err, ErrTokenExpired)
+	}
+}
+
+// TestBearer_File: a call gets no token while the file is missing, a token
+// from the file or read at the start until its exp claim passes, and a token
+// that is not a JWT with exp without a time limit.
+func TestBearer_File(t *testing.T) {
+	now := time.Unix(1700000000, 0)
+	tests := []struct {
+		name    string
+		content string // "" leaves the file missing
+		start   string // StartToken
+		want    string
+		err     error
+		// expiresAtNs is the expiry of the token the source holds, 0 for none
+		expiresAtNs int64
+	}{
+		{"no file", "", "", "", ErrNoToken, 0},
+		{"a JWT before its exp", jwt(`{"exp":1700000001}`), "", jwt(`{"exp":1700000001}`), nil, 1700000001e9},
+		{"a JWT at its exp", jwt(`{"exp":1700000000}`), "", "", ErrTokenExpired, 1700000000e9},
+		{"a JWT without exp", jwt(`{"sub":"x"}`), "", jwt(`{"sub":"x"}`), nil, 0},
+		{"an opaque token", "opaque", "", "opaque", nil, 0},
+		{"a JWT read at the start, at its exp, with the file missing", "", jwt(`{"exp":1700000000}`), "", ErrTokenExpired, 1700000000e9},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				file := filepath.Join(t.TempDir(), "token")
+				if tt.content != "" {
+					overwrite(t, file, tt.content)
+				}
+				src := New(Config{Origin: FromFile, TokenFile: file, StartToken: tt.start}, quiet{})
+				src.now = func() time.Time { return now }
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				go src.Run(ctx)
+				synctest.Wait()
+
+				tok, err := src.Bearer()
+				if tok != tt.want || !errors.Is(err, tt.err) {
+					t.Errorf("Bearer() = %q, %v; want %q, %v", tok, err, tt.want, tt.err)
+				}
+				if got := expiresAtNs(src); got != tt.expiresAtNs {
+					t.Errorf("expiry of the token = %d, want %d", got, tt.expiresAtNs)
+				}
+			})
 		})
 	}
 }

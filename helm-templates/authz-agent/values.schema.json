@@ -412,12 +412,12 @@
       "$id": "#/properties/AUTHZ_TENANT_MANAGER_URL",
       "type": "string",
       "title": "The AUTHZ_TENANT_MANAGER_URL schema",
-      "description": "Address of tenant-manager, used to resolve a realm named by its tenant display name once discovery for that name has failed. Empty disables the lookup. Otherwise an http or https URL with no user, query, or fragment, in the characters RFC 3986 allows; the agent also checks its host, its port, and its percent-escapes when it starts",
+      "description": "Address of tenant-manager, used to resolve to a tenant ID a realm named by its tenant display name once discovery for that name has failed, and AUTHZ_DEFAULT_TENANT. Until AUTHZ_DEFAULT_TENANT is resolved, /ready answers 503, and so does a check request that names no tenant or whose caller is not an M2M client and has no non-empty tenant-id claim. Empty disables both lookups and uses the display name as the ID; set it empty where the namespace has no tenant-manager. Otherwise an http or https URL with no user, query, or fragment, in the characters RFC 3986 allows; the agent also checks its host, its port, and its percent-escapes when it starts",
       "default": "http://tenant-manager:8080",
       "examples": [
         "http://tenant-manager:8080"
       ],
-      "pattern": "^$|^[Hh][Tt][Tt][Pp][Ss]?://[-A-Za-z0-9._~!$&'()*+,;=%:\\[\\]]+(/[-A-Za-z0-9._~!$&'()*+,;=%:@/\\[\\]]*)?$"
+      "pattern": "^$|^[Hh][Tt][Tt][Pp][Ss]?://[-A-Za-z0-9._~!$&'()*+,;=%:\\[\\]]+(/[-A-Za-z0-9._~!$&'()*+,;=%:@/]*)?$"
     },
     "AUTHZ_JWKS_BOOTSTRAP_REQUIRED": {
       "$id": "#/properties/AUTHZ_JWKS_BOOTSTRAP_REQUIRED",
@@ -476,7 +476,7 @@
       "examples": [
         "http://authz-policy-admin:18090"
       ],
-      "pattern": "^$|^[Hh][Tt][Tt][Pp][Ss]?://[-A-Za-z0-9._~!$&'()*+,;=%:\\[\\]]+(/[-A-Za-z0-9._~!$&'()*+,;=%:@/\\[\\]]*)?$"
+      "pattern": "^$|^[Hh][Tt][Tt][Pp][Ss]?://[-A-Za-z0-9._~!$&'()*+,;=%:\\[\\]]+(/[-A-Za-z0-9._~!$&'()*+,;=%:@/]*)?$"
     },
     "AUTHZ_PAP_CLIENT_PULL_INTERVAL": {
       "$id": "#/properties/AUTHZ_PAP_CLIENT_PULL_INTERVAL",
@@ -491,40 +491,39 @@
       "minimum": 0,
       "maximum": 9223372036
     },
-    "AUTHZ_ENTITLEMENTS_URL": {
-      "$id": "#/properties/AUTHZ_ENTITLEMENTS_URL",
+    "AUTHZ_DEFAULT_TENANT": {
+      "$id": "#/properties/AUTHZ_DEFAULT_TENANT",
       "type": "string",
-      "title": "The AUTHZ_ENTITLEMENTS_URL schema",
-      "description": "Base URL of the entitlements aggregator the ENTITLEMENT PIP calls. Empty leaves the resolver off, and entitlement-based policies evaluate against an empty set. Otherwise an http or https URL with no user, query, or fragment, in the characters RFC 3986 allows; the agent also checks its host, its port, and its percent-escapes when it starts",
-      "default": "",
+      "title": "The AUTHZ_DEFAULT_TENANT schema",
+      "description": "Display name of the tenant a check request is decided in when it names none; tenant-manager resolves it to the tenant ID",
+      "default": "default",
       "examples": [
-        "http://entitlements-aggregator:8080"
+        "default"
       ],
-      "pattern": "^$|^[Hh][Tt][Tt][Pp][Ss]?://[-A-Za-z0-9._~!$&'()*+,;=%:\\[\\]]+(/[-A-Za-z0-9._~!$&'()*+,;=%:@/\\[\\]]*)?$"
+      "pattern": "\\S"
     },
-    "AUTHZ_ENTITLEMENTS_HTTP_TIMEOUT": {
-      "$id": "#/properties/AUTHZ_ENTITLEMENTS_HTTP_TIMEOUT",
+    "AUTHZ_PIP_TIMEOUT": {
+      "$id": "#/properties/AUTHZ_PIP_TIMEOUT",
       "type": "integer",
-      "title": "The AUTHZ_ENTITLEMENTS_HTTP_TIMEOUT schema",
-      "description": "Per-request timeout in seconds for the entitlements aggregator call",
-      "default": 5,
+      "title": "The AUTHZ_PIP_TIMEOUT schema",
+      "description": "Seconds a policy waits for one call of a PIP or of the entitlements service",
+      "default": 2,
       "examples": [
-        5
+        2
       ],
       "minimum": 1,
       "maximum": 9223372036
     },
-    "AUTHZ_ENTITLEMENTS_HTTP_RETRIES": {
-      "$id": "#/properties/AUTHZ_ENTITLEMENTS_HTTP_RETRIES",
-      "type": "integer",
-      "title": "The AUTHZ_ENTITLEMENTS_HTTP_RETRIES schema",
-      "description": "Has no effect: each call to the entitlements aggregator is one attempt",
-      "default": 3,
+    "AUTHZ_ENTITLEMENTS_URL": {
+      "$id": "#/properties/AUTHZ_ENTITLEMENTS_URL",
+      "type": "string",
+      "title": "The AUTHZ_ENTITLEMENTS_URL schema",
+      "description": "Base URL of the entitlements service a condition on subject.entitledResources calls. Empty makes such a condition fail, and the item is denied. Otherwise an http or https URL with no user, query, or fragment, in the characters RFC 3986 allows; the agent also checks its host, its port, and its percent-escapes when it starts",
+      "default": "",
       "examples": [
-        3
+        "http://entitlements-aggregator:8080"
       ],
-      "minimum": 1,
-      "maximum": 100
+      "pattern": "^$|^[Hh][Tt][Tt][Pp][Ss]?://[-A-Za-z0-9._~!$&'()*+,;=%:\\[\\]]+(/[-A-Za-z0-9._~!$&'()*+,;=%:@/]*)?$"
     },
     "HPA_ENABLED": {
       "$id": "#/properties/HPA_ENABLED",

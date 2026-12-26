@@ -45,7 +45,7 @@ rules:
     respond: { status: 200, json: { ids: [ C1, C2, C3 ] } }
 
   # Slow upstream: still returns a valid body, but after a server-side delay —
-  # drives the per-request timeout case (set delayMs > the PIP's timeoutSeconds).
+  # drives the per-request timeout case (set delayMs > AUTHZ_PIP_TIMEOUT).
   - name: slow-upstream
     match: { path: /api/v1/pip/ra/slow }
     respond: { status: 200, delayMs: 3000, json: { data: { ids: [ { id: C1 } ] } } }

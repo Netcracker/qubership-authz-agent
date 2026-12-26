@@ -21,7 +21,10 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
+
+	"authz-agent/internal/jsonvalue"
 )
 
 // Export is the configuration of every tenant that a v3 configuration export
@@ -31,16 +34,72 @@ type Export struct {
 	// that tenant.
 	Trees map[string]*Tree
 	// Failed maps a tenant ID to the reason no tree of that tenant could be
-	// built. Such a tenant has no entry in Trees.
+	// built. Such a tenant has no entry in Trees. A failure at one element
+	// of the export is an *ElementError that names the element.
 	Failed map[string]error
 	// Orphans lists the elements that name no tenant, which belong to no
-	// tree.
-	Orphans []error
+	// tree, except a top-level set that does not apply, which is listed
+	// nowhere.
+	Orphans []Element
 	// Dropped maps a tenant ID to what its tree leaves out by the rules of
-	// [FromRegular], one line per dropped set, unknown key, isolated set, or
-	// isolated PIP name, naming it and the rule.
-	Dropped map[string][]string
+	// [FromRegular], one element per dropped set, unknown key, isolated set,
+	// set read once, isolated PIP name, or PIP name read once, with the rule
+	// as its reason.
+	Dropped map[string][]Element
 }
+
+// Element is a top-level policy set or a PIP declaration of the export, with
+// what [FromRegular] did to it.
+type Element struct {
+	// Kind is "policy set" or "pip".
+	Kind string
+	// Index is the position of the element in its array of the export, or -1
+	// for a PIP name, which covers every declaration of the name.
+	Index int
+	// ID is the policySetId of a set or the name of a PIP declaration, empty
+	// when the element has none.
+	ID     string
+	Reason string
+}
+
+// String names the element by its kind, its position, and its ID as
+// [quoted] cuts it, followed by the reason, such as
+// `policy set 3 "s": status INACTIVE`.
+func (e Element) String() string {
+	s := e.Kind
+	if e.Index >= 0 {
+		s += " " + strconv.Itoa(e.Index)
+	}
+	if e.ID != "" {
+		s += " " + quoted(e.ID)
+	}
+	return s + ": " + e.Reason
+}
+
+// Identity returns e with the Index -1. A top-level element inserted ahead
+// of e in the export changes the position of e and nothing else, so two loads
+// of the export compare their elements by identity. The Reason keeps the
+// position of a node it names whose label a sibling shares, as in
+// `rule "r" #1`, so a sibling of that label inserted ahead of the node changes
+// the identity too.
+func (e Element) Identity() Element {
+	e.Index = -1
+	return e
+}
+
+// ElementError is the failure of a tenant at one element of the export. The
+// Reason of its Element is the text of Err.
+type ElementError struct {
+	Element Element
+	Err     error
+}
+
+func elementError(kind string, i int, id string, err error) *ElementError {
+	return &ElementError{Element: Element{Kind: kind, Index: i, ID: id, Reason: err.Error()}, Err: err}
+}
+
+func (e *ElementError) Error() string { return e.Element.String() }
+func (e *ElementError) Unwrap() error { return e.Err }
 
 // FromRegular reads the documents of GET /access/v3/config/policySets and GET
 // /access/v3/config/pips into one tree per tenant. It returns an error only
@@ -55,15 +114,42 @@ type Export struct {
 // The export can show a tenant the sets and the PIP declarations of another
 // tenant under its own tenantId, and nothing in the export tells them apart
 // from the tenant's own. The tree keeps such an element apart instead of
-// failing the tenant. A top-level set becomes [PolicySet.Isolated] when another
-// top-level set of the tenant has the same policySetId, whatever the status of
-// the other, or when a policy, a rule, or a nested set in it names another
-// tenant. A PIP name the tenant declares more than once becomes one
-// declaration with [PIP.Isolated]. Each isolation is listed in
-// [Export.Dropped].
+// failing the tenant. A top-level set that applies becomes
+// [PolicySet.Isolated] when the tenant has another top-level set that applies
+// and has the same policySetId, or when a policy, a rule, or a nested set in it
+// names another tenant. Such a set is read only to its policySetId, name,
+// domain, externalId, and target; no other key of it fails the tenant or is
+// listed as dropped.
+// Top-level sets of one tenant and policySetId that are all identical are read
+// as the first of them, since whichever is the tenant's own decides alike. A
+// PIP name the tenant declares more than once becomes one declaration with
+// [PIP.Isolated], unless every declaration of it is identical, which is then
+// read once. A MATCH or NOT MATCH pattern whose [Pattern.Regexp] package regexp
+// does not compile, and a [RefusedSubject] operand, isolate the node they stand
+// in: a policy, by its target or a rule, becomes [Policy.Isolated]; a set, by
+// its target, and a set of simplified policies, by a condition, become
+// [PolicySet.Isolated]. A text field of a set, a policy, or a rule (its type,
+// status, ruleType, target, condition, combiningAlgorithm, or effect) that is
+// empty, or that holds only characters up to U+0020, isolates its node the same
+// way: such a field of a rule or a policy isolates the policy, and one of a set
+// isolates the set. Legacy fails to parse a blank target or condition and
+// answers 400 to every check of the tenant, where the agent isolates the node
+// and the tenant's other nodes decide. The same field left out of the export is
+// not blank: an absent algorithm or effect is read as [AlgorithmAbsent] or
+// [EffectAbsent], an absent type or ruleType as neither SIMPLIFIED nor
+// APPLICABLE_FOR_FRONTEND, and an absent status applies. A node isolated by its
+// own target gets the target true. So does a set or a policy the agent does not
+// evaluate for another reason, isolated or with [PolicySet.AlwaysFails], whose
+// target holds a form [Tree.Unsupported] would list or a condition form the
+// reader refuses. The tree keeps any other target of such a node, and the
+// generator makes the target true where it does not translate it. Each
+// isolation is listed in [Export.Dropped].
 //
 // Every top-level set applies except one whose status is INACTIVE, DRAFT, or
-// ARCHIVED, whatever its type; a nested set applies in any status. A set of
+// ARCHIVED, whatever its type; a nested set applies in any status. A
+// top-level set that does not apply is dropped before anything else of it is
+// read: it fails no tenant, refuses none, isolates no set that shares its
+// policySetId, and is no orphan where it names no tenant. A set of
 // type SIMPLIFIED in the shape the PAP writes for simplified policies becomes
 // a [SimplifiedGroup] again. That shape is a set with the target
 // resourceType == 'T', never true, the algorithm DENY_UNLESS_PERMIT, and neither iterate
@@ -74,7 +160,9 @@ type Export struct {
 // with no customPredicate and no predicate field. Each target is
 // the exact text the PAP writes, so a policy target operation == 'ALL' or
 // operation EQUALS 'O' is another shape. A SIMPLIFIED set of any other shape is
-// read as a regular set. A rule keeps its querydsl template in the field
+// read as a regular set, except that a set with the target true, which holds
+// simplified policies of resourceType ALL, fails its tenant when one of them
+// is not a global policy. A rule keeps its querydsl template in the field
 // predicate; the export has no field querydslPredicate. A PIP without a
 // pipType is GENERAL. A dropped set is listed in [Export.Dropped].
 func FromRegular(policySets, pips []byte) (*Export, error) {
@@ -103,17 +191,20 @@ func FromRegular(policySets, pips []byte) (*Export, error) {
 		pips       []*PIP
 		// pipCount counts the declarations of each PIP name.
 		pipCount map[string]int
-		// setCount counts the top-level sets of each policySetId.
+		// setCount counts the top-level sets of each policySetId that
+		// apply, except that it is 1 for sets that are read once as
+		// identical.
 		setCount map[string]int
 		vars     int
 		err      error
 	}
 	tenants := map[string]*tenant{}
 	var order []string
-	out := &Export{Trees: map[string]*Tree{}, Failed: map[string]error{}, Dropped: map[string][]string{}}
-	get := func(kind string, i int, head *exportHead) *tenant {
+	out := &Export{Trees: map[string]*Tree{}, Failed: map[string]error{}, Dropped: map[string][]Element{}}
+	get := func(kind string, i int, id string, head *exportHead) *tenant {
 		if head.TenantID == nil || *head.TenantID == "" {
-			out.Orphans = append(out.Orphans, fmt.Errorf("%s %d: tenantId absent, empty, or not a string", kind, i))
+			out.Orphans = append(out.Orphans, Element{Kind: kind, Index: i, ID: id,
+				Reason: "tenantId absent, empty, or not a string"})
 			return nil
 		}
 		t, ok := tenants[*head.TenantID]
@@ -126,10 +217,34 @@ func FromRegular(policySets, pips []byte) (*Export, error) {
 	}
 
 	heads := make([]*exportHead, len(*setsDoc.PolicySets))
+	// applies holds for a top-level set whose status lets it apply. A set
+	// that does not apply is dropped before any check of the export reads
+	// it, so it counts toward no policySetId either.
+	applies := make([]bool, len(*setsDoc.PolicySets))
+	type setKey struct{ tenant, id string }
+	sameID := map[setKey][]int{}
 	for i, raw := range *setsDoc.PolicySets {
 		heads[i] = readHead(raw)
-		if t := get("policy set", i, heads[i]); t != nil {
+		applies[i] = topLevelApplies(heads[i].Status)
+		if !applies[i] && (heads[i].TenantID == nil || *heads[i].TenantID == "") {
+			continue
+		}
+		if t := get("policy set", i, heads[i].ID, heads[i]); t != nil && applies[i] {
 			t.setCount[heads[i].ID]++
+			k := setKey{*heads[i].TenantID, heads[i].ID}
+			sameID[k] = append(sameID[k], i)
+		}
+	}
+	// copyOf maps a top-level set to the first set of its tenant and
+	// policySetId when every set of that tenant and policySetId is identical
+	// to the first: the tenant's own set is then one of them, whichever it is.
+	copyOf := map[int]int{}
+	for k, idx := range sameID {
+		if len(idx) > 1 && identicalSets(*setsDoc.PolicySets, idx) {
+			for _, i := range idx[1:] {
+				copyOf[i] = idx[0]
+			}
+			tenants[k.tenant].setCount[k.id] = 1
 		}
 	}
 	for i, raw := range *setsDoc.PolicySets {
@@ -141,62 +256,93 @@ func FromRegular(policySets, pips []byte) (*Export, error) {
 		if t.err != nil {
 			continue
 		}
-		if !topLevelApplies(head.Status) {
+		if !applies[i] {
 			id := *head.TenantID
-			out.Dropped[id] = append(out.Dropped[id], fmt.Sprintf("policy set %d %q: status %s", i, head.ID, head.Status))
+			out.Dropped[id] = append(out.Dropped[id], setElement(i, head, "status "+clip(head.Status)))
+			continue
+		}
+		if _, ok := copyOf[i]; ok {
+			id := *head.TenantID
+			out.Dropped[id] = append(out.Dropped[id],
+				setElement(i, head, "identical to the first top-level set of this policySetId, read once"))
+			continue
+		}
+		// Isolation for the policySetId or the tenant is decided before the
+		// typed decode, and such a set is read only to the fields
+		// isolatedSet keeps, so a set of another tenant can fail none of the
+		// sets of this one.
+		reason := ""
+		if n := t.setCount[head.ID]; n > 1 {
+			reason = fmt.Sprintf("the tenant has %d top-level sets with this policySetId", n)
+		} else {
+			reason = foreignElement(raw, *head.TenantID)
+		}
+		if reason != "" {
+			id := *head.TenantID
+			ps, err := isolatedSet(raw, reason)
+			if err != nil {
+				t.err = elementError("policy set", i, head.ID, err)
+				continue
+			}
+			out.Dropped[id] = append(out.Dropped[id], setElement(i, head, "isolated: "+reason))
+			t.sets = append(t.sets, ps)
 			continue
 		}
 		var s exportSet
 		unknown, err := decodeReporting(raw, &s)
 		if err != nil {
-			t.err = fmt.Errorf("policy set %d: %w", i, err)
+			t.err = elementError("policy set", i, head.ID, err)
 			continue
 		}
+		s.cutTexts()
 		for _, key := range unknown {
 			id := *head.TenantID
-			out.Dropped[id] = append(out.Dropped[id], fmt.Sprintf("policy set %d %q: unknown key %s", i, head.ID, key))
+			out.Dropped[id] = append(out.Dropped[id], setElement(i, head, "unknown key "+key))
 		}
-		reason := ""
-		if n := t.setCount[head.ID]; n > 1 {
-			reason = fmt.Sprintf("the tenant has %d top-level sets with this policySetId", n)
-		} else {
-			reason = foreignElement(&s, *head.TenantID)
-		}
-		if reason != "" {
-			id := *head.TenantID
-			out.Dropped[id] = append(out.Dropped[id], fmt.Sprintf("policy set %d %q: isolated: %s", i, head.ID, reason))
-			t.sets = append(t.sets, &PolicySet{
-				ID: s.PolicySetID, Name: s.Name, Domain: s.Domain, ExternalID: s.ExternalID,
-				Target: condition(s.Target, PlaceSetTarget, ""), Isolated: reason,
-			})
+		if why := notGlobal(&s); why != "" {
+			t.err = elementError("policy set", i, head.ID, errors.New(why))
 			continue
 		}
 		if g, ok := simplifiedGroup(&s); ok {
+			if why := groupRefused(g, &s); why != "" {
+				id := *head.TenantID
+				out.Dropped[id] = append(out.Dropped[id], setElement(i, head, "isolated: "+why))
+				t.sets = append(t.sets, &PolicySet{
+					ID: s.PolicySetID, Name: s.Name, Domain: s.Domain, ExternalID: s.ExternalID,
+					Target: isolatedTarget(condition(s.Target, PlaceSetTarget, ""), PlaceSetTarget), Isolated: why,
+				})
+				continue
+			}
 			t.simplified = append(t.simplified, g)
 			continue
 		}
-		b := setBuilder{vars: &t.vars}
+		var notes []string
+		b := setBuilder{vars: &t.vars, notes: &notes}
 		ps, err := b.set(&s, "")
 		if err != nil {
-			t.err = fmt.Errorf("policy set %q: %w", s.PolicySetID, err)
+			t.err = elementError("policy set", i, head.ID, err)
 			continue
+		}
+		for _, n := range notes {
+			id := *head.TenantID
+			out.Dropped[id] = append(out.Dropped[id], setElement(i, head, n))
 		}
 		t.sets = append(t.sets, ps)
 	}
 	for i, raw := range *pipsDoc.PIPs {
 		head := readHead(raw)
-		t := get("pip", i, head)
+		t := get("pip", i, head.Name, head)
 		if t == nil || t.err != nil {
 			continue
 		}
 		p, unknown, err := readPIP(raw)
 		if err != nil {
-			t.err = fmt.Errorf("pip %d: %w", i, err)
+			t.err = elementError("pip", i, head.Name, err)
 			continue
 		}
 		for _, key := range unknown {
 			id := *head.TenantID
-			out.Dropped[id] = append(out.Dropped[id], fmt.Sprintf("pip %d %q: unknown key %s", i, p.Name, key))
+			out.Dropped[id] = append(out.Dropped[id], Element{Kind: "pip", Index: i, ID: p.Name, Reason: "unknown key " + key})
 		}
 		t.pips = append(t.pips, p)
 		t.pipCount[p.Name]++
@@ -208,14 +354,31 @@ func FromRegular(policySets, pips []byte) (*Export, error) {
 			delete(out.Dropped, id)
 			continue
 		}
+		// identical maps a name the tenant declares more than once to whether
+		// every declaration of it equals the first, as [samePIP] compares them:
+		// the tenant's own declaration is then one of them, whichever it is.
+		identical := map[string]bool{}
+		firstPIP := map[string]*PIP{}
+		for _, p := range t.pips {
+			if f, ok := firstPIP[p.Name]; !ok {
+				firstPIP[p.Name], identical[p.Name] = p, true
+			} else if !samePIP(f, p) {
+				identical[p.Name] = false
+			}
+		}
 		pips := t.pips[:0:0]
 		for _, p := range t.pips {
 			switch n := t.pipCount[p.Name]; {
 			case n == 1:
 				pips = append(pips, p)
+			case n > 1 && identical[p.Name]:
+				out.Dropped[id] = append(out.Dropped[id],
+					Element{Kind: "pip", Index: -1, ID: p.Name, Reason: fmt.Sprintf("declared %d times identically, read once", n)})
+				pips = append(pips, p)
+				t.pipCount[p.Name] = 0
 			case n > 1:
 				reason := fmt.Sprintf("declared %d times", n)
-				out.Dropped[id] = append(out.Dropped[id], fmt.Sprintf("pip %q: isolated: %s", p.Name, reason))
+				out.Dropped[id] = append(out.Dropped[id], Element{Kind: "pip", Index: -1, ID: p.Name, Reason: "isolated: " + reason})
 				pips = append(pips, &PIP{Name: p.Name, Isolated: reason})
 				t.pipCount[p.Name] = 0
 			}
@@ -231,21 +394,135 @@ func FromRegular(policySets, pips []byte) (*Export, error) {
 	return out, nil
 }
 
+// identicalSets reports whether the sets of raws at idx read as the same set:
+// the decoded sets, with the texts cut as [enumText] cuts them, are equal
+// field by field, and the sets have the same unknown keys in any order. The
+// parameters of a custom predicate compare as [sameJSON] compares them. A set
+// that cannot be read is identical to none.
+func identicalSets(raws []json.RawMessage, idx []int) bool {
+	var first []byte
+	var firstUnknown []string
+	var firstParams []map[string]json.RawMessage
+	for n, i := range idx {
+		var s exportSet
+		unknown, err := decodeReporting(raws[i], &s)
+		if err != nil {
+			return false
+		}
+		s.cutTexts()
+		params := s.takeParams(nil)
+		text, err := json.Marshal(s)
+		if err != nil {
+			return false
+		}
+		unknown = slices.Sorted(slices.Values(unknown))
+		if n == 0 {
+			first, firstUnknown, firstParams = text, unknown, params
+			continue
+		}
+		if !bytes.Equal(text, first) || !slices.Equal(firstUnknown, unknown) ||
+			!slices.EqualFunc(firstParams, params, sameJSONMap) {
+			return false
+		}
+	}
+	return true
+}
+
+// takeParams appends to params the parameters of every custom predicate in s
+// and in the sets it holds, in document order, and clears them in s. Empty
+// parameters are appended as nil: the tree holds no parameters for them, as
+// for absent ones.
+func (s *exportSet) takeParams(params []map[string]json.RawMessage) []map[string]json.RawMessage {
+	for i := range s.Policies {
+		for j := range s.Policies[i].Rules {
+			if c := s.Policies[i].Rules[j].CustomPredicate; c != nil {
+				if len(c.Params) == 0 {
+					c.Params = nil
+				}
+				params = append(params, c.Params)
+				c.Params = nil
+			}
+		}
+	}
+	for i := range s.PolicySets {
+		params = s.PolicySets[i].takeParams(params)
+	}
+	return params
+}
+
+// samePIP reports whether a and b are the same declaration: every field holds
+// the same value, and a field that holds JSON text holds the same value as
+// [sameJSON] compares them.
+func samePIP(a, b *PIP) bool {
+	x, y := *a, *b
+	for _, f := range [][2]*string{
+		{&x.DefaultValue, &y.DefaultValue}, {&x.ProductMapping, &y.ProductMapping},
+		{&x.CustomMapping, &y.CustomMapping}, {&x.Cacheable, &y.Cacheable}, {&x.CachePeriod, &y.CachePeriod},
+	} {
+		if !sameJSON(*f[0], *f[1]) {
+			return false
+		}
+		*f[0], *f[1] = "", ""
+	}
+	if !sameJSONMap(x.RequestAttributes, y.RequestAttributes) {
+		return false
+	}
+	x.RequestAttributes, y.RequestAttributes = nil, nil
+	return reflect.DeepEqual(x, y)
+}
+
+// sameJSONMap reports whether a and b are both nil, or both non-nil with the
+// same keys, each holding the same value as [sameJSON] compares them.
+func sameJSONMap[V ~string | ~[]byte](a, b map[string]V) bool {
+	if (a == nil) != (b == nil) || len(a) != len(b) {
+		return false
+	}
+	for k, v := range a {
+		w, ok := b[k]
+		if !ok || !sameJSON(string(v), string(w)) {
+			return false
+		}
+	}
+	return true
+}
+
+// sameJSON reports whether the JSON texts a and b hold the same value as
+// [jsonvalue.Decode] reads it: the members of an object compare in document
+// order, a number compares by its text, so 1 and 1.0 differ, a string
+// compares after its escapes are read, and of repeated members the last
+// counts. The generator decodes every JSON field of a declaration that way;
+// a reader that keeps less of the value, such as a custom predicate's
+// parameter in a filter, still tells apart no two values this compares equal.
+// Where a or b is not one JSON value, they compare as text.
+func sameJSON(a, b string) bool {
+	x, errX := jsonvalue.Decode([]byte(a))
+	y, errY := jsonvalue.Decode([]byte(b))
+	if errX != nil || errY != nil {
+		return a == b
+	}
+	return reflect.DeepEqual(x, y)
+}
+
 // exportHead is what [FromRegular] reads of an element before the element
 // itself: the tenant, and the ID and status of a set.
 type exportHead struct {
 	TenantID *string
-	ID       string
-	Status   string
+	// ID is the policySetId of a set, and Name the name of a PIP declaration.
+	ID     string
+	Name   string
+	Status string
 }
 
-// readHead reads the head of raw. A field of the wrong type reads as absent,
-// so a set whose status is not a string fails its tenant when the set itself
-// is read.
+// readHead reads the head of raw, with the status cut as [enumText] cuts it.
+// A field of the wrong type reads as absent, so a set whose status is not a
+// string fails its tenant when the set itself is read; a top-level set
+// isolated for its policySetId or its tenant is read only to the fields
+// [FromRegular] names, which leave out status, and fails nothing for it.
 func readHead(raw json.RawMessage) *exportHead {
 	var fields struct {
 		TenantID    json.RawMessage `json:"tenantId"`
 		PolicySetID json.RawMessage `json:"policySetId"`
+		Name        json.RawMessage `json:"name"`
 		Status      json.RawMessage `json:"status"`
 	}
 	h := &exportHead{}
@@ -257,7 +534,9 @@ func readHead(raw json.RawMessage) *exportHead {
 		h.TenantID = &tenant
 	}
 	_ = json.Unmarshal(fields.PolicySetID, &h.ID)
+	_ = json.Unmarshal(fields.Name, &h.Name)
 	_ = json.Unmarshal(fields.Status, &h.Status)
+	h.Status = enumText(h.Status)
 	return h
 }
 
@@ -272,16 +551,20 @@ func topLevelApplies(status string) bool {
 	}
 }
 
+// exportSet, exportPolicy, and exportRule are the nodes of the export. A
+// field tagged text is a keyword or an expression that the policy service cuts
+// as [enumText] does: [cutTexts] cuts it, and on a node, the field written
+// blank isolates the node, as [blankField] finds it.
 type exportSet struct {
 	TenantID           *string        `json:"tenantId"`
 	PolicySetID        string         `json:"policySetId"`
 	Name               string         `json:"name"`
-	Type               string         `json:"type"`
+	Type               *string        `json:"type" text:""`
 	Domain             string         `json:"domain"`
 	Component          *string        `json:"component"`
-	Status             string         `json:"status"`
-	Target             *string        `json:"target"`
-	CombiningAlgorithm string         `json:"combiningAlgorithm"`
+	Status             *string        `json:"status" text:""`
+	Target             *string        `json:"target" text:""`
+	CombiningAlgorithm *string        `json:"combiningAlgorithm" text:""`
 	Iterate            *exportIterate `json:"iterate"`
 	Policies           []exportPolicy `json:"policies"`
 	PolicySets         []exportSet    `json:"policySets"`
@@ -296,17 +579,20 @@ func (exportSet) ignoredKeys() []string {
 	return []string{"description", "deprecated", "uiTarget", "previousStatus"}
 }
 
+// exportIterate is not a node: a blank combiningAlgorithm of an iterate reads
+// as none, and the set always fails, as for an algorithm the legacy service
+// does not know.
 type exportIterate struct {
 	Foreach            string `json:"foreach"`
-	CombiningAlgorithm string `json:"combiningAlgorithm"`
+	CombiningAlgorithm string `json:"combiningAlgorithm" text:""`
 }
 
 type exportPolicy struct {
 	TenantID           *string      `json:"tenantId"`
 	PolicyID           string       `json:"policyId"`
 	Name               string       `json:"name"`
-	Target             *string      `json:"target"`
-	CombiningAlgorithm string       `json:"combiningAlgorithm"`
+	Target             *string      `json:"target" text:""`
+	CombiningAlgorithm *string      `json:"combiningAlgorithm" text:""`
 	Rules              []exportRule `json:"rules"`
 }
 
@@ -316,10 +602,10 @@ type exportRule struct {
 	TenantID         *string       `json:"tenantId"`
 	RuleID           string        `json:"ruleId"`
 	Name             string        `json:"name"`
-	RuleType         string        `json:"ruleType"`
-	Target           *string       `json:"target"`
-	Condition        *string       `json:"condition"`
-	Effect           string        `json:"effect"`
+	RuleType         *string       `json:"ruleType" text:""`
+	Target           *string       `json:"target" text:""`
+	Condition        *string       `json:"condition" text:""`
+	Effect           *string       `json:"effect" text:""`
 	RSQLPredicate    string        `json:"rsqlPredicate"`
 	SQLPredicate     string        `json:"sqlPredicate"`
 	MongoDBPredicate string        `json:"mongodbPredicate"`
@@ -339,10 +625,16 @@ type exportCustom struct {
 const ruleTypeFrontend = "APPLICABLE_FOR_FRONTEND"
 
 // condition parses text at place, and turns text the parser refuses into a
-// condition of one [Unsupported] atom of [FormSyntax].
+// condition of one [Unsupported] atom of [FormSyntax]. [blankText] gives a
+// condition with no disjuncts, which [conditionRefused] refuses and [NewTree]
+// rejects: the legacy service fails to parse such text, so it is never the
+// condition true.
 func condition(text *string, place Place, iterVar string) *Condition {
 	if text == nil {
 		return nil
+	}
+	if blankText(text) {
+		return &Condition{Place: place}
 	}
 	c, err := ParseCondition(*text, place, iterVar)
 	if err != nil {
@@ -351,49 +643,269 @@ func condition(text *string, place Place, iterVar string) *Condition {
 	return c
 }
 
+// enumText is the text of an enum field or an expression of an upload with
+// the characters up to U+0020 at either end cut, as the policy service cuts
+// it.
+func enumText(s string) string {
+	return strings.TrimFunc(s, func(r rune) bool { return r <= ' ' })
+}
+
+// cutTexts cuts every field tagged text of s and of the iterate, policies,
+// rules, and sets it holds, as [enumText] does: the policy service cuts an
+// expression before it parses it.
+func (s *exportSet) cutTexts() {
+	cutTexts(reflect.ValueOf(s).Elem())
+}
+
+func cutTexts(v reflect.Value) {
+	switch v.Kind() {
+	case reflect.Pointer:
+		if !v.IsNil() {
+			cutTexts(v.Elem())
+		}
+	case reflect.Slice:
+		for i := range v.Len() {
+			cutTexts(v.Index(i))
+		}
+	case reflect.Struct:
+		for i := range v.NumField() {
+			f := v.Field(i)
+			if _, ok := v.Type().Field(i).Tag.Lookup("text"); !ok {
+				cutTexts(f)
+				continue
+			}
+			if f.Kind() == reflect.Pointer {
+				if f.IsNil() {
+					continue
+				}
+				f = f.Elem()
+			}
+			f.SetString(enumText(f.String()))
+		}
+	}
+}
+
+// textOf returns the text of the field f, or "" when the export omits it.
+func textOf(f *string) string {
+	if f == nil {
+		return ""
+	}
+	return *f
+}
+
+// blankText reports whether the export writes the text field f and the cut
+// left nothing of it: f was empty or held only characters up to U+0020. Such
+// a field of a node isolates the policy or the set that holds it, with the
+// reason [blankReason] gives, rather than reading as the field left out.
+func blankText(f *string) bool {
+	return f != nil && *f == ""
+}
+
+// blankField returns the key of the first field tagged text of the node n, a
+// *exportSet, *exportPolicy, or *exportRule, that [blankText] finds blank, or
+// "" when there is none. The fields of the nodes n holds are not its own.
+func blankField(n any) string {
+	v := reflect.ValueOf(n).Elem()
+	for i := range v.NumField() {
+		sf := v.Type().Field(i)
+		if _, ok := sf.Tag.Lookup("text"); !ok {
+			continue
+		}
+		if f, ok := v.Field(i).Interface().(*string); ok && blankText(f) {
+			key, _, _ := strings.Cut(sf.Tag.Get("json"), ",")
+			return key
+		}
+	}
+	return ""
+}
+
+// blankOf is the reason [blankReason] gives for the field [blankField] finds
+// in n, or "".
+func blankOf(n any) string {
+	if k := blankField(n); k != "" {
+		return blankReason(k)
+	}
+	return ""
+}
+
+// blankReason is the reason a node is isolated for blank text in field,
+// spelled as the export spells the key, such as combiningAlgorithm.
+func blankReason(field string) string {
+	return "the " + field + " is blank"
+}
+
+// expected lists the values a field of the export accepts, as an error that
+// refuses another value ends: "expected A, B, or C". The empty value, which
+// stands for a field left out, is not listed.
+func expected[T ~string](values []T) string {
+	var names []string
+	for _, v := range values {
+		if v != "" {
+			names = append(names, string(v))
+		}
+	}
+	if len(names) > 1 {
+		names[len(names)-1] = "or " + names[len(names)-1]
+	}
+	return "expected " + strings.Join(names, ", ")
+}
+
+// algorithmOf reads the name of a combining algorithm.
 func algorithmOf(a string) (Algorithm, error) {
 	if !slices.Contains(algorithms, Algorithm(a)) {
-		return "", fmt.Errorf("combiningAlgorithm %q unknown", a)
+		return "", fmt.Errorf("combiningAlgorithm %s unknown; %s", quoted(a), expected(algorithms))
 	}
 	return Algorithm(a), nil
 }
 
 type setBuilder struct {
 	vars *int
+	// notes collects a line per policy or set the builder isolates, starting
+	// with the path from the top-level set.
+	notes *[]string
+	// at is the path of nested sets from the top-level set to the set being
+	// built, nil at the top-level set, which the note's element names.
+	at *node
+	// nested counts the sets above the set being built, 0 for a top-level
+	// set.
+	nested int
+	// quiet marks a set under an isolated or always-failing one, which the
+	// builder reads for its errors and its depth and notes nothing of.
+	quiet bool
 }
 
-// foreignElement names the first policy, rule, or nested set in s whose
-// tenantId names a tenant other than tenant, or returns empty when there is
-// none. An empty tenantId names no tenant.
-func foreignElement(s *exportSet, tenant string) string {
-	foreign := func(id *string) bool { return id != nil && *id != "" && *id != tenant }
+// isolate records that the builder isolates the node at n, nil for the
+// top-level set, for the reason why. Nothing is recorded under an isolated or
+// always-failing set, or inside a set deeper than [MaxSetDepth], which
+// refuses its tenant whole; a note so names at most MaxSetDepth sets.
+func (b setBuilder) isolate(n *node, why string) {
+	if b.quiet || b.nested >= MaxSetDepth {
+		return
+	}
+	where := n.join(true, ": ")
+	if where != "" {
+		where += ": "
+	}
+	*b.notes = append(*b.notes, where+"isolated: "+why)
+}
+
+// groupRefused returns the reason the set s, read as the group g, is
+// isolated for, or "" when there is none: a blank field of s, or else the
+// reason [conditionRefused] gives for the first condition of g that it
+// refuses or a blank field of the rule that holds it, after that rule.
+func groupRefused(g *SimplifiedGroup, s *exportSet) string {
+	if why := blankOf(s); why != "" {
+		return why
+	}
+	var held []*exportRule
 	for i := range s.Policies {
-		p := &s.Policies[i]
-		if foreign(p.TenantID) {
-			return fmt.Sprintf("policy %q has tenantId %q", p.PolicyID, *p.TenantID)
+		for j := range s.Policies[i].Rules {
+			held = append(held, &s.Policies[i].Rules[j])
 		}
-		for j := range p.Rules {
-			if r := &p.Rules[j]; foreign(r.TenantID) {
-				return fmt.Sprintf("rule %q has tenantId %q", r.RuleID, *r.TenantID)
+	}
+	rules := labels(g.Policies, func(p *SimplifiedPolicy) string { return "rule " + quoted(p.ID) })
+	for i, p := range g.Policies {
+		why := conditionRefused(p.Condition)
+		if why == "" {
+			why = blankOf(held[i])
+		}
+		if why != "" {
+			return rules[i].String() + ": " + why
+		}
+	}
+	return ""
+}
+
+// foreignElement names the first policy, rule, or nested set of the top-level
+// set raw whose tenantId names a tenant other than tenant, or returns empty
+// when there is none: the policies and their rules first, then each nested
+// set and what it holds, in document order. A tenantId that is empty or not a
+// string names no tenant. It reads raw as plain JSON values, so a field of the
+// wrong type anywhere in the set leaves the answer unchanged. Where raw is not
+// one JSON value it returns empty, and reading the set fails its tenant.
+func foreignElement(raw json.RawMessage, tenant string) string {
+	// A number is kept as its text: decoded to float64, one past its range
+	// would fail the decode and hide the elements beside it.
+	d := json.NewDecoder(bytes.NewReader(raw))
+	d.UseNumber()
+	var v any
+	if d.Decode(&v) != nil {
+		return ""
+	}
+	return foreignIn(v, tenant)
+}
+
+// foreignIn is [foreignElement] for the set v, decoded as plain JSON values.
+func foreignIn(v any, tenant string) string {
+	field := func(m map[string]any, key string) string {
+		s, _ := m[key].(string)
+		return s
+	}
+	list := func(m map[string]any, key string) []map[string]any {
+		var out []map[string]any
+		a, _ := m[key].([]any)
+		for _, e := range a {
+			if o, ok := e.(map[string]any); ok {
+				out = append(out, o)
+			}
+		}
+		return out
+	}
+	foreign := func(m map[string]any) bool { id := field(m, "tenantId"); return id != "" && id != tenant }
+	set, _ := v.(map[string]any)
+	for _, p := range list(set, "policies") {
+		if foreign(p) {
+			return fmt.Sprintf("policy %s has tenantId %s", quoted(field(p, "policyId")), quoted(field(p, "tenantId")))
+		}
+		for _, r := range list(p, "rules") {
+			if foreign(r) {
+				return fmt.Sprintf("rule %s has tenantId %s", quoted(field(r, "ruleId")), quoted(field(r, "tenantId")))
 			}
 		}
 	}
-	for i := range s.PolicySets {
-		k := &s.PolicySets[i]
-		if foreign(k.TenantID) {
-			return fmt.Sprintf("policy set %q has tenantId %q", k.PolicySetID, *k.TenantID)
+	for _, k := range list(set, "policySets") {
+		if foreign(k) {
+			return fmt.Sprintf("policy set %s has tenantId %s", quoted(field(k, "policySetId")), quoted(field(k, "tenantId")))
 		}
-		if reason := foreignElement(k, tenant); reason != "" {
+		if reason := foreignIn(k, tenant); reason != "" {
 			return reason
 		}
 	}
 	return ""
 }
 
+// isolatedSet reads the top-level set raw, isolated for reason, only to the
+// fields an isolated set keeps: its policySetId, name, domain, externalId, and
+// target. It reads them as it reads the fields of any set, so a value of the
+// wrong type among them is an error, and it ignores every other key of the
+// set, so none of them can fail the tenant.
+func isolatedSet(raw json.RawMessage, reason string) (*PolicySet, error) {
+	var f struct {
+		PolicySetID string  `json:"policySetId"`
+		Name        string  `json:"name"`
+		Domain      string  `json:"domain"`
+		ExternalID  string  `json:"externalId"`
+		Target      *string `json:"target"`
+	}
+	if err := decodeExact(raw, &f); err != nil {
+		return nil, err
+	}
+	if f.Target != nil {
+		*f.Target = enumText(*f.Target)
+	}
+	return &PolicySet{
+		ID: f.PolicySetID, Name: f.Name, Domain: f.Domain, ExternalID: f.ExternalID,
+		Target: isolatedTarget(condition(f.Target, PlaceSetTarget, ""), PlaceSetTarget), Isolated: reason,
+	}, nil
+}
+
 // set builds s. iterVar is the var of the innermost iterate around s, which
-// its own target reads; its children read the var of its own iterate.
+// its own target reads; its children read the var of its own iterate. A set
+// that is isolated or always fails has its policies and nested sets read all
+// the same, so an error in them fails the load as it does under any other
+// set, and keeps its nested sets in [PolicySet.Nested].
 func (b setBuilder) set(s *exportSet, iterVar string) (*PolicySet, error) {
-	alg, err := algorithmOf(s.CombiningAlgorithm)
+	alg, err := algorithmOf(textOf(s.CombiningAlgorithm))
 	if err != nil {
 		return nil, err
 	}
@@ -401,38 +913,71 @@ func (b setBuilder) set(s *exportSet, iterVar string) (*PolicySet, error) {
 		ID: s.PolicySetID, Name: s.Name, Domain: s.Domain, ExternalID: s.ExternalID, Algorithm: alg,
 		Target: condition(s.Target, PlaceSetTarget, iterVar),
 	}
+	why := conditionRefused(ps.Target)
+	if why != "" {
+		ps.Target = trueCondition(PlaceSetTarget)
+	} else {
+		why = blankOf(s)
+	}
+	// cb builds the children of s. Under a set the agent does not evaluate,
+	// it counts the iterates apart, so the vars of the evaluated iterates
+	// after s are numbered as if s held none.
+	cb := b
+	if why != "" {
+		cb.quiet, cb.vars = true, new(int)
+	}
 	inner := iterVar
 	if it := s.Iterate; it != nil {
 		ia, err := algorithmOf(it.CombiningAlgorithm)
 		switch {
 		case it.Foreach != "subject.permissionScope":
-			ps.AlwaysFails = fmt.Sprintf("iterate foreach %q", it.Foreach)
+			ps.AlwaysFails = fmt.Sprintf("iterate foreach %s", quoted(it.Foreach))
 		case it.CombiningAlgorithm == "":
 			ps.AlwaysFails = "iterate without a combiningAlgorithm"
 		case err != nil:
-			ps.AlwaysFails = "iterate " + err.Error()
+			ps.AlwaysFails = "iterate " + middle(err.Error(), maxExcerpt)
 		default:
-			*b.vars++
-			inner = fmt.Sprintf("iterate%d", *b.vars)
+			*cb.vars++
+			inner = fmt.Sprintf("iterate%d", *cb.vars)
 			ps.Iterate = &Iterate{Var: inner, Algorithm: ia}
 		}
 		if ps.AlwaysFails != "" {
-			return ps, nil
+			cb.quiet, cb.vars = true, new(int)
 		}
 	}
+	policies := labels(s.Policies, func(p exportPolicy) string { return "policy " + quoted(p.PolicyID) })
 	for i := range s.Policies {
-		p, err := b.policy(&s.Policies[i], inner)
+		p, err := cb.policy(cb.at.at(policies[i]), &s.Policies[i], inner)
 		if err != nil {
-			return nil, within(fmt.Sprintf("policy %q", s.Policies[i].PolicyID), err)
+			return nil, within("policy "+quoted(s.Policies[i].PolicyID), err)
 		}
 		ps.Policies = append(ps.Policies, p)
 	}
+	sets := labels(s.PolicySets, func(k exportSet) string { return "policy set " + quoted(k.PolicySetID) })
 	for i := range s.PolicySets {
-		k, err := b.set(&s.PolicySets[i], inner)
+		kb := cb
+		kb.at, kb.nested = cb.at.at(sets[i]), cb.nested+1
+		k, err := kb.set(&s.PolicySets[i], inner)
 		if err != nil {
-			return nil, within(fmt.Sprintf("policy set %q", s.PolicySets[i].PolicySetID), err)
+			return nil, within("policy set "+quoted(s.PolicySets[i].PolicySetID), err)
 		}
 		ps.Sets = append(ps.Sets, k)
+	}
+	if b.quiet {
+		ps.Policies = nil
+	}
+	if why == "" && ps.AlwaysFails == "" {
+		return ps, nil
+	}
+	ps.Nested = ps.Sets
+	ps.Target = isolatedTarget(ps.Target, PlaceSetTarget)
+	if why != "" && ps.Iterate != nil {
+		ps.IsolatedIterate = ps.Iterate.Var
+	}
+	ps.Iterate, ps.Policies, ps.Sets = nil, nil, nil
+	if why != "" {
+		b.isolate(b.at, why)
+		ps.Isolated, ps.AlwaysFails = why, ""
 	}
 	return ps, nil
 }
@@ -469,8 +1014,9 @@ func within(label string, err error) error {
 	return &nodeError{labels: []string{label}, err: err}
 }
 
-func (b setBuilder) policy(p *exportPolicy, iterVar string) (*Policy, error) {
-	alg, err := algorithmOf(p.CombiningAlgorithm)
+// policy builds p, which stands at the node at.
+func (b setBuilder) policy(at *node, p *exportPolicy, iterVar string) (*Policy, error) {
+	alg, err := algorithmOf(textOf(p.CombiningAlgorithm))
 	if err != nil {
 		return nil, err
 	}
@@ -480,17 +1026,44 @@ func (b setBuilder) policy(p *exportPolicy, iterVar string) (*Policy, error) {
 	}
 	for i := range p.Rules {
 		r := &p.Rules[i]
-		if !slices.Contains(effects, Effect(r.Effect)) {
-			return nil, fmt.Errorf("rule %q: effect %q unknown", r.RuleID, r.Effect)
+		effect := Effect(textOf(r.Effect))
+		if !slices.Contains(effects, effect) {
+			return nil, fmt.Errorf("rule %s: effect %s unknown; %s", quoted(r.RuleID), quoted(string(effect)),
+				expected(effects))
 		}
 		preds := predicates(r)
 		out.Rules = append(out.Rules, &Rule{
-			ID: r.RuleID, Name: r.Name, Effect: Effect(r.Effect),
-			Frontend:   r.RuleType == ruleTypeFrontend,
+			ID: r.RuleID, Name: r.Name, Effect: effect,
+			Frontend:   textOf(r.RuleType) == ruleTypeFrontend,
 			Target:     condition(r.Target, PlaceRuleTarget, iterVar),
 			Condition:  condition(r.Condition, PlaceRuleCondition, iterVar),
 			Predicates: preds,
 		})
+	}
+	why := conditionRefused(out.Target)
+	target := out.Target
+	if why != "" {
+		target = trueCondition(PlacePolicyTarget)
+	} else {
+		why = blankOf(p)
+	}
+	rules := labels(out.Rules, ruleLabel)
+	for i := 0; why == "" && i < len(out.Rules); i++ {
+		w := conditionRefused(out.Rules[i].Target)
+		if w == "" {
+			w = conditionRefused(out.Rules[i].Condition)
+		}
+		if w == "" {
+			w = blankOf(&p.Rules[i])
+		}
+		if w != "" {
+			why = rules[i].String() + ": " + w
+		}
+	}
+	if why != "" {
+		b.isolate(at, why)
+		return &Policy{ID: out.ID, Name: out.Name, Algorithm: out.Algorithm,
+			Target: isolatedTarget(target, PlacePolicyTarget), Isolated: why}, nil
 	}
 	return out, nil
 }
@@ -505,18 +1078,19 @@ func predicates(r *exportRule) Predicates {
 	} {
 		if text != "" {
 			if p.Text == nil {
-				p.Text = map[Dialect]string{}
+				p.Text = map[Dialect]PredicateTemplate{}
 			}
-			p.Text[d] = text
+			p.Text[d] = NewPredicateTemplate(text)
 		}
 	}
 	if c := r.CustomPredicate; c != nil {
 		cp := &CustomPredicate{Predicate: c.Predicate}
 		for k, v := range c.Params {
 			if cp.Params == nil {
-				cp.Params = map[string]string{}
+				cp.Params = map[string]Param{}
 			}
-			cp.Params[k] = compact(v)
+			// the decoder of the export has read v as JSON
+			cp.Params[k], _ = NewParam(string(v))
 		}
 		p.Custom = cp
 	}
@@ -535,11 +1109,78 @@ func compact(raw json.RawMessage) string {
 	return b.String()
 }
 
+// notGlobal names the first simplified policy of resourceType ALL in s that
+// is not a global policy, and why, and returns empty when there is none. A
+// set of type SIMPLIFIED with the target true holds the simplified policies
+// of resourceType ALL, one per rule. Such a policy is global when the set's
+// component is ALL, the targets of its policy and its rule read nothing but
+// the roles, so its operation is ALL, and the rule has no condition and no
+// predicate in any dialect.
+func notGlobal(s *exportSet) string {
+	if textOf(s.Type) != "SIMPLIFIED" || s.Target == nil || *s.Target != "true" {
+		return ""
+	}
+	for i := range s.Policies {
+		p := &s.Policies[i]
+		policyRoles := onlyRoles(p.Target)
+		for j := range p.Rules {
+			r := &p.Rules[j]
+			pr := predicates(r)
+			var why string
+			switch {
+			case s.Component == nil || *s.Component != "ALL":
+				why = "its component is not ALL"
+			case !policyRoles || !onlyRoles(r.Target):
+				why = "a target of its policy or its rule reads more than the roles"
+			case r.Condition != nil && *r.Condition != "":
+				why = "it has a condition"
+			case len(pr.Text) > 0 || pr.Custom != nil:
+				why = "it has a predicate"
+			default:
+				continue
+			}
+			name := fmt.Sprintf("rule %d of policy %d", j, i)
+			if r.RuleID != "" {
+				name = quoted(r.RuleID)
+			}
+			return fmt.Sprintf("simplified policy %s has resourceType ALL and is not a global policy: %s", name, why)
+		}
+	}
+	return ""
+}
+
+// onlyRoles reports whether the target text is absent, blank, true, or
+// compares subject.roles with literals alone. A blank target isolates its
+// policy when the set is read, so it does not fail the tenant here.
+func onlyRoles(text *string) bool {
+	if text == nil || *text == "" || *text == "true" {
+		return true
+	}
+	c, err := ParseCondition(*text, PlaceRuleTarget, "")
+	if err != nil {
+		return false
+	}
+	for _, d := range c.Disjuncts {
+		for _, a := range d {
+			cmp, ok := a.(Compare)
+			if !ok || cmp.Left != Operand(Subject{Attr: SubjectRoles}) {
+				return false
+			}
+			switch cmp.Right.(type) {
+			case String, List:
+			default:
+				return false
+			}
+		}
+	}
+	return true
+}
+
 // simplifiedGroup returns the simplified policies s holds, and false when s is
 // not a set of type SIMPLIFIED in the shape the PAP writes for them.
 func simplifiedGroup(s *exportSet) (*SimplifiedGroup, bool) {
-	if s.Type != "SIMPLIFIED" || s.Iterate != nil || len(s.PolicySets) > 0 || s.Target == nil ||
-		s.CombiningAlgorithm != string(AlgorithmDenyUnlessPermit) {
+	if textOf(s.Type) != "SIMPLIFIED" || s.Iterate != nil || len(s.PolicySets) > 0 || s.Target == nil ||
+		textOf(s.CombiningAlgorithm) != string(AlgorithmDenyUnlessPermit) {
 		return nil, false
 	}
 	rt, ok := onlyEquality(*s.Target, ResourceType{})
@@ -553,7 +1194,7 @@ func simplifiedGroup(s *exportSet) (*SimplifiedGroup, bool) {
 		g.Component = *s.Component
 	}
 	for _, p := range s.Policies {
-		if p.Target == nil || p.CombiningAlgorithm != string(AlgorithmDenyUnlessPermit) {
+		if p.Target == nil || textOf(p.CombiningAlgorithm) != string(AlgorithmDenyUnlessPermit) {
 			return nil, false
 		}
 		op := "ALL"
@@ -564,22 +1205,49 @@ func simplifiedGroup(s *exportSet) (*SimplifiedGroup, bool) {
 		}
 		for i := range p.Rules {
 			r := &p.Rules[i]
-			if r.Effect != string(EffectAllow) || r.Predicate != "" || r.CustomPredicate != nil ||
+			if textOf(r.Effect) != string(EffectAllow) || r.Predicate != "" || r.CustomPredicate != nil ||
 				r.Target == nil {
 				return nil, false
 			}
 			roles, ok := rolesOf(*r.Target)
-			if !ok || *r.Target != rolesTarget(roles) {
+			if !ok || *r.Target != SimplifiedRuleTarget(roles) {
 				return nil, false
 			}
 			preds := predicates(r)
 			g.Policies = append(g.Policies, &SimplifiedPolicy{
-				ID: r.RuleID, Frontend: r.RuleType == ruleTypeFrontend, Operation: op, Roles: roles,
+				ID: r.RuleID, Frontend: textOf(r.RuleType) == ruleTypeFrontend, Operation: op, Roles: roles,
 				Condition: condition(r.Condition, PlaceSimplified, ""), Predicates: preds,
 			})
 		}
 	}
 	return g, true
+}
+
+// GlobalResourceType reports whether the PAP reads a simplified policy
+// uploaded with resource type rt as a global policy, one of every resource
+// type: rt is exactly ALL.
+func GlobalResourceType(rt string) bool {
+	return rt == "ALL"
+}
+
+// SimplifiedSetTarget is the set target the PAP writes for a simplified
+// policy uploaded with resource type rt: true for exactly ALL, the global
+// policy, and resourceType == '<rt>' for any other value, with the characters
+// up to U+0020 around rt cut as Java's String.trim does. The PAP compares rt
+// with ALL case-sensitively, before the cut, so all, All, *, and " ALL " each
+// name one resource type.
+func SimplifiedSetTarget(rt string) string {
+	if GlobalResourceType(rt) {
+		return "true"
+	}
+	return resourceTypeTarget(strings.TrimFunc(rt, func(r rune) bool { return r <= ' ' }))
+}
+
+// SimplifiedPolicyTarget is the policy target the PAP writes for a simplified
+// policy uploaded with operation op: true for exactly ALL, and
+// operation == '<op>' for any other value.
+func SimplifiedPolicyTarget(op string) string {
+	return operationTarget(op)
 }
 
 // resourceTypeTarget is the set target the PAP writes for the simplified
@@ -598,9 +1266,13 @@ func operationTarget(op string) string {
 	return "operation == '" + op + "'"
 }
 
-// rolesTarget is the rule target the PAP writes for a simplified policy of
-// roles.
-func rolesTarget(roles []string) string {
+// SimplifiedRuleTarget returns the rule target the PAP writes for a
+// simplified policy of roles, which must not be empty. [FromRegular] reads a
+// set of type SIMPLIFIED as simplified policies only when each rule target is
+// exactly this text: subject.roles CONTAINS ANY 'r1','r2', with no space
+// between the roles. A single role is written in the same form, never as
+// CONTAINS 'r1'.
+func SimplifiedRuleTarget(roles []string) string {
 	return "subject.roles CONTAINS ANY '" + strings.Join(roles, "','") + "'"
 }
 
@@ -665,8 +1337,8 @@ type exportPIP struct {
 	Cacheable         json.RawMessage            `json:"cacheable"`
 	CachePeriod       json.RawMessage            `json:"cachePeriod"`
 
-	// The fields of the agent's own PIP extension, which the legacy service
-	// does not have.
+	// Fields the legacy service does not have. A declaration that holds one is
+	// an unsupported form.
 	Query          json.RawMessage `json:"query"`
 	Body           json.RawMessage `json:"body"`
 	TimeoutSeconds json.RawMessage `json:"timeoutSeconds"`
@@ -685,6 +1357,13 @@ func readPIP(raw json.RawMessage) (p *PIP, unknown []string, err error) {
 	if e.Name == nil {
 		return nil, nil, errors.New("no name")
 	}
+	// A text the cut would leave empty stays as sent, as the policy service
+	// keeps it.
+	for _, f := range []*string{&e.PipType, &e.Type} {
+		if c := enumText(*f); c != "" {
+			*f = c
+		}
+	}
 	p = &PIP{
 		Name: *e.Name, Type: PIPType(e.PipType), ReturnType: e.Type, Domain: e.Domain, URL: e.URL,
 		HTTPMethod: e.HTTPMethod, Header: e.Header, Claim: e.Claim, BeanName: e.BeanName, JSONPath: e.JSONPath,
@@ -696,30 +1375,31 @@ func readPIP(raw json.RawMessage) (p *PIP, unknown []string, err error) {
 		p.Type = PIPGeneral
 	}
 	if !slices.Contains(pipTypes, p.Type) {
-		return nil, nil, fmt.Errorf("%q: pipType %q unknown", p.Name, p.Type)
+		return nil, nil, fmt.Errorf("%s: pipType %s unknown; %s", quoted(p.Name), quoted(string(p.Type)),
+			expected(pipTypes))
 	}
 	var unsupported []string
 	switch h := present(e.Headers); {
 	case h == "":
 	case strings.HasPrefix(h, `"`):
 		if err := json.Unmarshal(e.Headers, &p.Headers); err != nil {
-			return nil, nil, fmt.Errorf("%q: headers: %w", p.Name, err)
+			return nil, nil, fmt.Errorf("%s: headers: %w", quoted(p.Name), err)
 		}
 	case strings.HasPrefix(h, "["):
 		var names []string
 		if err := json.Unmarshal(e.Headers, &names); err != nil {
-			return nil, nil, fmt.Errorf("%q: headers: %w", p.Name, err)
+			return nil, nil, fmt.Errorf("%s: headers: %w", quoted(p.Name), err)
 		}
 		p.Headers = strings.Join(names, ",")
 	case strings.HasPrefix(h, "{"):
 		unsupported = append(unsupported, "headers object")
 	default:
-		return nil, nil, fmt.Errorf("%q: headers %s is neither a string, a list, nor an object", p.Name, h)
+		return nil, nil, fmt.Errorf("%s: headers %s is neither a string, a list, nor an object", quoted(p.Name), clip(h))
+	}
+	if e.RequestAttributes != nil {
+		p.RequestAttributes = make(map[string]string, len(e.RequestAttributes))
 	}
 	for k, v := range e.RequestAttributes {
-		if p.RequestAttributes == nil {
-			p.RequestAttributes = map[string]string{}
-		}
 		p.RequestAttributes[k] = compact(v)
 	}
 	for _, f := range []struct {
@@ -781,10 +1461,30 @@ type keyPath struct {
 	key    string // the member key, for a member
 	index  int    // the element index, for an array element
 	elem   bool   // whether the step is an array element
+	// sets counts the steps of the path that are elements of an array under
+	// the key policySets.
+	sets int
 }
 
-// String returns the path as keys joined by dots, with each array index in
-// brackets: policies[0].rules[1].name.
+// nested returns the sets of p, 0 for the document itself.
+func (p *keyPath) nested() int {
+	if p == nil {
+		return 0
+	}
+	return p.sets
+}
+
+// setsArray returns 1 where p is the array under the key policySets, 0
+// otherwise.
+func (p *keyPath) setsArray() int {
+	if p != nil && !p.elem && p.key == "policySets" {
+		return 1
+	}
+	return 0
+}
+
+// String returns the path as keys, each as [clip] cuts it, joined by dots,
+// with each array index in brackets: policies[0].rules[1].name.
 func (p *keyPath) String() string {
 	var steps []*keyPath
 	for ; p != nil; p = p.parent {
@@ -796,9 +1496,9 @@ func (p *keyPath) String() string {
 		case s.elem:
 			fmt.Fprintf(&b, "[%d]", s.index)
 		case b.Len() > 0:
-			b.WriteString("." + s.key)
+			b.WriteString("." + clip(s.key))
 		default:
-			b.WriteString(s.key)
+			b.WriteString(clip(s.key))
 		}
 	}
 	return b.String()
@@ -822,6 +1522,10 @@ type exactFilter struct {
 }
 
 // unknownKey is a key the filter dropped: its offset in data and its path.
+// The filter records a key only where fewer than [MaxSetDepth] elements of
+// policySets arrays hold it: a set deeper than that refuses its tenant whole,
+// and the path of a recorded key so has a bound that the depth of the export
+// does not move.
 type unknownKey struct {
 	at   int
 	path string
@@ -865,8 +1569,8 @@ func (f *exactFilter) object(i int, t reflect.Type, at *keyPath) {
 		j = skipSpace(f.data, skipSpace(f.data, keyEnd)+1)
 		if k := slices.IndexFunc(fields, func(e exactField) bool { return e.name == name }); k >= 0 {
 			last[k] = j
-		} else if !slices.Contains(ignoredKeysOf(t), name) {
-			f.unknown = append(f.unknown, unknownKey{at: j, path: (&keyPath{parent: at, key: name}).String()})
+		} else if !slices.Contains(ignoredKeysOf(t), name) && at.nested() < MaxSetDepth {
+			f.unknown = append(f.unknown, unknownKey{at: j, path: (&keyPath{parent: at, key: name, sets: at.nested()}).String()})
 		}
 		j = f.next(j)
 	}
@@ -881,7 +1585,7 @@ func (f *exactFilter) object(i int, t reflect.Type, at *keyPath) {
 		}
 		first = false
 		f.out.WriteString(`"` + fields[k].name + `":`)
-		f.value(j, fields[k].typ, &keyPath{parent: at, key: fields[k].name})
+		f.value(j, fields[k].typ, &keyPath{parent: at, key: fields[k].name, sets: at.nested()})
 	}
 	f.out.WriteByte('}')
 }
@@ -894,7 +1598,7 @@ func (f *exactFilter) array(i int, elem reflect.Type, at *keyPath) {
 		if j != start {
 			f.out.WriteByte(',')
 		}
-		f.value(j, elem, &keyPath{parent: at, index: n, elem: true})
+		f.value(j, elem, &keyPath{parent: at, index: n, elem: true, sets: at.nested() + at.setsArray()})
 	}
 	f.out.WriteByte(']')
 }
@@ -1005,4 +1709,10 @@ func skipSpace(data []byte, i int) int {
 		i++
 	}
 	return i
+}
+
+// setElement is the top-level set at position i of the export, whose head is
+// head, with reason.
+func setElement(i int, head *exportHead, reason string) Element {
+	return Element{Kind: "policy set", Index: i, ID: head.ID, Reason: reason}
 }

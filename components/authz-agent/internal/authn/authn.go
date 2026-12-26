@@ -150,7 +150,7 @@ func New(cfg Config, store Putter, log Logger) *Manager {
 		store:    store,
 		log:      log,
 		client:   client,
-		resolver: newRealmResolver(cfg.TenantManagerURL, client, log),
+		resolver: newRealmResolver(cfg.TenantManagerURL, cfg.HTTPTimeout, log),
 	}
 }
 

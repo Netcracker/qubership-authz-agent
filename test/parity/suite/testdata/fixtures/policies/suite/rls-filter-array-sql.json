@@ -1,6 +1,6 @@
 [
   {
-    "_comment": "PSUITE row 06: filter endpoint renders a GENERAL-PIP-backed SQL predicate template by substituting the allowed-ids array exposed as subject.parityAllowed. The SQL formatter produces each element in single quotes: 'row6-sql-1', 'row6-sql-2', filling the IN clause. Covers TestRow06CheckFilterV1GeneralArrayIntoSQL.",
+    "_comment": "PSUITE row 06: filter endpoint for PARITY_SUITE_ARRAY_SQL LIST / ROLE_PARITY_READER. Covers TestRow06CheckFilterV1GeneralArrayIntoSQL. A simplified policy has no SQL predicate: legacy and the authz-policy-admin export ignore the top-level sqlPredicate, so this policy allows without a filter; legacy 6.1.6 answers ALLOW with no filter text, even beside the policy set in regular/parity-suite-full.json.",
     "component": "PARITY",
     "reason": "GENERAL PIP SQL array filter rendering",
     "resourceType": "PARITY_SUITE_ARRAY_SQL",

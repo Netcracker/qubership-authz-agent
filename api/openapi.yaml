@@ -14,15 +14,24 @@ info:
     the chart configures (`/health`, `/ready`), `/api-version`, and the
     metrics (`/prometheus`). It is not part of this contract.
 
+    The size and lookup limits of a check apply separately to each value.
+    If a request value exceeds a limit, the whole request fails with 400,
+    including every item of a bulk request. If a source returns such a
+    value, that source fails. The agent checks the `defaultValue` of a
+    HEADER or TOKEN PIP at load. An invalid default fails that source
+    only when the request needs the default. A valid explicit header or
+    claim still works.
+
     Notation:
       - `bearerAuth` covers the `Authorization: Bearer <jwt>` admission
         token applied across the public surface. The legacy
         `Incoming-Token` and `Authorization-Type` headers are
         modelled as per-operation header parameters because they are
         optional supplements, not standalone auth schemes.
-      - `additionalProperties` is set explicitly on every schema. Open
-        shapes (`additionalProperties: true`) are limited to the
-        per-resource attribute bag (`resource`).
+      - Every object schema declares `additionalProperties`. Only resource
+        attributes (`resource`) and custom predicate parameters (`params`)
+        accept arbitrary JSON values. The operation and predicate maps
+        declare the schema of their values.
       - `info.version` mirrors the authz-agent release version. The
         canonical source-of-truth is
         `helm-templates/authz-agent/Chart.yaml` (`version` field). The
@@ -46,13 +55,13 @@ paths:
       summary: Legacy v1 OLS single-resource check.
       description: |
         Returns a JSON boolean literal (`true` or `false`) reflecting the
-        OLS decision for a single `(type, operation, resource)`. The
-        `tenant_id` query parameter is accepted for legacy thin-client
-        compatibility but does not influence the decision.
+        OLS decision for a single `(type, operation, resource)` in the
+        tenant the request names (see the `tenant_id` parameter).
       parameters:
         - $ref: '#/components/parameters/IncomingTokenHeader'
         - $ref: '#/components/parameters/AuthorizationTypeHeader'
         - $ref: '#/components/parameters/TenantIdQuery'
+        - $ref: '#/components/parameters/TenantHeader'
       requestBody:
         required: true
         content:
@@ -81,14 +90,7 @@ paths:
                   summary: Reject.
                   value: false
         '400':
-          description: Malformed body or missing required field.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/LegacyErrorResponse'
-              examples:
-                bad_request:
-                  value: { "message": "bad request" }
+          $ref: '#/components/responses/InvalidResource'
         '401':
           description: Authentication failure.
           content:
@@ -98,6 +100,12 @@ paths:
               examples:
                 missing_token:
                   value: { "message": "Authorization token is missing" }
+        '403':
+          $ref: '#/components/responses/CallerTenantMismatch'
+        '413':
+          $ref: '#/components/responses/RequestBodyTooLarge'
+        '503':
+          $ref: '#/components/responses/DefaultTenantNotTranslated'
   /access/v1/check/resource/bulk:
     post:
       operationId: access_v1_check_resource_bulk
@@ -107,16 +115,19 @@ paths:
         Returns a JSON array of allowed resource ids in the same input
         order. Items missing an `id` are silently dropped. Duplicate ids
         within the request yield `400 { "message": "Duplicate resource id ..." }`.
+        A request of more than 1000 items is refused with 400.
       parameters:
         - $ref: '#/components/parameters/IncomingTokenHeader'
         - $ref: '#/components/parameters/AuthorizationTypeHeader'
         - $ref: '#/components/parameters/TenantIdQuery'
+        - $ref: '#/components/parameters/TenantHeader'
       requestBody:
         required: true
         content:
           application/json:
             schema:
               type: array
+              maxItems: 1000
               items:
                 $ref: '#/components/schemas/CheckResourceBulkItem'
             examples:
@@ -143,14 +154,7 @@ paths:
                   summary: No entry permitted.
                   value: []
         '400':
-          description: Malformed body, missing required field, or duplicate id.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/LegacyErrorResponse'
-              examples:
-                duplicate_id:
-                  value: { "message": "Duplicate resource id item-1" }
+          $ref: '#/components/responses/InvalidBulk'
         '401':
           description: Authentication failure.
           content:
@@ -160,6 +164,12 @@ paths:
               examples:
                 missing_token:
                   value: { "message": "Authorization token is missing" }
+        '403':
+          $ref: '#/components/responses/CallerTenantMismatch'
+        '413':
+          $ref: '#/components/responses/RequestBodyTooLarge'
+        '503':
+          $ref: '#/components/responses/DefaultTenantNotTranslated'
   /access/v1/check/resource/bulk/operations:
     post:
       operationId: access_v1_check_resource_bulk_operations
@@ -169,11 +179,18 @@ paths:
         Each entry carries an explicit list of `operations`. The response
         is a map keyed by operation name; each value is the list of ids
         whose decision was `ALLOW` for that operation. Keys are
-        lexicographically sorted in the emitted JSON. An empty request
-        body produces `{}`.
+        lexicographically sorted in the emitted JSON. An empty array
+        produces `{}`. An operation that is `null` refuses the whole
+        request with 400, and so do more than 1000 operations in all
+        entries together. So do ids that take more than 1 MiB
+        (1048576 bytes) in UTF-8, each counted once for each operation
+        of its entry, since the response repeats an id for each
+        operation it allows.
       parameters:
         - $ref: '#/components/parameters/IncomingTokenHeader'
         - $ref: '#/components/parameters/AuthorizationTypeHeader'
+        - $ref: '#/components/parameters/TenantIdQuery'
+        - $ref: '#/components/parameters/TenantHeader'
       requestBody:
         required: true
         content:
@@ -204,14 +221,7 @@ paths:
                   summary: Entry denied for READ.
                   value: { "READ": [] }
         '400':
-          description: Malformed body or missing required field on any entry.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/LegacyErrorResponse'
-              examples:
-                bad_request:
-                  value: { "message": "bad request" }
+          $ref: '#/components/responses/InvalidOperations'
         '401':
           description: Authentication failure.
           content:
@@ -221,6 +231,12 @@ paths:
               examples:
                 missing_token:
                   value: { "message": "Authorization token is missing" }
+        '403':
+          $ref: '#/components/responses/CallerTenantMismatch'
+        '413':
+          $ref: '#/components/responses/RequestBodyTooLarge'
+        '503':
+          $ref: '#/components/responses/DefaultTenantNotTranslated'
   /preview/v1/check/resource/bulk/operations:
     post:
       operationId: preview_v1_check_resource_bulk_operations
@@ -230,6 +246,8 @@ paths:
       parameters:
         - $ref: '#/components/parameters/IncomingTokenHeader'
         - $ref: '#/components/parameters/AuthorizationTypeHeader'
+        - $ref: '#/components/parameters/TenantIdQuery'
+        - $ref: '#/components/parameters/TenantHeader'
       requestBody:
         required: true
         content:
@@ -260,14 +278,7 @@ paths:
                   summary: Entry denied for READ.
                   value: { "READ": [] }
         '400':
-          description: Malformed body or missing required field on any entry.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/LegacyErrorResponse'
-              examples:
-                bad_request:
-                  value: { "message": "bad request" }
+          $ref: '#/components/responses/InvalidOperations'
         '401':
           description: Authentication failure.
           content:
@@ -277,6 +288,12 @@ paths:
               examples:
                 missing_token:
                   value: { "message": "Authorization token is missing" }
+        '403':
+          $ref: '#/components/responses/CallerTenantMismatch'
+        '413':
+          $ref: '#/components/responses/RequestBodyTooLarge'
+        '503':
+          $ref: '#/components/responses/DefaultTenantNotTranslated'
   /access/v1/check/filter:
     post:
       operationId: access_v1_check_filter
@@ -286,15 +303,20 @@ paths:
         Driven entirely by query parameters (`resourceType`, `operation`);
         the JSON body is reserved for legacy back-compat and must be
         present but is unused. Always returns the six-field
-        `CheckFilterResponse` shape on `200`. `customFilterCondition` is
-        JSON `null` on the simplified-policy path.
+        `CheckFilterResponse` shape on `200`; a field of a dialect without
+        a predicate is JSON `null`.
       parameters:
         - $ref: '#/components/parameters/IncomingTokenHeader'
         - $ref: '#/components/parameters/AuthorizationTypeHeader'
         - $ref: '#/components/parameters/TenantIdQuery'
+        - $ref: '#/components/parameters/TenantHeader'
         - name: resourceType
           in: query
-          required: true
+          required: false
+          description: >-
+            Optional. Without it, or with an empty value, the policies decide
+            the request for an empty resource type: the answer is `DENY`
+            unless a policy set applies to every resource type.
           schema:
             type: string
         - name: operation
@@ -322,22 +344,18 @@ paths:
               examples:
                 allow:
                   summary: Unconditional ALLOW (no filter needed).
-                  value: { "calculationResult": "ALLOW", "filterCondition": "", "mongodbFilterCondition": "", "rsqlFilterCondition": "", "sqlFilterCondition": "", "customFilterCondition": null }
+                  value: { "calculationResult": "ALLOW", "filterCondition": null, "mongodbFilterCondition": null, "rsqlFilterCondition": null, "sqlFilterCondition": null, "customFilterCondition": null }
                 deny:
                   summary: Unconditional DENY.
-                  value: { "calculationResult": "DENY", "filterCondition": "", "mongodbFilterCondition": "", "rsqlFilterCondition": "", "sqlFilterCondition": "", "customFilterCondition": null }
+                  value: { "calculationResult": "DENY", "filterCondition": null, "mongodbFilterCondition": null, "rsqlFilterCondition": null, "sqlFilterCondition": null, "customFilterCondition": null }
                 use_filter_condition:
                   summary: ALLOW conditioned on a row-level RSQL predicate.
-                  value: { "calculationResult": "USE_FILTER_CONDITION", "filterCondition": "", "mongodbFilterCondition": "", "rsqlFilterCondition": "dept==engineering,dept==management", "sqlFilterCondition": "", "customFilterCondition": null }
+                  value: { "calculationResult": "USE_FILTER_CONDITION", "filterCondition": null, "mongodbFilterCondition": null, "rsqlFilterCondition": "dept==engineering,dept==management", "sqlFilterCondition": null, "customFilterCondition": null }
+                custom_filter_condition:
+                  summary: ALLOW conditioned on two custom predicates and a negated one.
+                  value: { "calculationResult": "USE_FILTER_CONDITION", "filterCondition": null, "mongodbFilterCondition": null, "rsqlFilterCondition": null, "sqlFilterCondition": null, "customFilterCondition": { "logic": { "op": "AND", "apply": [{ "op": "OR", "apply": [{ "path": "a1" }, { "path": "a2" }] }, { "op": "NOT", "apply": [{ "path": "d1" }] }] }, "data": { "a1": { "predicate": "owner", "params": {} }, "a2": { "predicate": "shared", "params": {} }, "d1": { "predicate": "archived", "params": {} } } } }
         '400':
-          description: Missing required parameter (`resourceType`).
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/LegacyErrorResponse'
-              examples:
-                bad_request:
-                  value: { "message": "bad request" }
+          $ref: '#/components/responses/InvalidFilter'
         '401':
           description: Authentication failure.
           content:
@@ -347,6 +365,12 @@ paths:
               examples:
                 missing_token:
                   value: { "message": "Authorization token is missing" }
+        '403':
+          $ref: '#/components/responses/CallerTenantMismatch'
+        '413':
+          $ref: '#/components/responses/RequestBodyTooLarge'
+        '503':
+          $ref: '#/components/responses/DefaultTenantNotTranslated'
   /access/v2/check/resource:
     post:
       operationId: access_v2_check_resource
@@ -361,6 +385,7 @@ paths:
         - $ref: '#/components/parameters/IncomingTokenHeader'
         - $ref: '#/components/parameters/AuthorizationTypeHeader'
         - $ref: '#/components/parameters/TenantIdQuery'
+        - $ref: '#/components/parameters/TenantHeader'
         - $ref: '#/components/parameters/ObligationsQuery'
       requestBody:
         required: true
@@ -390,14 +415,7 @@ paths:
                   summary: Reject.
                   value: { "decision": false }
         '400':
-          description: Malformed body or missing required field.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/LegacyErrorResponse'
-              examples:
-                bad_request:
-                  value: { "message": "bad request" }
+          $ref: '#/components/responses/InvalidResource'
         '401':
           description: Authentication failure.
           content:
@@ -407,6 +425,12 @@ paths:
               examples:
                 missing_token:
                   value: { "message": "Authorization token is missing" }
+        '403':
+          $ref: '#/components/responses/CallerTenantMismatch'
+        '413':
+          $ref: '#/components/responses/RequestBodyTooLarge'
+        '503':
+          $ref: '#/components/responses/DefaultTenantNotTranslated'
   /access/v2/check/resource/bulk/operations:
     post:
       operationId: access_v2_check_resource_bulk_operations
@@ -416,9 +440,16 @@ paths:
         The v2 request groups the shared resource type at the top level
         (`type`) and carries per-id entries in `entries`. The response
         wraps the per-operation map in `{ "decision": { ... } }`.
+        An operation that is `null` refuses the whole request with 400,
+        and so do more than 1000 operations in all entries together.
+        So do ids that take more than 1 MiB (1048576 bytes) in UTF-8,
+        each counted once for each operation of its entry, since the
+        response repeats an id for each operation it allows.
       parameters:
         - $ref: '#/components/parameters/IncomingTokenHeader'
         - $ref: '#/components/parameters/AuthorizationTypeHeader'
+        - $ref: '#/components/parameters/TenantIdQuery'
+        - $ref: '#/components/parameters/TenantHeader'
         - $ref: '#/components/parameters/ObligationsQuery'
       requestBody:
         required: true
@@ -445,14 +476,7 @@ paths:
                   summary: Entry denied for READ.
                   value: { "decision": { "READ": [] } }
         '400':
-          description: Malformed body or missing required field on any entry.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/LegacyErrorResponse'
-              examples:
-                bad_request:
-                  value: { "message": "bad request" }
+          $ref: '#/components/responses/InvalidOperationsV2'
         '401':
           description: Authentication failure.
           content:
@@ -462,6 +486,12 @@ paths:
               examples:
                 missing_token:
                   value: { "message": "Authorization token is missing" }
+        '403':
+          $ref: '#/components/responses/CallerTenantMismatch'
+        '413':
+          $ref: '#/components/responses/RequestBodyTooLarge'
+        '503':
+          $ref: '#/components/responses/DefaultTenantNotTranslated'
   /preview/v2/check/resource/bulk/operations:
     post:
       operationId: preview_v2_check_resource_bulk_operations
@@ -471,6 +501,8 @@ paths:
       parameters:
         - $ref: '#/components/parameters/IncomingTokenHeader'
         - $ref: '#/components/parameters/AuthorizationTypeHeader'
+        - $ref: '#/components/parameters/TenantIdQuery'
+        - $ref: '#/components/parameters/TenantHeader'
         - $ref: '#/components/parameters/ObligationsQuery'
       requestBody:
         required: true
@@ -497,14 +529,7 @@ paths:
                   summary: Entry denied for READ.
                   value: { "decision": { "READ": [] } }
         '400':
-          description: Malformed body or missing required field on any entry.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/LegacyErrorResponse'
-              examples:
-                bad_request:
-                  value: { "message": "bad request" }
+          $ref: '#/components/responses/InvalidOperationsV2'
         '401':
           description: Authentication failure.
           content:
@@ -514,6 +539,12 @@ paths:
               examples:
                 missing_token:
                   value: { "message": "Authorization token is missing" }
+        '403':
+          $ref: '#/components/responses/CallerTenantMismatch'
+        '413':
+          $ref: '#/components/responses/RequestBodyTooLarge'
+        '503':
+          $ref: '#/components/responses/DefaultTenantNotTranslated'
   /access/v2/check/filter:
     post:
       operationId: access_v2_check_filter
@@ -524,10 +555,15 @@ paths:
         - $ref: '#/components/parameters/IncomingTokenHeader'
         - $ref: '#/components/parameters/AuthorizationTypeHeader'
         - $ref: '#/components/parameters/TenantIdQuery'
+        - $ref: '#/components/parameters/TenantHeader'
         - $ref: '#/components/parameters/ObligationsQuery'
         - name: resourceType
           in: query
-          required: true
+          required: false
+          description: >-
+            Optional. Without it, or with an empty value, the policies decide
+            the request for an empty resource type: the answer is `DENY`
+            unless a policy set applies to every resource type.
           schema:
             type: string
         - name: operation
@@ -555,22 +591,18 @@ paths:
               examples:
                 allow:
                   summary: Unconditional ALLOW (no filter needed).
-                  value: { "calculationResult": "ALLOW", "filterCondition": "", "mongodbFilterCondition": "", "rsqlFilterCondition": "", "sqlFilterCondition": "", "customFilterCondition": null }
+                  value: { "calculationResult": "ALLOW", "filterCondition": null, "mongodbFilterCondition": null, "rsqlFilterCondition": null, "sqlFilterCondition": null, "customFilterCondition": null }
                 deny:
                   summary: Unconditional DENY.
-                  value: { "calculationResult": "DENY", "filterCondition": "", "mongodbFilterCondition": "", "rsqlFilterCondition": "", "sqlFilterCondition": "", "customFilterCondition": null }
+                  value: { "calculationResult": "DENY", "filterCondition": null, "mongodbFilterCondition": null, "rsqlFilterCondition": null, "sqlFilterCondition": null, "customFilterCondition": null }
                 use_filter_condition:
                   summary: ALLOW conditioned on a row-level RSQL predicate.
-                  value: { "calculationResult": "USE_FILTER_CONDITION", "filterCondition": "", "mongodbFilterCondition": "", "rsqlFilterCondition": "dept==engineering,dept==management", "sqlFilterCondition": "", "customFilterCondition": null }
+                  value: { "calculationResult": "USE_FILTER_CONDITION", "filterCondition": null, "mongodbFilterCondition": null, "rsqlFilterCondition": "dept==engineering,dept==management", "sqlFilterCondition": null, "customFilterCondition": null }
+                custom_filter_condition:
+                  summary: ALLOW conditioned on two custom predicates and a negated one.
+                  value: { "calculationResult": "USE_FILTER_CONDITION", "filterCondition": null, "mongodbFilterCondition": null, "rsqlFilterCondition": null, "sqlFilterCondition": null, "customFilterCondition": { "logic": { "op": "AND", "apply": [{ "op": "OR", "apply": [{ "path": "a1" }, { "path": "a2" }] }, { "op": "NOT", "apply": [{ "path": "d1" }] }] }, "data": { "a1": { "predicate": "owner", "params": {} }, "a2": { "predicate": "shared", "params": {} }, "d1": { "predicate": "archived", "params": {} } } } }
         '400':
-          description: Missing required parameter (`resourceType`).
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/LegacyErrorResponse'
-              examples:
-                bad_request:
-                  value: { "message": "bad request" }
+          $ref: '#/components/responses/InvalidFilter'
         '401':
           description: Authentication failure.
           content:
@@ -580,6 +612,12 @@ paths:
               examples:
                 missing_token:
                   value: { "message": "Authorization token is missing" }
+        '403':
+          $ref: '#/components/responses/CallerTenantMismatch'
+        '413':
+          $ref: '#/components/responses/RequestBodyTooLarge'
+        '503':
+          $ref: '#/components/responses/DefaultTenantNotTranslated'
   /api-version:
     get:
       operationId: api_version_get
@@ -605,10 +643,9 @@ paths:
       tags: [meta]
       summary: Health of the agent on the public listener.
       description: |
-        Returns `200 { "status": "healthy" }` once the agent's trusted
-        providers have settled. An agent whose trusted providers fail to
-        bootstrap, or whose trusted-providers configuration is invalid,
-        returns `503 { "message": ..., "details": ... }`.
+        Returns `200` with `status: healthy` once the agent's trusted
+        providers have settled, and `503` with `status: unhealthy`
+        otherwise. Both carry the counts of the agent's tenants.
       security: []
       responses:
         '200':
@@ -616,26 +653,294 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/HealthHealthyResponse'
+                $ref: '#/components/schemas/PublicHealthResponse'
               examples:
                 healthy:
-                  value: { "status": "healthy" }
+                  value: { "status": "healthy", "tenants": 3, "served": 3, "rejected": 1, "failing": 0 }
         '503':
-          description: Unhealthy (degraded bootstrap).
+          description: Unhealthy.
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/HealthUnhealthyResponse'
+                $ref: '#/components/schemas/PublicHealthResponse'
               examples:
-                bootstrap_threshold:
-                  summary: Strict-mode JWKS bootstrap threshold not met.
-                  value: { "message": "bootstrap threshold not met", "details": { "opaReady": true, "bootstrap": { "mode": "strict", "successCount": 0, "requiredCount": 1 } } }
+                unhealthy:
+                  value: { "status": "unhealthy", "tenants": 3, "served": 3, "rejected": 0, "failing": 0 }
 components:
   securitySchemes:
     bearerAuth:
       type: http
       scheme: bearer
       bearerFormat: JWT
+  examples:
+    UnreadableBody:
+      summary: A body that is not one JSON value nested at most 10000 levels deep, or that holds a repeated key and invalid text together.
+      value: { "message": "The request body cannot be read. Send one JSON value, nested at most 10000 levels deep, that repeats no key within one JSON object and is valid UTF-8 with no \\u escape of an unpaired surrogate. The JSON reader stopped at byte offset 5 from the start of the decoded request body." }
+    RepeatedKey:
+      summary: A body whose only fault is a key that appears twice in one object.
+      value: { "message": "The request body repeats a key within one JSON object. Send each key once: parsers differ in which value of a repeated key they read, so a proxy in front of the agent and the agent could decide about different resources. The JSON reader stopped at byte offset 7 from the start of the decoded request body." }
+    InvalidText:
+      summary: A body whose only fault is invalid UTF-8 or a \u escape of an unpaired surrogate.
+      value: { "message": "The request body is not valid UTF-8, or it holds a \\u escape of an unpaired surrogate. Send the body as UTF-8, and escape a character outside the Basic Multilingual Plane as a pair of \\u escapes. The JSON reader stopped at byte offset 6 from the start of the decoded request body." }
+    BadRequest:
+      value: { "message": "bad request" }
+    MissingType:
+      summary: A required field is absent, null, or empty.
+      value: { "message": "The request 'type' cannot be empty" }
+    RepeatedKeyInBulk:
+      summary: A body whose only fault is a key that appears twice in one object.
+      value: { "message": "The request body repeats a key within one JSON object. Send each key once: parsers differ in which value of a repeated key they read, so a proxy in front of the agent and the agent could decide about different resources. The JSON reader stopped in bulk item 0, at byte offset 8 from the start of the decoded request body." }
+    InvalidTextInBulk:
+      summary: A body whose only fault is invalid UTF-8 or a \u escape of an unpaired surrogate.
+      value: { "message": "The request body is not valid UTF-8, or it holds a \\u escape of an unpaired surrogate. Send the body as UTF-8, and escape a character outside the Basic Multilingual Plane as a pair of \\u escapes. The JSON reader stopped in bulk item 0, at byte offset 7 from the start of the decoded request body." }
+    DuplicateID:
+      value: { "message": "Duplicate resource id in bulk request: resource ids must be unique" }
+    RepeatedKeyInEntries:
+      summary: A body whose only fault is a key that appears twice in one object.
+      value: { "message": "The request body repeats a key within one JSON object. Send each key once: parsers differ in which value of a repeated key they read, so a proxy in front of the agent and the agent could decide about different resources. The JSON reader stopped in bulk item 0, at byte offset 19 from the start of the decoded request body." }
+    InvalidTextInEntries:
+      summary: A body whose only fault is invalid UTF-8 or a \u escape of an unpaired surrogate.
+      value: { "message": "The request body is not valid UTF-8, or it holds a \\u escape of an unpaired surrogate. Send the body as UTF-8, and escape a character outside the Basic Multilingual Plane as a pair of \\u escapes. The JSON reader stopped in bulk item 0, at byte offset 18 from the start of the decoded request body." }
+  responses:
+    InvalidResource:
+      description: |
+        The body is empty, contains only whitespace, or has invalid JSON,
+        a value of the wrong kind, or a missing or empty required field.
+        The agent also answers 400 when it cannot read the verified token
+        payload as claims, or cannot decode the body as `Content-Encoding`
+        says. It decodes `gzip`, `deflate` and
+        `br`, at most 2 codings, listed in the order they were applied.
+
+        Values can come from the JSON body, token claims and headers.
+        The agent checks values that a policy target or condition compares.
+        It also checks token roles when a simplified policy names a role.
+        It skips policies it can rule out for the type and operation.
+        Each value may contain at most 10000 list elements and object members
+        at all depths combined. Each string, member key and number may take
+        at most 65536 bytes, and together at most 1048576 bytes (1 MiB).
+        A request value over one of these limits is refused with 400.
+
+        For `IS SUBSET` and `IS NOT SUBSET`, the agent can reject a list on
+        the left when the right operand can take several values while the
+        list stays the same: a claim against a resource attribute or the
+        operation, or a resource attribute against the operation or a value
+        of the permission scope.
+        This happens if at least 16 distinct elements of the list on the
+        left, ignoring case, can equal the same value. For example, the strings
+        `"1"`, `"1.0"` and `"01"` all compare equal to the number `1`.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/LegacyErrorResponse'
+          examples:
+            unreadable:
+              $ref: '#/components/examples/UnreadableBody'
+            repeated_key:
+              $ref: '#/components/examples/RepeatedKey'
+            invalid_text:
+              $ref: '#/components/examples/InvalidText'
+            bad_request:
+              $ref: '#/components/examples/BadRequest'
+            empty_field:
+              $ref: '#/components/examples/MissingType'
+    InvalidBulk:
+      description: |
+        The body is empty, contains only whitespace, or has invalid JSON,
+        a value of the wrong kind, or a missing or empty required field. A
+        duplicate ID or more than 1000 items also fails the whole request.
+        The agent also answers 400 when it cannot read the verified token
+        payload as claims, or cannot decode the body as `Content-Encoding`
+        says. It decodes `gzip`, `deflate` and
+        `br`, at most 2 codings, listed in the order they were applied.
+
+        Values can come from the JSON body, token claims and headers.
+        The agent checks values that a policy target or condition compares.
+        It also checks token roles when a simplified policy names a role.
+        It skips policies it can rule out for the type and operation.
+        Each value may contain at most 10000 list elements and object members
+        at all depths combined. Each string, member key and number may take
+        at most 65536 bytes, and together at most 1048576 bytes (1 MiB).
+        A request value over one of these limits is refused with 400.
+
+        For `IS SUBSET` and `IS NOT SUBSET`, the agent can reject a list on
+        the left when the right operand can take several values while the
+        list stays the same: a claim against a resource attribute or the
+        operation, or a resource attribute against the operation or a value
+        of the permission scope.
+        This happens if at least 16 distinct elements of the list on the
+        left, ignoring case, can equal the same value. For example, the strings
+        `"1"`, `"1.0"` and `"01"` all compare equal to the number `1`.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/LegacyErrorResponse'
+          examples:
+            unreadable:
+              $ref: '#/components/examples/UnreadableBody'
+            repeated_key:
+              $ref: '#/components/examples/RepeatedKeyInBulk'
+            invalid_text:
+              $ref: '#/components/examples/InvalidTextInBulk'
+            bad_request:
+              $ref: '#/components/examples/BadRequest'
+            duplicate_id:
+              $ref: '#/components/examples/DuplicateID'
+    InvalidOperations:
+      description: |
+        The body is empty, contains only whitespace, or has invalid JSON,
+        a value of the wrong kind, or a missing or empty required field. A
+        duplicate ID, a null operation, or more than 1000 operations across
+        all entries also fails the whole request. So do ids that take more
+        than 1 MiB (1048576 bytes) in UTF-8, each counted once for each
+        operation of its entry.
+        The agent also answers 400 when it cannot read the verified token
+        payload as claims, or cannot decode the body as `Content-Encoding`
+        says. It decodes `gzip`, `deflate` and
+        `br`, at most 2 codings, listed in the order they were applied.
+
+        Values can come from the JSON body, token claims and headers.
+        The agent checks values that a policy target or condition compares.
+        It also checks token roles when a simplified policy names a role.
+        It skips policies it can rule out for the type and operation.
+        Each value may contain at most 10000 list elements and object members
+        at all depths combined. Each string, member key and number may take
+        at most 65536 bytes, and together at most 1048576 bytes (1 MiB).
+        A request value over one of these limits is refused with 400.
+
+        For `IS SUBSET` and `IS NOT SUBSET`, the agent can reject a list on
+        the left when the right operand can take several values while the
+        list stays the same: a claim against a resource attribute or the
+        operation, or a resource attribute against the operation or a value
+        of the permission scope.
+        This happens if at least 16 distinct elements of the list on the
+        left, ignoring case, can equal the same value. For example, the strings
+        `"1"`, `"1.0"` and `"01"` all compare equal to the number `1`.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/LegacyErrorResponse'
+          examples:
+            unreadable:
+              $ref: '#/components/examples/UnreadableBody'
+            repeated_key:
+              $ref: '#/components/examples/RepeatedKeyInBulk'
+            invalid_text:
+              $ref: '#/components/examples/InvalidTextInBulk'
+            bad_request:
+              $ref: '#/components/examples/BadRequest'
+            empty_field:
+              $ref: '#/components/examples/MissingType'
+    InvalidFilter:
+      description: |
+        The agent answers 400 when it cannot read the verified token payload
+        as claims.
+
+        Filter requests supply `resourceType` and `operation` in the query.
+        Values can also come from token claims and headers.
+        The agent checks values that a policy target or condition compares.
+        It also checks token roles when a simplified policy names a role.
+        It skips policies it can rule out for the type and operation.
+        Each value may contain at most 10000 list elements and object members
+        at all depths combined. Each string, member key and number may take
+        at most 65536 bytes, and together at most 1048576 bytes (1 MiB).
+        A request value over one of these limits is refused with 400.
+
+        For `IS SUBSET` and `IS NOT SUBSET`, the agent can reject a shared
+        list on the left (such as a claim) when the right operand can vary
+        by resource, such as the operation, resource type or a PIP that
+        sends the resource. A filter has no resource to compare directly.
+        This happens if at least 16 distinct elements of the shared list,
+        ignoring case, can equal the same value. For example, the strings
+        `"1"`, `"1.0"` and `"01"` all compare equal to the number `1`.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/LegacyErrorResponse'
+          examples:
+            bad_request:
+              $ref: '#/components/examples/BadRequest'
+    InvalidOperationsV2:
+      description: |
+        The body is empty, contains only whitespace, or has invalid JSON,
+        a value of the wrong kind, or a missing or empty required field. A
+        duplicate ID, a null operation, or more than 1000 operations across
+        all entries also fails the whole request. So do ids that take more
+        than 1 MiB (1048576 bytes) in UTF-8, each counted once for each
+        operation of its entry.
+        The agent also answers 400 when it cannot read the verified token
+        payload as claims, or cannot decode the body as `Content-Encoding`
+        says. It decodes `gzip`, `deflate` and
+        `br`, at most 2 codings, listed in the order they were applied.
+
+        Values can come from the JSON body, token claims and headers.
+        The agent checks values that a policy target or condition compares.
+        It also checks token roles when a simplified policy names a role.
+        It skips policies it can rule out for the type and operation.
+        Each value may contain at most 10000 list elements and object members
+        at all depths combined. Each string, member key and number may take
+        at most 65536 bytes, and together at most 1048576 bytes (1 MiB).
+        A request value over one of these limits is refused with 400.
+
+        For `IS SUBSET` and `IS NOT SUBSET`, the agent can reject a list on
+        the left when the right operand can take several values while the
+        list stays the same: a claim against a resource attribute or the
+        operation, or a resource attribute against the operation or a value
+        of the permission scope.
+        This happens if at least 16 distinct elements of the list on the
+        left, ignoring case, can equal the same value. For example, the strings
+        `"1"`, `"1.0"` and `"01"` all compare equal to the number `1`.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/LegacyErrorResponse'
+          examples:
+            unreadable:
+              $ref: '#/components/examples/UnreadableBody'
+            repeated_key:
+              $ref: '#/components/examples/RepeatedKeyInEntries'
+            invalid_text:
+              $ref: '#/components/examples/InvalidTextInEntries'
+            bad_request:
+              $ref: '#/components/examples/BadRequest'
+            empty_field:
+              $ref: '#/components/examples/MissingType'
+    RequestBodyTooLarge:
+      description: |
+        The request body exceeds 4194304 bytes (4 MiB) on the wire, or, on a
+        route that reads the body, after a decompression step. The agent answers before it reads the token or
+        parses the JSON. Send a smaller resource or fewer items in one bulk request.
+      content:
+        text/plain:
+          schema:
+            type: string
+          examples:
+            overLimit:
+              value: Request Entity Too Large
+    CallerTenantMismatch:
+      description: |
+        The token in `Authorization` is not an M2M token, and it may not ask
+        about the tenant of the request. Such a token may ask only about the
+        tenant of its `tenant-id` claim, or about the default tenant when it
+        has no such claim or an empty one. An M2M token, one whose
+        `realm_access.roles` holds `ROLE_M2M` or whose `level` is `m2m` or
+        `key-manager`, may name any tenant. The response has no body.
+    DefaultTenantNotTranslated:
+      description: |
+        `AUTHZ_TENANT_MANAGER_URL` is set, and tenant-manager has not yet
+        resolved the name of the default tenant to its ID, while the request
+        needs that ID: it names no tenant by `tenant_id` or `Tenant`, or the
+        token in `Authorization` is not an M2M token and has no non-empty
+        `tenant-id` claim. `GET /ready` answers 503 in this state too. The
+        response has no body; repeat the request after `Retry-After`. A
+        debug line of the refusal carries the reason code
+        `DEFAULT_TENANT_NOT_TRANSLATED`: the name is not resolved yet.
+      headers:
+        Retry-After:
+          description: Seconds to wait before repeating the request.
+          required: true
+          schema:
+            type: integer
+            enum: [60]
   parameters:
     IncomingTokenHeader:
       name: Incoming-Token
@@ -661,7 +966,21 @@ components:
       name: tenant_id
       in: query
       required: false
-      description: Accepted for legacy thin-client compatibility; does not influence the decision.
+      description: |
+        ID of the tenant whose policies decide the request. Without it the
+        `Tenant` header names the tenant, and without either the agent's
+        default tenant decides. A tenant with no published policies denies
+        the request.
+      schema:
+        type: string
+    TenantHeader:
+      name: Tenant
+      in: header
+      required: false
+      description: |
+        ID of the tenant whose policies decide the request when it has no
+        `tenant_id` query parameter, which takes precedence. Without either
+        the agent's default tenant decides.
       schema:
         type: string
     ObligationsQuery:
@@ -767,6 +1086,40 @@ components:
         Body must be present (legacy thin-client convention) but is
         unused; all inputs come from query parameters.
       additionalProperties: false
+    CustomFilterLogic:
+      description: A path names a predicate in `data`. `AND` and `OR` combine two or more expressions. `NOT` negates exactly one.
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required: [path]
+          properties:
+            path:
+              type: string
+        - type: object
+          additionalProperties: false
+          required: [op, apply]
+          properties:
+            op:
+              type: string
+              enum: [AND, OR]
+            apply:
+              type: array
+              minItems: 2
+              items:
+                $ref: '#/components/schemas/CustomFilterLogic'
+        - type: object
+          additionalProperties: false
+          required: [op, apply]
+          properties:
+            op:
+              type: string
+              enum: [NOT]
+            apply:
+              type: array
+              minItems: 1
+              maxItems: 1
+              items:
+                $ref: '#/components/schemas/CustomFilterLogic'
     CheckFilterResponse:
       type: object
       additionalProperties: false
@@ -783,17 +1136,41 @@ components:
           enum: [ALLOW, DENY, USE_FILTER_CONDITION]
         filterCondition:
           type: string
-          description: Always empty on the simplified-policy path.
+          nullable: true
+          description: The condition in QueryDSL; `null` without a QueryDSL predicate.
         mongodbFilterCondition:
           type: string
+          nullable: true
+          description: The condition in MongoDB; `null` without a MongoDB predicate.
         rsqlFilterCondition:
           type: string
+          nullable: true
+          description: The condition in RSQL; `null` without an RSQL predicate.
         sqlFilterCondition:
           type: string
-        customFilterCondition:
-          type: string
           nullable: true
-          description: JSON `null` on the simplified-policy path; populated only by legacy full-policy custom-condition payloads.
+          description: The condition in SQL; `null` without an SQL predicate.
+        customFilterCondition:
+          type: object
+          additionalProperties: false
+          nullable: true
+          description: The custom predicates as `logic`, joined by `AND`, `OR` and `NOT`, and their `data`; `null` without a custom predicate.
+          required: [logic, data]
+          properties:
+            logic:
+              $ref: '#/components/schemas/CustomFilterLogic'
+            data:
+              type: object
+              additionalProperties:
+                type: object
+                additionalProperties: false
+                required: [predicate, params]
+                properties:
+                  predicate:
+                    type: string
+                  params:
+                    type: object
+                    additionalProperties: true
     ApiVersionResponse:
       type: object
       additionalProperties: false
@@ -818,115 +1195,33 @@ components:
           type: array
           items:
             type: integer
-    HealthHealthyResponse:
+    PublicHealthResponse:
       type: object
       additionalProperties: false
       required: [status]
+      description: |
+        Status of the agent and counts of its tenants. The body names no
+        tenant and no reason; the operator reads those on port 8181.
+        The counts are absent when the agent runs without a snapshot
+        registry.
       properties:
         status:
           type: string
-          enum: [healthy]
-        policyConversion:
-          $ref: '#/components/schemas/PolicyConversionStats'
-    HealthUnhealthyResponse:
-      type: object
-      additionalProperties: false
-      required: [message]
-      properties:
-        message:
-          type: string
-          description: |
-            Human-readable summary of the failed health criterion
-            (`trusted providers configuration is invalid`,
-            `required identity providers did not bootstrap`,
-            `bootstrap threshold not met`).
-        details:
-          $ref: '#/components/schemas/HealthErrorDetails'
-    HealthErrorDetails:
-      type: object
-      additionalProperties: false
-      description: |
-        Diagnostic context for unhealthy responses. `opaReady` is always
-        `true`, because the policy engine runs inside the agent's
-        process. `bootstrap` is present when the failure was the JWKS
-        bootstrap threshold check, and `configError` is present when the
-        trusted-providers configuration file is unreadable or invalid.
-      properties:
-        opaReady:
-          type: boolean
-        configError:
-          type: string
-          description: |
-            Present when the trusted-providers configuration file could not
-            be read or parsed. A rejected config is surfaced here rather
-            than silently clearing thresholds.
-        bootstrap:
-          $ref: '#/components/schemas/BootstrapHealthDetails'
-        policyConversion:
-          $ref: '#/components/schemas/PolicyConversionStats'
-    PolicyConversionStats:
-      type: object
-      additionalProperties: false
-      required: [policySets, policySetsSkipped, rules, rulesSkipped, rulesDenySkipped, policies]
-      description: |
-        Counts from the most recent conversion of the access-control policy
-        set into the OPA document. Present only after the first successful pull.
-
-        The skipped counters are the load-bearing part. A pull that fetched
-        1294 policy sets and converted none of them succeeds by every other
-        measure — `status: healthy` and `policiesLoaded: true` both hold —
-        and from the outside it looks like an authorization outage, because
-        every decision denies. These counts are what distinguishes the two,
-        for an operator reading the body and for monitoring scraping it.
-
-        Readiness is deliberately NOT gated on them: a partial data problem
-        must not turn into an outage.
-      properties:
-        policySets:
+          enum: [healthy, unhealthy]
+        tenants:
           type: integer
-          description: Policy sets present in the fetched payload.
-        policySetsSkipped:
+          description: Tenants the agent knows.
+        served:
+          type: integer
+          description: Tenants with published policies.
+        rejected:
+          type: integer
+          description: Tenants whose latest policies were rejected.
+        failing:
           type: integer
           description: |
-            Policy sets from which no rule could be converted. Non-zero means
-            part of the authorization model is missing from OPA.
-        rules:
-          type: integer
-          description: Rules converted into the OPA document.
-        rulesSkipped:
-          type: integer
-          description: |
-            Rules dropped because their target did not parse. Fail-closed:
-            an unrecognised role target skips the policy rather than granting
-            open access.
-        rulesDenySkipped:
-          type: integer
-          description: DENY-effect rules skipped; the converter emits ALLOW rules only.
-        policies:
-          type: integer
-          description: Simplified policies produced by the conversion.
-    BootstrapHealthDetails:
-      type: object
-      additionalProperties: false
-      required: [mode, successCount, requiredCount]
-      properties:
-        mode:
-          type: string
-          enum: [strict, permissive]
-        successCount:
-          type: integer
-        requiredCount:
-          type: integer
-        missingRequired:
-          type: array
-          items:
-            type: string
-          description: |
-            Names the identity providers marked `required: true` in the
-            trusted-providers file that did not bootstrap successfully.
-            Present only when at least one required provider is absent.
-            Omitted when all required providers
-            are healthy.
+            Tenants whose published policies have a part the agent cannot
+            evaluate, which the internal /health lists under failures.
     LegacyErrorResponse:
       type: object
       additionalProperties: false

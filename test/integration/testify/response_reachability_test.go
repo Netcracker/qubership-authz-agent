@@ -25,20 +25,35 @@ import (
 )
 
 // checkFamilyRepresentatives is the shared justification for the check-family
-// negative-path (400/401) responses the suite does not exercise. The 400/401
-// contract is identical across the check/resource, check/resource/bulk* and
-// check/filter variants; the v1 check/resource, check/resource/bulk and
-// check/filter negative-path steps are the representative coverage. A step
-// that exercises one of these responses makes its entry stale, and the lint
-// then asks for the entry to go.
-const checkFamilyRepresentatives = "check-family 400/401 is identical across variants; covered by the v1 check/resource, bulk, and filter representatives."
+// negative-path (400, 401, 403) responses the suite does not exercise. The
+// contract of each is identical across the check/resource,
+// check/resource/bulk* and check/filter variants; the v1 check/resource,
+// check/resource/bulk and check/filter negative-path steps are the
+// representative coverage. A step that exercises one of these responses
+// makes its entry stale, and the lint then asks for the entry to go.
+const checkFamilyRepresentatives = "check-family 400/401/403 is identical across variants; covered by the v1 check/resource, bulk, and filter representatives."
 
-// previewBulkOperationsUnexercised justifies the fully-unexercised /preview
-// bulk/operations routes. They share their handler with the /access siblings,
-// which route_security.{v1,v2}_bulk_operations.implemented exercise, so the
-// suite sends none of the /preview requests and all three declared statuses
-// (200/400/401) stay unexercised.
-const previewBulkOperationsUnexercised = "preview bulk/operations shares its handler with the /access sibling, which the suite exercises; the /preview variant is not exercised."
+// The filter fixtures send readable claims and unencoded requests.
+// TestDecide_ClaimsThatCannotBeReadAreABadRequest and
+// TestDecide_AFilterHasTheLimitOnlyWhereItKnowsTheRight exercise the
+// corresponding server paths.
+const filterBadRequest = "Filter fixtures use readable claims and values within the size and lookup limits."
+
+// filterBodyTooLarge justifies the 413 of check/filter, which depends on the
+// bytes on the wire alone.
+const filterBodyTooLarge = "check/filter decodes no body, so only an uncompressed body over 4 MiB gets 413, and the agent may close the connection before the client has sent it. Covered by TestBothPortsAnswerABodyOverMaxRequestBodyWith413 in components/authz-agent."
+
+// defaultTenantUnresolved justifies the 503 of every check route. The agent
+// answers it only while tenant-manager has not resolved AUTHZ_DEFAULT_TENANT,
+// and the harness's tenant-manager emulator resolves it before the suite
+// starts, since the suite waits for /ready. The unit tests of
+// components/authz-agent/internal/server cover the 503
+// (TestDecide_TheDefaultTenantIsRefusedUntilItsNameIsResolved).
+const defaultTenantUnresolved = "check-route 503 needs tenant-manager not to resolve AUTHZ_DEFAULT_TENANT; the harness emulator resolves it before the suite runs. Covered by the server unit tests."
+
+// Only the body limit test calls the preview routes. The access routes
+// exercise the same handlers for the responses that depend on the request.
+const previewBulkOperationsUnexercised = "The access routes cover the shared bulk/operations handlers."
 
 // healthUnavailableUnexercised justifies GET /health 503. The agent returns
 // it only while OPA is not ready or the strict-mode JWKS bootstrap has not
@@ -57,21 +72,40 @@ var reachabilityWhitelist = map[responseTriple]string{
 	// 400/401 negative paths are not (representative coverage lives on v1).
 	{Method: "POST", Path: "/access/v1/check/resource/bulk/operations", Status: 400}: checkFamilyRepresentatives,
 	{Method: "POST", Path: "/access/v1/check/resource/bulk/operations", Status: 401}: checkFamilyRepresentatives,
+	{Method: "POST", Path: "/access/v1/check/resource/bulk/operations", Status: 403}: checkFamilyRepresentatives,
 	{Method: "POST", Path: "/access/v2/check/resource", Status: 400}:                 checkFamilyRepresentatives,
 	{Method: "POST", Path: "/access/v2/check/resource", Status: 401}:                 checkFamilyRepresentatives,
+	{Method: "POST", Path: "/access/v2/check/resource", Status: 403}:                 checkFamilyRepresentatives,
 	{Method: "POST", Path: "/access/v2/check/resource/bulk/operations", Status: 400}: checkFamilyRepresentatives,
 	{Method: "POST", Path: "/access/v2/check/resource/bulk/operations", Status: 401}: checkFamilyRepresentatives,
-	{Method: "POST", Path: "/access/v2/check/filter", Status: 400}:                   checkFamilyRepresentatives,
+	{Method: "POST", Path: "/access/v2/check/resource/bulk/operations", Status: 403}: checkFamilyRepresentatives,
+	{Method: "POST", Path: "/access/v1/check/filter", Status: 400}:                   filterBadRequest,
+	{Method: "POST", Path: "/access/v2/check/filter", Status: 400}:                   filterBadRequest,
 	{Method: "POST", Path: "/access/v2/check/filter", Status: 401}:                   checkFamilyRepresentatives,
+	{Method: "POST", Path: "/access/v2/check/filter", Status: 403}:                   checkFamilyRepresentatives,
+	{Method: "POST", Path: "/access/v1/check/filter", Status: 413}:                   filterBodyTooLarge,
+	{Method: "POST", Path: "/access/v2/check/filter", Status: 413}:                   filterBodyTooLarge,
 
-	// /preview bulk/operations: fully unexercised (200/400/401) — the suite
-	// only hits the /access siblings.
+	// 503 of every check route: needs a default tenant tenant-manager has
+	// not resolved.
+	{Method: "POST", Path: "/access/v1/check/resource", Status: 503}:                  defaultTenantUnresolved,
+	{Method: "POST", Path: "/access/v1/check/resource/bulk", Status: 503}:             defaultTenantUnresolved,
+	{Method: "POST", Path: "/access/v1/check/resource/bulk/operations", Status: 503}:  defaultTenantUnresolved,
+	{Method: "POST", Path: "/access/v1/check/filter", Status: 503}:                    defaultTenantUnresolved,
+	{Method: "POST", Path: "/access/v2/check/resource", Status: 503}:                  defaultTenantUnresolved,
+	{Method: "POST", Path: "/access/v2/check/resource/bulk/operations", Status: 503}:  defaultTenantUnresolved,
+	{Method: "POST", Path: "/access/v2/check/filter", Status: 503}:                    defaultTenantUnresolved,
+	{Method: "POST", Path: "/preview/v1/check/resource/bulk/operations", Status: 503}: defaultTenantUnresolved,
+	{Method: "POST", Path: "/preview/v2/check/resource/bulk/operations", Status: 503}: defaultTenantUnresolved,
+
 	{Method: "POST", Path: "/preview/v1/check/resource/bulk/operations", Status: 200}: previewBulkOperationsUnexercised,
 	{Method: "POST", Path: "/preview/v1/check/resource/bulk/operations", Status: 400}: previewBulkOperationsUnexercised,
 	{Method: "POST", Path: "/preview/v1/check/resource/bulk/operations", Status: 401}: previewBulkOperationsUnexercised,
+	{Method: "POST", Path: "/preview/v1/check/resource/bulk/operations", Status: 403}: previewBulkOperationsUnexercised,
 	{Method: "POST", Path: "/preview/v2/check/resource/bulk/operations", Status: 200}: previewBulkOperationsUnexercised,
 	{Method: "POST", Path: "/preview/v2/check/resource/bulk/operations", Status: 400}: previewBulkOperationsUnexercised,
 	{Method: "POST", Path: "/preview/v2/check/resource/bulk/operations", Status: 401}: previewBulkOperationsUnexercised,
+	{Method: "POST", Path: "/preview/v2/check/resource/bulk/operations", Status: 403}: previewBulkOperationsUnexercised,
 
 	// /health 503: needs a degraded agent the harness does not run.
 	{Method: "GET", Path: "/health", Status: 503}: healthUnavailableUnexercised,

@@ -15,6 +15,7 @@
 package jsonpath
 
 import (
+	"strings"
 	"testing"
 
 	"authz-agent/internal/jsonvalue"
@@ -106,6 +107,41 @@ func TestBudget_ChargeWeightAdmitsUpToTheSameLimit(t *testing.T) {
 			}
 			if got := b.chargeWeight(doc); got != tt.want {
 				t.Errorf("chargeWeight(document) after charge(%d) = %v, want %v", tt.spent, got, tt.want)
+			}
+		})
+	}
+}
+
+// A function at the end of a path gives one value for each value the path
+// reaches, so the list it returns can repeat one string as often as the steps
+// reach it. Twelve steps [0,0] reach one element 4096 times, and two steps
+// reach it 4 times.
+func TestBudget_WeighsTheListAFunctionReturns(t *testing.T) {
+	long := `"` + strings.Repeat("x", 65000) + `"`
+	tests := []struct {
+		steps    int
+		function string
+		want     Kind
+	}{
+		{12, ".first()", KindTooLarge},
+		{12, ".last()", KindTooLarge},
+		{2, ".first()", KindMany},
+		{2, ".last()", KindMany},
+		{12, ".length()", KindMany},
+	}
+	for _, tt := range tests {
+		path := strings.Repeat("[0,0]", tt.steps) + tt.function
+		t.Run(path, func(t *testing.T) {
+			doc, err := jsonvalue.Decode([]byte(strings.Repeat("[", tt.steps+1) + long + strings.Repeat("]", tt.steps+1)))
+			if err != nil {
+				t.Fatalf("Decode: %v", err)
+			}
+			p, err := Compile(path)
+			if err != nil {
+				t.Fatalf("Compile: %v", err)
+			}
+			if got := p.Select(doc).Kind; got != tt.want {
+				t.Errorf("Select(%s).Kind = %v, want %v", path, got, tt.want)
 			}
 		})
 	}

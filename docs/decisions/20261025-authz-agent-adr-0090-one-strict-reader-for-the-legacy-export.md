@@ -24,7 +24,7 @@ is reviewed.
   the agent is one Go process, and this record fixes where that process reads its configuration.
 - [authz-agent-ADR-0082: Evaluate jsonPath with our own Go package instead of a third-party library](20261023-authz-agent-adr-0082-own-jsonpath-evaluator.md):
   the semantics of a jsonPath, which the reader keeps as written.
-- [authz-agent-ADR-0083: Compare operands as the Java values legacy reads, and a number by value](20261024-authz-agent-adr-0083-operands-as-java-values.md):
+- [authz-agent-ADR-0083: Compare two scalars by one rule in every operator, and two lists or two objects exactly](20261024-authz-agent-adr-0083-operands-as-java-values.md):
   the semantics of a value, which the reader keeps as written.
 
 ## Context
@@ -63,8 +63,8 @@ match either: legacy exports PIP declarations in hash order, so "first" has no s
 We will read the export in one place, `internal/policyir`, and nothing else in the agent will parse it. The reader
 follows five rules.
 
-1. **The export is the contract, field by field.** The reader accepts the fields legacy stores and no others. Each
-   field that a decision reads is either mapped into the tree or listed in the tree's unsupported forms:
+1. **The export is the contract, field by field.** The reader accepts the fields legacy stores and no others. Each field
+   that a decision reads is either mapped into the tree or listed in the tree's unsupported forms:
 
    - a policy set: `tenantId`, `policySetId`, `name`, `type`, `domain`, `component`, `status`, `target`,
      `combiningAlgorithm`, `iterate` with `foreach` and `combiningAlgorithm`, `policies`, `policySets`, and
@@ -78,20 +78,26 @@ follows five rules.
 
    A field legacy stores that no decision reads is known, and the reader skips it: `description` and `deprecated`
    everywhere, `uiTarget` on a set, a policy, and a rule, `previousStatus` on a set, and `uiCondition` on a rule. The
-   agent defines no input field of its own, except fields that an ADR adds as an explicit extension of the contract
-   (today the PIP request and response extension); that ADR lists them, and they are never inferred. Changing either
-   list takes a change to this record. The reader drops an unknown key, as the PAP does, and lists it in
-   `Export.Dropped`.
+   agent defines no input field of its own. A PIP declaration with `query`, `body`, `timeoutSeconds`, or `response`,
+   which legacy does not store, is listed in the unsupported forms, so the agent rejects the tenant's policies.
+   Changing either list takes a change to this record. The reader drops an unknown key, as the PAP does, and lists it
+   in `Export.Dropped`, except in a top-level set isolated as rule 2 says, whose other keys the reader does not read.
 2. **Legacy invariants are checked once, when the export is read.** A top-level set or a PIP declaration without a
-   usable `tenantId` belongs to no tree and is reported in `Export.Orphans`. A nested element without `tenantId` takes
-   the tenant of its top-level set. Where the export breaks the tenant properties above, the reader isolates the
-   damaged element, and the tenant keeps the rest of its tree. A top-level set that holds an element of another tenant,
-   or whose `policySetId` the tenant has more than once, becomes an isolated set: it fails every request under its
-   target and holds nothing else. A PIP name the tenant declares more than once becomes an isolated declaration, which
-   a condition reads as a failed PIP. Each isolation is listed in `Export.Dropped`. An element the reader cannot read,
-   such as one with an unknown combining algorithm, fails the tenant's candidate snapshot (`Export.Failed`) and keeps
-   the previous snapshot. The Rego generator and the evaluator rely on these invariants and carry no fallback rule
-   such as "the first declaration wins".
+   usable `tenantId` belongs to no tree and is reported in `Export.Orphans`, except a top-level set whose `status` does
+   not apply, which the reader skips. A nested element without `tenantId` takes the tenant of its top-level set. Where
+   the export breaks the tenant properties above, the reader isolates the damaged element, and the tenant keeps the rest
+   of its tree. A top-level set that holds an element of another tenant, or whose
+   `policySetId` the tenant has more than once among its top-level sets whose `status` applies, becomes an isolated
+   set: its decision is an unknown value of ADR-0098 under its target, and it holds nothing else. Where the agent cannot
+   translate that target, the target is `true`. The
+   reader reads such a set only to its `policySetId`, `name`, `domain`, `externalId`, and `target`, and ignores every
+   other key of it, so no other key fails the tenant or is listed in `Export.Dropped`. Where every top-level set of that
+   `policySetId` in the tenant is identical, the tenant's own set is one of them, so the reader reads the first and
+   isolates none. A PIP name the tenant declares more than once becomes an isolated declaration, which a condition reads
+   as a failed PIP, unless every declaration of the name is identical, and the reader then keeps one. Each isolation is
+   listed in `Export.Dropped`. An element the reader cannot read, such as one with an unknown combining algorithm, fails
+   the tenant's candidate snapshot (`Export.Failed`) and keeps the previous snapshot. The Rego generator and the
+   evaluator rely on these invariants and carry no fallback rule such as "the first declaration wins".
 3. **Text is normalized once, in the reader.** A whole condition equal to `true` or `false`, ignoring ASCII case and
    the characters up to U+0020 around it, which Java's `String.trim` removes, becomes a constant node. Every other
    condition is parsed into the tree. The Rego generator never reads the text of a condition. The legacy PDP compares
@@ -128,15 +134,14 @@ We considered four alternatives:
   the production rules that carry one. The reader of simplified policies, the policy admin stub, and the parity
   fixtures stop using `querydslPredicate`.
 - `internal/policyir` drops the field `querydslPredicate` and the unsupported finding for it. It isolates a repeated PIP
-  name and a damaged top-level set as rule 2 says, instead of dropping the second declaration or failing the tenant.
-  It keeps reporting a top-level set or a PIP
-  declaration without a usable tenant in `Export.Orphans`; legacy never exports one, so only a hand-made input reaches
-  that path. It lists every unknown key it drops in `Export.Dropped`, maps `externalId`, `cacheable`, and
-  `cachePeriod` as written, and trims a constant condition as rule 3 says.
+  name and a damaged top-level set as rule 2 says, instead of dropping the second declaration or failing the tenant, and
+  reads once the identical copies rule 2 names. It keeps reporting a top-level set or a PIP declaration without a usable
+  tenant in `Export.Orphans`; legacy never exports one, so only a hand-made input reaches that path. It lists every
+  unknown key it drops in `Export.Dropped`, maps `externalId`, `cacheable`, and `cachePeriod` as written, and trims a
+  constant condition as rule 3 says. It reads no unknown key of a top-level set that rule 2 isolates.
 - A configuration that legacy would not store fails to load in the agent. The failure names the tenant and the element,
   and the tenant keeps its previous snapshot. A damaged export, which legacy does produce, loads with the damaged
   elements isolated.
 - New questions about legacy input go to rule 1 or rule 2 first. A question gets a local rule only if legacy really
   stores the input.
-- The runtime reader `internal/acconfig` is replaced by `internal/policyir` once the Rego generator reads the tree.
-  Until then, the runtime reader follows rule 1 for predicate fields.
+- `internal/policyir` is the one reader of the export at runtime: the Rego generator reads its tree.

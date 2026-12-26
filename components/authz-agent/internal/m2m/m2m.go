@@ -13,11 +13,11 @@
 // limitations under the License.
 
 // Package m2m keeps the agent's own bearer token current: the token the
-// policy pull presents to the policy source, and the token the PIP calls
-// present through data.m2m.bearerToken. A [Source] either obtains the
-// token from the identity provider with client credentials and refreshes
-// it before it expires, or reads it from a file another party keeps
-// current, such as a projected service account token.
+// policy pull presents to the policy source and the PIP calls present, both
+// through [Source.Bearer]. A [Source] either obtains the token from the
+// identity provider with client credentials and refreshes it before it
+// expires, or reads it from a file another party keeps current, such as a
+// projected service account token.
 package m2m
 
 import (
@@ -37,6 +37,9 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"authz-agent/components/authz-agent/internal/urltext"
+	"authz-agent/internal/httpclient"
 )
 
 // Defaults of Config.
@@ -68,7 +71,10 @@ const (
 // Config configures a [Source], and Origin chooses its token.
 // FromClientCredentials posts the client id and the client secret to TokenURL,
 // reading both from their files at every fetch, and renews the token
-// RenewBefore its expiry, at the expiry itself when RenewBefore is zero.
+// RenewBefore its expiry, and at least a tenth of its lifetime before it, so
+// that a fetch shorter than that tenth replaces the token before it expires
+// whatever RenewBefore is. A slower fetch, or a retry after a failed one, can
+// still outlast the token, and Bearer then fails until a token arrives.
 // FromFile reads TokenFile every WatchInterval, the default interval where
 // WatchInterval is zero or negative, and sends StartToken until a read of
 // TokenFile succeeds.
@@ -87,36 +93,40 @@ type Config struct {
 	StartToken string
 }
 
-// Putter receives the m2m document.
-type Putter interface {
-	Put(ctx context.Context, path []string, value any) error
-}
-
 // Logger receives the diagnostics.
 type Logger interface {
 	Infof(format string, args ...any)
 	Warnf(format string, args ...any)
 }
 
-// Source holds the current token. Token is safe to call from any
+// Errors of [Source.Bearer].
+var (
+	ErrNoToken      = errors.New("m2m token: no token yet")
+	ErrTokenExpired = errors.New("m2m token: expired")
+)
+
+// Source holds the current token. Bearer is safe to call from any
 // goroutine while Run refreshes it.
 type Source struct {
 	cfg    Config
-	store  Putter
 	log    Logger
 	client *http.Client
+	now    func() time.Time
 
 	mu    sync.RWMutex
 	token string
-	hash  string
-	ready chan struct{}
-	once  sync.Once
+	// expires is when token stops being valid, zero when that is unknown:
+	// a token from the file that is not a JWT with an exp claim.
+	expires time.Time
+	hash    string
+	ready   chan struct{}
+	once    sync.Once
 }
 
 // New returns a source for cfg, with the defaults in place of the empty
 // files, a negative RenewBefore, and a WatchInterval that is zero or
 // negative; Run has to be started for it to hold a token.
-func New(cfg Config, store Putter, log Logger) *Source {
+func New(cfg Config, log Logger) *Source {
 	if cfg.ClientIDFile == "" {
 		cfg.ClientIDFile = DefaultClientIDFile
 	}
@@ -134,18 +144,28 @@ func New(cfg Config, store Putter, log Logger) *Source {
 	}
 	return &Source{
 		cfg:    cfg,
-		store:  store,
 		log:    log,
 		client: &http.Client{Timeout: 30 * time.Second},
+		now:    time.Now,
 		ready:  make(chan struct{}),
 	}
 }
 
-// Token is the current token, "" before the first one arrived.
-func (s *Source) Token() string {
+// Bearer returns the token a call presents. It returns [ErrNoToken] before
+// the first token arrived, and [ErrTokenExpired] once the current token is
+// past its expiry: the expires_in of the grant or, without it and for a token
+// from the file, the token's exp claim. A refresh that fails keeps the
+// current token until then.
+func (s *Source) Bearer() (string, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return s.token
+	switch {
+	case s.token == "":
+		return "", ErrNoToken
+	case !s.expires.IsZero() && !s.now().Before(s.expires):
+		return "", fmt.Errorf("%w at %s", ErrTokenExpired, s.expires.UTC().Format(time.RFC3339))
+	}
+	return s.token, nil
 }
 
 // Ready is closed once the first token has been published.
@@ -158,13 +178,13 @@ func (s *Source) Run(ctx context.Context) {
 		s.runFile(ctx)
 		return
 	}
-	s.log.Infof("m2m token: client credentials from %s, refreshed %s before expiry", s.cfg.TokenURL, s.cfg.RenewBefore)
+	s.log.Infof("m2m token: client credentials from %s, refreshed %s or a tenth of its lifetime before expiry, whichever is earlier",
+		urltext.Text(s.cfg.TokenURL), s.cfg.RenewBefore)
 	s.runClientCredentials(ctx)
 }
 
 // runClientCredentials fetches a token, publishes it, and sleeps until the
-// renewal is due: RenewBefore before the expiry, no earlier than half the
-// lifetime, and never sooner than one second. A failed fetch is retried
+// renewal is due, as [renewal] computes it. A failed fetch is retried
 // with a backoff that doubles up to five minutes.
 func (s *Source) runClientCredentials(ctx context.Context) {
 	backoff := initialBackoff
@@ -191,9 +211,12 @@ func (s *Source) runClientCredentials(ctx context.Context) {
 }
 
 // renewal is the wait before the next fetch for a token that lives
-// lifetime.
+// lifetime: renewBefore or a tenth of the lifetime before the expiry,
+// whichever is earlier, but never sooner than half the lifetime or than one
+// second. The tenth leaves the fetch time to complete, which
+// Bearer needs, as it refuses an expired token.
 func renewal(lifetime, renewBefore time.Duration) time.Duration {
-	sleep := lifetime - renewBefore
+	sleep := lifetime - max(renewBefore, lifetime/10)
 	if half := lifetime / 2; sleep < half {
 		sleep = half
 	}
@@ -216,16 +239,13 @@ func (s *Source) fetchAndPublish(ctx context.Context) (time.Duration, error) {
 	if err != nil {
 		return 0, err
 	}
-	if err := s.publish(ctx, token); err != nil {
-		return 0, err
-	}
+	s.publish(token, s.now().Add(lifetime))
 	return lifetime, nil
 }
 
 // runFile reads the token file at once and then every WatchInterval until
-// ctx ends, and publishes the content of the last read that succeeded
-// whenever it differs from the token published last, so a publish the store
-// refused is attempted again at the next read. StartToken counts as the
+// ctx ends, and publishes the content of a read that succeeded where it
+// differs from the token published last. StartToken counts as the
 // content of a read that succeeded before Run (ADR-0096 R22). A read that
 // fails leaves that content as it is. Its warning is logged where the read
 // before it succeeded or failed for another reason, so a file that stays
@@ -249,9 +269,7 @@ func (s *Source) runFile(ctx context.Context) {
 			current, recovered, failure, readInRun = token, failure != "", "", true
 		}
 		if current != "" {
-			if err := s.publishFileToken(ctx, current, recovered, readInRun); err != nil {
-				s.log.Warnf("m2m token: %v", err)
-			}
+			s.publishFileToken(current, recovered, readInRun)
 		}
 		select {
 		case <-ctx.Done():
@@ -267,7 +285,7 @@ func (s *Source) runFile(ctx context.Context) {
 // publishFileToken logs that the file can be used again.
 // readInRun reports that a read in Run found token, where false means that
 // token is StartToken, read before Run.
-func (s *Source) publishFileToken(ctx context.Context, token string, recovered, readInRun bool) error {
+func (s *Source) publishFileToken(token string, recovered, readInRun bool) {
 	sum := sha256.Sum256([]byte(token))
 	hash := hex.EncodeToString(sum[:])
 	s.mu.RLock()
@@ -277,11 +295,11 @@ func (s *Source) publishFileToken(ctx context.Context, token string, recovered, 
 		if recovered {
 			s.log.Infof("m2m token: %s can be used again, and its token is unchanged", s.cfg.TokenFile)
 		}
-		return nil
+		return
 	}
-	if err := s.publish(ctx, token); err != nil {
-		return err
-	}
+	// a token that is not a JWT with exp, such as an opaque one, does not expire here
+	expires, _ := jwtExpiry(token)
+	s.publish(token, expires)
 	s.mu.Lock()
 	s.hash = hash
 	s.mu.Unlock()
@@ -290,25 +308,23 @@ func (s *Source) publishFileToken(ctx context.Context, token string, recovered, 
 	} else {
 		s.log.Infof("m2m token: sending the token read from %s at the start", s.cfg.TokenFile)
 	}
-	return nil
 }
 
-// publish stores the token as data.m2m.bearerToken and makes it the
-// current token.
-func (s *Source) publish(ctx context.Context, token string) error {
-	if err := s.store.Put(ctx, []string{"m2m"}, map[string]any{"bearerToken": token}); err != nil {
-		return fmt.Errorf("publish data.m2m: %w", err)
-	}
+// publish makes token the current token, valid until expires, or with no
+// known expiry when expires is zero.
+func (s *Source) publish(token string, expires time.Time) {
 	s.mu.Lock()
-	s.token = token
+	s.token, s.expires = token, expires
 	s.mu.Unlock()
 	s.once.Do(func() { close(s.ready) })
-	return nil
 }
 
 // fetchToken posts a client_credentials grant and returns the access token
 // with its lifetime: expires_in when the response carries it, otherwise
-// the time left until the token's exp claim.
+// the time left until the token's exp claim. Its errors show tokenURL as
+// [urltext.Text] does. Where that is [urltext.Hidden], they quote neither the
+// url of a redirect nor the body of an answer, since a server can repeat the
+// password in them, and name a transport failure by its kind alone.
 func fetchToken(ctx context.Context, client *http.Client, tokenURL, clientID, clientSecret string) (string, time.Duration, error) {
 	form := url.Values{
 		"grant_type":    {"client_credentials"},
@@ -317,19 +333,28 @@ func fetchToken(ctx context.Context, client *http.Client, tokenURL, clientID, cl
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, tokenURL, strings.NewReader(form.Encode()))
 	if err != nil {
-		return "", 0, err
+		return "", 0, urltext.Error(err)
 	}
+	at := httpclient.At{URL: req.URL}
+	hidden := urltext.AtText(at) == urltext.Hidden
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	resp, err := client.Do(req)
-	if err != nil {
-		return "", 0, fmt.Errorf("POST %s: %w", tokenURL, err)
+	switch {
+	case err != nil && hidden:
+		return "", 0, urltext.ErrorAt(err, at)
+	case err != nil:
+		return "", 0, urltext.Error(err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if err != nil {
-		return "", 0, fmt.Errorf("read response: %w", err)
+		return "", 0, fmt.Errorf("read response: %w", urltext.CauseAt(err, at))
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		if hidden {
+			return "", 0, fmt.Errorf("HTTP %d with a body left out, since it can repeat the URL of the token endpoint, "+
+				"which may hold a password", resp.StatusCode)
+		}
 		return "", 0, fmt.Errorf("HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
 	}
 	var tr struct {

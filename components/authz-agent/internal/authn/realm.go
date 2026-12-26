@@ -15,29 +15,14 @@
 package authn
 
 import (
-	"fmt"
-	"net/http"
+	"context"
+	"errors"
 	"net/url"
-	"regexp"
 	"strings"
+	"time"
+
+	"authz-agent/components/authz-agent/internal/tenantmanager"
 )
-
-// tenantLookupPath resolves one of a tenant's names to its identifier. The
-// endpoint answers with the identifier as a bare text body and needs no
-// credentials.
-const tenantLookupPath = "/api/v4/tenant-manager/registration/tenants"
-
-var realmChars = regexp.MustCompile(`^[A-Za-z0-9._-]{1,128}$`)
-
-// isRealmName reports whether s has the accepted shape of a realm name: 1 to
-// 128 letters, digits, dots, underscores, and hyphens, not all of them dots.
-// The check covers both the name sent to tenant-manager and the identifier it
-// answers, and the answer is untrusted input. Either value becomes a path
-// segment of a discovery URL, and in a URL path a segment of . stands for the
-// path before it and .. for the parent of that path.
-func isRealmName(s string) bool {
-	return realmChars.MatchString(s) && strings.Trim(s, ".") != ""
-}
 
 // realmResolver turns a realm display name into the realm name Keycloak
 // serves under. A tenant realm is created with a generated UUID as its name
@@ -45,20 +30,21 @@ func isRealmName(s string) bool {
 // issuer that ends in the display name is not addressable until resolved.
 // A nil resolver resolves nothing.
 type realmResolver struct {
-	baseURL string
-	client  *http.Client
+	tenants *tenantmanager.Client
 	log     Logger
 	// cache keeps one answer per name for the life of the process; a
 	// negative answer is cached too, so an unknown name is asked once.
 	cache map[string]string
 }
 
-func newRealmResolver(baseURL string, client *http.Client, log Logger) *realmResolver {
+// newRealmResolver returns the resolver of the tenant-manager at baseURL,
+// whose lookups give up after timeout; nil where baseURL is empty.
+func newRealmResolver(baseURL string, timeout time.Duration, log Logger) *realmResolver {
 	trimmed := strings.TrimRight(strings.TrimSpace(baseURL), "/")
 	if trimmed == "" {
 		return nil
 	}
-	return &realmResolver{baseURL: trimmed, client: client, log: log, cache: map[string]string{}}
+	return &realmResolver{tenants: tenantmanager.New(trimmed, timeout, nil), log: log, cache: map[string]string{}}
 }
 
 // resolveIssuer rewrites the last path segment of issuer when it is a
@@ -93,7 +79,7 @@ func issuerRealm(issuer string) (prefix, segment string, ok bool) {
 		return "", "", false
 	}
 	prefix, segment = trimmed[:idx], trimmed[idx+1:]
-	if !isRealmName(segment) {
+	if !tenantmanager.ValidID(segment) {
 		return "", "", false
 	}
 	return prefix, segment, true
@@ -120,18 +106,13 @@ func (r *realmResolver) resolve(displayName string) (string, bool) {
 }
 
 func (r *realmResolver) lookup(displayName string) (string, bool) {
-	endpoint := fmt.Sprintf("%s%s?dns=%s", r.baseURL, tenantLookupPath, url.QueryEscape(displayName))
-	body, err := fetchWithRetry(r.client, endpoint, 1)
+	resolved, err := r.tenants.Lookup(context.Background(), displayName)
+	if ae, ok := errors.AsType[*tenantmanager.AnswerError](err); ok && ae.State == tenantmanager.NotAnID {
+		r.log.Warnf("trusted providers: realm %q is not resolved via tenant-manager (%v); using it as the realm name", displayName, err)
+		return "", false
+	}
 	if err != nil {
 		r.log.Infof("trusted providers: realm %q not resolved via tenant-manager (%v); using it as the realm name", displayName, err)
-		return "", false
-	}
-	resolved := strings.TrimSpace(string(body))
-	if resolved == "" {
-		return "", false
-	}
-	if !isRealmName(resolved) {
-		r.log.Warnf("trusted providers: tenant-manager answered %q for realm %q, which is not a usable realm name; ignoring", truncate(resolved), displayName)
 		return "", false
 	}
 	if resolved == displayName {
@@ -139,12 +120,4 @@ func (r *realmResolver) lookup(displayName string) (string, bool) {
 	}
 	r.log.Infof("trusted providers: realm %q resolved to %q via tenant-manager", displayName, resolved)
 	return resolved, true
-}
-
-func truncate(s string) string {
-	const limit = 80
-	if len(s) <= limit {
-		return s
-	}
-	return s[:limit] + "..."
 }

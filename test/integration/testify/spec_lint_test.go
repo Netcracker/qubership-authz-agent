@@ -62,14 +62,8 @@ func TestOpenAPISpecLints(t *testing.T) {
 // non-rotting contract (authz-agent task R17): an endpoint or status added
 // without an example, or an example whose value drifts from its schema,
 // fails this package's tests before the runtime harness boots.
-//
-// kin-openapi v0.124.0 exposes no map iterator over response status codes,
-// so the declared statuses are probed from a fixed set that is a superset of
-// every status the spec declares (200/400/401/503). 404/405 are runtime-only
-// catch-alls with no response object in the spec and are skipped when absent.
 func TestOpenAPIExamplesCoverage(t *testing.T) {
 	doc := loadSpecForLint(t)
-	probeStatuses := []int{200, 400, 401, 404, 405, 503}
 	for _, path := range doc.Paths.InMatchingOrder() {
 		item := doc.Paths.Find(path)
 		for method, op := range item.Operations() {
@@ -80,14 +74,13 @@ func TestOpenAPIExamplesCoverage(t *testing.T) {
 					}
 				}
 			}
-			for _, code := range probeStatuses {
-				rr := op.Responses.Status(code)
+			for code, rr := range op.Responses.Map() {
 				if rr == nil || rr.Value == nil {
 					continue
 				}
 				for mt, media := range rr.Value.Content {
 					if len(media.Examples) == 0 {
-						t.Errorf("%s %s response %d [%s]: no examples declared", method, path, code, mt)
+						t.Errorf("%s %s response %s [%s]: no examples declared", method, path, code, mt)
 					}
 				}
 			}

@@ -77,19 +77,16 @@ func Dialects() []Dialect { return slices.Clone(dialects) }
 
 // Predicates are the filter predicates of a rule or a simplified policy.
 type Predicates struct {
-	// Text maps a dialect to its template as written, placeholders unexpanded.
-	// A dialect without a template is not a key.
-	Text map[Dialect]string
+	// Text maps a dialect to its template. A dialect without one is not a key.
+	Text map[Dialect]PredicateTemplate
 	// Custom is the customPredicate, or nil.
 	Custom *CustomPredicate
 }
 
 // CustomPredicate is a customPredicate: the predicate name and its parameters.
-// Each parameter value is the JSON value as written, compacted, which the PAP
-// accepts as any JSON type.
 type CustomPredicate struct {
 	Predicate string
-	Params    map[string]string
+	Params    map[string]Param
 }
 
 // Tree is the effective policy configuration of one tenant. [NewTree] builds
@@ -148,19 +145,42 @@ type PolicySet struct {
 	// Iterate is the set's iterate, or nil.
 	Iterate *Iterate
 	// AlwaysFails is the reason the legacy service never evaluates this set,
-	// whatever the request; empty for a set it evaluates. Such a set is a
-	// permanent source failure under its target and holds no policies, no sets,
-	// and no iterate.
+	// whatever the request; empty for a set it evaluates. Such a set's
+	// decision is an unknown value under its target, and not a failed value
+	// of a source; it holds no policies, no sets, and no iterate.
 	AlwaysFails string
-	// Isolated is the reason the agent does not evaluate this set,
-	// although the legacy service does: the export shows it damaged, and which
-	// of its elements belong to it cannot be told. Empty for a set the agent
-	// evaluates. Like a set with AlwaysFails, an isolated set is a permanent
-	// source failure under its target, holds no policies, no sets, and no
-	// iterate, and fails no other set of the tenant.
+	// Isolated is the reason the agent does not evaluate this set: the export
+	// shows it damaged, and which of its elements belong to it cannot be told,
+	// or its target, or for a set of simplified policies one of their
+	// conditions, is blank or holds a MATCH pattern or a [RefusedSubject]
+	// operand the agent refuses. Empty for a set
+	// the agent evaluates. Like a set with AlwaysFails, an isolated set has a
+	// decision that is an unknown value under its target, holds no policies,
+	// no sets, and no iterate, and fails no other set of the tenant.
 	Isolated string
 	Policies []*Policy
 	Sets     []*PolicySet
+	// Nested holds, for a set with AlwaysFails or Isolated other than a
+	// top-level set isolated for its policySetId or its tenant, the sets the
+	// export nests in it, read as any nested set is and never evaluated, so
+	// that [Tree.Unsupported] counts their depth and their iterates as it does
+	// under a set the agent evaluates. A set in Nested holds no policies.
+	// Empty for any other set.
+	Nested []*PolicySet
+	// IsolatedIterate is, for an isolated set whose export gives it an
+	// iterate the agent would evaluate, the var that iterate binds, so that
+	// [Tree.Unsupported] reads the set and the sets in Nested as iterating
+	// (see [PolicySet.iterates]). Empty for any other set.
+	IsolatedIterate string
+}
+
+// iterates returns the var of the iterate of s, or of the iterate an
+// isolated s would evaluate, with ok true; ok is false for a set without one.
+func (s *PolicySet) iterates() (v string, ok bool) {
+	if s.Iterate != nil {
+		return s.Iterate.Var, true
+	}
+	return s.IsolatedIterate, s.IsolatedIterate != ""
 }
 
 // Iterate is the iterate of a set: the set is evaluated once per assignment of
@@ -183,6 +203,13 @@ type Policy struct {
 	// Target is at [PlacePolicyTarget], or nil.
 	Target *Condition
 	Rules  []*Rule
+	// Isolated is the reason the agent does not evaluate this policy: its
+	// target, or a target or condition of one of its rules, is blank or
+	// holds a MATCH pattern or a [RefusedSubject] operand the agent refuses.
+	// Empty for a policy the agent evaluates. An isolated policy holds no
+	// rules and, like an isolated set, has a decision that is an unknown value
+	// under its target, and fails no other policy of the tenant.
+	Isolated string
 }
 
 // Rule is a rule of a policy.
@@ -244,7 +271,8 @@ type PIP struct {
 	// Domain is the domain that declares the PIP.
 	Domain string
 	// RequestAttributes maps an attribute name to its JSON value as written,
-	// compacted.
+	// compacted; nil for a declaration without requestAttributes or with null
+	// there, and empty for {}, which a call sends as written.
 	RequestAttributes map[string]string
 
 	// ProductMapping and CustomMapping are the JSON objects of a MAPPING PIP as
@@ -295,7 +323,9 @@ func (t *Tree) PIP(name string) (*PIP, bool) {
 //   - no condition inside an iterate reads [SubjectPermissionScope], which a
 //     [PassValue] reads there;
 //   - a set with [PolicySet.AlwaysFails] or [PolicySet.Isolated] has no
-//     policies, sets, or iterate, and no set has both;
+//     policies, sets, or iterate, and no set has both; only such a set has
+//     [PolicySet.Nested], whose sets are non-nil and checked for nothing else;
+//   - a policy with [Policy.Isolated] has no rules;
 //   - PIP names start with "subject." and are unique, and a declaration with
 //     [PIP.Isolated] has no other field set;
 //   - every field that holds JSON as written holds one compacted JSON value.
@@ -313,26 +343,43 @@ type checker struct {
 	bound map[string]bool
 }
 
-// node is a path from the root of the tree, held as a label and a link to the
-// parent path. Its text is built only when an error or a finding names it, so
-// a check of a deep tree or of a set with a long ID does not copy the
-// ancestors' labels at every node.
+// node is a path from the root of the tree, held as the sibling the path ends
+// at and a link to the parent path. Its text is built only when an error, a
+// finding, or a warning names it, so a check of a deep tree or of a set with a
+// long ID does not copy the ancestors' labels at every node. A path that a
+// warning, a finding, or a note names holds at most [MaxSetDepth]+1 sets, and
+// each label quotes an ID as [quoted] cuts it; text cuts a path of any depth
+// to [MaxText] bytes.
 type node struct {
 	parent *node
-	label  string
+	sibling
 }
 
-func (n *node) child(label string) *node { return &node{parent: n, label: label} }
+func (n *node) child(label string) *node { return n.at(sibling{label: label, pos: -1}) }
 
-// String returns the labels from the root to n, joined by " > ", or empty for
-// a nil n.
-func (n *node) String() string {
+func (n *node) at(s sibling) *node { return &node{parent: n, sibling: s} }
+
+// text returns the labels from the root to n joined by " > ", each with its
+// position where positions is true and it has one, or empty for a nil n.
+func (n *node) text(positions bool) Text { return bound(n.join(positions, " > ")) }
+
+// String returns the text of n with positions, so that the String of the
+// embedded sibling does not stand in for the path.
+func (n *node) String() string { return n.text(true).String() }
+
+// join returns the labels from the root to n joined by sep, each with its
+// position only where positions is true, or empty for a nil n.
+func (n *node) join(positions bool, sep string) string {
 	var labels []string
 	for ; n != nil; n = n.parent {
-		labels = append(labels, n.label)
+		if positions {
+			labels = append(labels, n.sibling.String())
+		} else {
+			labels = append(labels, n.label)
+		}
 	}
 	slices.Reverse(labels)
-	return strings.Join(labels, " > ")
+	return strings.Join(labels, sep)
 }
 
 func (t *Tree) validate() error {
@@ -342,20 +389,20 @@ func (t *Tree) validate() error {
 			return fmt.Errorf("pip %d: nil", i)
 		}
 		if !strings.HasPrefix(p.Name, "subject.") {
-			return fmt.Errorf("pip %q: name lacks the subject. prefix", p.Name)
+			return fmt.Errorf("pip %s: name lacks the subject. prefix", Quote(p.Name))
 		}
 		if names[p.Name] {
-			return fmt.Errorf("pip %q: declared twice", p.Name)
+			return fmt.Errorf("pip %s: declared twice", Quote(p.Name))
 		}
 		names[p.Name] = true
 		if p.Isolated != "" {
 			if !reflect.DeepEqual(*p, PIP{Name: p.Name, Isolated: p.Isolated}) {
-				return fmt.Errorf("pip %q: an isolated declaration has other fields", p.Name)
+				return fmt.Errorf("pip %s: an isolated declaration has other fields", Quote(p.Name))
 			}
 			continue
 		}
 		if !slices.Contains(pipTypes, p.Type) {
-			return fmt.Errorf("pip %q: pipType %q unknown", p.Name, p.Type)
+			return fmt.Errorf("pip %s: pipType %s unknown", Quote(p.Name), Quote(string(p.Type)))
 		}
 		for _, f := range []struct{ name, value string }{
 			{"defaultValue", p.DefaultValue}, {"productMapping", p.ProductMapping}, {"customMapping", p.CustomMapping},
@@ -363,13 +410,13 @@ func (t *Tree) validate() error {
 		} {
 			if f.value != "" {
 				if err := checkJSON(f.value); err != nil {
-					return fmt.Errorf("pip %q: %s: %w", p.Name, f.name, err)
+					return fmt.Errorf("pip %s: %s: %w", Quote(p.Name), f.name, err)
 				}
 			}
 		}
 		for k, v := range p.RequestAttributes {
 			if err := checkJSON(v); err != nil {
-				return fmt.Errorf("pip %q: requestAttributes %q: %w", p.Name, k, err)
+				return fmt.Errorf("pip %s: requestAttributes %s: %w", Quote(p.Name), Quote(k), err)
 			}
 		}
 	}
@@ -382,10 +429,10 @@ func (t *Tree) validate() error {
 		if j := slices.Index(g.Policies, nil); j >= 0 {
 			return fmt.Errorf("%s: policy %d: nil", groups[i], j)
 		}
-		group := (*node)(nil).child(groups[i])
+		group := (*node)(nil).at(groups[i])
 		for j, l := range labels(g.Policies, simplifiedPolicyLabel) {
 			p := g.Policies[j]
-			here := group.child(l)
+			here := group.at(l)
 			if err := c.condition(here.child("condition"), p.Condition, PlaceSimplified); err != nil {
 				return err
 			}
@@ -402,7 +449,29 @@ func (c *checker) sets(parent *node, sets []*PolicySet) error {
 		return fmt.Errorf("%s: set %d: nil", parent.child("sets"), i)
 	}
 	for i, l := range labels(sets, setLabel) {
-		if err := c.set(parent.child(l), sets[i]); err != nil {
+		if err := c.set(parent.at(l), sets[i]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// nonNilSets returns an error that names the first nil set in sets, in their
+// [PolicySet.Sets], or in their [PolicySet.Nested], under here.
+func nonNilSets(here *node, sets []*PolicySet) error {
+	for i, l := range labels(sets, func(s *PolicySet) string {
+		if s == nil {
+			return ""
+		}
+		return setLabel(s)
+	}) {
+		if sets[i] == nil {
+			return fmt.Errorf("%s: set %d: nil", here.child("nested"), i)
+		}
+		if err := nonNilSets(here.at(l), sets[i].Sets); err != nil {
+			return err
+		}
+		if err := nonNilSets(here.at(l), sets[i].Nested); err != nil {
 			return err
 		}
 	}
@@ -411,13 +480,22 @@ func (c *checker) sets(parent *node, sets []*PolicySet) error {
 
 func (c *checker) set(here *node, s *PolicySet) error {
 	if !slices.Contains(algorithms, s.Algorithm) {
-		return fmt.Errorf("%s: algorithm %q unknown", here, s.Algorithm)
+		return fmt.Errorf("%s: algorithm %s unknown", here, Quote(string(s.Algorithm)))
 	}
 	if s.AlwaysFails != "" && (s.Iterate != nil || len(s.Policies) > 0 || len(s.Sets) > 0) {
 		return fmt.Errorf("%s: a set that always fails has children or an iterate", here)
 	}
 	if s.Isolated != "" && (s.AlwaysFails != "" || s.Iterate != nil || len(s.Policies) > 0 || len(s.Sets) > 0) {
 		return fmt.Errorf("%s: an isolated set always fails, has children, or has an iterate", here)
+	}
+	if s.IsolatedIterate != "" && s.Isolated == "" {
+		return fmt.Errorf("%s: a set the agent evaluates has the iterate of an isolated set", here)
+	}
+	if len(s.Nested) > 0 && s.AlwaysFails == "" && s.Isolated == "" {
+		return fmt.Errorf("%s: a set the agent evaluates has nested sets it does not read", here)
+	}
+	if err := nonNilSets(here, s.Nested); err != nil {
+		return err
 	}
 	if err := c.condition(here.child("target"), s.Target, PlaceSetTarget); err != nil {
 		return err
@@ -427,9 +505,9 @@ func (c *checker) set(here *node, s *PolicySet) error {
 		case it.Var == "":
 			return fmt.Errorf("%s: iterate: no var", here)
 		case c.vars[it.Var]:
-			return fmt.Errorf("%s: iterate: var %q bound twice in the tree", here, it.Var)
+			return fmt.Errorf("%s: iterate: var %s bound twice in the tree", here, Quote(it.Var))
 		case it.Algorithm == AlgorithmAbsent || !slices.Contains(algorithms, it.Algorithm):
-			return fmt.Errorf("%s: iterate: algorithm %q is not one of the four", here, it.Algorithm)
+			return fmt.Errorf("%s: iterate: algorithm %s is not one of the four", here, Quote(string(it.Algorithm)))
 		}
 		c.vars[it.Var] = true
 		c.bound[it.Var] = true
@@ -439,7 +517,7 @@ func (c *checker) set(here *node, s *PolicySet) error {
 		return fmt.Errorf("%s: policy %d: nil", here, i)
 	}
 	for i, l := range labels(s.Policies, policyLabel) {
-		if err := c.policy(here.child(l), s.Policies[i]); err != nil {
+		if err := c.policy(here.at(l), s.Policies[i]); err != nil {
 			return err
 		}
 	}
@@ -448,19 +526,22 @@ func (c *checker) set(here *node, s *PolicySet) error {
 
 func (c *checker) policy(here *node, p *Policy) error {
 	if !slices.Contains(algorithms, p.Algorithm) {
-		return fmt.Errorf("%s: algorithm %q unknown", here, p.Algorithm)
+		return fmt.Errorf("%s: algorithm %s unknown", here, Quote(string(p.Algorithm)))
 	}
 	if err := c.condition(here.child("target"), p.Target, PlacePolicyTarget); err != nil {
 		return err
+	}
+	if p.Isolated != "" && len(p.Rules) > 0 {
+		return fmt.Errorf("%s: an isolated policy has rules", here)
 	}
 	if i := slices.Index(p.Rules, nil); i >= 0 {
 		return fmt.Errorf("%s: rule %d: nil", here, i)
 	}
 	for i, l := range labels(p.Rules, ruleLabel) {
 		r := p.Rules[i]
-		rp := here.child(l)
+		rp := here.at(l)
 		if !slices.Contains(effects, r.Effect) {
-			return fmt.Errorf("%s: effect %q unknown", rp, r.Effect)
+			return fmt.Errorf("%s: effect %s unknown", rp, Quote(string(r.Effect)))
 		}
 		if err := c.condition(rp.child("target"), r.Target, PlaceRuleTarget); err != nil {
 			return err
@@ -483,7 +564,7 @@ func (c *checker) condition(where *node, cond *Condition, place Place) error {
 		return fmt.Errorf("%s: %w", where, err)
 	}
 	if cond.Place != place {
-		return fmt.Errorf("%s: place %q, want %q", where, cond.Place, place)
+		return fmt.Errorf("%s: place %s, want %s", where, Quote(string(cond.Place)), Quote(string(place)))
 	}
 	for _, d := range cond.Disjuncts {
 		for _, a := range d {
@@ -493,7 +574,7 @@ func (c *checker) condition(where *node, cond *Condition, place Place) error {
 			}
 			for _, o := range []Operand{cmp.Left, cmp.Right} {
 				if pv, ok := o.(PassValue); ok && !c.bound[pv.Var] {
-					return fmt.Errorf("%s: pass value of var %q outside its iterate", where, pv.Var)
+					return fmt.Errorf("%s: pass value of var %s outside its iterate", where, Quote(pv.Var))
 				}
 				if s, ok := o.(Subject); ok && s.Attr == SubjectPermissionScope && len(c.bound) > 0 {
 					return fmt.Errorf("%s: subject.permissionScope inside an iterate, where a pass value reads it", where)
@@ -507,13 +588,13 @@ func (c *checker) condition(where *node, cond *Condition, place Place) error {
 func checkPredicates(where *node, p Predicates) error {
 	for d := range p.Text {
 		if !slices.Contains(dialects, d) {
-			return fmt.Errorf("%s: predicate dialect %q unknown", where, d)
+			return fmt.Errorf("%s: predicate dialect %s unknown", where, Quote(string(d)))
 		}
 	}
 	if p.Custom != nil {
 		for k, v := range p.Custom.Params {
-			if err := checkJSON(v); err != nil {
-				return fmt.Errorf("%s: customPredicate param %q: %w", where, k, err)
+			if v.text == "" {
+				return fmt.Errorf("%s: customPredicate param %s has no value", where, Quote(k))
 			}
 		}
 	}
@@ -525,10 +606,10 @@ func checkPredicates(where *node, p Predicates) error {
 func checkJSON(value string) error {
 	var b bytes.Buffer
 	if err := json.Compact(&b, []byte(value)); err != nil {
-		return fmt.Errorf("%q is not JSON: %w", value, err)
+		return fmt.Errorf("%s is not JSON: %w", Quote(value), err)
 	}
 	if b.String() != value {
-		return fmt.Errorf("%q is not compact JSON", value)
+		return fmt.Errorf("%s is not compact JSON", Quote(value))
 	}
 	return nil
 }

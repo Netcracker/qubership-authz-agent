@@ -9,22 +9,33 @@
 #           python3, zizmor, helm, docker (for test-stand-files), hadolint,
 #           kubeconform, trivy.  Install zizmor/yamllint: pip install yamllint zizmor
 #           Install hadolint/kubeconform/trivy: mise install (versions in mise.toml)
-lint: test-stand-files
+# lint-go is the Go part of lint, and the pre-commit hook runs it too. It lints
+# every Go module with the configuration super-linter reads, which also runs
+# the ruleguard rules under tools/ruleguard (rules.go and redirect/rules.go).
+# golangci-lint does not invalidate its cache when only a rule file changes:
+# run `golangci-lint cache clean` after editing a rule.
+# A bare make runs all of lint, not lint-go, the first rule below.
+.DEFAULT_GOAL := lint
+GOLANGCI_LINT := golangci-lint run -c $(CURDIR)/.github/linters/.golangci.yml
+
+lint-go:
 	@echo "[lint] Go — root module"
-	golangci-lint run ./...
-	golangci-lint run --build-tags paritytest,charttest ./components/authz-agent/...
+	$(GOLANGCI_LINT) ./...
+	$(GOLANGCI_LINT) --build-tags paritytest,charttest ./components/authz-agent/...
 	@echo "[lint] Go — test/parity/suite"
-	cd test/parity/suite && golangci-lint run ./...
+	cd test/parity/suite && $(GOLANGCI_LINT) ./...
 	@echo "[lint] Go — test/integration/testify"
-	cd test/integration/testify && golangci-lint run --build-tags integration ./...
+	cd test/integration/testify && $(GOLANGCI_LINT) --build-tags integration ./...
 	@echo "[lint] Go — test/suitecheck"
-	cd test/suitecheck && golangci-lint run ./...
+	cd test/suitecheck && $(GOLANGCI_LINT) ./...
 	@echo "[lint] Go — test/integration/pipstub"
-	cd test/integration/pipstub && golangci-lint run ./...
+	cd test/integration/pipstub && $(GOLANGCI_LINT) ./...
 	@echo "[lint] Go — test/integration/tenantmanager"
-	cd test/integration/tenantmanager && golangci-lint run ./...
+	cd test/integration/tenantmanager && $(GOLANGCI_LINT) ./...
 	@echo "[lint] Go — tools/mutationreport"
-	cd tools/mutationreport && golangci-lint run ./...
+	cd tools/mutationreport && $(GOLANGCI_LINT) ./...
+
+lint: test-stand-files lint-go
 	@echo "[lint] Shell"
 	find . -name '*.sh' -not -path './.git/*' | xargs shellcheck --severity=error
 	@echo "[lint] YAML"
@@ -59,6 +70,39 @@ test-jayway:
 	mvn -q -B -f $(JAYWAY_DIR)/pom.xml dependency:build-classpath -Dmdep.outputFile=$(CURDIR)/$(JAYWAY_DIR)/target/classpath.txt
 	test -s $(JAYWAY_DIR)/target/classpath.txt
 	JAYWAY_CLASSPATH="$$(cat $(JAYWAY_DIR)/target/classpath.txt)" go test -count=1 -tags jayway -run Jayway ./internal/jsonpath/
+
+# complexity-tests: run the tests that check how the cost of an act grows with
+# the size of its input: in each package, the Test functions of its *_test.go
+# files under the complexity build tag, and no other test of the package,
+# which go test ./... runs already. They measure the bytes and the CPU time of
+# the whole process and take minutes, so go test ./... leaves them out. The
+# packages run one after another, and the target fails where any of them does.
+# COMPLEXITY_TIMEOUT stops a hung test with a goroutine dump before the CI
+# job's own limit kills it without one.
+COMPLEXITY_TIMEOUT ?= 30m
+COMPLEXITY_FILES = $(shell git grep --untracked -lw -e '^//go:build .*complexity' -- '*_test.go')
+COMPLEXITY_PACKAGES = $(sort $(dir $(COMPLEXITY_FILES)))
+# complexity_tests is the -run alternation of the Test functions that the
+# tagged files of the package directory $(1) declare.
+complexity_tests = $(shell git grep --untracked -h -o -E '^func Test[A-Za-z0-9_]+' -- \
+	$(foreach f,$(COMPLEXITY_FILES),$(if $(filter $(1),$(dir $(f))),$(f))) | sed 's/^func //' | sort -u | paste -sd'|' -)
+complexity-tests:
+	@test -n "$(COMPLEXITY_PACKAGES)" || { echo "complexity-tests: no *_test.go file has a //go:build line with the complexity tag" >&2; exit 1; }
+	@status=0; $(foreach p,$(COMPLEXITY_PACKAGES),\
+	tests='$(call complexity_tests,$(p))'; \
+	if [ -z "$$tests" ]; then echo "complexity-tests: no func Test in the tagged files of $(p)" >&2; status=1; \
+	else echo "go test -count=1 -timeout $(COMPLEXITY_TIMEOUT) -tags complexity -run '^($$tests)$$' ./$(p)"; \
+	go test -count=1 -timeout $(COMPLEXITY_TIMEOUT) -tags complexity -run "^($$tests)\$$" ./$(p) || status=1; fi;) \
+	exit $$status
+
+# fuzz-checkfilter: fuzz FuzzCheckFilter for FUZZTIME, which draws a tree from
+# the fuzzer's bytes and fails where check/filter admits a row check/resource
+# denies, or leaves out one that no rule of ADR-0099 leaves out. A failing input lands
+# in internal/regogen/testdata/fuzz/FuzzCheckFilter, where go test runs it
+# from then on. CI does not run it.
+FUZZTIME ?= 1m
+fuzz-checkfilter:
+	go test -run '^$$' -fuzz '^FuzzCheckFilter$$' -fuzztime $(FUZZTIME) ./internal/regogen/
 
 # jayway-suite-calls: run the tests of Jayway JsonPath with the agent in
 # testdata/jayway/recorder, which writes the path and the document of every
@@ -124,7 +168,7 @@ mutation-diff:
 	  base="$(MUTATION_BASE)"; \
 	  echo "mutation-diff: HEAD and $(MUTATION_BASE) have no merge base in this clone, so the diff starts at the tip of $(MUTATION_BASE) and takes in lines this branch did not change; in a shallow clone, run git fetch --unshallow first." >&2; \
 	fi; \
-	files=$$(git diff --name-only --no-color --diff-filter=d "$$base" -- '*.go' ':!:*_test.go' ':!:test/') || exit 2; \
+	files=$$(git diff --name-only --no-color --diff-filter=d "$$base" -- '*.go' ':!:*_test.go' ':!:test/' ':!:**/testdata/**') || exit 2; \
 	if [ -z "$$files" ]; then \
 	  echo "mutation-diff: no Go file outside test/ changed since $$base; nothing to mutate."; \
 	  exit 0; \
@@ -372,4 +416,4 @@ parity-logs:
 	kind export logs --name $(KIND_CLUSTER) $(E2E_ARTIFACTS)/parity/cluster
 	$(PARITY_KUBECTL) get events --sort-by=.lastTimestamp > $(E2E_ARTIFACTS)/parity/events.txt
 
-.PHONY: lint install-hooks test-jayway jayway-suite-calls mutation-diff e2e e2e-cluster e2e-images test-stand-files e2e-harness e2e-install e2e-suite e2e-restart e2e-logs e2e-down parity parity-harness parity-install parity-suite parity-restart parity-logs
+.PHONY: lint install-hooks test-jayway complexity-tests fuzz-checkfilter jayway-suite-calls mutation-diff e2e e2e-cluster e2e-images test-stand-files e2e-harness e2e-install e2e-suite e2e-restart e2e-logs e2e-down parity parity-harness parity-install parity-suite parity-restart parity-logs lint-go

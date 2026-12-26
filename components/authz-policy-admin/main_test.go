@@ -76,13 +76,13 @@ func TestBuild_ReportsWhatTheRunIs(t *testing.T) {
 	// names: a restart that silently served nothing would look the same in
 	// the log as one that loaded everything.
 	seeded := t.TempDir()
-	if err := os.WriteFile(filepath.Join(seeded, policiesFilePrefix+"BSS.json"), []byte(bssPolicies), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(seeded, scopeFileName(policiesFilePrefix, defaultTenant, "PARITY_A")), []byte(parityAPolicies), 0o644); err != nil {
 		t.Fatalf("seed file: %v", err)
 	}
 	for name, dataDir := range map[string]string{"with a data directory": seeded, "with none": ""} {
 		t.Run(name, func(t *testing.T) {
 			rec := records(t)
-			mux, addr, err := build(dataDir, "18090")
+			mux, addr, err := build(dataDir, "18090", defaultTenant, "false")
 			if err != nil {
 				t.Fatalf("build(%q) = %v", dataDir, err)
 			}
@@ -120,7 +120,7 @@ func assertReportsTheRun(t *testing.T, rec *reported, dataDir string) {
 	if !rec.contains("info", dataDir) {
 		t.Errorf("the run reported %v, want the directory the policies are kept in", rec.lines)
 	}
-	if !rec.contains("info", "BSS") {
+	if !rec.contains("info", "PARITY_A") {
 		t.Errorf("the run reported %v, want the domain it loaded from that directory", rec.lines)
 	}
 }
@@ -138,7 +138,7 @@ func TestBuild_RefusesADataDirectoryItCannotWrite(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
 
-	_, _, err := build(dir, "18090")
+	_, _, err := build(dir, "18090", defaultTenant, "false")
 	if err == nil {
 		t.Fatal("build over an unwritable data directory = nil, want an error")
 	}
@@ -304,13 +304,11 @@ func TestLogStop_RaisesOnlyTheLevelFatal(t *testing.T) {
 // answers before anything has been uploaded.
 func TestBuild_ServesTheExport(t *testing.T) {
 	records(t)
-	mux, _, err := build(t.TempDir(), "18090")
+	mux, _, err := build(t.TempDir(), "18090", defaultTenant, "false")
 	if err != nil {
 		t.Fatalf("build: %v", err)
 	}
-	if rec := do(t, mux, http.MethodGet, "/access/v3/config/policySets", ""); rec.Code != http.StatusOK {
-		t.Errorf("GET /access/v3/config/policySets = %d, want 200", rec.Code)
-	}
+	do(t, mux, http.MethodGet, "/access/v3/config/policySets", "", http.StatusOK)
 }
 
 // The chart always sets the port, and `docker run` of this image without one
@@ -335,4 +333,60 @@ func TestEnvOr(t *testing.T) {
 			t.Errorf("envOr on an unset variable = %q, want the fallback 18090", got)
 		}
 	})
+}
+
+// AUTHZ_POLICY_ADMIN_REQUIRE_DECLARED_PIPS reaches the policy upload in every
+// spelling the agent accepts for a boolean setting, and any other value stops
+// the start with a message that lists those spellings.
+func TestBuild_RequiresDeclaredPIPsWhenAsked(t *testing.T) {
+	records(t)
+	const body = `[{"component":"BILLING","resourceType":"INVOICE","operation":"READ","roles":["R"],` +
+		`"condition":"subject.dept == 'x'"}]`
+	for value, want := range map[string]int{
+		"true": http.StatusBadRequest, "TRUE": http.StatusBadRequest, " yes ": http.StatusBadRequest,
+		"on": http.StatusBadRequest, "1": http.StatusBadRequest,
+		"false": http.StatusOK, "No": http.StatusOK, "off": http.StatusOK, "0": http.StatusOK,
+	} {
+		mux, _, err := build("", "18090", defaultTenant, value)
+		if err != nil {
+			t.Fatalf("build(%q) = %v", value, err)
+		}
+		if rec := serve(mux, http.MethodPut, policiesPath+"billing", body, ""); rec.Code != want {
+			t.Errorf("with %q, PUT of a policy reading an undeclared PIP = %d %s, want %d", value, rec.Code, rec.Body, want)
+		}
+	}
+	for _, value := range []string{"sometimes", "t", "F"} {
+		want := fmt.Sprintf("AUTHZ_POLICY_ADMIN_REQUIRE_DECLARED_PIPS %q: expected one of true, false, yes, no, on, off, 1, 0", value)
+		if _, _, err := build("", "18090", defaultTenant, value); err == nil || err.Error() != want {
+			t.Errorf(`build with %q = %v, want the error %q`, value, err, want)
+		}
+	}
+	const blank = `AUTHZ_POLICY_ADMIN_REQUIRE_DECLARED_PIPS "": expected one of true, false, yes, no, on, off, 1, 0`
+	if _, _, err := build("", "18090", defaultTenant, " "); err == nil || err.Error() != blank {
+		t.Errorf(`build with the boolean " " = %v, want the error %q`, err, blank)
+	}
+	if _, _, err := build("", "18090", " ", "false"); err == nil ||
+		!strings.Contains(err.Error(), "AUTHZ_POLICY_ADMIN_DEFAULT_TENANT_ID") {
+		t.Errorf(`build with the default tenant ID " " = %v, want an error naming AUTHZ_POLICY_ADMIN_DEFAULT_TENANT_ID`, err)
+	}
+	if _, _, err := build("", "18090", " "+defaultTenant+" ", "false"); err != nil {
+		t.Errorf("build with the default tenant ID padded with spaces = %v, want no error", err)
+	}
+}
+
+// A default tenant ID names data files, so an ID that is not a legal tenant
+// stops the start.
+func TestBuild_RefusesADefaultTenantIDThatIsNotATenant(t *testing.T) {
+	records(t)
+	for _, id := range []string{"a/b", ".", "..", strings.Repeat("a", 65)} {
+		_, _, err := build("", "18090", id, "false")
+		const rule = `expected 1 to 64 ASCII letters, digits, dots, underscores, and dashes, other than "." and ".."`
+		if err == nil || !strings.Contains(err.Error(), "AUTHZ_POLICY_ADMIN_DEFAULT_TENANT_ID") ||
+			!strings.Contains(err.Error(), rule) {
+			t.Errorf("build with the default tenant ID %q = %v, want an error naming the variable and %q", id, err, rule)
+		}
+	}
+	if _, _, err := build("", "18090", strings.Repeat("a", 64), "false"); err != nil {
+		t.Errorf("build with a default tenant ID of 64 letters = %v, want no error", err)
+	}
 }

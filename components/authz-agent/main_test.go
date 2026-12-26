@@ -15,6 +15,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"errors"
@@ -26,7 +27,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -34,11 +38,17 @@ import (
 
 	"github.com/gofiber/fiber/v2"
 	"github.com/netcracker/qubership-core-lib-go/v3/logging"
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/valyala/fasthttp"
 
 	"authz-agent/components/authz-agent/internal/authn"
 	"authz-agent/components/authz-agent/internal/engine"
 	"authz-agent/components/authz-agent/internal/m2m"
 	"authz-agent/components/authz-agent/internal/pull"
+	"authz-agent/components/authz-agent/internal/server"
+	"authz-agent/components/authz-agent/internal/snapshot"
+	"authz-agent/internal/regobuiltins"
+	"authz-agent/internal/regogen"
 )
 
 type quiet struct{}
@@ -49,30 +59,78 @@ func (quiet) Warnf(string, ...any)  {}
 
 func newEngine(t *testing.T) *engine.Engine {
 	t.Helper()
-	eng, err := engine.New(engine.Options{Modules: map[string]string{"authorize.rego": "package authorize\n\nimport rego.v1\n\nallowed := true\n"}})
+	eng, err := engine.New(engine.Options{Modules: map[string]string{"identity.rego": "package identity\n\nimport rego.v1\n\nallowed := true\n"}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	return eng
 }
 
-// TestReport: the report is healthy but not loaded while the policies have
-// not loaded, unhealthy with the trusted providers' reason when their
-// bootstrap failed, and healthy and loaded once both are in order; a
-// disabled pull counts as loaded.
+// refusingLoader refuses tenant a, which has no previous snapshot, on every
+// load.
+type refusingLoader struct{}
+
+func (refusingLoader) LoadSnapshots(context.Context, []byte, []byte) error {
+	return &snapshot.RejectedTenantsError{Tenants: []snapshot.TenantRejection{{Tenant: "a", Stage: "compile", Reason: "broken"}}}
+}
+
+func TestReportNamesTheTenantsWithoutASnapshot(t *testing.T) {
+	src := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	defer src.Close()
+	p := pull.New(pull.Config{SourceURL: src.URL, Interval: time.Hour, Snapshots: refusingLoader{}}, nil, quiet{})
+	if err := p.PullNow(context.Background()); err != nil {
+		t.Fatalf("PullNow() = %v", err)
+	}
+
+	r := report(nil, p, snapshot.New(snapshot.Config{}, nil, quiet{}), newDefaultTenant("default", "", quiet{}))
+
+	if r.Loaded || !reflect.DeepEqual(r.Waiting, []string{"a"}) {
+		t.Errorf("report = %+v, want not loaded and waiting for [a]", r)
+	}
+}
+
+// The report carries the health of every tenant of the registry's last
+// load, which the public /health counts and the internal one lists.
+func TestReportCarriesTheHealthOfTheSnapshots(t *testing.T) {
+	tab, err := regogen.DefaultTable()
+	if err != nil {
+		t.Fatalf("DefaultTable: %v", err)
+	}
+	snaps := snapshot.New(snapshot.Config{}, tab, quiet{})
+	sets := []byte(`{"policySets": [{"policySetId": "s-a", "name": "s", "status": "ACTIVE", "tenantId": "a",
+		"target": "true", "combiningAlgorithm": "DENY_UNLESS_PERMIT", "policies": []}]}`)
+	if _, err := snaps.Load(context.Background(), sets, []byte(`{"pips": []}`)); err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+
+	r := report(nil, pull.New(pull.Config{}, nil, quiet{}), snaps, newDefaultTenant("default", "", quiet{}))
+
+	if r.Snapshots == nil || len(r.Snapshots.Tenants) != 1 || r.Snapshots.Tenants[0].Tenant != "a" || !r.Snapshots.Tenants[0].Ready {
+		t.Errorf("report().Snapshots = %+v, want the health of the registry with tenant a ready", r.Snapshots)
+	}
+}
+
+// The report is healthy but not loaded while the policies have not loaded,
+// unhealthy with the trusted providers' reason when their bootstrap failed,
+// and healthy and loaded once both are in order; a disabled pull counts as
+// loaded.
 func TestReport(t *testing.T) {
 	eng := newEngine(t)
-	idle := pull.New(pull.Config{}, eng, nil, quiet{})
-	if r := report(nil, idle); !r.Healthy || r.Loaded {
+	idle := pull.New(pull.Config{}, nil, quiet{})
+	snaps := snapshot.New(snapshot.Config{}, nil, quiet{})
+	noLookup := newDefaultTenant("default", "", quiet{})
+	if r := report(nil, idle, snaps, noLookup); !r.Healthy || r.Loaded {
 		t.Errorf("report before any pull = %+v, want healthy and not loaded", r)
 	}
 	idle.Run(context.Background())
-	if r := report(nil, idle); !r.Healthy || !r.Loaded || r.Message != "" || r.Conversion != nil {
-		t.Errorf("report with the pull disabled = %+v, want healthy and loaded without counts", r)
+	if r := report(nil, idle, snaps, noLookup); !r.Healthy || !r.Loaded || r.Message != "" {
+		t.Errorf("report with the pull disabled = %+v, want healthy and loaded", r)
 	}
 	providers := authn.New(authn.Config{File: filepath.Join(t.TempDir(), "absent.json")}, eng, quiet{})
 	providers.Bootstrap(context.Background())
-	r := report(providers, idle)
+	r := report(providers, idle, snaps, noLookup)
 	if r.Healthy || r.Message != "trusted providers configuration is invalid" || r.ConfigError == "" {
 		t.Errorf("report with a broken providers file = %+v, want unhealthy with the configuration error", r)
 	}
@@ -82,27 +140,30 @@ func TestReport(t *testing.T) {
 	}
 	providers = authn.New(authn.Config{File: file}, eng, quiet{})
 	providers.Bootstrap(context.Background())
-	if r := report(providers, idle); !r.Healthy || !r.Loaded {
+	if r := report(providers, idle, snaps, noLookup); !r.Healthy || !r.Loaded {
 		t.Errorf("report with no providers and the pull disabled = %+v, want healthy and loaded", r)
+	}
+	if r := report(nil, idle, snaps, newDefaultTenant("acme", "http://tenant-manager.invalid", quiet{})); r.UnresolvedTenant != "acme" {
+		t.Errorf("report before tenant-manager resolves the default tenant = %+v, want UnresolvedTenant acme", r)
 	}
 }
 
 // TestNewPuller_ReturnsWhileTheTokenSourceRunsUntilCtxEnds: the token source
-// is observed through data.m2m.bearerToken. While ctx lasts, a change of the
+// is observed through Bearer(). While ctx lasts, a change of the
 // file reaches it within one WatchInterval; a change made after ctx ended
 // does not.
 func TestNewPuller_ReturnsWhileTheTokenSourceRunsUntilCtxEnds(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		eng := newEngine(t)
 		file := filepath.Join(t.TempDir(), "token")
 		writeToken(t, file, "first")
 		cfg := config{M2M: m2m.Config{Origin: m2m.FromFile, TokenFile: file, WatchInterval: time.Second}}
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 
+		tokens := m2m.New(cfg.M2M, logger)
 		returned := make(chan struct{})
 		go func() {
-			newPuller(ctx, cfg, eng)
+			newPuller(ctx, cfg.Pull, tokens)
 			close(returned)
 		}()
 		synctest.Wait()
@@ -111,15 +172,15 @@ func TestNewPuller_ReturnsWhileTheTokenSourceRunsUntilCtxEnds(t *testing.T) {
 		default:
 			t.Fatal("newPuller has not returned with the token source running")
 		}
-		if got := m2mToken(t, eng); got != "first" {
-			t.Errorf("data.m2m.bearerToken after newPuller = %q, want %q", got, "first")
+		if got, _ := tokens.Bearer(); got != "first" {
+			t.Errorf("Bearer() after newPuller = %q, want %q", got, "first")
 		}
 
 		writeToken(t, file, "second")
 		time.Sleep(time.Second)
 		synctest.Wait()
-		if got := m2mToken(t, eng); got != "second" {
-			t.Errorf("data.m2m.bearerToken one interval after the file changed = %q, want %q", got, "second")
+		if got, _ := tokens.Bearer(); got != "second" {
+			t.Errorf("Bearer() one interval after the file changed = %q, want %q", got, "second")
 		}
 
 		cancel()
@@ -127,8 +188,8 @@ func TestNewPuller_ReturnsWhileTheTokenSourceRunsUntilCtxEnds(t *testing.T) {
 		writeToken(t, file, "third")
 		time.Sleep(time.Second)
 		synctest.Wait()
-		if got := m2mToken(t, eng); got != "second" {
-			t.Errorf("data.m2m.bearerToken one interval after ctx ended and the file changed = %q, want %q", got, "second")
+		if got, _ := tokens.Bearer(); got != "second" {
+			t.Errorf("Bearer() one interval after ctx ended and the file changed = %q, want %q", got, "second")
 		}
 	})
 }
@@ -159,7 +220,7 @@ func TestNewPuller_FetchesWithTheTokenFromTheFile(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	puller := newPuller(ctx, cfg, newEngine(t))
+	puller := newPuller(ctx, cfg.Pull, m2m.New(cfg.M2M, logger))
 	go puller.Run(ctx)
 	select {
 	case got := <-authorization:
@@ -177,18 +238,6 @@ func writeToken(t *testing.T, file, token string) {
 	if err := os.WriteFile(file, []byte(token), 0o600); err != nil {
 		t.Fatal(err)
 	}
-}
-
-// m2mToken returns data.m2m.bearerToken from eng, or "" while it is
-// undefined.
-func m2mToken(t *testing.T, eng *engine.Engine) string {
-	t.Helper()
-	value, _, err := eng.Eval(context.Background(), []string{"m2m", "bearerToken"}, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	token, _ := value.(string)
-	return token
 }
 
 // The agent runs as a child process of this test binary, which calls main
@@ -374,17 +423,18 @@ func TestLogStop_RaisesOnlyTheLevelFatal(t *testing.T) {
 }
 
 // TestServeUntilShutdown_WaitsForARequestInItsHandler: the shutdown gives a
-// handler still running five seconds to return, so a rolling restart does not
-// cut off a check that finishes within them.
+// handler still running ten seconds to return, the time ADR-0101 R31 sets, so
+// a rolling restart does not cut off a check that waits for slow PIPs.
 func TestServeUntilShutdown_WaitsForARequestInItsHandler(t *testing.T) {
+	t.Parallel()
 	var finished atomic.Bool
 	handling := make(chan struct{})
 	app := fiber.New()
 	app.Get("/slow", func(c *fiber.Ctx) error {
 		close(handling)
-		// Still in the handler when the shutdown starts, as a bulk check of
-		// 3000 resources or one waiting on a PIP would be.
-		time.Sleep(200 * time.Millisecond)
+		// Still in the handler when the shutdown starts, as a check that
+		// waits for four PIP calls in turn would be.
+		time.Sleep(7 * time.Second)
 		finished.Store(true)
 		return c.SendString("ok")
 	})
@@ -400,9 +450,11 @@ func TestServeUntilShutdown_WaitsForARequestInItsHandler(t *testing.T) {
 	go func() {
 		defer close(requested)
 		resp, err := http.Get("http://" + socket.Addr().String() + "/slow")
-		if err == nil {
-			_ = resp.Body.Close()
+		if err != nil {
+			t.Errorf("GET /slow: %v", err)
+			return
 		}
+		_ = resp.Body.Close()
 	}()
 
 	<-handling
@@ -415,10 +467,103 @@ func TestServeUntilShutdown_WaitsForARequestInItsHandler(t *testing.T) {
 		if !finished.Load() {
 			t.Error("serveUntilShutdown returned with the request still in its handler")
 		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("serveUntilShutdown has not returned ten seconds after the shutdown")
+	case <-time.After(13 * time.Second):
+		t.Fatal("serveUntilShutdown has not returned thirteen seconds after the shutdown")
 	}
 	<-requested
+}
+
+// The surfaces share the ten seconds: one that waits for its own ten after the
+// other's would keep the process for twenty.
+func TestServeUntilShutdown_ReturnsAfterTenSecondsWithARequestHangingOnEachSurface(t *testing.T) {
+	t.Parallel()
+	hanging := serveHanging(t)
+	hanging.shutdown()
+	select {
+	case <-hanging.done:
+	case <-time.After(13 * time.Second):
+		t.Fatal("serveUntilShutdown has not returned thirteen seconds after the shutdown")
+	}
+}
+
+// Each surface stops accepting connections while the requests of both are
+// still in their handlers: one that closes only after the other has drained
+// keeps accepting requests for as long as the other's last one takes.
+func TestServeUntilShutdown_ClosesBothSurfacesWithARequestHangingOnEach(t *testing.T) {
+	t.Parallel()
+	hanging := serveHanging(t)
+	hanging.shutdown()
+	// well inside shutdownTimeout, which ends the drain of the hanging requests
+	deadline := time.Now().Add(5 * time.Second)
+	for _, address := range hanging.addresses {
+		for {
+			conn, err := net.DialTimeout("tcp", address, time.Second)
+			if err != nil {
+				break
+			}
+			_ = conn.Close()
+			if time.Now().After(deadline) {
+				t.Fatalf("%s still accepts connections five seconds after the shutdown", address)
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+	}
+}
+
+// hangingServer is serveUntilShutdown over a public and an internal surface,
+// each with a request held in its handler until the test ends.
+type hangingServer struct {
+	// addresses are those of the public and the internal surface.
+	addresses []string
+	// shutdown ends the context serveUntilShutdown runs under.
+	shutdown context.CancelFunc
+	// done receives what serveUntilShutdown returns.
+	done <-chan bool
+}
+
+// serveHanging starts a [hangingServer] and returns once both requests are in
+// their handlers.
+func serveHanging(t *testing.T) hangingServer {
+	t.Helper()
+	release := make(chan struct{})
+	var handling sync.WaitGroup
+	var surfaces []surface
+	var addresses []string
+	for _, name := range []string{"public", "internal"} {
+		app := fiber.New()
+		handling.Add(1)
+		app.Get("/stuck", func(c *fiber.Ctx) error {
+			handling.Done()
+			<-release
+			return nil
+		})
+		socket, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		surfaces = append(surfaces, surface{name, app, socket})
+		addresses = append(addresses, socket.Addr().String())
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan bool, 1)
+	go func() { done <- serveUntilShutdown(ctx, cancel, surfaces) }()
+	var requests sync.WaitGroup
+	for _, address := range addresses {
+		requests.Go(func() {
+			if resp, err := http.Get("http://" + address + "/stuck"); err == nil {
+				_ = resp.Body.Close()
+			}
+		})
+	}
+	// the handlers return and the clients finish
+	t.Cleanup(func() {
+		close(release)
+		requests.Wait()
+	})
+
+	handling.Wait()
+	return hangingServer{addresses: addresses, shutdown: cancel, done: done}
 }
 
 // freeAddress returns a loopback address that no socket holds when it
@@ -533,4 +678,222 @@ func waitForBody(t *testing.T, url string) string {
 	}
 	t.Fatalf("GET %s did not answer 200 within five seconds; last: %v", url, last)
 	return ""
+}
+
+// recordingRegisterer keeps the collectors registered on it.
+type recordingRegisterer struct {
+	collectors []prometheus.Collector
+}
+
+func (r *recordingRegisterer) Register(c prometheus.Collector) error {
+	r.collectors = append(r.collectors, c)
+	return nil
+}
+
+func (r *recordingRegisterer) MustRegister(cs ...prometheus.Collector) {
+	r.collectors = append(r.collectors, cs...)
+}
+
+func (r *recordingRegisterer) Unregister(prometheus.Collector) bool { return false }
+
+// The metrics the README promises on /prometheus are registered by the
+// wiring main runs, not only defined by their packages.
+func TestRegisterMetrics_RegistersEveryFamilyTheREADMENames(t *testing.T) {
+	reg := &recordingRegisterer{}
+	srv := server.Register(fiber.New(), newEngine(t), server.Options{Log: logger})
+	registerMetrics(reg, snapshot.New(snapshot.Config{}, nil, quiet{}), pull.New(pull.Config{}, nil, quiet{}),
+		regobuiltins.NewPIPLog(quiet{}), srv)
+
+	descs := make(chan *prometheus.Desc, 64)
+	for _, c := range reg.collectors {
+		c.Describe(descs)
+	}
+	close(descs)
+	var got []string
+	for d := range descs {
+		// a Desc shows its name only in its String form: Desc{fqName: "x", ...}
+		_, rest, _ := strings.Cut(d.String(), `fqName: "`)
+		name, _, _ := strings.Cut(rest, `"`)
+		got = append(got, name)
+	}
+	slices.Sort(got)
+	want := []string{
+		"authz_agent_filters_refused_total",
+		"authz_agent_handler_panics_total",
+		"authz_agent_pip_answers_refused_total",
+		"authz_agent_pip_calls_total",
+		"authz_agent_pip_redirects_total",
+		"authz_agent_policy_last_successful_pull_timestamp_seconds",
+		"authz_agent_policy_tenants",
+		"authz_agent_policy_tenants_failing",
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("registered families = %q, want %q", got, want)
+	}
+}
+
+// A request to either port with a body of 4 MiB reaches its handler, and one
+// byte more gets 413.
+func TestBothPortsAnswerABodyOverMaxRequestBodyWith413(t *testing.T) {
+	for name, cfg := range map[string]fiber.Config{"internal": internalConfig(), "public": publicConfig()} {
+		for _, tc := range []struct {
+			size int
+			want int
+		}{{maxRequestBody, http.StatusOK}, {maxRequestBody + 1, http.StatusRequestEntityTooLarge}} {
+			t.Run(fmt.Sprintf("%s, %d bytes", name, tc.size), func(t *testing.T) {
+				app := fiber.New(cfg)
+				app.Post("/echo", func(c *fiber.Ctx) error { return c.SendString(fmt.Sprint(len(c.Body()))) })
+				socket, err := net.Listen("tcp", "127.0.0.1:0")
+				if err != nil {
+					t.Fatal(err)
+				}
+				go func() { _ = app.Listener(socket) }()
+				t.Cleanup(func() { _ = app.Shutdown() })
+				conn, err := net.Dial("tcp", socket.Addr().String())
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = conn.Close() })
+				// the server may answer 413 and close before it reads the
+				// body, so the body is written apart from the answer read
+				go func() {
+					_, _ = fmt.Fprintf(conn, "POST /echo HTTP/1.1\r\nHost: agent\r\nContent-Length: %d\r\n\r\n%s",
+						tc.size, strings.Repeat("a", tc.size))
+				}()
+				resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = resp.Body.Close() })
+				if resp.StatusCode != tc.want {
+					t.Errorf("status of a body of %d bytes = %d, want %d", tc.size, resp.StatusCode, tc.want)
+				}
+			})
+		}
+	}
+}
+
+// The limit of the port bounds the body after each coding the public port
+// undoes.
+func TestThePublicPortLimitsTheBodyAfterEachDecoding(t *testing.T) {
+	public := fiber.New(publicConfig())
+	server.Register(fiber.New(internalConfig()), nil, server.Options{}).RegisterPublic(public)
+	for _, tc := range []struct {
+		encoding string
+		encode   func([]byte, []byte) []byte
+	}{
+		{"gzip", fasthttp.AppendGzipBytes},
+		{"deflate", fasthttp.AppendDeflateBytes},
+		{"br", fasthttp.AppendBrotliBytes},
+		{"brotli", fasthttp.AppendBrotliBytes},
+		{"gzip, deflate", func(dst, src []byte) []byte {
+			return fasthttp.AppendDeflateBytes(dst, fasthttp.AppendGzipBytes(nil, src))
+		}},
+		{"gzip, gzip", func(dst, src []byte) []byte {
+			return fasthttp.AppendGzipBytes(dst, fasthttp.AppendGzipBytes(nil, src))
+		}},
+	} {
+		for _, size := range []int{maxRequestBody, maxRequestBody + 1} {
+			payload := tc.encode(nil, []byte("[]"+strings.Repeat(" ", size-2)))
+			t.Run(fmt.Sprintf("%s %d bytes", tc.encoding, size), func(t *testing.T) {
+				req := httptest.NewRequest(http.MethodPost, "/access/v1/check/resource/bulk/operations", bytes.NewReader(payload))
+				req.Header.Set("Content-Encoding", tc.encoding)
+				resp, err := public.Test(req, 5000)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer func() { _ = resp.Body.Close() }()
+				want := http.StatusOK
+				if size > maxRequestBody {
+					want = http.StatusRequestEntityTooLarge
+				}
+				if resp.StatusCode != want {
+					t.Errorf("POST = %d, want %d", resp.StatusCode, want)
+				}
+			})
+		}
+	}
+}
+
+func TestAnOversizedIntermediateBodyIsRefusedBeforeTheNextDecoding(t *testing.T) {
+	app := fiber.New(publicConfig())
+	server.Register(fiber.New(internalConfig()), nil, server.Options{}).RegisterPublic(app)
+	for _, tc := range []struct {
+		name    string
+		payload []byte
+		want    int
+	}{
+		{"a second encoding that cannot be read", []byte("[]"), http.StatusBadRequest},
+		{"a body too large to decode again", bytes.Repeat([]byte(" "), maxRequestBody+1), http.StatusRequestEntityTooLarge},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := fasthttp.AppendGzipBytes(nil, tc.payload)
+			req := httptest.NewRequest(http.MethodPost, "/access/v1/check/resource/bulk/operations", bytes.NewReader(body))
+			req.Header.Set("Content-Encoding", "gzip, gzip")
+			resp, err := app.Test(req, 5000)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = resp.Body.Close() }()
+			if resp.StatusCode != tc.want {
+				t.Errorf("POST with a second gzip step = %d, want %d", resp.StatusCode, tc.want)
+			}
+		})
+	}
+}
+
+func TestThePublicPortMatchesTheExactPath(t *testing.T) {
+	app := fiber.New(publicConfig())
+	server.Register(fiber.New(internalConfig()), nil, server.Options{}).RegisterPublic(app)
+	for _, tc := range []struct {
+		path string
+		want int
+	}{
+		{"/api-version", http.StatusOK},
+		{"/API-version", http.StatusNotFound},
+		{"/api-version/", http.StatusNotFound},
+	} {
+		resp, err := app.Test(httptest.NewRequest(http.MethodGet, tc.path, nil))
+		if err != nil {
+			t.Fatalf("GET %s: %v", tc.path, err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != tc.want {
+			t.Errorf("GET %s = %d, want %d", tc.path, resp.StatusCode, tc.want)
+		}
+	}
+}
+
+func TestBothPortsSetTheRequestLimitsAndBufferOwnership(t *testing.T) {
+	for port, cfg := range map[string]fiber.Config{"internal": internalConfig(), "public": publicConfig()} {
+		if cfg.BodyLimit != maxRequestBody {
+			t.Errorf("%s port has BodyLimit=%d, want %d", port, cfg.BodyLimit, maxRequestBody)
+		}
+		if !cfg.Immutable {
+			t.Errorf("%s port has Immutable=false, want true so request data outlives the Fiber buffer", port)
+		}
+	}
+}
+
+// The calls of the sources get the timeout of AUTHZ_PIP_TIMEOUT, not the
+// limits of the default transport, which ends a TLS handshake after 10
+// seconds and keeps 2 idle connections per host.
+func TestSourceHTTP_GivesTheTransportTheTimeoutOfTheCalls(t *testing.T) {
+	log := regobuiltins.NewPIPLog(nil)
+
+	h := sourceHTTP(nil, 61*time.Second, log)
+
+	tr, ok := h.Transport.(*http.Transport)
+	if !ok {
+		t.Fatalf("Transport = %T, want *http.Transport", h.Transport)
+	}
+	if h.Timeout != 61*time.Second || tr.TLSHandshakeTimeout != 61*time.Second {
+		t.Errorf("Timeout = %s and TLSHandshakeTimeout = %s, want 61s for both", h.Timeout, tr.TLSHandshakeTimeout)
+	}
+	if tr.MaxIdleConnsPerHost != tr.MaxIdleConns {
+		t.Errorf("MaxIdleConnsPerHost = %d, want MaxIdleConns = %d", tr.MaxIdleConnsPerHost, tr.MaxIdleConns)
+	}
+	if h.Log != log || h.TimeoutSetting != "AUTHZ_PIP_TIMEOUT" {
+		t.Errorf("Log = %p and TimeoutSetting = %q, want %p and AUTHZ_PIP_TIMEOUT", h.Log, h.TimeoutSetting, log)
+	}
 }

@@ -19,25 +19,39 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
 	"time"
 )
 
-// File layout under the data directory. Policies and PIPs are stored per domain,
-// under the domain name taken from the request path, because that is how
-// access-control scopes them: `PUT .../domainPolicies/BSS` must not disturb what
-// was uploaded for OSS. Each file holds the raw bytes of the last successful
-// upload for its domain, so `cat policies-BSS.json` in a running Pod returns
-// exactly what the caller sent, and a restart re-parses it through the same code
-// path as the original request.
+// File layout under the data directory. Policies and PIPs are stored per
+// tenant and domain, under the domain name taken from the request path,
+// because that is how access-control scopes them: `PUT
+// .../domainPolicies/PARITY_A` must not disturb what the same tenant uploaded
+// for PARITY_B. Each collection is the file [scopeFileName] names,
+// <prefix><tenant>@<domain>.json for every tenant, the default one included.
+// It holds the last successful upload as the caller sent it, or as the stub
+// rewrote it where it turned a number or a boolean into its text or trimmed
+// a PIP enum, so `cat` on it in a running Pod shows what was uploaded. A
+// restart binds it as an upload is bound, but does not run the checks of an
+// upload again: a file an earlier build wrote may hold what those checks now
+// refuse.
+
 // unreadableFile reports a file the store found and could not read, which
 // leaves the domain it holds out of what the stub serves.
 const unreadableFile = "cannot read %s: %v"
+
+// unnamedFile is the warning for a data file whose name holds no tenant,
+// <prefix><domain>.json, as v0.1.0 of the stub named the files of its default
+// tenant. The store does not read such a file.
+const unnamedFile = "not reading %s: its name holds no tenant; the store reads %s<tenant>@<domain>.json, " +
+	"and a collection written by v0.1.0 of the stub has to be uploaded again"
 
 const (
 	policiesFilePrefix = "policies-"
@@ -52,8 +66,30 @@ const (
 // rejected rather than sanitised into something the caller did not ask for.
 var domainPattern = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
 
+// idRule states what [validDomain] accepts, for the message of a refusal.
+const idRule = `1 to 64 ASCII letters, digits, dots, underscores, and dashes, other than "." and ".."`
+
 func validDomain(domain string) bool {
 	return domainPattern.MatchString(domain) && domain != "." && domain != ".."
+}
+
+// defaultTenant is the ID of the default tenant when
+// AUTHZ_POLICY_ADMIN_DEFAULT_TENANT_ID is not set.
+const defaultTenant = "default"
+
+// scopeKey is the key of the collection that one tenant uploaded for one
+// domain, tenant/domain. access-control keeps the collections of two tenants
+// apart, so a PUT for a domain replaces only what the same tenant uploaded
+// for it. Neither a tenant nor a domain may contain the slash.
+func scopeKey(tenant, domain string) string {
+	return tenant + "/" + domain
+}
+
+// scopeFileName is the data file of a collection,
+// <prefix><tenant>@<domain>.json, so that the tenant of a file is on disk
+// rather than inferred from the default tenant the stub runs with.
+func scopeFileName(prefix, tenant, domain string) string {
+	return prefix + tenant + "@" + domain + ".json"
 }
 
 // persistedState is diagnostic metadata written next to the data files. Only
@@ -68,7 +104,7 @@ type persistedState struct {
 	UpdatedAt     string `json:"updatedAt"`
 }
 
-// store holds the simplified policies and PIPs the stub serves, keyed by domain,
+// store holds the simplified policies and PIPs the stub serves, keyed by tenant and domain,
 // and — when a data directory is configured — mirrors them to local disk so they
 // survive a container restart.
 //
@@ -81,6 +117,9 @@ type persistedState struct {
 // volume and could collide with a hash a running agent has already applied.
 type store struct {
 	dataDir string // empty = in-memory only
+	// defaultTenant is the ID of the tenant of an upload that names none.
+	// The tenant of every item is the tenantId the export gives it.
+	defaultTenant string
 
 	mu           sync.RWMutex
 	policies     map[string][]simplifiedPolicy
@@ -90,18 +129,20 @@ type store struct {
 	revision     int
 }
 
-// newStore builds a store and, when dataDir is non-empty, prepares the
-// directory and loads any previously persisted content.
+// newStore builds a store whose default tenant is defaultTenantID and, when
+// dataDir is non-empty, prepares the directory and loads any previously
+// persisted content.
 //
 // A configured but unusable directory is fatal to the caller (an error is
 // returned): a stub that answers 200 to every upload and then loses the data on
 // the next reschedule is worse than a Pod that fails to start with the
 // directory and uid named in its logs.
-func newStore(dataDir string) (*store, error) {
+func newStore(dataDir, defaultTenantID string) (*store, error) {
 	s := &store{
-		dataDir:  dataDir,
-		policies: map[string][]simplifiedPolicy{},
-		pips:     map[string][]simplifiedPIP{},
+		dataDir:       dataDir,
+		defaultTenant: defaultTenantID,
+		policies:      map[string][]simplifiedPolicy{},
+		pips:          map[string][]simplifiedPIP{},
 	}
 
 	if dataDir == "" {
@@ -133,13 +174,13 @@ func (s *store) loadFromDisk() {
 			logger.Errorf(unreadableFile, f.path, err)
 			continue
 		}
-		var items []simplifiedPolicy
-		if err := json.Unmarshal(raw, &items); err != nil {
+		items, err := bindPolicies(raw)
+		if err != nil {
 			logger.Errorf("%s is malformed, skipping domain %q: %v", f.path, f.domain, err)
 			continue
 		}
-		s.policies[f.domain] = normalizePolicies(items)
-		logger.Infof("loaded %d policies for domain %q from %s", len(items), f.domain, f.path)
+		s.policies[scopeKey(f.tenant, f.domain)] = withPolicyScope(normalizePolicies(items), f.tenant, f.domain)
+		logger.Infof("loaded %d policies of tenant %q for domain %q from %s", len(items), f.tenant, f.domain, f.path)
 	}
 	for _, f := range globDomainFiles(s.dataDir, pipsFilePrefix) {
 		raw, err := os.ReadFile(f.path)
@@ -147,13 +188,13 @@ func (s *store) loadFromDisk() {
 			logger.Errorf(unreadableFile, f.path, err)
 			continue
 		}
-		var items []simplifiedPIP
-		if err := json.Unmarshal(raw, &items); err != nil {
+		items, err := bindPIPs(raw)
+		if err != nil {
 			logger.Errorf("%s is malformed, skipping domain %q: %v", f.path, f.domain, err)
 			continue
 		}
-		s.pips[f.domain] = normalizePIPs(items)
-		logger.Infof("loaded %d PIPs for domain %q from %s", len(items), f.domain, f.path)
+		s.pips[scopeKey(f.tenant, f.domain)] = withPIPTenant(normalizePIPs(items), f.tenant)
+		logger.Infof("loaded %d PIPs of tenant %q for domain %q from %s", len(items), f.tenant, f.domain, f.path)
 	}
 	if raw, ok := readIfPresent(s.dataDir, stateFileName); ok {
 		var st persistedState
@@ -166,19 +207,20 @@ func (s *store) loadFromDisk() {
 	s.rehashLocked()
 }
 
-// SetDomainPolicies replaces the policy collection of one domain. raw is the
-// request body, stored verbatim.
-func (s *store) SetDomainPolicies(domain string, items []simplifiedPolicy, raw []byte) error {
+// SetDomainPolicies replaces the policy collection that tenant uploaded for
+// domain. raw is the upload as [handlePutDomainPolicies] stores it.
+func (s *store) SetDomainPolicies(tenant, domain string, items []simplifiedPolicy, raw []byte) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	previous, existed := s.policies[domain]
-	s.policies[domain] = normalizePolicies(items)
-	if err := s.commitLocked(policiesFilePrefix+domain+".json", raw); err != nil {
+	key := scopeKey(tenant, domain)
+	previous, existed := s.policies[key]
+	s.policies[key] = withPolicyScope(normalizePolicies(items), tenant, domain)
+	if err := s.commitLocked(scopeFileName(policiesFilePrefix, tenant, domain), raw); err != nil {
 		if existed {
-			s.policies[domain] = previous
+			s.policies[key] = previous
 		} else {
-			delete(s.policies, domain)
+			delete(s.policies, key)
 		}
 		s.rehashLocked()
 		return err
@@ -186,18 +228,19 @@ func (s *store) SetDomainPolicies(domain string, items []simplifiedPolicy, raw [
 	return nil
 }
 
-// SetDomainPIPs replaces the PIP collection of one domain.
-func (s *store) SetDomainPIPs(domain string, items []simplifiedPIP, raw []byte) error {
+// SetDomainPIPs replaces the PIP collection that tenant uploaded for domain.
+func (s *store) SetDomainPIPs(tenant, domain string, items []simplifiedPIP, raw []byte) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	previous, existed := s.pips[domain]
-	s.pips[domain] = normalizePIPs(items)
-	if err := s.commitLocked(pipsFilePrefix+domain+".json", raw); err != nil {
+	key := scopeKey(tenant, domain)
+	previous, existed := s.pips[key]
+	s.pips[key] = withPIPTenant(normalizePIPs(items), tenant)
+	if err := s.commitLocked(scopeFileName(pipsFilePrefix, tenant, domain), raw); err != nil {
 		if existed {
-			s.pips[domain] = previous
+			s.pips[key] = previous
 		} else {
-			delete(s.pips, domain)
+			delete(s.pips, key)
 		}
 		s.rehashLocked()
 		return err
@@ -241,18 +284,49 @@ func (s *store) commitLocked(fileName string, raw []byte) error {
 	return nil
 }
 
-// DomainPolicies returns one domain's policies; an unknown domain reads as empty,
-// the same answer access-control gives for a domain nobody has uploaded yet.
-func (s *store) DomainPolicies(domain string) []simplifiedPolicy {
+// TenantPIPs returns the PIPs tenant declared, keyed by domain.
+func (s *store) TenantPIPs(tenant string) map[string][]simplifiedPIP {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return normalizePolicies(s.policies[domain])
+	out := map[string][]simplifiedPIP{}
+	for key, items := range s.pips {
+		if domain, ok := keyDomain(key, tenant); ok {
+			out[domain] = items
+		}
+	}
+	return out
 }
 
-func (s *store) DomainPIPs(domain string) []simplifiedPIP {
+// TenantPIPNames returns the names of the PIPs tenant declared in any domain.
+func (s *store) TenantPIPNames(tenant string) map[string]bool {
+	names := map[string]bool{}
+	for _, items := range s.TenantPIPs(tenant) {
+		for _, p := range items {
+			names[p.Name] = true
+		}
+	}
+	return names
+}
+
+// keyDomain returns the domain of the collection key when tenant uploaded
+// it, the inverse of [scopeKey].
+func keyDomain(key, tenant string) (string, bool) {
+	return strings.CutPrefix(key, tenant+"/")
+}
+
+// DomainPolicies returns the policies tenant uploaded for domain; an unknown
+// domain reads as empty, the same answer access-control gives for a domain
+// nobody has uploaded yet.
+func (s *store) DomainPolicies(tenant, domain string) []simplifiedPolicy {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return normalizePIPs(s.pips[domain])
+	return normalizePolicies(s.policies[scopeKey(tenant, domain)])
+}
+
+func (s *store) DomainPIPs(tenant, domain string) []simplifiedPIP {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return normalizePIPs(s.pips[scopeKey(tenant, domain)])
 }
 
 // Policies returns the union of every domain's policies and its content hash.
@@ -277,26 +351,25 @@ func (s *store) Status() (policiesHash, pipsHash string, revision int) {
 	return s.policiesHash, s.pipsHash, s.revision
 }
 
-// Domains lists the domains that have any content, for the startup log.
+// Domains lists the domains that have any content, as tenant/domain for a
+// tenant other than the default one, for the startup log.
 func (s *store) Domains() []string {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	seen := map[string]bool{}
-	for d := range s.policies {
-		seen[d] = true
-	}
-	for d := range s.pips {
-		seen[d] = true
+	for _, key := range slices.Concat(slices.Collect(maps.Keys(s.policies)), slices.Collect(maps.Keys(s.pips))) {
+		if domain, ok := keyDomain(key, s.defaultTenant); ok {
+			key = domain
+		}
+		seen[key] = true
 	}
 	return sortedKeys(seen)
 }
 
 // ── Merging and hashing ───────────────────────────────────────────────────────
 
-// mergedPoliciesLocked flattens the per-domain map in sorted domain order.
-// Deterministic order matters twice over: the hash is computed from this view, so
-// map iteration order would make it flap, and a stable export keeps the OPA data
-// document stable across pulls that changed nothing.
+// mergedPoliciesLocked flattens the per-tenant, per-domain map in sorted key
+// order, so that the export stays the same across pulls that changed nothing.
 func (s *store) mergedPoliciesLocked() []simplifiedPolicy {
 	out := []simplifiedPolicy{}
 	for _, d := range sortedKeysOfPolicies(s.policies) {
@@ -313,9 +386,12 @@ func (s *store) mergedPIPsLocked() []simplifiedPIP {
 	return out
 }
 
+// rehashLocked hashes each collection under its key: the tenant of an item is
+// not part of its JSON, and moving a collection to another tenant changes the
+// export.
 func (s *store) rehashLocked() {
-	s.policiesHash = hashItems(s.mergedPoliciesLocked())
-	s.pipsHash = hashItems(s.mergedPIPsLocked())
+	s.policiesHash = hashItems(s.policies)
+	s.pipsHash = hashItems(s.pips)
 }
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
@@ -336,6 +412,21 @@ func hashItems(v any) string {
 	return hex.EncodeToString(sum[:])[:16]
 }
 
+func withPolicyScope(items []simplifiedPolicy, tenant, domain string) []simplifiedPolicy {
+	for i := range items {
+		items[i].Tenant = tenant
+		items[i].Domain = domain
+	}
+	return items
+}
+
+func withPIPTenant(items []simplifiedPIP, tenant string) []simplifiedPIP {
+	for i := range items {
+		items[i].Tenant = tenant
+	}
+	return items
+}
+
 // normalizePolicies guarantees a non-nil slice so an empty upload and a missing
 // file hash identically (`[]`, not `null`).
 func normalizePolicies(items []simplifiedPolicy) []simplifiedPolicy {
@@ -353,13 +444,16 @@ func normalizePIPs(items []simplifiedPIP) []simplifiedPIP {
 }
 
 type domainFile struct {
+	tenant string
 	domain string
 	path   string
 }
 
-// globDomainFiles finds `<prefix><domain>.json` files and recovers the domain
-// from the name. Files whose recovered domain is not a legal domain are ignored
-// and logged: they cannot have been written by this stub.
+// globDomainFiles finds `<prefix><tenant>@<domain>.json` files and recovers the
+// tenant and the domain from the name. A file whose name holds no tenant is
+// not read, and the start logs [unnamedFile] for it. Files whose recovered
+// tenant or domain is not legal are ignored and logged: they cannot have
+// been written by this stub.
 func globDomainFiles(dir, prefix string) []domainFile {
 	matches, err := filepath.Glob(filepath.Join(dir, prefix+"*.json"))
 	if err != nil {
@@ -369,12 +463,16 @@ func globDomainFiles(dir, prefix string) []domainFile {
 	out := make([]domainFile, 0, len(matches))
 	for _, m := range matches {
 		name := filepath.Base(m)
-		domain := strings.TrimSuffix(strings.TrimPrefix(name, prefix), ".json")
-		if !validDomain(domain) {
-			logger.Warnf("ignoring %s: %q is not a valid domain name", m, domain)
+		tenant, domain, found := strings.Cut(strings.TrimSuffix(strings.TrimPrefix(name, prefix), ".json"), "@")
+		if !found {
+			logger.Warnf(unnamedFile, m, prefix)
 			continue
 		}
-		out = append(out, domainFile{domain: domain, path: m})
+		if !validDomain(tenant) || !validDomain(domain) {
+			logger.Warnf("ignoring %s: %q@%q is not a valid tenant and domain", m, tenant, domain)
+			continue
+		}
+		out = append(out, domainFile{tenant: tenant, domain: domain, path: m})
 	}
 	return out
 }
@@ -443,9 +541,7 @@ func sweepTempFiles(dir string) {
 }
 
 // writeFileAtomic writes content to path through a temp file and a rename, so a
-// reader (or a crash) never sees a half-written file. Mirrors the helper in
-// components/pap-client/internal/policyadmin/policy_puller.go; duplicated rather than shared
-// because the stub image deliberately links no internal packages.
+// reader (or a crash) never sees a half-written file.
 func writeFileAtomic(path string, content []byte) error {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o755); err != nil {

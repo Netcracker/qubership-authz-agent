@@ -19,7 +19,6 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
-	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -28,7 +27,6 @@ import (
 	"authz-agent/components/authz-agent/internal/authn"
 	"authz-agent/components/authz-agent/internal/m2m"
 	"authz-agent/components/authz-agent/internal/pull"
-	"authz-agent/internal/pips"
 )
 
 // environ turns values into the entries of an environment, NAME=value, in the
@@ -200,16 +198,22 @@ func TestLoadConfig_RefusesAnInvalidValue(t *testing.T) {
 			`AUTHZ_CLIENT_CREDENTIALS_RENEW_BEFORE_SECONDS="-1": expected an integer number of seconds from 0 to 9223372036`},
 		{"more seconds than a duration holds", "AUTHZ_PAP_CLIENT_PULL_INTERVAL", "9223372037",
 			`AUTHZ_PAP_CLIENT_PULL_INTERVAL="9223372037": expected an integer number of seconds from 0 to 9223372036`},
-		{"an entitlements timeout without an entitlements URL", "AUTHZ_ENTITLEMENTS_HTTP_TIMEOUT", "0",
-			`AUTHZ_ENTITLEMENTS_HTTP_TIMEOUT="0": expected an integer number of seconds from 1 to 9223372036`},
+		{"a PIP timeout of zero", "AUTHZ_PIP_TIMEOUT", "0",
+			`AUTHZ_PIP_TIMEOUT="0": expected an integer number of seconds from 1 to 9223372036`},
+		{"a PIP timeout of two zeros", "AUTHZ_PIP_TIMEOUT", "00",
+			`AUTHZ_PIP_TIMEOUT="00": expected an integer number of seconds from 1 to 9223372036`},
+		{"a PIP timeout longer than a duration holds", "AUTHZ_PIP_TIMEOUT", "9223372037",
+			`AUTHZ_PIP_TIMEOUT="9223372037": expected an integer number of seconds from 1 to 9223372036`},
+		{"an empty default tenant", "AUTHZ_DEFAULT_TENANT", "",
+			`AUTHZ_DEFAULT_TENANT="": expected a tenant display name, not empty`},
+		{"a default tenant of spaces", "AUTHZ_DEFAULT_TENANT", "  ",
+			`AUTHZ_DEFAULT_TENANT="  ": expected a tenant display name, not empty`},
 		{"a count below the minimum", "AUTHZ_JWKS_HTTP_RETRIES", "0",
 			`AUTHZ_JWKS_HTTP_RETRIES="0": expected an integer from 1 to 100`},
-		{"a count in words", "AUTHZ_ENTITLEMENTS_HTTP_RETRIES", "three",
-			`AUTHZ_ENTITLEMENTS_HTTP_RETRIES="three": expected an integer from 1 to 100`},
+		{"a count in words", "AUTHZ_JWKS_HTTP_RETRIES", "three",
+			`AUTHZ_JWKS_HTTP_RETRIES="three": expected an integer from 1 to 100`},
 		{"a count above the maximum", "AUTHZ_JWKS_HTTP_RETRIES", "101",
 			`AUTHZ_JWKS_HTTP_RETRIES="101": expected an integer from 1 to 100`},
-		{"an entitlements count above the maximum", "AUTHZ_ENTITLEMENTS_HTTP_RETRIES", "101",
-			`AUTHZ_ENTITLEMENTS_HTTP_RETRIES="101": expected an integer from 1 to 100`},
 		{"a count above the range of int", "AUTHZ_JWKS_HTTP_RETRIES", "9223372036854775808",
 			`AUTHZ_JWKS_HTTP_RETRIES="9223372036854775808": expected an integer from 1 to 100`},
 		{"an unknown mode", "M2M_AUTH_MODE", "k9s",
@@ -264,6 +268,8 @@ func TestLoadConfig_RefusesAnInvalidValue(t *testing.T) {
 			`AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL has no host` + eachURL},
 		{"a URL of another scheme", "AUTHZ_PAP_CLIENT_SOURCE_URL", "ftp://authz-policy-admin",
 			`AUTHZ_PAP_CLIENT_SOURCE_URL has no http or https scheme` + eachURL},
+		{"a bracket in a URL path", "AUTHZ_ENTITLEMENTS_URL", "http://entitlements:8080/a[0]",
+			`AUTHZ_ENTITLEMENTS_URL is not a URL the agent calls: the url holds "[" in its path, where a url may not hold it` + eachURL},
 		{"a URL with a query", "AUTHZ_ENTITLEMENTS_URL", "http://entitlements:8080?x=1",
 			`AUTHZ_ENTITLEMENTS_URL has a query` + eachURL},
 		{"a URL that ends in a fragment mark", "AUTHZ_TENANT_MANAGER_URL", "http://tenant-manager:8080#",
@@ -296,6 +302,8 @@ func TestLoadConfig_RefusesAnInvalidValue(t *testing.T) {
 			`AUTHZ_TENANT_MANAGER_URL does not parse as a URL (first path segment in URL cannot contain colon)` + eachURL},
 		{"a URL with a user that does not parse", "AUTHZ_TENANT_MANAGER_URL", "http://svc:s3cret@[::1",
 			`AUTHZ_TENANT_MANAGER_URL does not parse as a URL` + eachURL},
+		{"brackets in the path of a URL with an @", "AUTHZ_TENANT_MANAGER_URL", "http://tenant-manager:8080/a@[x]",
+			`AUTHZ_TENANT_MANAGER_URL is not a URL the agent calls: the url holds "[" in its path, where a url may not hold it` + eachURL},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			if got := refusal(t, map[string]string{tt.key: tt.value}); got != tt.want {
@@ -319,6 +327,14 @@ func TestLoadConfig_ReadsAnAcceptedValue(t *testing.T) {
 			func(c config) any { return c.Authn.ReloadInterval }, 9223372036 * time.Second},
 		{"seconds with a plus sign", "AUTHZ_CLIENT_CREDENTIALS_RENEW_BEFORE_SECONDS", "+30",
 			func(c config) any { return c.M2M.RenewBefore }, 30 * time.Second},
+		{"the minimum of the PIP timeout", "AUTHZ_PIP_TIMEOUT", "1",
+			func(c config) any { return c.PIPTimeout }, time.Second},
+		{"the largest PIP timeout", "AUTHZ_PIP_TIMEOUT", "9223372036",
+			func(c config) any { return c.PIPTimeout }, 9223372036 * time.Second},
+		{"a default tenant with white space around it", "AUTHZ_DEFAULT_TENANT", " acme ",
+			func(c config) any { return c.DefaultTenant }, "acme"},
+		{"an entitlements URL", "AUTHZ_ENTITLEMENTS_URL", "https://ent",
+			func(c config) any { return c.EntitlementsURL }, "https://ent"},
 		{"the minimum of a count", "AUTHZ_JWKS_HTTP_RETRIES", "1",
 			func(c config) any { return c.Authn.HTTPRetries }, 1},
 		{"false in capitals", "AUTHZ_JWKS_BOOTSTRAP_REQUIRED", "FALSE",
@@ -393,6 +409,7 @@ func TestLoadConfig_RefusesAnAUTHZ_VariableThatIsNoSetting(t *testing.T) {
 		"AUTHZ_UNKNOWN=1",
 		"AUTHZ_UNKNOWN=2",
 		"AUTHZ_EMPTY=",
+		"AUTHZ_ENTITLEMENTS_HTTP_RETRIES=3",
 		"AUTHZ_AGENT_SERVICE_HOST=10.0.0.1",
 		"authz_agent_service_port=8080",
 		"AUTHZ_AGENT_SERVICE=10.0.0.1",
@@ -417,6 +434,7 @@ func TestLoadConfig_RefusesAnAUTHZ_VariableThatIsNoSetting(t *testing.T) {
 		"AUTHZ_AGENT_PORTS is set, but the agent has no setting of this name: expected " + other,
 		"AUTHZ_AGENT_SERVICE is set, but the agent has no setting of this name: expected " + other,
 		"AUTHZ_EMPTY is set, but the agent has no setting of this name: expected " + other,
+		"AUTHZ_ENTITLEMENTS_HTTP_RETRIES is set, but the agent has no setting of this name: expected " + other,
 		"AUTHZ_M2M_TOKEN_URL is set, but the agent has no setting of this name: expected " + other,
 		"AUTHZ_OUTGOING_TOKEN_URL is set, but the agent has no setting of this name: expected " + other,
 		"AUTHZ_PAP_CLIENT_PULL_INTERVALS is set, but the agent has no setting of this name: expected " + other,
@@ -454,8 +472,7 @@ func TestLoadConfig_EmptyValuesTakeTheDefaults(t *testing.T) {
 		"AUTHZ_CLIENT_CREDENTIALS_RENEW_BEFORE_SECONDS": "",
 		"AUTHZ_CLIENT_CREDENTIALS_CLIENT_ID_FILE":       "",
 		"AUTHZ_CLIENT_CREDENTIALS_CLIENT_SECRET_FILE":   "",
-		"AUTHZ_ENTITLEMENTS_HTTP_TIMEOUT":               "",
-		"AUTHZ_ENTITLEMENTS_HTTP_RETRIES":               "",
+		"AUTHZ_PIP_TIMEOUT":                             "",
 		"LOG_LEVEL":                                     "",
 		"AUTHZ_HTTP_ADDR":                               "",
 		"AUTHZ_PUBLIC_ADDR":                             "",
@@ -654,6 +671,10 @@ func TestTokenChoice_NamesTheTokenThatHybridSends(t *testing.T) {
 			TokenURL: "http://idp:8080/token", TokenFile: "/run/token"}},
 			"M2M_AUTH_MODE is hybrid and no file is present at /run/token, so the agent sends its client credentials token " +
 				"from http://idp:8080/token"},
+		{"hybrid with the token file absent and a password in the token endpoint", config{Mode: "hybrid",
+			M2M: m2m.Config{Origin: m2m.FromClientCredentials, TokenURL: "http://reader:/s3cret@idp:8080/token", TokenFile: "/run/token"}},
+			"M2M_AUTH_MODE is hybrid and no file is present at /run/token, so the agent sends its client credentials token " +
+				"from <hidden: may hold a password>"},
 		{"legacy", config{Mode: "legacy", M2M: m2m.Config{Origin: m2m.FromClientCredentials,
 			TokenURL: "http://idp:8080/token", TokenFile: "/run/token"}}, ""},
 		{"k8s", config{Mode: "k8s", M2M: m2m.Config{Origin: m2m.FromFile,
@@ -667,27 +688,11 @@ func TestTokenChoice_NamesTheTokenThatHybridSends(t *testing.T) {
 	}
 }
 
-func TestLoadConfig_PinsTheEntitlementsPIPOnlyWithAURL(t *testing.T) {
-	for _, tt := range []struct {
-		name   string
-		values map[string]string
-		want   *pips.EntitlementsConfig
-	}{
-		{"no URL", map[string]string{"AUTHZ_ENTITLEMENTS_HTTP_TIMEOUT": "2"}, nil},
-		{"an empty URL", map[string]string{"AUTHZ_ENTITLEMENTS_URL": ""}, nil},
-		{"a URL with a trailing slash", map[string]string{"AUTHZ_ENTITLEMENTS_URL": "http://entitlements-mock:8080/"},
-			&pips.EntitlementsConfig{URL: "http://entitlements-mock:8080", HTTPTimeoutSeconds: 5, HTTPRetries: 3}},
-		{"a URL with its timeout and retries", map[string]string{
-			"AUTHZ_ENTITLEMENTS_URL":          "http://entitlements-mock:8080",
-			"AUTHZ_ENTITLEMENTS_HTTP_TIMEOUT": "2",
-			"AUTHZ_ENTITLEMENTS_HTTP_RETRIES": "10",
-		}, &pips.EntitlementsConfig{URL: "http://entitlements-mock:8080", HTTPTimeoutSeconds: 2, HTTPRetries: 10}},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := mustLoad(t, tt.values).Pull.Entitlements; !reflect.DeepEqual(got, tt.want) {
-				t.Errorf("loadConfig(%v) entitlements = %+v, want %+v", tt.values, got, tt.want)
-			}
-		})
+func TestLoadConfig_DefaultsOfTheDecisionPath(t *testing.T) {
+	cfg := mustLoad(t, map[string]string{})
+	if cfg.DefaultTenant != "default" || cfg.PIPTimeout != 2*time.Second || cfg.EntitlementsURL != "" {
+		t.Errorf("DefaultTenant = %q, PIPTimeout = %v, EntitlementsURL = %q; want default, 2s, none",
+			cfg.DefaultTenant, cfg.PIPTimeout, cfg.EntitlementsURL)
 	}
 }
 

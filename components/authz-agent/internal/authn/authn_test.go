@@ -27,6 +27,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"authz-agent/components/authz-agent/internal/tenantmanager"
 )
 
 // store records every Put.
@@ -331,7 +333,7 @@ func TestBootstrap_NoProviders(t *testing.T) {
 func TestBootstrap_ResolvesTheRealmDisplayName(t *testing.T) {
 	srv := idp(t)
 	tenantManager := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == tenantLookupPath && r.URL.Query().Get("dns") == "default" {
+		if r.URL.Path == tenantmanager.LookupPath && r.URL.Query().Get("dns") == "default" {
 			_, _ = w.Write([]byte("a\n"))
 			return
 		}
@@ -362,7 +364,7 @@ func TestNewRealmResolver_LooksUpOnlyWithAnAddress(t *testing.T) {
 		{"an address", "http://tm:8080", true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := newRealmResolver(tt.address, http.DefaultClient, quiet{}) != nil; got != tt.want {
+			if got := newRealmResolver(tt.address, 2*time.Second, quiet{}) != nil; got != tt.want {
 				t.Errorf("newRealmResolver(%q) returned a resolver: %t, want %t", tt.address, got, tt.want)
 			}
 		})
@@ -419,7 +421,7 @@ func TestResolveIssuer_LooksUpOnlyAPathSegment(t *testing.T) {
 				_, _ = w.Write([]byte("a\n"))
 			}))
 			defer tenantManager.Close()
-			got, resolved := newRealmResolver(tenantManager.URL, &http.Client{Timeout: 2 * time.Second}, quiet{}).resolveIssuer(tt.issuer)
+			got, resolved := newRealmResolver(tenantManager.URL, 2*time.Second, quiet{}).resolveIssuer(tt.issuer)
 			if got != tt.want || resolved != tt.resolved {
 				t.Errorf("resolveIssuer(%q) = %q, %t, want %q, %t", tt.issuer, got, resolved, tt.want, tt.resolved)
 			}
@@ -446,7 +448,7 @@ func TestResolveIssuer_RefusesAnAnswerOfOnlyDots(t *testing.T) {
 				_, _ = w.Write([]byte(tt.answer + "\n"))
 			}))
 			defer tenantManager.Close()
-			got, resolved := newRealmResolver(tenantManager.URL, &http.Client{Timeout: 2 * time.Second}, quiet{}).resolveIssuer("https://kc.example.com/realms/default")
+			got, resolved := newRealmResolver(tenantManager.URL, 2*time.Second, quiet{}).resolveIssuer("https://kc.example.com/realms/default")
 			if got != tt.want || resolved != tt.resolved {
 				t.Errorf("resolveIssuer() with the answer %q = %q, %t, want %q, %t", tt.answer, got, resolved, tt.want, tt.resolved)
 			}

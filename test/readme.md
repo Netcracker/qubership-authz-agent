@@ -5,10 +5,12 @@
 This file defines the recommended regression test set for `authz-agent`.
 It is aligned with the repository architecture and compatibility contract:
 
-1. The agent serves the check API, and every check route is answered with the decision of the
-   `authorize` document.
-2. Authorization semantics are two-stage: OLS first, RLS second when `ignoreRls=false`.
-3. The check routes take bearer tokens in the `Authorization` and `Incoming-Token` headers, which OPA verifies.
+1. The agent serves the check API, and every check route is answered by the Rego module the agent
+   generates for the tenant of the request.
+2. The tenant of a request is the one `tenant_id` names, else the one the `Tenant` header names, else the default
+   tenant; a caller whose token is not M2M may name only its own tenant.
+3. The check routes take bearer tokens in the `Authorization` and `Incoming-Token` headers, which the embedded Rego
+   policies verify.
 
 ## Priority Levels
 
@@ -32,11 +34,12 @@ and every catalog entry must appear in this table. Validation tests enforce bidi
 | `setup.policy_upload` | n/a | `PUT /access/v1/simplifiedPolicies/domainPolicies/{domain}` | - | - | none |
 | `setup.pip_upload` | n/a | `PUT /access/v1/simplifiedPolicies/domainPIPs/{domain}` | - | - | none |
 | `setup.wait_for_agent` | admin | `POST /access/v1/check/resource` | - | - | ROLE_ADMINISTRATOR |
+| `check.body_over_4_mib.413` | n/a | `POST all check routes` | - | - | none |
 | `check_resource.order_read.rls_deny` | order-reader | `POST /access/v1/check/resource` | ORDER | READ | ROLE_ORDER_MANAGEMENT_RO_USER |
 | `check_resource.incoming_token_used_for_subject` | order-reader | `POST /access/v1/check/resource` | ORDER | READ | ROLE_ORDER_MANAGEMENT_RO_USER |
 | `check_resource.expired_authorization.401` | order-reader | `POST /access/v1/check/resource` | ATTACHMENT | READ | ROLE_ORDER_MANAGEMENT_RO_USER (expired) |
 | `check_resource.no_token.401` | n/a | `POST /access/v1/check/resource` | ATTACHMENT | READ | none |
-| `check_resource.tenant_id_ignored` | order-reader | `POST /access/v1/check/resource` | ORDER | READ | ROLE_ORDER_MANAGEMENT_RO_USER |
+| `check_resource.unknown_tenant_id.403` | order-reader | `POST /access/v1/check/resource` | ORDER | READ | ROLE_ORDER_MANAGEMENT_RO_USER |
 | `check_resource.tenant_id_absent` | order-reader | `POST /access/v1/check/resource` | ORDER | READ | ROLE_ORDER_MANAGEMENT_RO_USER |
 | `check_resource.null_body.400` | admin | `POST /access/v1/check/resource` | - | - | ROLE_ADMINISTRATOR |
 | `check_resource.boolean_response` | admin | `POST /access/v1/check/resource` | ATTACHMENT | READ | ROLE_ADMINISTRATOR |
@@ -54,21 +57,22 @@ and every catalog entry must appear in this table. Validation tests enforce bidi
 | `check_resource_bulk.empty_array` | admin | `POST /access/v1/check/resource/bulk` | - | - | ROLE_ADMINISTRATOR |
 | `check_resource_bulk.null_body.400` | admin | `POST /access/v1/check/resource/bulk` | - | - | ROLE_ADMINISTRATOR |
 | `check_resource_bulk.response_is_array` | admin | `POST /access/v1/check/resource/bulk` | ORDER | READ | ROLE_ADMINISTRATOR |
-| `check_resource_bulk.large_3000` | admin | `POST /access/v1/check/resource/bulk` | BULK_OPEN | READ | ROLE_ADMINISTRATOR |
+| `check_resource_bulk.large_1000` | admin | `POST /access/v1/check/resource/bulk` | BULK_OPEN | READ | ROLE_ADMINISTRATOR |
+| `check_resource_bulk.over_1000.400` | admin | `POST /access/v1/check/resource/bulk` | BULK_OPEN | READ | ROLE_ADMINISTRATOR |
 | `check_resource_bulk.no_token.401` | n/a | `POST /access/v1/check/resource/bulk` | ORDER | READ | none |
 | `check_resource_bulk.no_id_empty` | admin | `POST /access/v1/check/resource/bulk` | ORDER | READ | ROLE_ADMINISTRATOR |
 | `check_resource_bulk.missing_type_op.400` | admin | `POST /access/v1/check/resource/bulk` | - | - | ROLE_ADMINISTRATOR |
 | `check_resource_bulk.duplicate_ids.400` | admin | `POST /access/v1/check/resource/bulk` | ORDER | READ,DELETE | ROLE_ADMINISTRATOR |
-| `check_resource_bulk.tenant_id_ignored` | order-reader | `POST /access/v1/check/resource/bulk` | ORDER | READ | ROLE_ORDER_MANAGEMENT_RO_USER |
+| `check_resource_bulk.unknown_tenant_id.403` | order-reader | `POST /access/v1/check/resource/bulk` | ORDER | READ | ROLE_ORDER_MANAGEMENT_RO_USER |
 | `check_resource_bulk.wrong_address.404` | admin | `POST /access/v1/check/resource/bul` | ORDER | READ | ROLE_ADMINISTRATOR |
 | `check_filter.calculation_result_present` | admin | `POST /access/v1/check/filter` | ORDER | READ | ROLE_ADMINISTRATOR |
 | `check_filter.unknown_type.deny` | admin | `POST /access/v1/check/filter` | NONEXISTENT | READ | ROLE_ADMINISTRATOR |
 | `check_filter.deny_all_fields` | admin | `POST /access/v1/check/filter` | NONEXISTENT | READ | ROLE_ADMINISTRATOR |
 | `check_filter.known_resource.not_null` | order-reader | `POST /access/v1/check/filter` | ATTACHMENT | READ | ROLE_ORDER_MANAGEMENT_RO_USER |
 | `check_filter.missing_operation` | order-reader | `POST /access/v1/check/filter` | ATTACHMENT | - | ROLE_ORDER_MANAGEMENT_RO_USER |
-| `check_filter.tenant_id_ignored` | admin | `POST /access/v1/check/filter` | NONEXISTENT | READ | ROLE_ADMINISTRATOR |
+| `check_filter.unknown_tenant_id.403` | admin | `POST /access/v1/check/filter` | NONEXISTENT | READ | ROLE_ADMINISTRATOR |
 | `check_filter.no_token.401` | n/a | `POST /access/v1/check/filter` | ORDER | READ | none |
-| `check_filter.missing_resource_type.400` | admin | `POST /access/v1/check/filter` | - | READ | ROLE_ADMINISTRATOR |
+| `check_filter.missing_resource_type.deny` | admin | `POST /access/v1/check/filter` | - | READ | ROLE_ADMINISTRATOR |
 | `check_filter.wrong_address.404` | admin | `POST /access/v1/check/filte` | ORDER | READ | ROLE_ADMINISTRATOR |
 | `check_filter.predicate_subject_attr_substituted` | admin | `POST /access/v1/check/filter` | PUBLIC_DOC | READ | ROLE_ADMINISTRATOR |
 | `pip_general.stub_reset` | n/a | `POST (pip-stub reset)` | - | - | none |
@@ -105,19 +109,18 @@ and every catalog entry must appear in this table. Validation tests enforce bidi
 | `wildcard_access.upload_wildcard_policies` | n/a | `PUT /access/v1/simplifiedPolicies/domainPolicies/{domain}` | - | - | none |
 | `wildcard_access.all_all.no_predicates` | admin | `POST /access/v1/check/filter` | ORDER | READ | ROLE_ADMINISTRATOR |
 | `wildcard_access.all_all.exact_type_allowed` | admin | `POST /access/v1/check/resource` | WC_EXACT_ONLY | READ | ROLE_ADMINISTRATOR |
-| `wildcard_access.all_op.reader_delete_denied` | order-reader | `POST /access/v1/check/resource` | UNKNOWN_TYPE | DELETE | ROLE_ORDER_MANAGEMENT_RO_USER |
 | `wildcard_access.rt_all.reader_any_op` | order-reader | `POST /access/v1/check/filter` | WC_RT_TARGET | DELETE | ROLE_ORDER_MANAGEMENT_RO_USER |
 | `wildcard_access.rt_all.reader_other_rt_denied` | order-reader | `POST /access/v1/check/resource` | OTHER_TYPE | DELETE | ROLE_ORDER_MANAGEMENT_RO_USER |
-| `wildcard_access.mixed.partial_wildcard` | order-reader | `POST /access/v1/check/resource/bulk` | WC_RT_TARGET,INVOICE | DELETE,READ | ROLE_ORDER_MANAGEMENT_RO_USER |
+| `wildcard_access.mixed.partial_wildcard` | order-reader | `POST /access/v1/check/resource/bulk` | WC_RT_TARGET,OTHER_TYPE | DELETE,DELETE | ROLE_ORDER_MANAGEMENT_RO_USER |
 | `wildcard_access.legacy.check_resource_all_all` | admin | `POST /access/v1/check/resource` | UNKNOWN_TYPE | DELETE | ROLE_ADMINISTRATOR |
 | `wildcard_access.legacy.check_resource_bulk_all_all` | admin | `POST /access/v1/check/resource/bulk` | UNKNOWN_TYPE | DELETE | ROLE_ADMINISTRATOR |
-| `wildcard_access.legacy.check_filter_all_op` | order-reader | `POST /access/v1/check/filter` | UNKNOWN_TYPE | READ | ROLE_ORDER_MANAGEMENT_RO_USER |
 | `wildcard_access.restore_original_policies` | n/a | `PUT /access/v1/simplifiedPolicies/domainPolicies/{domain}` | - | - | none |
 | `m2m_keycloak.pull_succeeds_with_keycloak_token` | admin | `POST /access/v1/check/resource` | ATTACHMENT | READ | ROLE_ADMINISTRATOR |
 | `m2m_keycloak.agent_functional_after_token_refresh` | admin | `POST /access/v1/check/resource` | ATTACHMENT | READ | ROLE_ADMINISTRATOR |
 | `lockdown.m2m_read_absent.404` | n/a | `GET /v1/data/m2m (internal port)` | - | - | none |
 | `lockdown.store_write_absent.404` | n/a | `PUT /v1/data/lockdown-probe (internal port)` | - | - | none |
 | `lockdown.check_explain_ignored.200` | admin | `POST /access/v1/check/resource (plain and with ?explain=full)` | ORDER | READ | ROLE_ADMINISTRATOR |
+| `metrics.policy_tenants_exported` | n/a | `GET /prometheus (internal port)` | - | - | none |
 | `tenant_realm.resolved_realm_token_accepted` | admin (tenant default) | `POST /access/v1/check/resource` | ORDER | READ | ROLE_ADMINISTRATOR |
 | `tenant_realm.unregistered_realm_token.401` | admin (tenant unregistered) | `POST /access/v1/check/resource` | ORDER | READ | ROLE_ADMINISTRATOR |
 | `route_security.authorize_hidden.404` | admin | `POST /authorize` | ORDER | READ | ROLE_ADMINISTRATOR |
@@ -133,32 +136,27 @@ and every catalog entry must appear in this table. Validation tests enforce bidi
 
 | Area | Priority | Recommended cases | Suggested location |
 | --- | --- | --- | --- |
-| Decision contract of the `authorize` document | `P0` | Request validation, `ignoreRls` omitted=`false` plus explicit `true` behavior, multi-resource order preservation, `ALLOW`/`DENY` mapping, `predicates[]` omission rules, auth failure mapping | `policies/authorize_contract_test.rego` |
-| Policy language semantics | `P0` | Operator coverage, precedence, parentheses, JSONPath behavior, `has access`, normalized `conditionAst` evaluation, predicate passthrough | `policies/policy_language_contract_test.rego` |
+| Decision of the generated policies | `P0` | `ALLOW`/`DENY` per item, multi-resource order preservation, denial reasons, the filter condition, one tenant's policies never deciding another tenant's request | Go tests of `internal/regogen` and `components/authz-agent/internal/snapshot`; `make parity` |
+| Policy language semantics | `P0` | Operator coverage, precedence, parentheses, JSONPath behavior, `has access`, PIP operands | Go tests of `internal/regogen`; `make parity` |
 | Token verification and subject normalization | `P0` | Valid token, expired token, wrong issuer, unknown `kid`, no roles, `realm_access.roles` only, non-realm claim ignored, service token, object-form `subject` rejection, anonymous compatibility mode | `policies/token_auth_contract_test.rego` |
-| Legacy v1 endpoint mapping | `P0` | `/access/v1/check/resource`, `/access/v1/check/resource/bulk`, `/access/v1/check/filter` request mapping, response remapping, stable error shape, tenant pass-through ignored in decisioning | Rego contract tests plus runtime checks |
+| Legacy v1 endpoint mapping | `P0` | `/access/v1/check/resource`, `/access/v1/check/resource/bulk`, `/access/v1/check/filter` request mapping, response remapping, stable error shape, `tenant_id` and `Tenant` selecting the tenant, `403` for a caller outside its tenant | Go tests of `components/authz-agent/internal/server` plus runtime checks |
 | Runtime auth compatibility | `P0` | Keycloak-issued token flow, OIDC discovery bootstrap, `Authorization` admission token and `Incoming-Token` subject token, admission `401` mapping, deterministic DENY reasons, policies pulled from the policy source | the kind harness under `test/k8s/` via `make e2e` |
 | Public route wiring | `P1` | Per-route request and response translation, public non-exposure of `/authorize` and `/access/v1/authorize`, malformed body handling, query/header propagation | Runtime stack checks on kind (`test/k8s/`) |
-| Simplified policy normalization | `P1` | OLS/RLS split, role-scoped RLS index, `conditionAst` usage, `condition=true` fallback, `predicate=true` fallback, explicit-role wildcard normalization for `ALL/ALL`, `ALL/<operation>`, and `<resourceType>/ALL`, unconditional-access short-circuit semantics for all wildcard buckets, unknown field preservation | New unit suite under `tests/unit/` |
-| Deferred legacy v1 bulk operations and preview APIs | `Deferred` | Historical baseline only: `/access/v1/check/resource/bulk/operations` and `/preview/v1/check/resource/bulk/operations` are not implemented in the current repository snapshot and currently return `404`; no active implementation handover exists | Runtime `404` assertions only |
-| Deferred legacy v2 APIs and `/api-version` | `Deferred` | Historical baseline only: `/access/v2/check/resource`, `/access/v2/check/resource/bulk/operations`, `/preview/v2/check/resource/bulk/operations`, `/access/v2/check/filter`, and `/api-version` are not implemented in the current repository snapshot and currently return `404`; no active implementation handover exists | Runtime `404` assertions only |
+| Simplified policy compatibility | `P1` | Policies without a condition, explicit-role wildcard targets `ALL/ALL` and `<resourceType>/ALL`, the refusal of `ALL/<operation>`, malformed entries | Go tests of `internal/regogen` |
+| Bulk operations and preview | `P1` | Both versions of `/access` and `/preview` map each resource and operation to a decision | Go tests of `components/authz-agent/internal/server` and runtime checks |
+| Legacy v2 and API version | `P1` | Resource and filter requests, static response of `GET /api-version` | Runtime route checks |
 | Large-input and resilience checks | `P2` | Large bulk payloads, large simplified policy import, duplicate IDs, empty optional resource objects, startup failure when authn data is missing | Dedicated regression suite |
 
 ## Required Test Cases By Contract Area
 
-### 1. Decision Contract of the `authorize` Document
+### 1. Decision of the Generated Policies
 
-- Single-resource `ALLOW` with omitted `ignoreRls` and `rlsIgnored=false`.
-- Single-resource `ALLOW` with `ignoreRls=true`.
-- Single-resource `ALLOW` with `ignoreRls=false` and returned `predicates[]`.
-- OLS deny short-circuits RLS and returns `DENY`.
-- OLS allow + RLS deny returns `DENY` when `ignoreRls=false`.
-- OLS allow + RLS rule present returns RLS-aware result when `ignoreRls` is omitted.
-- OLS allow + RLS rule present still returns OLS-only result when `ignoreRls=true`.
+- Each item of a request gets `ALLOW` or `DENY` from the module of the request's tenant.
 - Multi-resource response preserves request order.
-- `rlsIgnored` reflects effective mode.
-- `predicates` is omitted for `DENY`.
-- `predicates` is omitted when `rlsIgnored=true`.
+- A tenant with no published policies denies every item with the reason `no policies are published for tenant <id>`,
+  unless the agent refuses the subject token's `realm_access.roles`; then every item gets the reason of that refusal
+  instead.
+- The policies of one tenant never decide a request of another tenant.
 - Malformed payloads are rejected deterministically.
 
 ### 2. Legacy v1 Compatibility Endpoints
@@ -166,19 +164,35 @@ and every catalog entry must appear in this table. Validation tests enforce bidi
 - `/access/v1/check/resource` maps to one resource of the decision input and returns JSON boolean.
 - `/access/v1/check/resource/bulk` returns only allowed IDs and preserves input-to-output ID association.
 - `/access/v1/check/filter` uses `calculationResult` and correct `filterCondition` behavior.
-- `/access/v1/check/resource` returns `400` for null body and for missing required `type`/`operation` fields.
-- `/access/v1/check/resource/bulk` returns `400` for null body and for entries without required `type`/`operation`.
-- `/access/v1/check/filter` returns `400` when required query parameter `resourceType` is missing.
+- With no body or only JSON whitespace, `/access/v1/check/resource` and `/access/v1/check/resource/bulk` return
+  `400` with `bad request`. For the JSON value `null`, the bulk route gives the same response and the single-resource
+  route reports a missing `type`.
+- If `type` or `operation` is absent, null, or empty in a single resource or a bulk item, both routes return `400`
+  with `The request '<field>' cannot be empty`.
+- In the bodies of `check/resource`, `check/resource/bulk`, and the v1 and v2 `bulk/operations` routes, a key counts
+  only when it is spelled exactly: `Type` is not `type`, and a key no field names is ignored, as in legacy. A key
+  repeated within one object, at any depth of the body, gets `400` with a message that says the body repeats a key,
+  where legacy takes the last value. Invalid UTF-8, and an unpaired surrogate escape, get `400` with a
+  message that says the body is not valid UTF-8. Each of the two messages answers a body that breaks only its own rule.
+  Any other body that cannot be read, such as one that is not JSON or breaks two rules, gets `400` with one message
+  that lists every rule: one JSON value nested at most 10000 levels deep, each key once within an object, and UTF-8
+  with no lone surrogate escape. The message gives the byte offset of the first fault, counted from the
+  start of the decoded body. For a fault within a bulk item it also gives the item index. Both start at zero. In `bulk/operations`, the index
+  identifies the item or `entries` element even if it asks for several operations.
+- `/access/v1/check/filter` requires no query parameter: without `resourceType` the policies decide an empty type.
 - Wrong-address variants of implemented compatibility endpoints return `404`.
-- `tenant_id` is accepted but does not change the decision.
+- `tenant_id`, else the `Tenant` header, selects the tenant whose policies decide; without either, the default tenant
+  decides.
+- A caller whose token is not M2M and names a tenant other than its own gets `403` with an empty body.
 - `userId` compatibility path remains isolated and must be covered explicitly if a future handover activates it.
 - Error responses keep the legacy-compatible `{ "message": "..." }` shape where required.
 
-### 3. Deferred Legacy v1/v2 Bulk Operation APIs
+### 3. Bulk operations, preview and v2 routes
 
-- The historical baseline includes v1 bulk-operations/preview routes and v2 routes, but they are not implemented in the current repository snapshot.
-- Current runtime behavior for these endpoints is `404`, and runtime route-security coverage asserts that absence explicitly.
-- No active committed implementation handover currently exists for these deferred endpoints.
+- Check each resource and operation on the v1 and v2 `check/resource/bulk/operations` routes under both `/access`
+  and `/preview`.
+- Check the resource and filter responses on `/access/v2/check/resource` and `/access/v2/check/filter`.
+- Verify the static response of `GET /api-version`.
 
 ### 4. Authentication and Token Source
 
@@ -188,16 +202,18 @@ and every catalog entry must appear in this table. Validation tests enforce bidi
 - Valid `Authorization` + invalid subject token returns `200` with a denial.
 - Missing token returns `401` unless anonymous mode is explicitly allowed.
 - An object-form `subject` in the decision input is rejected.
-- Authorization roles are derived only from `realm_access.roles`; non-realm claims like `groups`, `authorities`, direct `roles`, and `resource_access.*.roles` are ignored.
+- Authorization roles are derived only from `realm_access.roles`; non-realm claims like `groups`, `authorities`, direct
+  `roles`, and `resource_access.*.roles` are ignored.
 
-### 5. Policy Normalization and Simplified Policy Compatibility
+### 5. Simplified Policy Compatibility
 
-- Policy with only `roles/resourceType/operation` normalizes to `condition=true` and `predicate=true`.
-- Policy with predicate but no condition normalizes to `condition=true`.
-- Policy with condition but no predicate still evaluates correctly through normalized RLS data.
-- Multiple roles produce role-scoped RLS entries.
-- Explicit-role wildcard policies `ALL/ALL`, `ALL/<operation>`, and `<resourceType>/ALL` remain supported through the dedicated wildcard access-role normalization path and produce unconditional access within their declared scope.
-- Malformed simplified policy entries produce clear validation errors.
+- A policy with only `roles/resourceType/operation` allows its target with no condition.
+- `ALL/ALL` is the only form of resource type `ALL`: the policy has component `ALL` and no condition or predicates, and
+  the stub refuses any other with 400. An export that holds one, such as `ALL/<operation>`, rejects its tenant, listed
+  under `rejected` in the internal `/health` at stage `export`.
+- A `<resourceType>/ALL` policy covers every operation of its type, and its condition and predicates still apply.
+- A simplified policy whose condition does not parse rejects its tenant, listed under `rejected` at stage
+  `unsupported`.
 - Real sample fixtures (from the internal source repository) stay loadable.
 
 ### 6. Runtime and Deployment Wiring
@@ -207,8 +223,9 @@ and every catalog entry must appear in this table. Validation tests enforce bidi
 - Runtime tests execute as a Job inside the cluster (Testify suite under `test/integration/testify/`).
 - The agent pulls the policies and PIPs the suite uploads to the `authz-policy-admin` stub.
 - OIDC discovery bootstrap populates runtime authn data before compatibility checks run.
-- The public surface answers every supported check route with the decision of the `authorize` document.
-- `/access/v1/check/resource/bulk` handles large payloads such as 3000 allowed IDs without restrictive RLS predicates.
+- The public surface answers every supported check route with the decision of the tenant's generated policies.
+- `/access/v1/check/resource/bulk` answers a payload of 1000 allowed IDs without restrictive RLS predicates and refuses
+  a payload of 1001 items with `400`.
 
 ## Minimum CI Gate
 
@@ -224,24 +241,3 @@ The minimum CI gate for compatibility-sensitive changes should run:
 For running the runtime suite locally on a clean machine — prerequisites, the
 images the stack needs, ports, target platform, and troubleshooting — see
 [docs/local-integration-tests.md](../docs/local-integration-tests.md).
-
-If deferred legacy endpoints are explicitly brought back into active scope in a future handover, the runtime gate should be expanded together with that implementation to cover:
-
-1. `GET /api-version`
-2. V1 bulk-operations and preview endpoints
-3. V2 resource, bulk-operations, preview, and filter endpoints
-
-## Current Gap Summary
-
-The repository already has a solid baseline for:
-
-- the decision contract of the `authorize` document;
-- policy language coverage;
-- token verification and subject normalization;
-- runtime auth precedence checks for `/access/v1/check/resource`.
-
-The main recommended additions are:
-
-- dedicated simplified-policy normalization tests outside the current Rego contract suites;
-- continued hardening of the already implemented surface as behavior evolves;
-- deferred legacy endpoints only if a future handover explicitly brings them back into active implementation scope.

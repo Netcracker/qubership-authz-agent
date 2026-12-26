@@ -32,7 +32,8 @@ import (
 	"authz-agent/components/authz-agent/internal/authn"
 	"authz-agent/components/authz-agent/internal/m2m"
 	"authz-agent/components/authz-agent/internal/pull"
-	"authz-agent/internal/pips"
+	"authz-agent/components/authz-agent/internal/urltext"
+	"authz-agent/internal/regobuiltins"
 )
 
 // config is what the service needs to start. Every value that a setting
@@ -56,6 +57,16 @@ type config struct {
 	M2M m2m.Config
 	// Mode is the value of M2M_AUTH_MODE, one of authModes.
 	Mode string
+	// DefaultTenant is the display name of the tenant a check request is
+	// decided in when it names none; tenant-manager resolves it to the
+	// tenant's ID.
+	DefaultTenant string
+	// PIPTimeout bounds one call of a PIP the generated policies make.
+	PIPTimeout time.Duration
+	// EntitlementsURL is the base URL of the entitlements service, which a
+	// condition on subject.entitledResources calls; empty fails such a
+	// condition's operand.
+	EntitlementsURL string
 }
 
 // The values of M2M_AUTH_MODE; ADR-0096 R2 gives the token that each one
@@ -78,8 +89,8 @@ var logLevels = []string{"debug", "info", "warn", "error", "fatal"}
 const maxSeconds = math.MaxInt64 / int64(time.Second)
 
 // maxRetries is the largest number of attempts per request that
-// AUTHZ_JWKS_HTTP_RETRIES and AUTHZ_ENTITLEMENTS_HTTP_RETRIES accept. The
-// chart's values schema has the same maximum.
+// AUTHZ_JWKS_HTTP_RETRIES accepts. The chart's values schema has the same
+// maximum.
 const maxRetries = 100
 
 // urlForm states the form of every URL setting. loadConfig ends an error that
@@ -115,6 +126,7 @@ func loadConfig(environ []string, tokenFile string) (config, error) {
 // each name it reads, and each refusal as one part of the error that
 // [loadConfig] returns. A method that checks a value returns its fallback
 // where the value is empty or refused, except httpURL, which returns "".
+// [settings.name] refuses an empty value too.
 type settings struct {
 	values     map[string]string
 	read       map[string]bool
@@ -165,6 +177,9 @@ func (s *settings) config(tokenFile string) config {
 			TokenFile:        tokenFile,
 			WatchInterval:    m2m.DefaultWatchInterval,
 		},
+		DefaultTenant:   s.name("AUTHZ_DEFAULT_TENANT", "default", "a tenant display name"),
+		PIPTimeout:      s.seconds("AUTHZ_PIP_TIMEOUT", 1, regobuiltins.DefaultTimeout),
+		EntitlementsURL: s.httpURL("AUTHZ_ENTITLEMENTS_URL"),
 	}
 	// A refused M2M_AUTH_MODE chooses no token, so no input of a token is
 	// checked beyond the form of its setting.
@@ -172,13 +187,6 @@ func (s *settings) config(tokenFile string) config {
 	cfg.Mode = s.fromList("M2M_AUTH_MODE", authModes, legacyMode)
 	if len(s.refused) == refusedBefore {
 		s.outgoingToken(&cfg.M2M, cfg.Mode)
-	}
-	// The entitlements timeout and retries are checked whether or not a URL
-	// turns the PIP on, as the chart's values schema checks them.
-	timeout := s.seconds("AUTHZ_ENTITLEMENTS_HTTP_TIMEOUT", 1, pips.DefaultEntitlementsHTTPTimeout*time.Second)
-	retries := s.integer("AUTHZ_ENTITLEMENTS_HTTP_RETRIES", 1, maxRetries, pips.DefaultEntitlementsHTTPRetries)
-	if url := strings.TrimRight(s.httpURL("AUTHZ_ENTITLEMENTS_URL"), "/"); url != "" {
-		cfg.Pull.Entitlements = &pips.EntitlementsConfig{URL: url, HTTPTimeoutSeconds: int(timeout / time.Second), HTTPRetries: retries}
 	}
 	// The platform logger applies LOG_LEVEL itself, and runs at info where the
 	// value is not a level name; fromList refuses such a value instead. Of the
@@ -198,6 +206,18 @@ func (s *settings) get(name, fallback string) string {
 		return value
 	}
 	return fallback
+}
+
+// name reads a name without the white space around it, and refuses one that is
+// empty or only white space. what says what the variable names.
+func (s *settings) name(name, fallback, what string) string {
+	raw := s.get(name, fallback)
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		s.refuse(name, raw, what+", not empty")
+		return fallback
+	}
+	return trimmed
 }
 
 // seconds reads a whole number of seconds from minimum to [maxSeconds].
@@ -321,8 +341,9 @@ func (s *settings) httpURL(name string) string {
 	return raw
 }
 
-// urlProblem names the first rule of [urlForm] that raw breaks, or returns ""
-// for a URL that keeps them all. The result quotes no part of a value that
+// urlProblem names the first rule of [urlForm] that raw breaks, or else why
+// [regobuiltins.CheckURL] refuses a call of raw, and returns "" for a URL
+// that passes both. The result quotes no part of a value that
 // holds an @, since the part before the @ can be a password. For a character
 // outside RFC 3986 it gives the 1-based position, and the character itself
 // where raw holds no @; for a value that does not parse, it adds the reason
@@ -358,6 +379,11 @@ func urlProblem(raw string) string {
 		return "has a user"
 	case !urlPort(u.Port()):
 		return "has a port outside 1 to 65535"
+	}
+	// The form above is that of a base url. A call of a url built on it also
+	// has to pass the check of every call.
+	if err := regobuiltins.CheckURL(raw); err != nil {
+		return "is not a URL the agent calls: " + err.Error()
 	}
 	return ""
 }
@@ -452,7 +478,7 @@ func (c config) tokenChoice() string {
 		return fmt.Sprintf("M2M_AUTH_MODE is hybrid and a file is present at %s, so the agent sends the token in that file", c.M2M.TokenFile)
 	}
 	return fmt.Sprintf("M2M_AUTH_MODE is hybrid and no file is present at %s, so the agent sends its client credentials token from %s",
-		c.M2M.TokenFile, c.M2M.TokenURL)
+		c.M2M.TokenFile, urltext.Text(c.M2M.TokenURL))
 }
 
 func (s *settings) refuse(name, raw, accepted string) {

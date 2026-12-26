@@ -14,7 +14,10 @@
 
 package paritysuite
 
-import "testing"
+import (
+	"regexp"
+	"testing"
+)
 
 // TestNormalizeRsqlInElements_SortsInClauseBothDirections pins the
 // D-AF-AA (2026-04-19) comparator-allowlist contract: for RSQL `in`
@@ -70,5 +73,19 @@ func TestNormalizeRsqlInElements_HandlesMultipleInClauses(t *testing.T) {
 	want := `id=in=("a", "b");tag=in=("x", "y", "z")`
 	if got != want {
 		t.Fatalf("multi-in normalization mismatch\nwant: %s\ngot:  %s", want, got)
+	}
+}
+
+// issueURL matches the URL of an issue of this repository.
+var issueURL = regexp.MustCompile(`^https://github\.com/Netcracker/qubership-authz-agent/issues/\d+$`)
+
+// A gap of the test stand is not a departure of the agent: its entry names the
+// issue that closes the gap and no Decision, and a departure names no issue.
+func TestAnAcceptedDivergenceIsADepartureOrAStandGap(t *testing.T) {
+	for k, d := range acceptedDivergences {
+		if (d.Decision == "") == (d.StandGap == "") || (d.StandGap != "" && !issueURL.MatchString(d.StandGap)) {
+			t.Errorf("%s: Decision %q, StandGap %q; want a Decision or the URL of an issue of this repository in "+
+				"StandGap, not both", k, d.Decision, d.StandGap)
+		}
 	}
 }

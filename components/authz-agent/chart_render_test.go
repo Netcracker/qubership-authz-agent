@@ -20,7 +20,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"maps"
 	"os"
@@ -167,7 +166,7 @@ func TestChart_RendersWhatTheAgentReads(t *testing.T) {
 				continue
 			}
 			if err != nil || !reflect.DeepEqual(got, unset) {
-				t.Errorf("the chart renders %s=%q by default, which the agent reads otherwise than an unset %s: %s (error %v), want %s", name, env[name], name, shown(got), err, shown(unset))
+				t.Errorf("the chart renders %s=%q by default, which the agent reads otherwise than an unset %s: %+v (error %v), want %+v", name, env[name], name, got, err, unset)
 			}
 		}
 		if !strings.EqualFold(env["LOG_LEVEL"], "info") {
@@ -177,9 +176,8 @@ func TestChart_RendersWhatTheAgentReads(t *testing.T) {
 }
 
 // newFeatureURLs is the environment of newAgentEnv with each URL setting of
-// the agent set to a URL. The agent stores some settings only while a URL
-// turns their feature on, such as the timeout and the retries of the
-// entitlements PIP, so a comparison of two configurations sets them.
+// the agent set to a URL, so that a setting stored only while a URL turns its
+// feature on takes part in a comparison of two configurations.
 func newFeatureURLs(t *testing.T) agentEnv {
 	t.Helper()
 	e := newAgentEnv(t)
@@ -210,20 +208,11 @@ func compareRendered(t *testing.T, e agentEnv, key string, p probe, env map[stri
 		if set {
 			rendering = "renders " + strconv.Quote(rendered)
 		}
-		t.Errorf("%s %v: the chart %s, which the agent reads as %s (error %v); set by hand, it reads %s (error %v)", key, p, rendering, shown(got), gotErr, shown(want), wantErr)
+		t.Errorf("%s %v: the chart %s, which the agent reads as %+v (error %v); set by hand, it reads %+v (error %v)", key, p, rendering, got, gotErr, want, wantErr)
 	}
 	if key == "LOG_LEVEL" && !strings.EqualFold(rendered, p.raw) {
 		t.Errorf("LOG_LEVEL %v: the chart renders %q", p, rendered)
 	}
-}
-
-// shown prints c as %+v does, and the entitlements configuration that c points
-// to in place of its address, so that a message shows the value that differs.
-func shown(c config) string {
-	if c.Pull.Entitlements == nil {
-		return fmt.Sprintf("%+v", c)
-	}
-	return fmt.Sprintf("%+v Entitlements:%+v", c, *c.Pull.Entitlements)
 }
 
 // manifest is the part of a rendered manifest that holds a container's

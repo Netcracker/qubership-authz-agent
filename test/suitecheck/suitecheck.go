@@ -120,7 +120,7 @@ func (s *Suite) AfterTest(_, _ string) {
 func Main(m *testing.M, names Names) {
 	// checks is read only after m.Run has recorded into it.
 	code := m.Run()
-	if flag.Lookup("test.list").Value.String() != "" {
+	if flag.Lookup("test.list").Value.(flag.Getter).Get() != "" {
 		os.Exit(code)
 	}
 	code, hint := verdict(code, checks, names,
