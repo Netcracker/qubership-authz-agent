@@ -191,8 +191,12 @@ syntax that its policy evaluation uses, and names the departures that follow fro
 balance the parentheses of `a)|(b` and give it a meaning its author did not write, so the expression is compiled
 without them as well (R9).
 
-A blank target, condition, algorithm, or effect is a fault of one field, like a pattern that does not compile, so the
-owner decided on 2026-11-30 that it isolates its node in the same way rather than stopping the tenant (R13).
+Text that is blank once it is trimmed holds neither an expression nor a name, so there is no meaning in it that the
+agent could miss, and the owner decided on 2026-11-30 that it isolates its node rather than stopping the tenant. Text
+that is not blank can have a meaning that the agent would miss. A target, a condition, an algorithm, or an effect that
+is not blank therefore has to pass the strict reading of ADR-0090 rule 2, and an unknown algorithm or a condition that
+the reader cannot parse rejects the whole candidate (R13). A pattern that does not compile isolates its node too,
+because the reader has read the condition or the target around it, and only the pattern is at fault (R10).
 
 The text of a `check/filter` answer doubles with every two levels whose algorithms alternate between `DENY_OVERRIDES`
 and `PERMIT_OVERRIDES` or `DENY_UNLESS_PERMIT`, so it grows exponentially with the depth. The owner decided on
