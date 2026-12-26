@@ -62,6 +62,15 @@ Legacy reads a GENERAL PIP response with status 200 whose body is not JSON as it
 whatever its body: with a PIP that answers 204 and no body, the DENY rule `subject.x == 'x'` under
 `PERMIT_UNLESS_DENY` denies the resource, which `null` would leave allowed (`o78s-204-empty-eq-deny`).
 
+For a request with a `userId`, legacy first checks that the subject of the request may act for another user, by deciding
+the operation `VIEW_AS_ANOTHER_USER` on the resource type `OnBehalfOfUserAuthorization` for that subject, and then
+decides the request for the user that the `userId` names. In that check a TOKEN PIP does not give the claim of the
+subject's own token: where the only rule that grants the operation is an ALLOW rule `subject.x == 'finance'` over a
+claim that the token holds, the check denies (`r63ob-check-token`, `ob75-check-token`, requests `read-as-a-user`), while
+the same subject that asks for the operation directly, without a `userId`, is allowed (`ob75-check-token`, request
+`authorization-check`). Both goldens send the token with the claim in `Incoming-Token`, beside an M2M token in
+`Authorization`.
+
 ## Decision
 
 We will evaluate a value the agent could not read as unknown in three-valued logic, allow only what does not depend on
@@ -97,6 +106,8 @@ it, answer 200, and read each value from its source at most once per request and
 - **Failed value**: an unknown value of item 1, 2, 6, 8, 9, or 10 of the list above. Items 4, 5, and 7 are unknown
   values that are not failed values: R2 alone decides a resource that depends on them.
 - **Key**: a source together with the request it sends: the URL, the method, the headers, and the body.
+- **Requester**: for a request with a `userId`, the subject that the same request has without it. The requester's token
+  is the token that gives this subject, whether it came in `Authorization` or in `Incoming-Token`.
 
 ### Rules
 
@@ -165,7 +176,12 @@ it, answer 200, and read each value from its source at most once per request and
      of an `OR`, such as `subject.p == 'v' OR resource.a == 'y'` with `a` equal to `y`, so an ALLOW rule with it can
      allow, where legacy ends the rule at the PIP (`r29pipfield-remote-allow`, `r30open-remote-filtered-allow`, requests
      `anonymous-a-y`). A rule, a policy, or a policy set whose target holds without the comparison can apply in the same
-     way, and no golden records whether legacy applies it (R27).
+     way, and no golden records whether legacy applies it (R27);
+  8. a requester that passes the check of R29 only because of the value that R29 gives a TOKEN PIP, from a claim or from
+     its `defaultValue`, gets the decision for the user, where legacy denies the request. An ALLOW rule `subject.x ==
+     'finance'` over a TOKEN PIP lets the requester pass in this way (`r63ob-check-token`, `ob75-check-token`, requests
+     `read-as-a-user`), and so can a DENY rule that would apply without the claim, such as `subject.x IS NULL`, which no
+     golden records.
 
 #### Telemetry
 
@@ -260,6 +276,16 @@ it, answer 200, and read each value from its source at most once per request and
 - **R24** (`client`). The call to User Management puts the value of the `userId` parameter of the request into its path.
   For a non-empty value that does not meet R16 as the value of `${subject.id}` has to, the agent makes no call, and User
   Management has a source failure.
+- **R29** (`handler`, `translate`). For a request with a `userId`, the check that the requester may act for that user,
+  which is the decision of the operation `VIEW_AS_ANOTHER_USER` on the resource type `OnBehalfOfUserAuthorization` for
+  the requester, reads a TOKEN PIP from the requester's token. The PIP has the value that it has when the requester asks
+  for that operation without a `userId`, its `defaultValue` included. The decision for the user that the `userId` names
+  does not read the requester's token: as in legacy, a TOKEN PIP has the value there that it has for a token without the
+  claim when the PIP declares no `defaultValue` (`r63ob-subject`, request `read-claim-caller`, for `==`, and
+  `g72-ob-token-default` for `CONTAINS`). In the check, legacy denies where an ALLOW rule with `==` reads the claim
+  (`r63ob-check-token`, `ob75-check-token`), and R12 item 8 names the departure. For a TOKEN PIP in the check, no golden
+  records a DENY rule, an operator other than `==`, such as `!=` or `IS NULL`, a `defaultValue`, or a requester whose
+  token is the one in `Authorization`.
 - **R19** (`client`, `translate`). A response with status 200 of a PIP, the permission scope service, or the
   entitlements service that exceeds a limit of the agent is a source failure. No setting changes the limits. The goldens
   do not record the legacy answer to such a response. The limits are:
@@ -424,6 +450,12 @@ holds for the entitlements service too, where legacy follows such a redirect (R1
 token carries the secret of the client, so the owner decided on 2026-12-26 that it follows no redirect, one to the same
 host and port included (R17).
 
+The check that a requester may act for another user asks about the requester, and the requester's token describes the
+requester, so a policy can grant that right by a claim, such as a department. Legacy does not read the claim there, so
+an ALLOW rule with `==` over it never grants the right, and nothing tells the policy author why. The owner decided on
+2026-12-26 that the check reads the claim. The decision for the user is about somebody else, so the requester's claims
+stay out of it, as in legacy (R29).
+
 One decision request has to fit the memory and the time of one decision. The agent holds every answer of a request until
 the request ends, decoded, and builds one pass of every iterate for each policy of the permission scope, so a source
 that answers 200 with a large or deeply nested body could make one request take the memory of the process. Bounding the
@@ -470,6 +502,9 @@ request, and no source offers a way to invalidate it (R10).
 - **A8. Percent-encode `subject.id` in the path of the permission scope and entitlements calls, or `userId` in the path
   of the User Management call, instead of refusing it.** Rejected by R18 and R24: legacy writes the value as it is, so
   an encoded value does not reproduce its call either.
+- **A9. Leave the requester's token unread also in the check that the requester may act for another user, as legacy
+  does.** Rejected by R29: a rule that grants that right to requesters whose token holds a given claim value would never
+  apply.
 
 ## Consequences
 
@@ -515,6 +550,10 @@ Negative:
   FILTERED PIP has a source failure too (R28). With `Authorization-Type: anonymous`, it has the type `ANONYMOUS`, and
   its `subject.id` is the whole `sub`, such as `system:serviceaccount:ns:app`, whose `:` R16 refuses; R27 names the PIPs
   that the agent does not call for it. No golden records either subject.
+- A policy that grants the right to act for another user by a claim of the requester's token grants it in the agent and
+  not in legacy (R12). Where a condition over the claim uses `!=` or `IS NULL`, or its rule is a DENY rule, the agent
+  can also deny the requester where legacy lets the requester act for the user, if legacy reads the PIP in the check as
+  it does in the decision for the user. No golden records it (R29).
 - A resource that one rule allows is denied when the condition of another applicable rule depends on a failed source
   (R11), as in legacy under `PERMIT_UNLESS_DENY` and `DENY_OVERRIDES`.
 
