@@ -23,6 +23,9 @@ vlsi
   failed value.
 - [authz-agent-ADR-0090: Read the legacy configuration export through one strict reader](20261025-authz-agent-adr-0090-one-strict-reader-for-the-legacy-export.md):
   its rule 2, the PIPs and policy sets it isolates, whose values are unknown values here.
+- [authz-agent-ADR-0092: Accept any verified token in Authorization and limit a caller that is not M2M to its tenant](20261029-authz-agent-adr-0092-tokens-in-authorization.md):
+  ADR-0092 R6, ADR-0092 R7, and ADR-0092 R21, the M2M tokens, whose subjects have the type `SERVICE` under
+  ADR-0098 R30.
 - [authz-agent-ADR-0096: Choose the token the agent sends by `M2M_AUTH_MODE`](20261105-authz-agent-adr-0096-token-the-agent-sends.md):
   the client credentials token of the agent, whose request R17 lets follow no redirect.
 - [authz-agent-ADR-0097: Answer as legacy access-control, and depart from it only to narrow access or by a recorded decision](20261107-authz-agent-adr-0097-departures-from-legacy.md):
@@ -82,9 +85,10 @@ it, answer 200, and read each value from its source at most once per request and
 - **Source**: a PIP, the permission scope service, User Management, or the entitlements service.
 - **Source failure**: an outgoing call to a source that ends in a transport error, in the expiry of its timeout, at an
   open circuit breaker, or without a current agent token to present, a response that R5, R6, R15, R17, R19, or R20 reads
-  as a failure, or a call that the agent does not make because R16, R18, R20, R24, or R28 makes it a source failure.
+  as a failure, or a call that the agent does not make because R16, R18, R20, or R24 makes it a source failure.
 - **Unknown value**: a value that is one of these:
-  1. the value of a source whose call ended in a source failure;
+  1. the value of a source whose call ended in a source failure, or of a PIP that the agent does not call for a
+     subject of the type `SERVICE` (R28);
   2. a value of a PIP that the tenant's policy data does not declare;
   3. an attribute of the resource during `check/filter`;
   4. the result of `subject allowed` or `subject denied` over a decision that depends on an unknown value;
@@ -107,6 +111,7 @@ it, answer 200, and read each value from its source at most once per request and
       agent (R26).
 - **Failed value**: an unknown value of item 1, 2, 6, 8, 9, or 10 of the list above. Items 4, 5, and 7 are unknown
   values that are not failed values: R2 alone decides a resource that depends on them.
+- **Subject of the type `SERVICE`**: a subject that R30 gives this type.
 - **Key**: a source together with the request it sends: the URL, the method, the headers, and the body.
 - **Requester**: for a request with a `userId`, the subject that the same request has without it. The requester's token
   is the token that gives this subject, whether it came in `Authorization` or in `Incoming-Token`.
@@ -132,8 +137,10 @@ it, answer 200, and read each value from its source at most once per request and
   `subject.permissionScope.region IS EMPTY OR resource.a == 'y'` is unknown through `resource.a`.
 - **R3** (`handler`). A source failure, an `iterate` over the permission scope for which the policy data declares no
   PIP, and a policy or a policy set of item 5 or 7 of the unknown values that a request reaches, never make a check
-  route answer 500. The answer is 200, and each resource gets its decision under R2. The exception is a subject whose
-  token has no roles at all in a request with `obligations=true`, which gets 500 as in legacy.
+  route answer 500. The answer is 200, and each resource gets its decision under R2. A request with `obligations=true`
+  whose subject has a token with no roles at all gets 200 too, and the agent denies every resource of it, whatever the
+  policies give. Legacy answers 500 there (`p62o-108-no-roles`, `check-resource-v2`), so the departure allows nothing
+  more under ADR-0097 R5.
 - **R11** (`translate`). A rule whose condition is unknown under R1 because of a failed value denies, whatever
   the effect of the rule and whatever the other rules and the combining algorithms give. It denies where the rule is
   applicable, and also where its target, or the target of a policy or a set above it, is an unknown target
@@ -149,9 +156,9 @@ it, answer 200, and read each value from its source at most once per request and
      with an attribute of the resource.
 - **R4** (`translate`). A resource denied under R2 because of an unknown value, under R11, under R23, or under
   ADR-0099 R10 because a target is an unknown target through a failed value, gets the denial reason
-  `PIP resolution failed`, with the names of the sources that failed, of the policies and policy sets of item 5 or 7
-  whose decision it depends on, of the operator and the operand of item 8, of the source or the operand
-  `subject.permissions` that gave a value of item 9, or of the operand of item 10.
+  `PIP resolution failed`, with the names of the sources that failed, of the PIPs that R28 leaves uncalled, of the
+  policies and policy sets of item 5 or 7 whose decision it depends on, of the operator and the operand of item 8, of
+  the source or the operand `subject.permissions` that gave a value of item 9, or of the operand of item 10.
 - **R12** (`translate`). These departures can allow a resource that legacy denies, and they are departures that allow
   more under ADR-0097 R5:
   1. a condition whose value R1 settles without the failed value, such as `subject.x == 'v' OR resource.a == 'y'` with a
@@ -219,10 +226,11 @@ it, answer 200, and read each value from its source at most once per request and
   placeholder outside its path and its query, a `${subject.id}` right after `%` or after `%` and one hexadecimal digit,
   or a value outside that set, the agent makes no call, the PIP has a source failure, and a log record, written once per
   PIP and kind of refusal, names the PIP and the placeholder, the first character it refuses, or that the value is
-  empty, `.`, or `..`. A URL that, with the value put in, is not an absolute `http` or `https` URL with a host, or that
-  `java.net.URI` does not parse, such as one that holds a space or `{`, is a source failure on every call. Where the URL
-  itself is refused, the tenant still loads, and the internal `/health` names the PIP and the reason among the failures
-  of the load.
+  empty, `.`, or `..`. The agent checks no value for a PIP that R27 or R28 leaves uncalled for the subject, and such a
+  PIP has no source failure. A URL that, with the value put in, is not an absolute `http` or `https` URL with a host, or
+  that `java.net.URI` does not parse, such as one that holds a space or `{`, is a source failure on every call. Where
+  the URL itself is refused, the tenant still loads, and the internal `/health` names the PIP and the reason among the
+  failures of the load.
 - **R17** (`client`). Every outgoing request of the agent, such as a call to a source, the pull from the policy source,
   or the lookup in tenant-manager, follows a redirect only to the scheme, host, and port of the URL it was sent to, and
   follows a limited number of redirects. There are two exceptions. A request for the client credentials token of the
@@ -263,18 +271,31 @@ it, answer 200, and read each value from its source at most once per request and
   `resource.x != subject.p` with an `x` of `null`, a DENY rule with it applies in legacy and not in the agent, which
   allows more too.
 - **R28** (`client`). For a subject of the type `SERVICE` the agent calls no GENERAL or FILTERED PIP, as legacy does for
-  the subjects that the goldens record, and each such PIP that a condition, a target, or a placeholder reads has a
-  source failure. In a condition, legacy denies there, whatever the effect of the rule and also beside a true operand of
-  an `OR` (the `m2m-*` requests of `r29pipfield-remote-*` and `r30open-remote-filtered-*`), and R12 item 1 states where
-  the agent allows more. The goldens record this for a service account with the role `ROLE_M2M` and for a user token
-  whose claim `level` is `m2m`, in lower or upper case, or `external` (`r29pipfield-level-*`, `r30open-remote-level-*`).
-  They do not record it for a target or a placeholder that reads such a PIP, or for the other subjects of the type
-  `SERVICE`: a user token with the role `ROLE_M2M` or the `level` `key-manager` (`ts72-role-m2m`,
+  the subjects that the goldens record, and the value of each such PIP that a condition, a target, or a placeholder
+  reads is a failed value (item 1 of the unknown values). This is not a source failure, because the source is healthy: a
+  denial through such a PIP alone writes no line of R13, a line that R13 writes for another source does not name the
+  PIP, and R14 counts no call. In a condition, legacy denies there, whatever the effect of the rule and also beside a
+  true operand of an `OR` (the `m2m-*` requests of `r29pipfield-remote-*` and `r30open-remote-filtered-*`), and R12 item
+  1 states where the agent allows more. The goldens record this for a service account with the role `ROLE_M2M` and for a
+  user token whose claim `level` is `m2m`, in lower or upper case, or `external` (`r29pipfield-level-*`,
+  `r30open-remote-level-*`). They do not record it for a target or a placeholder that reads such a PIP, or for the other
+  subjects of the type `SERVICE`: a user token with the role `ROLE_M2M` or the `level` `key-manager` (`ts72-role-m2m`,
   `ts72-level-key-manager`), and a Kubernetes service account token. If legacy calls the PIP for them, the agent can
-  deny where legacy allows by the value. A service account without `ROLE_M2M` has the type `USER` (`ts72-service`), so
-  the agent calls the PIP for it. No golden counts the calls of a PIP for such an account, but the answers of legacy to
-  `check/filter` for one (`r78c-rcell-bare-name-eq-bare`, `r78c-rcell-bare-name-eq-or`) fit only a PIP whose value
-  legacy read.
+  deny where legacy allows by the value. The agent calls the PIP for a service account that has the type `USER` under
+  R30. No golden counts the calls of a PIP for such an account, but the answers of legacy to `check/filter` for one
+  (`r78c-rcell-bare-name-eq-bare`, `r78c-rcell-bare-name-eq-or`) fit only a PIP whose value legacy read.
+- **R30** (`translate`). A subject has the type `SERVICE` when the token that gives the subject is an M2M token under
+  ADR-0092 R6, ADR-0092 R7, or ADR-0092 R21, or an identity-provider token whose claim `level` has the value `external`,
+  compared without regard to case. The exception is a request with `Authorization-Type: anonymous` and without
+  `Incoming-Token`: its subject has the type `ANONYMOUS`, whatever the token in `Authorization`
+  (`op69-anon-m2m-type-anonymous-or`, `op69-anon-m2m-type-anonymous-deny`). Beside an `Incoming-Token` the header does
+  not make the subject anonymous (`op69-anon-user-type-anonymous-or`). A name with the prefix `service-account-` alone
+  does not give the type `SERVICE`: such a subject has the type `USER` (`ts72-service`). The goldens record the type
+  `SERVICE` for the role `ROLE_M2M` (`ts72-role-m2m`) and for a `level` of `external` (`ts72-level-external`),
+  `key-manager` (`ts72-level-key-manager`), and `m2m` (`r68ts-level-m2m`) in lower case. For `M2M` in upper case they
+  record only that legacy does not call a PIP (`r30open-remote-level-*`). They record neither the type for `external` or
+  `key-manager` in another letter case nor the type for a Kubernetes token, for which the source code and the library
+  tests of legacy give `SERVICE`.
 - **R24** (`client`). The call to User Management puts the value of the `userId` parameter of the request into its path.
   For a non-empty value that does not meet R16 as the value of `${subject.id}` has to, the agent makes no call, and User
   Management has a source failure.
@@ -319,7 +340,8 @@ it, answer 200, and read each value from its source at most once per request and
   `${subject.permissions}`, has a source failure on a request that takes that `defaultValue` where it is over one of
   these limits: the agent makes no call, and sends no `null` in place of the value. The same holds for a jsonPath
   selection over the claims or the resource that stops at the agent's work limit. A value the agent does not have, such
-  as a claim that the token lacks, goes in as `null`.
+  as a claim that the token lacks, goes in as `null`. This paragraph does not apply to a PIP that R27 or R28 leaves
+  uncalled for the subject.
 - **R25** (`translate`, `handler`). A request to a check route, `check/filter` included, in v1 and in v2, is refused
   with 400 when a condition or a target reads a value that the request carries, in its body, a token, or a header, and
   that value is over one of the limits of R20. The roles of a token are such a value, and the roles that User Management
@@ -366,17 +388,18 @@ Reading a failed value as `false` would open a deny list, so an unknown value is
 allow that holds for every possible value of the unknown is safe to give, and any other is a denial (R2).
 
 A failed source affects only the resources that read it. Answering 200 with a denial for those resources keeps a bulk
-request useful for the rest, where legacy fails it with 500 when User Management or the permission scope service
-fails, and the status no longer depends on whether a failed operand happened to be read (R3). The named reason lets a
-caller tell a failure from a policy denial (R4). Each of these departures can give a resource that legacy denies, so
-R12 names them as allowing more.
+request useful for the rest, where legacy fails it with 500 when User Management or the permission scope service fails,
+and the status no longer depends on whether a failed operand happened to be read (R3). The named reason lets a caller
+tell a failure from a policy denial (R4). Each of these departures can give a resource that legacy denies, so R12 names
+them as allowing more. A subject without roles is not a fault of the agent or of a source either, and the owner decided
+on 2026-12-26 that a request with `obligations=true` answers 200 with a denial for it, which allows nothing more than
+the 500 of legacy (R3).
 
 During an outage, every request that reads the failed source fails the same way. One line per request, with the rate
 bounded per source and kind of failure, tells the operator which source failed without writing one line per denied
 resource of a bulk request, and its request ID joins the failure to the request (R13). The counters answer whether to
-wait or to call the team that runs the source; a second counter is needed because a value is refused only after its
-call has counted as a success (R14). The exception for a subject
-without roles keeps legacy behavior until the path with obligations has an owner decision (O1).
+wait or to call the team that runs the source; a second counter is needed because a value is refused only after its call
+has counted as a success (R14).
 
 Legacy denies a resource when an applicable rule's condition fails on a source, even where another rule allows it
 under `PERMIT_UNLESS_DENY` or `DENY_OVERRIDES`, and the order of evaluation decides under the other two algorithms.
@@ -396,7 +419,7 @@ Legacy drops the decision of the resource at some comparisons, such as `IS EMPTY
 a failed PIP, although the source answered normally. Reading such a comparison as `false` would make a DENY rule over it
 inapplicable and open access that legacy denies, so the owner decided on 2026-11-10 that its result is a failed value
 (item 8), and R11 denies through it. ADR-0083 gives the reasons for the comparisons that ADR-0083 R12, ADR-0083 R14, and
-ADR-0083 R15 make false.
+ADR-0083 R15 decide.
 
 Legacy throws on a read of the permission scope before any `iterate` has loaded it, and in a target the exception makes
 the node not applicable, as the golden `r14-scope-outside-iterate-in-a-rule-target-deny` and its neighbors record.
@@ -445,12 +468,14 @@ legacy decides without it (R18). A PIP that the agent does not call for an anony
 legacy allows through an `OR` over it depends on which operand it reads first, so the owner decided on 2026-12-26 that a
 comparison over it is false, as over an absent attribute (R27). For the subjects of the type `SERVICE` that the goldens
 record, legacy does not call the PIP either, but it denies the resource as it does for a PIP that failed, so for every
-subject of that type the agent treats the PIP as failed and not as absent (R28). A redirect to another host or port
-would send the call, and the agent token with it, where the configuration did not point, and one from `http` to `https`
-changes the server that answers; limiting the number of redirects ends a loop. The owner decided on 2026-12-02 that this
-holds for the entitlements service too, where legacy follows such a redirect (R17). A request for the client credentials
-token carries the secret of the client, so the owner decided on 2026-12-26 that it follows no redirect, one to the same
-host and port included (R17).
+subject of that type the agent treats the value as failed and not as absent. The source is healthy there, so the owner
+decided on 2026-12-26 that no `WARN` line reports it (R28). The type follows the claims that the goldens record and not
+the name of the account, because `ts72-service` shows that legacy reads a service account without them as a `USER`
+(R30). A redirect to another host or port would send the call, and the agent token with it, where the configuration did
+not point, and one from `http` to `https` changes the server that answers; limiting the number of redirects ends a loop.
+The owner decided on 2026-12-02 that this holds for the entitlements service too, where legacy follows such a redirect
+(R17). A request for the client credentials token carries the secret of the client, so the owner decided on 2026-12-26
+that it follows no redirect, one to the same host and port included (R17).
 
 The check that a requester may act for another user asks about the requester, and the requester's token describes the
 requester, so a policy can grant that right by a claim, such as a department. Legacy does not read the claim there, so
@@ -507,6 +532,8 @@ request, and no source offers a way to invalidate it (R10).
 - **A9. Leave the requester's token unread also in the check that the requester may act for another user, as legacy
   does.** Rejected by R29: a rule that grants that right to requesters whose token holds a given claim value would never
   apply.
+- **A10. Answer 500 to a request with `obligations=true` whose subject has a token without roles, as legacy does.**
+  Rejected by R3: nothing failed there, and one such answer would tell the caller about a fault that does not exist.
 
 ## Consequences
 
@@ -548,14 +575,18 @@ Negative:
   fail, also where legacy finds the user, as with `parity+63` (R24).
 - A request whose subject comes from a Kubernetes service account token has a source failure of the permission scope
   (R16, R18). As in legacy, such a token without `Incoming-Token` gives one of two subjects. Without
-  `Authorization-Type: anonymous`, the subject has the type `SERVICE` and a `subject.id` of `null`, so each GENERAL or
-  FILTERED PIP has a source failure too (R28). With `Authorization-Type: anonymous`, it has the type `ANONYMOUS`, and
-  its `subject.id` is the whole `sub`, such as `system:serviceaccount:ns:app`, whose `:` R16 refuses; R27 names the PIPs
-  that the agent does not call for it. No golden records either subject.
+  `Authorization-Type: anonymous`, the subject has the type `SERVICE` and a `subject.id` of `null`, so the agent calls
+  no GENERAL or FILTERED PIP for it, and a condition that depends on one denies (R28). With that header, it has the type
+  `ANONYMOUS`, and its `subject.id` is the whole `sub`, such as `system:serviceaccount:ns:app`, whose `:` R16 refuses;
+  R27 names the PIPs that the agent does not call for it. No golden records either subject.
 - A policy that grants the right to act for another user by a claim of the requester's token grants it in the agent and
   not in legacy (R12). Where a condition over the claim uses `!=` or `IS NULL`, or its rule is a DENY rule, the agent
   can also deny the requester where legacy lets the requester act for the user, if legacy reads the PIP in the check as
   it does in the decision for the user. No golden records it (R29).
+- A subject whose token has no roles is denied in a request with `obligations=true` also where a policy without a
+  condition on roles allows it, while the same request without `obligations=true` is decided by the policies
+  (`r36gaps-ra-no-roles`). Legacy grants nothing there either: it answers 500. A Kubernetes token carries no roles, so
+  its subject is denied in every such request (R3).
 - A resource that one rule allows is denied when the condition of another applicable rule depends on a failed source
   (R11), as in legacy under `PERMIT_UNLESS_DENY` and `DENY_OVERRIDES`.
 
@@ -563,9 +594,3 @@ Follow-ups:
 
 - #205 denies a resource whose failure was read only in a target with the reason `no policy of the tenant allows the
   operation on the resource`, where R4 names the failed source.
-
-## Open points
-
-- **O1.** Whether a subject whose token has no roles gets 500 with `obligations=true`, as legacy answers, or 200 with a
-  denial. The owner of the policy decision code (`vlsi`) decides when the path with obligations is designed. The point
-  affects R3.
