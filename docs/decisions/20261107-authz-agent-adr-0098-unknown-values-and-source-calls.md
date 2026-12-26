@@ -125,7 +125,7 @@ it, answer 200, and read each value from its source at most once per request and
   ADR-0083 R14, ADR-0083 R15, R18, R27, or, in a target, R21 makes false is false, also where an operand or its result
   would otherwise be an unknown value.
 - **R2** (`translate`). A resource is allowed only if it is allowed for every value that each unknown value could take.
-  Otherwise it is denied. R11 and R23 deny some resources that this rule alone would allow.
+  Otherwise it is denied. R3, R11, and R23 deny some resources that this rule alone would allow.
 - **R21** (`translate`). A comparison that reads `subject.permissionScope.<key>` at a node that no set with `iterate`
   over the permission scope encloses has no scope to read. A set with `iterate` does not enclose its own target. In the
   condition of a rule, the result of such a comparison is a failed value (item 8 of the unknown values) unless
@@ -138,9 +138,15 @@ it, answer 200, and read each value from its source at most once per request and
 - **R3** (`handler`). A source failure, an `iterate` over the permission scope for which the policy data declares no
   PIP, and a policy or a policy set of item 5 or 7 of the unknown values that a request reaches, never make a check
   route answer 500. The answer is 200, and each resource gets its decision under R2. A request with `obligations=true`
-  whose subject has a token with no roles at all gets 200 too, and the agent denies every resource of it, whatever the
-  policies give. Legacy answers 500 there (`p62o-108-no-roles`, `check-resource-v2`), so the departure allows nothing
-  more under ADR-0097 R5.
+  whose subject has a token with no roles at all gets 200 too. Where obligations are on in the agent, as
+  `access-control.obligations.enabled` set to `true` turns them on in legacy, the agent denies every resource of the
+  request, whatever the policies give. Where they are off, as they are in an agent that does not support them,
+  `obligations=true` changes nothing, and each resource gets the decision that it gets without the parameter. Legacy
+  answers 500 with obligations on (`p61o-108-no-roles`, `p62o-108-no-roles`), so the denial allows nothing more under
+  ADR-0097 R5. With obligations off, the source code of legacy does not read the roles, and `obligations=true` changes
+  no decision of `check/resource` for a subject with roles (`p60o-101-v2-feature-off`); no golden records a subject
+  without roles there. The goldens `p61o-108-no-roles` and `p62o-108-no-roles` come from a stand with obligations on, so
+  against them an agent with obligations off allows more (R12 item 9).
 - **R11** (`translate`). A rule whose condition is unknown under R1 because of a failed value denies, whatever
   the effect of the rule and whatever the other rules and the combining algorithms give. It denies where the rule is
   applicable, and also where its target, or the target of a policy or a set above it, is an unknown target
@@ -190,7 +196,9 @@ it, answer 200, and read each value from its source at most once per request and
      its `defaultValue`, gets the decision for the user, where legacy denies the request. An ALLOW rule `subject.x ==
      'finance'` over a TOKEN PIP lets the requester pass in this way (`r63ob-check-token`, `ob75-check-token`, requests
      `read-as-a-user`), and so can a DENY rule that would apply without the claim, such as `subject.x IS NULL`, which no
-     golden records.
+     golden records;
+  9. in an agent with obligations off, a request with `obligations=true` for a subject whose token has no roles gets the
+     decision of the policies, where legacy with obligations on answers 500 (R3).
 
 #### Telemetry
 
@@ -392,8 +400,9 @@ request useful for the rest, where legacy fails it with 500 when User Management
 and the status no longer depends on whether a failed operand happened to be read (R3). The named reason lets a caller
 tell a failure from a policy denial (R4). Each of these departures can give a resource that legacy denies, so R12 names
 them as allowing more. A subject without roles is not a fault of the agent or of a source either, and the owner decided
-on 2026-12-26 that a request with `obligations=true` answers 200 with a denial for it, which allows nothing more than
-the 500 of legacy (R3).
+on 2026-12-26 that, where obligations are on, a request with `obligations=true` answers 200 with a denial for it, which
+allows nothing more than the 500 of legacy. Where they are off, `obligations=true` asks for nothing that needs the
+roles, so the policies decide (R3).
 
 During an outage, every request that reads the failed source fails the same way. One line per request, with the rate
 bounded per source and kind of failure, tells the operator which source failed without writing one line per denied
@@ -532,8 +541,9 @@ request, and no source offers a way to invalidate it (R10).
 - **A9. Leave the requester's token unread also in the check that the requester may act for another user, as legacy
   does.** Rejected by R29: a rule that grants that right to requesters whose token holds a given claim value would never
   apply.
-- **A10. Answer 500 to a request with `obligations=true` whose subject has a token without roles, as legacy does.**
-  Rejected by R3: nothing failed there, and one such answer would tell the caller about a fault that does not exist.
+- **A10. Answer 500 to a request with `obligations=true` whose subject has a token without roles, as legacy does with
+  obligations on.** Rejected by R3: nothing failed there, and one such answer would tell the caller about a fault that
+  does not exist.
 
 ## Consequences
 
@@ -583,10 +593,10 @@ Negative:
   not in legacy (R12). Where a condition over the claim uses `!=` or `IS NULL`, or its rule is a DENY rule, the agent
   can also deny the requester where legacy lets the requester act for the user, if legacy reads the PIP in the check as
   it does in the decision for the user. No golden records it (R29).
-- A subject whose token has no roles is denied in a request with `obligations=true` also where a policy without a
-  condition on roles allows it, while the same request without `obligations=true` is decided by the policies
-  (`r36gaps-ra-no-roles`). Legacy grants nothing there either: it answers 500. A Kubernetes token carries no roles, so
-  its subject is denied in every such request (R3).
+- Where obligations are on, a subject whose token has no roles is denied in a request with `obligations=true` also where
+  a policy without a condition on roles allows it, while the same request without `obligations=true` is decided by the
+  policies (`r36gaps-ra-no-roles`). Legacy grants nothing there either: it answers 500. A Kubernetes token carries no
+  roles, so its subject is denied in every such request (R3).
 - A resource that one rule allows is denied when the condition of another applicable rule depends on a failed source
   (R11), as in legacy under `PERMIT_UNLESS_DENY` and `DENY_OVERRIDES`.
 
