@@ -1244,9 +1244,16 @@ func ScrapeAggregatedPrometheusMetrics(
 	if port == "" {
 		port = "80"
 	}
-	targetPath := u.RequestURI()
-	if u.Path == "" {
-		targetPath = "/prometheus"
+	baseURL := url.URL{
+		Scheme:   u.Scheme,
+		Path:     u.Path,
+		RawPath:  u.RawPath,
+		RawQuery: u.RawQuery,
+	}
+	if baseURL.Path == "" {
+		baseURL.Path = "/prometheus"
+		baseURL.RawPath = ""
+		baseURL.RawQuery = ""
 	}
 
 	if lookupHost == nil {
@@ -1314,7 +1321,9 @@ func ScrapeAggregatedPrometheusMetrics(
 		Ready:        make(map[string]float64, len(ips)),
 	}
 	for _, ip := range ips {
-		endpoint := fmt.Sprintf("http://%s%s", net.JoinHostPort(ip, port), targetPath)
+		endpointURL := baseURL
+		endpointURL.Host = net.JoinHostPort(ip, port)
+		endpoint := endpointURL.String()
 		req, reqErr := http.NewRequest(http.MethodGet, endpoint, nil)
 		if reqErr != nil {
 			return MetricsSnapshot{}, fmt.Errorf("build metrics request %s: %w", endpoint, reqErr)
