@@ -578,6 +578,8 @@ func TestFromRegularReadsThePIPsOfANameOnceOnlyWhenTheyAreEqual(t *testing.T) {
 		{"a default value with an escape and without", defaultValue(`"\u0041"`), defaultValue(`"A"`), identical},
 		{"a default value with a repeated member and without", defaultValue(`{"a": 1, "a": 2}`),
 			defaultValue(`{"a": 2}`), identical},
+		{"no pipType and GENERAL", `{"name": "subject.x", "url": "http://pip", "tenantId": "t"}`,
+			`{"name": "subject.x", "pipType": "GENERAL", "url": "http://pip", "tenantId": "t"}`, identical},
 		{"nested default values 1 and 1.0", defaultValue(`{"n": [1]}`), defaultValue(`{"n": [1.0]}`), isolated},
 	}
 	for _, tc := range cases {
