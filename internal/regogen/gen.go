@@ -301,6 +301,9 @@ type gen struct {
 	// bounds memoizes [gen.ruleBound]; [gen.finish], which rewrites the rules,
 	// starts it anew.
 	bounds map[boundKey]ruleBound
+	// passFrees memoizes what [gen.passFreeExpr] returns for a rule, until
+	// [gen.finish] rewrites the rules.
+	passFrees map[boundKey]dnf
 	// factors names the rules [gen.factor] returns a reference to.
 	factors map[string]bool
 	// elements holds, for a set or a function of a number, what follows the
@@ -523,7 +526,7 @@ func Generate(tree *policyir.Tree, tab *spectables.Table, opt Options) (*Module,
 // carries only its statistics.
 func newGen(tree *policyir.Tree, tab *spectables.Table, opt Options) (*gen, error) {
 	g := &gen{taken: map[*policyir.Condition][]dnf{}, targets: map[*policyir.Condition][][]leafRails{},
-		groupUses: map[groupOwner]map[string]bool{}, operands: map[*policyir.Condition][]*side{}, tab: tab, tree: tree, opt: opt, refs: map[string]*Ref{}, vars: map[string]string{}, rules: map[string]dnf{}, classes: map[string]int{}, bounds: map[boundKey]ruleBound{}, factors: map[string]bool{}, elements: map[string][]string{},
+		groupUses: map[groupOwner]map[string]bool{}, operands: map[*policyir.Condition][]*side{}, tab: tab, tree: tree, opt: opt, refs: map[string]*Ref{}, vars: map[string]string{}, rules: map[string]dnf{}, classes: map[string]int{}, bounds: map[boundKey]ruleBound{}, passFrees: map[boundKey]dnf{}, factors: map[string]bool{}, elements: map[string][]string{},
 		memo: map[string]string{}, counters: map[string]int{}, anyBodies: map[string]anyBody{},
 		condMemo: map[string]*cond{}, outsides: map[outsideKey]outsideRead{}, applies: map[*node]dnf{}, read: map[*policyir.Condition]bool{}, decNames: map[string]string{}, decRoots: map[string]*node{},
 		groups: map[string]Group{}, groupIDs: map[string]string{}, factorIDs: map[string]int{},
@@ -2809,7 +2812,7 @@ func (g *gen) finish(d dnf, heads ...*dnf) func() {
 	for _, h := range heads {
 		*h = g.once(*h, used)
 	}
-	g.rules, g.classes, g.bounds = written, map[string]int{}, map[boundKey]ruleBound{}
+	g.rules, g.classes, g.bounds, g.passFrees = written, map[string]int{}, map[boundKey]ruleBound{}, map[boundKey]dnf{}
 	first := func(d dnf) dnf {
 		out := make(dnf, len(d))
 		for i, c := range d {

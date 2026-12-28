@@ -53,15 +53,15 @@ take about 70 ms.
 The other three concern a policy set with an iterate. A bulk request searches the passes also for the items whose
 operation or resource type rules the set out, when the target of the set reads a PIP: once per different combination of
 PIP fields the items read, so 50 items and 32 passes take up to 10 ms, and up to 60 ms when every item reads another
-combination (#530). The remaining two are exceptions to the rule above on a policy that provably cannot apply, for a
-policy inside an iterate. With a target over a failed PIP and a rule that reads a value of the pass, such a policy can
-leave `subject allowed` or `subject denied` unknown for an operation that the policy rules out, and the request that
-asks is denied (#528). A policy whose target compares a value of the pass and a PIP before the operation or the type
-that rules it out can make a check or filter request call that PIP, and any such policy can change the order in which
-the applicable policies are evaluated, and with it which of their own PIPs are called (#529). The last of these happens
-outside an iterate too: a policy for another operation or type that holds the same condition over PIPs as an applicable
-policy can change which PIPs of that policy are called, and with them the reason of a denial. A request that such a
-policy allows, or a bulk item whose decision differs from its single check, stays in scope.
+combination (#530). The remaining two are exceptions to the rule above on a policy that provably cannot apply, for a set
+with an iterate and for a policy inside one. Such a set whose own target reads a failed PIP can leave `subject allowed`
+or `subject denied` unknown for an operation that the targets below the set rule out, and the request that asks is
+denied (#528). A policy inside an iterate whose target compares a value of the pass and a PIP before the operation or
+the type that rules it out can make a check or filter request call that PIP, and any such policy can change the order in
+which the applicable policies are evaluated, and with it which of their own PIPs are called (#529). The last of these
+happens outside an iterate too: a policy for another operation or type that holds the same condition over PIPs as an
+applicable policy can change which PIPs of that policy are called, and with them the reason of a denial. A request that
+such a policy allows, or a bulk item whose decision differs from its single check, stays in scope.
 
 authz-agent runs with the chart in `helm-templates/authz-agent` and without it: in an OCI container runtime
 ([ADR-0101](docs/decisions/20261110-authz-agent-adr-0101-run-in-a-container-runtime-without-kubernetes.md)) or from the

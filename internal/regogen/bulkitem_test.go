@@ -110,6 +110,75 @@ func TestAnItemOfABulkRequestIsDecidedAsARequestOfItsOwn(t *testing.T) {
 	}
 }
 
+// Only the policy for doc reads the operation, so a request for cat alone
+// carries no more of the operation than its key.
+func TestAnItemForAnotherTypeIsDecidedAsAloneBesideAnUnknownTargetInAnIterate(t *testing.T) {
+	m := inappLoad(t, []string{
+		inappIterate(inappSet("s1", "subject.bad == 'y'", inappDUP,
+			inappPolicy("p1", "subject.bad == 'y' OR operation MATCH r*", inappPO,
+				inappRule("r1", "subject.permissionScope.k CONTAINS ANY subject.g AND resourceType == 'doc'", "true", "DENY")))),
+		inappSet("s2", "true", inappDO, inappPolicy("p2", "true", inappDUP, inappRule("r2", "true", "false", "ALLOW")))})
+	if diff := compareItems(t, m, nil); diff != "" {
+		t.Error(diff)
+	}
+}
+
+// The targets of p and of the set "denied" are unknown through failed values.
+// Two such targets make subject denied unknown, but only where both nodes may
+// apply.
+func TestSubjectDeniedIsUnknownOnlyWhereAPolicyInAnIterateMayApply(t *testing.T) {
+	const noRoles = `{"sub": "u1", "preferred_username": "n"}`
+	for _, tc := range []struct {
+		name, target, claims, key string
+		allowed                   bool
+	}{
+		{"another type, a target that reads the type", "subject.bad == 'y' OR resourceType MATCH c*", inappClaims, "resourceType == 'doc'", true},
+		{"another type, a target over missing roles", "subject.roles IS EMPTY", noRoles, "resourceType == 'doc'", true},
+		{"the type, a target over missing roles", "subject.roles IS EMPTY", noRoles, "resourceType == 'cat'", false},
+		{"another type", "subject.missing == 'y'", inappClaims, "resourceType == 'zzz'", true},
+		{"the type", "subject.missing == 'y'", inappClaims, "resourceType == 'cat'", false},
+		{"another operation", "subject.missing == 'y'", inappClaims, "operation == 'write'", true},
+		{"the operation", "subject.missing == 'y'", inappClaims, "operation == 'read'", false},
+		{"another subject", "subject.missing == 'y'", inappClaims, "subject.id == 'other'", true},
+		{"the subject", "subject.missing == 'y'", inappClaims, "subject.id == 'u1'", false},
+		{"two other types", "subject.missing == 'y'", inappClaims, "resourceType == 'zzz' AND subject.permissionScope.k CONTAINS ANY subject.g OR resourceType == 'yyy'", true},
+		{"the type in the second alternative of a target", "subject.missing == 'y' AND resourceType == 'zzz' OR subject.missing == 'y' AND resourceType == 'cat'",
+			inappClaims, "resourceType == 'cat'", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := inappLoad(t, []string{
+				inappSet("denied", "subject.bad == 'y'", inappDUP,
+					inappPolicy("dp", "true", inappDUP, inappRule("dr", "true", "false", "ALLOW"))),
+				inappSet("ask", "operation == 'ask'", inappDO, inappPolicy("ap", "true", inappDO,
+					inappRule("ar", "true", "subject denied 'read' on resource", "ALLOW"))),
+				inappIterate(inappSet("s", "true", inappDO, inappPolicy("p", tc.target, inappPO,
+					inappRule("r", tc.key+" AND subject.permissionScope.k CONTAINS ANY subject.g", "true", "ALLOW"))))})
+			cat := inappItem(t, "ask", "{}")
+			cat.ResourceType = "cat"
+			// the item for doc makes the bulk request read what p reads
+			r := inappRequest{claims: tc.claims, scope: `[{"id": "x"}]`, items: []Body{cat, inappItem(t, "ask", "{}")}}
+			for _, mode := range []string{inappCheck, inappBulk, inappFilter} {
+				got := m.answer(t, mode, r).answers[0]
+				if allowed := got == "allow" || strings.HasPrefix(got, "{Result:ALLOW "); allowed != tc.allowed {
+					t.Errorf("%s of ask on cat = %s, want allowed %v", mode, got, tc.allowed)
+				}
+			}
+		})
+	}
+}
+
+func TestCheckCallsNoPIPOfAPolicyThatNoPassReaches(t *testing.T) {
+	m := inappLoad(t, []string{
+		inappSet("ask", "operation == 'ask'", inappDO, inappPolicy("ap", "true", inappDO,
+			inappRule("ar", "true", "subject denied 'read' on resource", "ALLOW"))),
+		inappIterate(inappSet("s", "true", inappDO, inappPolicy("p", "subject.bad == 'z' AND subject.permissionScope.k CONTAINS 'v1'", inappDUP,
+			inappRule("r", "subject.bad == 'z'", "false", "ALLOW"))))})
+	got := m.answer(t, inappCheck, inappRequest{claims: inappClaims, scope: `[{"id": "x"}]`, items: []Body{inappItem(t, "ask", "{}")}})
+	if n := got.calls["/bad"]; n != 0 {
+		t.Errorf("%d calls of subject.bad, want 0: every pass lacks k; all calls: %v", n, got.calls)
+	}
+}
+
 // compareItems returns the first item that the bulk requests to m decide
 // otherwise than a request for it alone, or for which they hold other calls,
 // and "" for none. It counts the bulk requests that fail in failed, and a nil

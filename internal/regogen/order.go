@@ -16,6 +16,7 @@ package regogen
 
 import (
 	"slices"
+	"strings"
 
 	"authz-agent/internal/regogen/spectables"
 )
@@ -167,12 +168,57 @@ func (g *gen) boundOf(d dnf, upper bool) dnf {
 
 // requestPart returns where, as far as the request alone tells, one of the
 // clauses d may hold in some pass of the iterate it is under.
-func (g *gen) requestPart(d dnf) dnf {
+func (g *gen) requestPart(d dnf) dnf { return g.passFree(d, true) }
+
+// passFree bounds d by clauses that read neither a source nor a pass: where
+// upper is set, they hold wherever d holds in some pass whatever the sources
+// answer, and otherwise d holds in every pass wherever they do. An expression
+// that reads a rule contributes the bound of that rule, so what the rule
+// requires of the request stays although another clause of it reads a pass.
+func (g *gen) passFree(d dnf, upper bool) dnf {
 	var out dnf
-	for _, c := range g.boundOf(d, true) {
-		out = append(out, slices.DeleteFunc(slices.Clone(c), func(e expr) bool { return g.exprReadsPass(e.text) }))
+next:
+	for _, c := range d {
+		var kept clause
+		for _, e := range c {
+			b := g.passFreeExpr(e, upper)
+			if b.isFalse() {
+				continue next
+			}
+			kept = append(kept, b[0]...)
+		}
+		out = append(out, conj(kept))
 	}
 	return union(out)
+}
+
+// passFreeExpr is [gen.passFree] of e alone, in at most one clause, so the
+// bound of a clause grows with its expressions and not with their product.
+// The bound of a rule is built once, however many clauses read the rule.
+func (g *gen) passFreeExpr(e expr, upper bool) dnf {
+	if g.class(e) < clsWalk && !g.exprReadsPass(e.text) {
+		return dnf{{e}}
+	}
+	name, negated := strings.CutPrefix(e.text, "not ")
+	body, ok := g.rules[e.rule]
+	if !ok || name != g.call(e.rule) {
+		if upper {
+			return dnfTrue
+		}
+		return dnfFalse
+	}
+	k := boundKey{rule: e.rule, upper: upper, negated: negated}
+	if _, ok := g.passFrees[k]; !ok {
+		b := g.passFree(body, upper != negated)
+		if negated || len(b) > 1 {
+			saved := g.pass
+			g.pass = false
+			b = g.refRule(b, prefixAnd, negated)
+			g.pass = saved
+		}
+		g.passFrees[k] = b
+	}
+	return g.passFrees[k]
 }
 
 // needsChild reports whether n has no decision, whatever its target gives,
