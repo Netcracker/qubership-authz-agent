@@ -101,9 +101,10 @@ meaning and only toward less access, and record every other departure in an ADR 
 
 - **R8** (`parity`). Every parity case that the agent answers differently from its golden has an entry in
   `test/parity/suite/accepted_divergences.go`, and the `Decision` of the entry names the ADR and the rule that allow the
-  departure, as `ADR-0097 R3`. An entry without such a rule fails the suite. A normalization in the comparison of the
-  suite that removes only an order that R7 excludes from the legacy answer is not a departure and needs no entry; any
-  other normalization that hides a difference needs one. R11 states the exception for a known defect of the agent.
+  departure, as `ADR-0097 R3`. An entry without such a rule fails the suite. The entry records the answer of the agent,
+  and any other answer, that of the golden included, fails the suite. A normalization in the comparison of the suite
+  that removes only an order that R7 excludes from the legacy answer is not a departure and needs no entry; any other
+  normalization that hides a difference needs one. R11 states the exception for a known defect of the agent.
 - **R9** (`parity`). An entry whose agent answer allows a resource or a row that the golden denies is marked as allowing
   more (`AllowsMore`), and its `Decision` names a rule under R5.
 - **R10** (`parity`). A golden stays as it was recorded when the agent departs from it. The agent's answer goes into
@@ -279,7 +280,7 @@ Follow-ups:
   Negative bullet turns `tenant-claim/tc7-claim-in-the-end-user-token` from `false` to `true`; ADR-0083, which compares
   a number with a string by value and a list with its text in document order, and makes an order comparison with the
   whole `resource` false, such as `resource > 5 OR resource.a == 'y'`, where legacy ends the rule
-  (`ok-whole-resource-greater-than-or`), which allows more; and ADR-0090, whose rule 3 reads a condition such as `tRUE`,
-  or `true` with a space before it, as a constant, which can allow more, because only an older PAP stored either text:
-  the PAP of 6.1.6 refuses `tRUE` and trims the space. Each needs a numbered rule that names the departure, as
-  ADR-0083 R12 does for a number or a boolean that a GENERAL or FILTERED PIP returned.
+  (`ok-whole-resource-greater-than-or`), which allows more; and ADR-0090, whose rule 3 reads the condition `true` with a
+  space before it as a constant, where legacy, by its source code, answers every request of the tenant with 500, so the
+  agent can allow more; only an older PAP stored that text, because the PAP of 6.1.6 trims the space. Each needs a
+  numbered rule that names the departure, as ADR-0083 R12 does for a number or a boolean that a PIP gives.

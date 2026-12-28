@@ -98,7 +98,8 @@ When the agent answers a case differently from its golden, one of these
 applies:
 
 - An ADR rule allows the departure: add an entry to
-  `accepted_divergences.go` whose `Decision` names that rule (ADR-0097 R8),
+  `accepted_divergences.go` whose `Decision` names that rule, record the
+  agent's answer in it (ADR-0097 R8),
   and mark it as allowing more if the agent allows what the golden denies
   (ADR-0097 R9). Until an entry has a field for that mark, say so in its
   `Reason`. A legacy bug that allows access is kept until a rule names it (ADR-0097 R1).
