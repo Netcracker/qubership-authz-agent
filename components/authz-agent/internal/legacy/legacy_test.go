@@ -864,38 +864,41 @@ func errorOf(err *RequestError) error {
 	return err
 }
 
-// The answer repeats the id of an item for each operation it allows, so the
-// ids are limited by their bytes times their operations, summed over the
+// The ids are limited by their bytes times their operations, summed over the
 // items, to 1048576. "é" takes two bytes in UTF-8.
 func TestCheckResourceBulkOperations_LimitsTheBytesOfTheIDsTimesTheOperations(t *testing.T) {
 	half := strings.Repeat("é", 262144) // 524288 bytes
+	const tooManyBytes = "The ids of the request take more than 1048576 bytes when each id is counted once for each operation " +
+		"of its item or entry, and the answer repeats an id for each operation it allows. Shorten the ids, or split the request."
+	type item struct{ id, operations string }
 	cases := []struct {
-		name    string
-		first   string
-		second  string
-		refused bool
+		name  string
+		items []item
+		want  string
 	}{
-		{"two operations of one id at the limit", half, "", false},
-		{"one byte over in two operations", half + "x", "", true},
-		{"one byte over with a second item", half, "y", true},
+		{"two operations of one id at the limit", []item{{half, `"READ","WRITE"`}}, ""},
+		{"one byte over in two operations", []item{{half + "x", `"READ","WRITE"`}}, tooManyBytes},
+		{"one byte over with a second item", []item{{half, `"READ","WRITE"`}, {"y", `"READ"`}}, tooManyBytes},
+		{"a null operation at the limit", []item{{half, `"READ",null`}}, "bad request"},
+		{"one byte over with a null operation", []item{{half + "x", `"READ",null`}}, tooManyBytes},
+		{"one byte over in null operations alone", []item{{half + "x", `null,null`}}, tooManyBytes},
+		{"one byte over in the null operation of a second item", []item{{half, `"READ","WRITE"`}, {"y", `null`}}, tooManyBytes},
+		{"one byte over in two items of one id", []item{{half + "x", `"READ"`}, {half + "x", `null`}},
+			"Duplicate resource id in bulk request: resource ids must be unique"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			items := `{"id":"` + tc.first + `","operations":["READ","WRITE"]}`
-			if tc.second != "" {
-				items += `,{"id":"` + tc.second + `","operations":["READ"]}`
+			var v1, v2 []string
+			for _, it := range tc.items {
+				v1 = append(v1, `{"type":"ORDER","id":"`+it.id+`","operations":[`+it.operations+`]}`)
+				v2 = append(v2, `{"id":"`+it.id+`","operations":[`+it.operations+`]}`)
 			}
-			want := ""
-			if tc.refused {
-				want = "The ids of the request take more than 1048576 bytes when each id is counted once for each operation"
+			if _, _, err := CheckResourceBulkOperations([]byte("[" + strings.Join(v1, ",") + "]")); message(err) != tc.want {
+				t.Errorf("v1 error = %q, want %q", message(err), tc.want)
 			}
-			v1 := "[" + strings.ReplaceAll(items, `{"id"`, `{"type":"ORDER","id"`) + "]"
-			if _, _, err := CheckResourceBulkOperations([]byte(v1)); !strings.HasPrefix(reason(err), want) || tc.refused != (err != nil) {
-				t.Errorf("v1 error = %q, want %q", message(err), want)
-			}
-			v2 := `{"type":"ORDER","entries":[` + items + `]}`
-			if _, _, err := CheckResourceBulkOperationsV2([]byte(v2)); !strings.HasPrefix(reason(err), want) || tc.refused != (err != nil) {
-				t.Errorf("v2 error = %q, want %q", message(err), want)
+			body := `{"type":"ORDER","entries":[` + strings.Join(v2, ",") + `]}`
+			if _, _, err := CheckResourceBulkOperationsV2([]byte(body)); message(err) != tc.want {
+				t.Errorf("v2 error = %q, want %q", message(err), tc.want)
 			}
 		})
 	}
