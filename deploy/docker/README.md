@@ -2,8 +2,10 @@
 
 `compose.yaml` runs the agent from its image with Docker Compose, without Kubernetes, on `linux/amd64` or `linux/arm64`.
 The agent accepts the tokens of the providers in `authz/trusted-providers.json`, and no provider in that file serves the
-keys of a Kubernetes API server, so the agent refuses a Kubernetes service account token. It gets its own token from the
-identity provider with client credentials.
+keys of a Kubernetes API server, so the agent refuses a Kubernetes service account token. By default
+(`M2M_AUTH_MODE=legacy`), it gets its own token from the identity provider with client credentials; `agent.env` also
+lists what `hybrid` and `k8s` need on this target
+([ADR-0096](../../docs/decisions/20261105-authz-agent-adr-0096-token-the-agent-sends.md) R2, R20).
 
 | File | What it holds |
 | --- | --- |
@@ -37,13 +39,14 @@ identity provider with client credentials.
    uid 10001, so that uid has to be able to enter the directory and read each file in it, for example with
    `chmod 0400 secret/*`, `chmod 0500 secret`, and then `sudo chown -R 10001 secret`. With `user:` set in
    `compose.yaml`, give that user the same access instead.
-4. In `agent.env`, set `AUTHZ_M2M_TOKEN_URL` to the token endpoint of the `cloud-common` realm and
+4. In `agent.env`, set `AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL` to the token endpoint of the `cloud-common` realm and
    `AUTHZ_PAP_CLIENT_SOURCE_URL` to the base URL of the policy source. Over `http`, anyone on the network path can
    read the client secret and the token of the agent, and can send the agent keys, realms, or policies of their own.
-   Give the issuers of step 2 and `AUTHZ_M2M_TOKEN_URL` the `https` scheme. Give `AUTHZ_PAP_CLIENT_SOURCE_URL`,
-   `AUTHZ_TENANT_MANAGER_URL`, and `AUTHZ_ENTITLEMENTS_URL` the `https` scheme too wherever their service runs on
-   another host or on a network that others share. A service without TLS of its own, such as
-   `authz-policy-admin`, runs behind a proxy that terminates TLS, or on a network that only it and the agent share.
+   Give the issuers in `authz/trusted-providers.json` and `AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL` the `https` scheme. Give
+   `AUTHZ_PAP_CLIENT_SOURCE_URL`, `AUTHZ_TENANT_MANAGER_URL`, and `AUTHZ_ENTITLEMENTS_URL` the `https` scheme too
+   wherever their service runs on another host or on a network that others share. A service without TLS of its own,
+   such as `authz-policy-admin`, runs behind a proxy that terminates TLS, or on a network that only it and the agent
+   share.
 5. Start the agent and wait until it is ready:
 
    ```bash
