@@ -73,22 +73,25 @@ the new settings. `docker compose restart` keeps the old ones.
 ## Trust a private CA
 
 The agent trusts the public CAs of its image for the HTTPS servers it calls: Keycloak, tenant-manager, the policy
-source, and the PIPs. To add the CA of your installation, put its certificate in a `.crt`, `.cer`, or `.pem` file in a
-directory `ca` beside `compose.yaml`. The user the agent runs as, uid 10001 or the one that `user:` sets, has to be able
-to list `ca` and read each file in it, as for `secret` in step 3: the entrypoint skips a certificate it cannot read,
-and the agent starts without it. Then add a mount of that directory at `/tmp/cert` under `volumes`, and run
-`docker compose up --detach`:
+source, and the PIPs. To add the CA of your installation, put its PEM certificate in a `.crt`, `.cer`, or `.pem` file
+in a directory `ca` beside `compose.yaml`. The user the agent runs as, uid 10001 or the one that `user:` sets, has to
+be able to list `ca` and read each file in it, as for `secret` under [Start the agent](#start-the-agent): the
+entrypoint skips a certificate it cannot read, and the agent starts without it. Leave `SSL_CERT_FILE` and `SSL_CERT_DIR`
+unset
+([ADR-0106](../../docs/decisions/20261123-authz-agent-adr-0106-trust-a-private-ca-through-the-system-roots.md) R5).
+Then add a mount of that directory at `/tmp/cert` under `volumes`, and run `docker compose up --detach`:
 
 ```yaml
       - ./ca:/tmp/cert:ro
 ```
 
 The entrypoint of the image builds the trust store at each start, from the CAs of the image and the certificates under
-`/tmp/cert`, in the `tmpfs` directories that `compose.yaml` mounts. After you add, replace, or remove a certificate
-under `ca`, or change its permissions, restart the agent:
+`/tmp/cert`, in the `tmpfs` directories that `compose.yaml` mounts (ADR-0106 R8). After you add, replace, or remove a
+certificate under `ca`, or change its permissions, recreate the container without volumes from the earlier container
+(ADR-0101 R33, ADR-0106):
 
 ```bash
-docker compose restart
+docker compose up --detach --force-recreate --renew-anon-volumes
 ```
 
 [Trusting a private CA](../../components/authz-agent/README.md#trusting-a-private-ca) describes which files the

@@ -25,13 +25,19 @@ services:
     volumes:
       - ./authz:/etc/authz:ro
       - ./secret:/etc/secret:ro
-    # The entrypoint of the image builds the trust store in these directories
-    # at each start, from the CAs of the image and the certificates under
-    # /tmp/cert, so a restart applies any change to those certificates. Mode
-    # 1777 lets the entrypoint write them under any uid.
+    # Writable paths that the qubership-core-base usage guide lists
+    # (ADR-0106 R8: /tmp, /etc/env, /app/nss, /app/ncdiag, /etc/ssl/certs)
+    # plus /usr/local/share/ca-certificates, where the base entrypoint copies
+    # CA files for update-ca-certificates. Using tmpfs keeps them writable
+    # under read_only: true and starts each container with a fresh trust store.
+    # Mode 1777 lets the entrypoint write them under any uid.
     tmpfs:
-      - /usr/local/share/ca-certificates:mode=1777
+      - /tmp:mode=1777
+      - /etc/env:mode=1777
+      - /app/nss:mode=1777
+      - /app/ncdiag:mode=1777
       - /etc/ssl/certs:mode=1777
+      - /usr/local/share/ca-certificates:mode=1777
     read_only: true
     cap_drop:
       - ALL
