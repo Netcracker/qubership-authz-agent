@@ -782,9 +782,12 @@ func TestPolicyConditionReadingAnUndeclaredPIPIsRefusedWhenRequired(t *testing.T
 		return mux
 	}
 	const pips = `[{"name":"subject.dept","pipType":"TOKEN","claim":"dept"},` +
-		`{"name":"subject.permissionScope","pipType":"PERMISSION_SCOPE","url":"http://pip/s"}]`
+		`{"name":"subject.permissionScope","pipType":"PERMISSION_SCOPE","url":"http://pip/s"},` +
+		`{"name":"subject.permissionScope.filtered","pipType":"FILTERED","url":"http://pip/f","resourceType":"INVOICE"}]`
 	reads := []uploadCase{
 		{"an undeclared PIP", policyWith(`"subject.dept == 'x'"`), "subject.dept is not a PIP of the tenant"},
+		{"an undeclared permission scope under FILTERED", policyWith(`"resource.x IN subject.permissionScope FILTERED 'READ'"`),
+			"subject.permissionScope.filtered is not a PIP of the tenant"},
 		{"the permission scope", policyWith(`"subject.permissionScope IS NOT EMPTY"`),
 			"subject.permissionScope needs a PIP of that name declared in the tenant"},
 		{"a key of the permission scope", policyWith(`"subject.permissionScope.region IS NOT NULL"`),

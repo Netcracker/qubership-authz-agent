@@ -381,6 +381,13 @@ func TestFromRegularRejectsAPolicyOfResourceTypeAllThatIsNotGlobal(t *testing.T)
 		{"a condition", resourceTypeAllSet("ALL", `[{"combiningAlgorithm": "DENY_UNLESS_PERMIT", "target": "true",
 			"rules": [{"ruleId": "r1", "effect": "ALLOW", "target": "subject.roles CONTAINS ANY 'A'",
 			"condition": "resource.a == 'y'"}]}]`), "it has a condition"},
+		{"true or a comparison", globalPolicyWith(`"condition": "true OR resource.a == 'y'"`), "it has a condition"},
+		{"a condition beside a policy with a blank target", resourceTypeAllSet("ALL", `[
+			{"policyId": "p0", "combiningAlgorithm": "DENY_UNLESS_PERMIT", "target": " ",
+				"rules": [{"ruleId": "r0", "effect": "DENY", "target": "subject.roles CONTAINS ANY 'A'"}]},
+			{"policyId": "p1", "combiningAlgorithm": "DENY_UNLESS_PERMIT", "target": "true",
+				"rules": [{"ruleId": "r1", "effect": "ALLOW", "target": "subject.roles CONTAINS ANY 'A'",
+				"condition": "resource.a == 'y'"}]}]`), "it has a condition"},
 		{"the condition false", globalPolicyWith(`"condition": "false"`), "it has a condition"},
 		{"true beside a comparison", globalPolicyWith(`"condition": "true AND resource.a == 'y'"`), "it has a condition"},
 		{"a condition that does not parse", globalPolicyWith(`"condition": "resource.a=='y'"`), "it has a condition"},
@@ -2189,14 +2196,21 @@ func TestFromRegularRefusesNothingForWhatASetItDoesNotEvaluateHolds(t *testing.T
 	t.Parallel()
 
 	const iterate = `"iterate": {"foreach": "subject.permissionScope", "combiningAlgorithm": "DENY_OVERRIDES"}`
-	contents := []struct{ name, members string }{
-		{"a policy whose combiningAlgorithm is FOO", `"policies": [{"policyId": "p", "combiningAlgorithm": "FOO"}]`},
-		{"a rule whose effect is PERMIT", `"policies": [{"policyId": "p", "rules": [{"ruleId": "r", "effect": "PERMIT"}]}]`},
+	// refused is the end of why the tenant is refused where the set that holds
+	// members is evaluated.
+	contents := []struct{ name, members, refused string }{
+		{"a policy whose combiningAlgorithm is FOO", `"policies": [{"policyId": "p", "combiningAlgorithm": "FOO"}]`,
+			`policy "p": combiningAlgorithm "FOO" unknown; ` + expected(algorithms)},
+		{"a rule whose effect is PERMIT", `"policies": [{"policyId": "p", "rules": [{"ruleId": "r", "effect": "PERMIT"}]}]`,
+			`policy "p": rule "r": effect "PERMIT" unknown; ` + expected(effects)},
 		{"a condition that does not parse",
-			`"policies": [{"policyId": "p", "rules": [{"ruleId": "r", "effect": "ALLOW", "condition": "resource.a =="}]}]`},
-		{"a nested set whose combiningAlgorithm is FOO", `"policySets": [{"policySetId": "n", "combiningAlgorithm": "FOO"}]`},
+			`"policies": [{"policyId": "p", "rules": [{"ruleId": "r", "effect": "ALLOW", "condition": "resource.a =="}]}]`,
+			`set "s" > policy "p" > rule "r" > condition syntax resource.a ==}]`},
+		{"a nested set whose combiningAlgorithm is FOO", `"policySets": [{"policySetId": "n", "combiningAlgorithm": "FOO"}]`,
+			`policy set "n": combiningAlgorithm "FOO" unknown; ` + expected(algorithms)},
 		{"an iterate inside an iterate",
-			`"policySets": [{"policySetId": "n", ` + iterate + `, "policySets": [{"policySetId": "m", ` + iterate + `}]}]`},
+			`"policySets": [{"policySetId": "n", ` + iterate + `, "policySets": [{"policySetId": "m", ` + iterate + `}]}]`,
+			`set "s" > set "n" > set "m" nested-iterate iterate var iterate2}]`},
 	}
 	for _, c := range contents {
 		// load reads a top-level set with fields that holds c, or an evaluated
@@ -2209,8 +2223,8 @@ func TestFromRegularRefusesNothingForWhatASetItDoesNotEvaluateHolds(t *testing.T
 			return loadOutcome(t, fromRegular(t, `[`+set+`]`, `[]`))
 		}
 		for _, nested := range []bool{false, true} {
-			if got := load(evaluatedSet, nested); got == "loads" {
-				t.Errorf("%s in an evaluated set, nested %t: the tenant loads, want it refused", c.name, nested)
+			if got := load(evaluatedSet, nested); !strings.HasSuffix(got, c.refused) || strings.Count(got, " nested-iterate ") > 1 {
+				t.Errorf("%s in an evaluated set, nested %t: tenant %s, want it refused for %s alone", c.name, nested, got, c.refused)
 			}
 			for _, u := range unevaluatedSets {
 				t.Run(fmt.Sprintf("%s under %s, nested %t", c.name, u.name, nested), func(t *testing.T) {
@@ -2241,6 +2255,13 @@ func TestFromRegularKeepsNothingButTheTargetOfANodeItDoesNotEvaluate(t *testing.
   always fails: "iterate foreach \"subject.x\""
   target[set_target]: resourceType EQ "doc"
 `},
+		{"a set of a simplified policy with a condition and an iterate over subject.x",
+			`"type": "SIMPLIFIED", "component": "ALL", "target": "true", "iterate": {"foreach": "subject.x"},
+				"policies": [{"policyId": "p", "rules": [{"ruleId": "r", "effect": "ALLOW", "condition": "resource.a == 'y'"}]}]`,
+			`set "s" name="" domain="" algorithm=absent
+  always fails: "iterate foreach \"subject.x\""
+  target[set_target]: TRUE
+`},
 		{"an iterating set with a blank status inside an iterating set",
 			iterate + `, "policySets": [{"policySetId": "n", "status": "", ` + iterate + `}, {"policySetId": "m"}]`,
 			`set "s" name="" domain="" algorithm=absent
@@ -2251,6 +2272,14 @@ func TestFromRegularKeepsNothingButTheTargetOfANodeItDoesNotEvaluate(t *testing.
 `},
 		{"a policy with an unknown combiningAlgorithm and a blank target",
 			`"policies": [{"policyId": "p", "combiningAlgorithm": "FOO", "target": ""}]`,
+			`set "s" name="" domain="" algorithm=absent
+  policy "p" name="" algorithm=absent
+    isolated: "the target is blank"
+    target[policy_target]: TRUE
+`},
+		{"a policy with a blank target and two rules with a blank condition",
+			`"policies": [{"policyId": "p", "target": "", "rules": [
+				{"ruleId": "r1", "effect": "ALLOW", "condition": " "}, {"ruleId": "r2", "effect": "ALLOW", "condition": " "}]}]`,
 			`set "s" name="" domain="" algorithm=absent
   policy "p" name="" algorithm=absent
     isolated: "the target is blank"
