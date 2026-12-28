@@ -53,9 +53,27 @@ type Route struct {
 	Handler fiber.Handler
 }
 
+// PrefixMiddleware attaches a Fiber middleware to a path prefix before route
+// matching and 404/405 handlers run.
+type PrefixMiddleware struct {
+	Prefix  string
+	Handler fiber.Handler
+}
+
+// ReadyStatus reports the readiness state served by GET /ready on the internal
+// port (ADR-0091 R14, R17, R20; ADR-0109 R14, R15; ADR-0111 R5).
+type ReadyStatus struct {
+	Ready    bool
+	Stopping bool
+	Unmet    []string
+}
+
 // Port is how one port of the service is built: the address-independent part
 // of the configuration of its application.
 type Port struct {
+	// Middleware holds prefix middlewares registered after panic recovery and
+	// before route matching and 404/405 handlers.
+	Middleware []PrefixMiddleware
 	// Routes are the routes the port serves.
 	Routes []Route
 	// BodyLimit is the largest body, in bytes, that the port accepts. Zero
@@ -88,9 +106,12 @@ const defaultWriteTimeout = 30 * time.Second
 // App returns the application that serves p. The request contexts of its
 // routes derive from ctx.
 //
-// A path that p.Routes list, and [metricsPath] when p.Metrics is set, answers a
-// supported method they do not list with 405 and an Allow header that names the
-// methods they do, plus HEAD where they list GET. Every other path answers 404.
+// Any prefix middleware in p.Middleware (such as JWT authentication on /access
+// for the public port) runs before route matching and 404/405 handlers. After
+// middleware succeeds, a path that p.Routes list, and [metricsPath] when
+// p.Metrics is set, answers a supported method they do not list with 405 and
+// an Allow header that names the methods they do, plus HEAD where they list
+// GET. Every other path answers 404.
 // Over HTTP/1.1, a request with a Transfer-Encoding other than chunked answers
 // 501, and one with two Transfer-Encoding lines 400; over any other version,
 // any Transfer-Encoding answers 400; each closes the connection. A route that
@@ -141,6 +162,13 @@ func App(ctx context.Context, p Port, log Logger) (*fiber.App, error) {
 		allow(http.MethodGet, metricsPath)
 	}
 	app.Use(recover.New(recover.Config{PanicHandler: panicked}))
+	for _, mw := range p.Middleware {
+		if mw.Prefix == "" {
+			app.Use(mw.Handler)
+		} else {
+			app.Use(mw.Prefix, mw.Handler)
+		}
+	}
 	for _, r := range p.Routes {
 		allow(r.Method, r.Path)
 		app.Add([]string{r.Method}, r.Path, r.Handler)
@@ -236,19 +264,30 @@ func transferCodings(raw []byte) ([]string, error) {
 	return codings, nil
 }
 
+// readyBody is the JSON response body served by GET /ready.
+type readyBody struct {
+	Status string   `json:"status"`
+	Unmet  []string `json:"unmet,omitempty"`
+}
+
 // InternalRoutes returns the routes of the internal port: GET /health, which
 // answers 200 while the process serves, and GET /ready, which answers 200 once
-// ready returns true and 503 until then. The metrics come from [Port.Metrics].
-func InternalRoutes(ready func() bool) []Route {
+// ready reports Ready and 503 with unmet conditions (or status "stopping")
+// otherwise. The metrics come from [Port.Metrics].
+func InternalRoutes(ready func() ReadyStatus) []Route {
 	return []Route{
 		{http.MethodGet, "/health", func(c fiber.Ctx) error {
 			return c.Status(http.StatusOK).JSON(map[string]string{"status": "healthy"})
 		}},
 		{http.MethodGet, "/ready", func(c fiber.Ctx) error {
-			if !ready() {
-				return c.Status(http.StatusServiceUnavailable).JSON(map[string]string{"status": "starting"})
+			st := ready()
+			if st.Stopping {
+				return c.Status(http.StatusServiceUnavailable).JSON(readyBody{Status: "stopping"})
 			}
-			return c.Status(http.StatusOK).JSON(map[string]string{"status": "ready"})
+			if !st.Ready {
+				return c.Status(http.StatusServiceUnavailable).JSON(readyBody{Status: "starting", Unmet: st.Unmet})
+			}
+			return c.Status(http.StatusOK).JSON(readyBody{Status: "ready"})
 		}},
 	}
 }

@@ -105,6 +105,19 @@ rules, and 503 with the reason and its details until then. `GET /ready`, on the 
 `AUTHZ_PAP_CLIENT_SOURCE_URL` or an `AUTHZ_PAP_CLIENT_PULL_INTERVAL` of `0` disables the pull, and `/ready` then
 answers 200 as soon as the trusted providers meet the bootstrap rules, with no policies loaded.
 
+## Limits
+
+Operational timeouts and size limits defined as named constants in code:
+
+| Limit | Value | Constant | Scope and behavior |
+| --- | --- | --- | --- |
+| Projected M2M token watch interval | `15s` | `DefaultWatchInterval` (`../../internal/token/m2m/m2m.go`) | Watch interval for re-reading `/var/run/secrets/tokens/netcracker/token` in `k8s` and `hybrid` modes <!-- ADR-0096 R22 --> |
+| Client-credentials token HTTP timeout | `30s` | `tokenHTTPTimeout` (`../../internal/token/m2m/m2m.go`) | Maximum duration of one OAuth2 client-credentials token request when using client-credentials authentication |
+| Client-credentials token response body size | `1 MiB` | `maxTokenResponseBytes` (`../../internal/token/m2m/m2m.go`) | Maximum response body size read from the OAuth2 client-credentials token endpoint |
+| Client-credentials minimum renewal interval | `1s` | `minRenewalInterval` (`../../internal/token/m2m/m2m.go`) | Minimum wait between consecutive OAuth2 client-credentials token refreshes |
+| Client-credentials initial retry backoff | `2s` | `initialBackoff` (`../../internal/token/m2m/m2m.go`) | Initial backoff delay after a failed OAuth2 client-credentials token fetch (doubling on subsequent failures) |
+| Client-credentials maximum retry backoff | `5m` | `maxBackoff` (`../../internal/token/m2m/m2m.go`) | Maximum backoff delay between failed OAuth2 client-credentials token fetches |
+
 ## Running it
 
 On a kind cluster:

@@ -37,6 +37,7 @@ executed as a Job inside that cluster. CI runs the same Makefile targets
 | **kubectl** | streams the Job log, restarts Deployments | `kubectl version --client` |
 | **helm** 3.19 or later, or 4.x | installs the charts, runs the suite Job | `helm version` |
 | **curl** | sends the requests of `make e2e-policy-admin-storage`, the last step of `make e2e` | `curl --version` |
+| **jq** | parses the token response in `make e2e-policy-admin-storage`, the last step of `make e2e` | `jq --version` |
 | **Go 1.24+** (the version `test/integration/testify/go.mod` declares) | the structural tests and `go vet`; the suite itself is compiled inside its image | `go version` |
 
 The targets use no tool feature newer than these versions; `kubectl` and `kind` may be any version that supports the
@@ -187,6 +188,7 @@ Chart render check and parity replay:
 ```bash
 test/scripts/test-chart-render.sh
 go test -count=1 -tags charttest -run TestChart ./components/authz-agent/
+go test -count=1 -tags charttest -run TestChart ./components/authz-policy-admin/
 make parity                    # see test/parity/README.md
 ```
 

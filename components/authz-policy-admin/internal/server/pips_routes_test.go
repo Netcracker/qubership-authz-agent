@@ -486,7 +486,7 @@ func TestPIPs_ImportValidationDependenciesAndR1R3(t *testing.T) {
 
 func TestPIPs_ReplaceAllRemovalOnlyLimitsAndR3(t *testing.T) {
 	config := migratedDatabase(t)
-	srv := New(poolOn(t, config), discardLog{}, "acme")
+	srv := newServer(t, poolOn(t, config), discardLog{}, "acme")
 	mux := handlerFor(t, srv.PublicPort())
 
 	// Seed HEADER PIP, GENERAL PIP referencing it, and a policy set referencing the HEADER PIP.
@@ -716,7 +716,7 @@ func TestPIPs_PostAndDeleteDomainPIPsLifecycle(t *testing.T) {
 
 func TestPIPs_LimitsAndFramingOnNewWriteRoutes(t *testing.T) {
 	config := migratedDatabase(t)
-	srv := New(poolOn(t, config), discardLog{}, "acme")
+	srv := newServer(t, poolOn(t, config), discardLog{}, "acme")
 	lim := validate.DefaultLimits
 	lim.MaxTenantElements = 1
 	lim.MaxTenantBytes = 10000
@@ -810,7 +810,7 @@ func TestPIPs_ConcurrentPostDomainPIPsAndWritesSerialize(t *testing.T) {
 	// and the second waits on admin_state FOR UPDATE and observes 409 Conflict.
 	t.Run("concurrent POST domainPIPs races to one 201 and one 409", func(t *testing.T) {
 		config := migratedDatabase(t)
-		first := New(poolOn(t, config), discardLog{}, "acme")
+		first := newServer(t, poolOn(t, config), discardLog{}, "acme")
 		read, release := make(chan struct{}), make(chan struct{})
 		first.st.afterRead = func() {
 			close(read)
@@ -842,7 +842,7 @@ func TestPIPs_ConcurrentPostDomainPIPsAndWritesSerialize(t *testing.T) {
 	// Race import, replaceAll, and delete writes across two replicas and assert exact admin_state counters.
 	t.Run("concurrent import replaceAll and delete keep exact admin_state counters", func(t *testing.T) {
 		config := migratedDatabase(t)
-		first := New(poolOn(t, config), discardLog{}, "acme")
+		first := newServer(t, poolOn(t, config), discardLog{}, "acme")
 		read, release := make(chan struct{}), make(chan struct{})
 		first.st.afterRead = func() {
 			close(read)
@@ -872,7 +872,7 @@ func TestPIPs_ConcurrentPostDomainPIPsAndWritesSerialize(t *testing.T) {
 		assertAdminCountersMatchStored(t, config)
 
 		// Also verify replaceAll serializes after an in-flight import.
-		first2 := New(poolOn(t, config), discardLog{}, "acme")
+		first2 := newServer(t, poolOn(t, config), discardLog{}, "acme")
 		read2, release2 := make(chan struct{}), make(chan struct{})
 		first2.st.afterRead = func() {
 			close(read2)
@@ -1014,7 +1014,7 @@ func TestPIPs_ValidationEdgeCasesAndCrossRouteDependencies(t *testing.T) {
 
 	t.Run("byte limits include stored policy sets on POST domainPIPs and POST import", func(t *testing.T) {
 		config := migratedDatabase(t)
-		srv := New(poolOn(t, config), discardLog{}, "acme")
+		srv := newServer(t, poolOn(t, config), discardLog{}, "acme")
 		mux := handlerFor(t, srv.PublicPort())
 
 		// Seed a policy set (~350 bytes, 3 elements) so setsUsage is non-zero.
@@ -1087,7 +1087,7 @@ func TestPIPs_ValidationEdgeCasesAndCrossRouteDependencies(t *testing.T) {
 
 	t.Run("afterRead hook runs on deleteDomainPIPs, replaceAllPIPs, and deletePIP", func(t *testing.T) {
 		config := migratedDatabase(t)
-		srv := New(poolOn(t, config), discardLog{}, "acme")
+		srv := newServer(t, poolOn(t, config), discardLog{}, "acme")
 		mux := handlerFor(t, srv.PublicPort())
 
 		if rec := request(t, mux, http.MethodPost, pipsPath+"d1",

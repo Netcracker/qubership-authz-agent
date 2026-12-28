@@ -79,11 +79,12 @@ tenantManager:
       memory: 64Mi
       ephemeral-storage: 128Mi
 
-# The Secret the authz-agent chart reads the M2M client credentials from. The
-# platform provisions it on a real stand.
+# The Secrets the authz-agent and authz-policy-admin charts read M2M client
+# credentials from in legacy mode. The platform provisions them on a real stand.
 clientCredentials:
   enabled: false
   secretName: authz-agent-client-credentials
+  policyAdminSecretName: authz-policy-admin-client-credentials
   name: authz-agent
   username: ''
   password: ''

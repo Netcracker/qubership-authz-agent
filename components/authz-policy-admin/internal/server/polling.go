@@ -27,6 +27,7 @@ import (
 	"github.com/gofiber/fiber/v3"
 	"github.com/uptrace/bun"
 
+	"authz-agent/components/authz-policy-admin/internal/access"
 	"authz-agent/components/authz-policy-admin/internal/model"
 )
 
@@ -1038,10 +1039,6 @@ func (s *Server) handleV3Polling(c fiber.Ctx) error {
 	c.Request().ReleaseBody(0)
 	c.Request().ResetBody()
 
-	if c.Get(fiber.HeaderAuthorization) == "" {
-		return refuse(c, http.StatusUnauthorized, "missing Authorization header")
-	}
-
 	q, valid := parsePollQuery(c.Request().URI().QueryString(), s.pollMaxHold)
 	if !valid {
 		return refused(c, "the timeout parameter is refused", []model.Error{{
@@ -1051,11 +1048,27 @@ func (s *Server) handleV3Polling(c fiber.Ctx) error {
 		}})
 	}
 
-	start := time.Now()
-	holdEnd := start.Add(q.hold)
-	initialDeadline := start.Add(s.pollInitialCheckTimeout)
-	if holdEnd.Before(initialDeadline) {
-		initialDeadline = holdEnd
+	now := s.now()
+	receivedAt, ok := access.ReceivedAtFromContext(c)
+	if !ok {
+		receivedAt = now
+	}
+	holdEnd := receivedAt.Add(q.hold)
+	finalDeadline := holdEnd.Add(s.pollFinalCheckTimeout)
+	startedAtOrAfterExpiry := !now.Before(holdEnd)
+
+	var initialDeadline time.Time
+	if startedAtOrAfterExpiry {
+		initialDeadline = now.Add(s.pollFinalCheckTimeout)
+	} else {
+		floor := holdEnd
+		if minWin := now.Add(s.pollFinalCheckTimeout); minWin.After(floor) {
+			floor = minWin
+		}
+		initialDeadline = now.Add(s.pollInitialCheckTimeout)
+		if floor.Before(initialDeadline) {
+			initialDeadline = floor
+		}
 	}
 
 	wakeCh := s.pollWakeChannel()
@@ -1070,6 +1083,34 @@ func (s *Server) handleV3Polling(c fiber.Ctx) error {
 	if s.isStopping(c.Context()) {
 		return answerShutdownNoContent(c)
 	}
+	if startedAtOrAfterExpiry {
+		// The initial snapshot began at or after holdEnd, so no pre-holdEnd
+		// commit can be missed; return 204 without taking a hold slot.
+		return answerEmpty(c, http.StatusNoContent)
+	}
+	if !s.now().Before(holdEnd) {
+		// The initial comparison began before holdEnd and straddled holdEnd.
+		// Run one bounded post-expiry check under the original finalDeadline
+		// without taking a hold slot so an intervening commit before holdEnd
+		// is not missed.
+		if !s.now().Before(finalDeadline) {
+			return s.v3Error(c, wrapDBUnavailable(context.DeadlineExceeded))
+		}
+		if s.onPollReCheck != nil {
+			s.onPollReCheck(pollCheckFinal)
+		}
+		hashes, err := s.pollCollectionHashes(c.Context(), finalDeadline)
+		if s.isStopping(c.Context()) {
+			return answerShutdownNoContent(c)
+		}
+		if err != nil {
+			return s.v3Error(c, err)
+		}
+		if resp, changed := q.compare(hashes); changed {
+			return answerJSON(c, http.StatusOK, resp)
+		}
+		return answerEmpty(c, http.StatusNoContent)
+	}
 	if !s.acquirePollSlot() {
 		return refuse(c, http.StatusServiceUnavailable, "too many concurrent polls")
 	}
@@ -1078,19 +1119,17 @@ func (s *Server) handleV3Polling(c fiber.Ctx) error {
 	peerClosed, stopPeerWatch := watchPeerDisconnect(c.RequestCtx().Conn())
 	defer stopPeerWatch()
 
-	endTimer := time.NewTimer(max(0, time.Until(holdEnd)))
+	endTimer := time.NewTimer(max(0, holdEnd.Sub(s.now())))
 	defer endTimer.Stop()
 
 	var warmCh <-chan time.Time
 	warmLead := min(q.hold/10, s.pollFinalCheckTimeout)
 	warmAt := holdEnd.Add(-warmLead)
-	if warmLead > 0 && time.Now().Before(warmAt) {
-		warmTimer := time.NewTimer(time.Until(warmAt))
+	if warmLead > 0 && s.now().Before(warmAt) {
+		warmTimer := time.NewTimer(warmAt.Sub(s.now()))
 		defer warmTimer.Stop()
 		warmCh = warmTimer.C
 	}
-
-	finalDeadline := holdEnd.Add(s.pollFinalCheckTimeout)
 
 	if s.onPollHoldBody != nil {
 		b := c.Request().Body()
@@ -1119,7 +1158,7 @@ func (s *Server) handleV3Polling(c fiber.Ctx) error {
 			if s.isStopping(c.Context()) {
 				return answerShutdownNoContent(c)
 			}
-			if !time.Now().Before(holdEnd) {
+			if !s.now().Before(holdEnd) {
 				continue
 			}
 			if s.onPollReCheck != nil {
@@ -1131,7 +1170,7 @@ func (s *Server) handleV3Polling(c fiber.Ctx) error {
 				return answerShutdownNoContent(c)
 			}
 			if err != nil {
-				if errors.Is(err, context.DeadlineExceeded) && !time.Now().Before(holdEnd) {
+				if errors.Is(err, context.DeadlineExceeded) && !s.now().Before(holdEnd) {
 					continue
 				}
 				return s.v3Error(c, err)
@@ -1150,7 +1189,7 @@ func (s *Server) handleV3Polling(c fiber.Ctx) error {
 				s.onPollReCheck(pollCheckWake)
 			}
 			wakeCh = s.pollWakeChannel()
-			deadline := time.Now().Add(s.pollInitialCheckTimeout)
+			deadline := s.now().Add(s.pollInitialCheckTimeout)
 			if finalDeadline.Before(deadline) {
 				deadline = finalDeadline
 			}

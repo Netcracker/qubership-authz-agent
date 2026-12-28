@@ -206,12 +206,23 @@ seed_via_authz_policy_admin() {
   local kind=$1
   local payload_file=$2
   local path="/access/v1/simplifiedPolicies/${kind}/${SVT_AUTHZ_POLICY_ADMIN_DOMAIN}"
-  local http_code
+  local http_code token
   # A PUT of PIPs answers 201, a PUT of policies 200.
   local want=200
   [[ "${kind}" == "domainPIPs" ]] && want=201
 
+  token=$(curl -sf -X POST \
+    "http://localhost:${SVT_KC_PORT}/realms/svt-test/protocol/openid-connect/token" \
+    -d "grant_type=client_credentials" \
+    -d "client_id=svt-m2m" \
+    -d "client_secret=svt-m2m-secret" | jq -r '.access_token // empty')
+  if [[ -z "${token}" ]]; then
+    log "ERROR: could not acquire svt-m2m client_credentials token"
+    exit 1
+  fi
+
   http_code=$(curl -s -o /dev/null -w "%{http_code}" -X PUT \
+    -H "Authorization: Bearer ${token}" \
     -H "Content-Type: application/json" \
     -d @"${payload_file}" \
     "http://localhost:${SVT_AUTHZ_POLICY_ADMIN_PORT}${path}")

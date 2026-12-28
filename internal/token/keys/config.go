@@ -158,8 +158,8 @@ type Provider struct {
 	JWKSBearerTokenFile string
 	// ReadinessRealms lists the realms whose keys [Set.Ready] requires, by the
 	// realm names that tokens carry, percent-decoded as [Source.Realm] holds
-	// them. Only a realms provider may set it, and no realm is required
-	// without it.
+	// them. Only a realms provider may set it, no realm is required without
+	// it, and it may name at most 1000 distinct realms.
 	ReadinessRealms []string
 	// Audience says how the aud of the provider's tokens is checked. It is
 	// zero in the provider [KubernetesID], since the aud that a Kubernetes
@@ -736,10 +736,15 @@ func (p Provider) validate() error {
 			return fmt.Errorf("jwksUri %q is outside the cluster, and jwksBearerTokenFile would send it the token in %s, which grants access to the API server; set jwksUri to an https address on %s, or remove jwksBearerTokenFile to read the keys without a token", p.JWKSURI, p.JWKSBearerTokenFile, strings.Join(clusterHosts, " or "))
 		}
 	}
+	seenRealms := make(map[string]struct{}, len(p.ReadinessRealms))
 	for _, name := range p.ReadinessRealms {
 		if err := checkRealmName(name); err != nil {
 			return fmt.Errorf("readinessRealms: %q %w", name, err)
 		}
+		seenRealms[name] = struct{}{}
+	}
+	if len(seenRealms) > defaultMaxRealms {
+		return fmt.Errorf("readinessRealms names %d distinct realms, more than the %d realms the agent keeps", len(seenRealms), defaultMaxRealms)
 	}
 	if _, ok := allowed["audience"]; !ok {
 		return nil

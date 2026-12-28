@@ -788,6 +788,22 @@ def acquire_user_tokens() -> dict[str, str]:
     return tokens
 
 
+def fetch_svt_m2m_token() -> str:
+    status, payload = http_request_json(
+        "POST",
+        f"http://localhost:{SVT_KC_PORT}/realms/svt-test/protocol/openid-connect/token",
+        form_payload={
+            "grant_type": "client_credentials",
+            "client_id": "svt-m2m",
+            "client_secret": "svt-m2m-secret",
+        },
+        timeout=30,
+    )
+    if status != 200 or not isinstance(payload, dict) or not payload.get("access_token"):
+        raise RuntimeError(f"failed to acquire svt-m2m token: HTTP {status} {payload}")
+    return str(payload["access_token"])
+
+
 def seed_via_authz_policy_admin(kind: str, payload_file: Path) -> None:
     """Seed simplified policies or PIPs into the authz-policy-admin.
 
@@ -795,11 +811,15 @@ def seed_via_authz_policy_admin(kind: str, payload_file: Path) -> None:
     (authz-agent-ADR-0073); the OPA pull loop reads them back through the v3
     export. ``kind`` is ``domainPolicies`` or ``domainPIPs``.
     """
+    token = fetch_svt_m2m_token()
     path = f"/access/v1/simplifiedPolicies/{kind}/{SVT_AUTHZ_POLICY_ADMIN_DOMAIN}"
     status, body = http_request(
         "PUT",
         f"http://localhost:{SVT_AUTHZ_POLICY_ADMIN_PORT}{path}",
-        headers={"Content-Type": "application/json"},
+        headers={
+            "Authorization": f"Bearer {token}",
+            "Content-Type": "application/json",
+        },
         raw_payload=payload_file.read_bytes(),
         timeout=60,
     )

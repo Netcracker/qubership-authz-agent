@@ -44,11 +44,10 @@ type legacyPapSeeder struct {
 	tokens *TokenFactory
 }
 
-// authzAgentInternalSeeder targets authz-agent's internal pap-client upload
-// endpoints. Domain and tenant are accepted by the suite config for parity with
-// the legacy path but are no-ops on this profile.
+// authzAgentInternalSeeder targets authz-policy-admin's upload endpoints.
 type authzAgentInternalSeeder struct {
-	cfg Config
+	cfg    Config
+	tokens *TokenFactory
 }
 
 type regularPolicyFixture struct {
@@ -68,7 +67,7 @@ func NewDomainSeeder(cfg Config, tokens *TokenFactory) DomainSeeder {
 		tokens = NewTokenFactory(cfg)
 	}
 	if isAuthzAgentProfile(cfg.Profile) {
-		return &authzAgentInternalSeeder{cfg: cfg}
+		return &authzAgentInternalSeeder{cfg: cfg, tokens: tokens}
 	}
 	return &legacyPapSeeder{cfg: cfg, tokens: tokens}
 }
@@ -332,12 +331,20 @@ func (ds *authzAgentInternalSeeder) postACStub(ctx context.Context, endpointPath
 }
 
 func (ds *authzAgentInternalSeeder) sendACStub(ctx context.Context, method, endpointPath string, payload any) error {
+	tokens := ds.tokens
+	if tokens == nil {
+		tokens = NewTokenFactory(ds.cfg)
+	}
+	token, err := tokens.M2MToken()
+	if err != nil {
+		return fmt.Errorf("mint M2M token for authz-policy-admin: %w", err)
+	}
 	req, err := buildRequest(
 		ctx,
 		method,
 		buildURL(ds.cfg.ACStubBaseURL, endpointPath, ""),
 		payload,
-		TokenBundle{},
+		TokenBundle{M2M: token},
 		PerCallOptions{},
 	)
 	if err != nil {

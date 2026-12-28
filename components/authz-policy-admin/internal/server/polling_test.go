@@ -348,7 +348,7 @@ func TestParsePollQuery_ZeroAllocationsOnFourThousandParams(t *testing.T) {
 
 func TestPolling_ReleasesLargeRequestBodyAndBoundsHeap(t *testing.T) {
 	config := migratedDatabase(t)
-	srv := New(poolOn(t, config), discardLog{}, "acme")
+	srv := newServer(t, poolOn(t, config), discardLog{}, "acme")
 	srv.pollMaxHold = 10 * time.Second
 	t.Cleanup(srv.Stop)
 	mux := handlerFor(t, srv.PublicPort())
@@ -380,7 +380,7 @@ func TestPolling_ReleasesLargeRequestBodyAndBoundsHeap(t *testing.T) {
 	for range numPolls {
 		go func() {
 			resp, _ := exchange(t, ln, http.MethodGet, func(w io.Writer) error {
-				if _, err := fmt.Fprintf(w, "GET %s HTTP/1.1\r\nHost: test\r\nAuthorization: Bearer test\r\nContent-Length: %d\r\n\r\n",
+				if _, err := fmt.Fprintf(w, "GET %s HTTP/1.1\r\nHost: test\r\nAuthorization: "+testAuthHeader()+"\r\nContent-Length: %d\r\n\r\n",
 					pollPathStr, bodySize); err != nil {
 					return err
 				}
@@ -459,7 +459,7 @@ func TestPolling_ReleasesLargeRequestBodyAndBoundsHeap(t *testing.T) {
 		// Handler check: handleV3Polling calls ReleaseBody(0) before ResetBody()
 		// on a synchronous 400 path (no parking or DB calls), so no 1 MiB buffer
 		// may enter requestBodyPool.
-		app, err := App(context.Background(), New(nil, discardLog{}, "acme").PublicPort(), discardLog{})
+		app, err := App(context.Background(), newServer(t, nil, discardLog{}, "acme").PublicPort(), discardLog{})
 		if err != nil {
 			t.Fatalf("App: %v", err)
 		}
@@ -470,7 +470,7 @@ func TestPolling_ReleasesLargeRequestBodyAndBoundsHeap(t *testing.T) {
 			var ctx fasthttp.RequestCtx
 			ctx.Request.Header.SetMethod(http.MethodGet)
 			ctx.Request.SetRequestURI(pollPath + "?timeout=bad")
-			ctx.Request.Header.Set("Authorization", "Bearer test")
+			ctx.Request.Header.Set("Authorization", testAuthHeader())
 			ctx.Request.SetBody(make([]byte, bigSize))
 			app.Handler()(&ctx)
 			if ctx.Response.StatusCode() != http.StatusBadRequest {
@@ -489,7 +489,7 @@ func TestPolling_ReleasesLargeRequestBodyAndBoundsHeap(t *testing.T) {
 	})
 
 	t.Run("keep-alive connection reuse drops 1 MiB body before subsequent held poll", func(t *testing.T) {
-		srvKA := New(poolOn(t, config), discardLog{}, "acme")
+		srvKA := newServer(t, poolOn(t, config), discardLog{}, "acme")
 		srvKA.pollMaxHold = 10 * time.Second
 		t.Cleanup(srvKA.Stop)
 		lnKA := serve(t, context.Background(), srvKA.PublicPort(), discardLog{})
@@ -516,7 +516,7 @@ func TestPolling_ReleasesLargeRequestBodyAndBoundsHeap(t *testing.T) {
 		br := bufio.NewReader(conn)
 
 		// Request 1 on keep-alive connection: mismatched poll with 1 MiB body -> 200.
-		if _, err := fmt.Fprintf(conn, "GET %s HTTP/1.1\r\nHost: test\r\nAuthorization: Bearer test\r\nContent-Length: %d\r\n\r\n",
+		if _, err := fmt.Fprintf(conn, "GET %s HTTP/1.1\r\nHost: test\r\nAuthorization: "+testAuthHeader()+"\r\nContent-Length: %d\r\n\r\n",
 			pollPath, bodySize); err != nil {
 			t.Fatalf("write req 1 headers: %v", err)
 		}
@@ -546,7 +546,7 @@ func TestPolling_ReleasesLargeRequestBodyAndBoundsHeap(t *testing.T) {
 		req2Done := make(chan error, 1)
 		var resp2Status int
 		go func() {
-			if _, werr := fmt.Fprintf(conn, "GET %s HTTP/1.1\r\nHost: test\r\nAuthorization: Bearer test\r\n\r\n", pollPathStr); werr != nil {
+			if _, werr := fmt.Fprintf(conn, "GET %s HTTP/1.1\r\nHost: test\r\nAuthorization: "+testAuthHeader()+"\r\n\r\n", pollPathStr); werr != nil {
 				req2Done <- werr
 				return
 			}
@@ -580,7 +580,7 @@ func TestPolling_ReleasesLargeRequestBodyAndBoundsHeap(t *testing.T) {
 	})
 
 	t.Run("held multipart GET releases parsed multipart form via ResetBody", func(t *testing.T) {
-		srvMP := New(poolOn(t, config), discardLog{}, "acme")
+		srvMP := newServer(t, poolOn(t, config), discardLog{}, "acme")
 		srvMP.pollMaxHold = 10 * time.Second
 		t.Cleanup(srvMP.Stop)
 		lnMP := serve(t, context.Background(), srvMP.PublicPort(), discardLog{})
@@ -609,7 +609,7 @@ func TestPolling_ReleasesLargeRequestBodyAndBoundsHeap(t *testing.T) {
 		go func() {
 			resp, _ := exchange(t, lnMP, http.MethodGet, func(w io.Writer) error {
 				_, err := fmt.Fprintf(w,
-					"GET %s HTTP/1.1\r\nHost: test\r\nAuthorization: Bearer test\r\nContent-Type: multipart/form-data; boundary=POLLBOUND\r\nContent-Length: %d\r\n\r\n%s",
+					"GET %s HTTP/1.1\r\nHost: test\r\nAuthorization: "+testAuthHeader()+"\r\nContent-Type: multipart/form-data; boundary=POLLBOUND\r\nContent-Length: %d\r\n\r\n%s",
 					pollPathStr, len(mpBody), mpBody)
 				return err
 			})
@@ -654,8 +654,8 @@ func TestPolling_PipelinedImmediateResponseFlushesBeforeHeldPoll(t *testing.T) {
 		}
 		defer func() { _ = conn.Close() }()
 
-		req1 := "GET /access/v3/config/polling HTTP/1.1\r\nHost: test\r\nAuthorization: Bearer test\r\n\r\n"
-		req2 := fmt.Sprintf("GET %s HTTP/1.1\r\nHost: test\r\nAuthorization: Bearer test\r\n\r\n",
+		req1 := "GET /access/v3/config/polling HTTP/1.1\r\nHost: test\r\nAuthorization: " + testAuthHeader() + "\r\n\r\n"
+		req2 := fmt.Sprintf("GET %s HTTP/1.1\r\nHost: test\r\nAuthorization: "+testAuthHeader()+"\r\n\r\n",
 			pollQueryPath(hashes.policySets, hashes.pips, hashes.obligations, "25"))
 		if _, err := io.WriteString(conn, req1+req2); err != nil {
 			t.Fatalf("write pipelined requests: %v", err)
@@ -718,7 +718,7 @@ func TestPolling_PipelinedImmediateResponseFlushesBeforeHeldPoll(t *testing.T) {
 	}
 
 	t.Run("in-memory listener", func(t *testing.T) {
-		srv := New(open, discardLog{}, "acme")
+		srv := newServer(t, open, discardLog{}, "acme")
 		srv.pollMaxHold = 10 * time.Second
 		t.Cleanup(srv.Stop)
 		hashes := fetchV3Hashes(t, handlerFor(t, srv.PublicPort()))
@@ -727,7 +727,7 @@ func TestPolling_PipelinedImmediateResponseFlushesBeforeHeldPoll(t *testing.T) {
 	})
 
 	t.Run("loopback TCP listener", func(t *testing.T) {
-		srv := New(open, discardLog{}, "acme")
+		srv := newServer(t, open, discardLog{}, "acme")
 		srv.pollMaxHold = 10 * time.Second
 		hashes := fetchV3Hashes(t, handlerFor(t, srv.PublicPort()))
 
@@ -764,7 +764,7 @@ func TestPolling_PipelinedImmediateResponseFlushesBeforeHeldPoll(t *testing.T) {
 
 func TestPolling_InvalidTimeoutPrecedenceOverDBAndConcurrencyCap(t *testing.T) {
 	openCalled := false
-	srv := New(func(context.Context) (*bun.DB, error) {
+	srv := newServer(t, func(context.Context) (*bun.DB, error) {
 		openCalled = true
 		return nil, errors.New("database is down")
 	}, discardLog{}, "acme")
@@ -790,7 +790,7 @@ func TestPolling_InvalidTimeoutPrecedenceOverDBAndConcurrencyCap(t *testing.T) {
 
 func TestPolling_ImmediateUpdateMatrixAndHeadParity(t *testing.T) {
 	config := migratedDatabase(t)
-	srv := New(poolOn(t, config), discardLog{}, "acme")
+	srv := newServer(t, poolOn(t, config), discardLog{}, "acme")
 	srv.pollMaxHold = 25 * time.Millisecond
 	mux := handlerFor(t, srv.PublicPort())
 
@@ -850,7 +850,7 @@ func TestPolling_ImmediateUpdateMatrixAndHeadParity(t *testing.T) {
 	ts := httptest.NewServer(mux)
 	t.Cleanup(ts.Close)
 	headReq, _ := http.NewRequest(http.MethodHead, ts.URL+matchPath, nil)
-	headReq.Header.Set("Authorization", "Bearer test")
+	headReq.Header.Set("Authorization", testAuthHeader())
 	headResp, err := ts.Client().Do(headReq)
 	if err != nil {
 		t.Fatalf("HEAD matching poll: %v", err)
@@ -1028,7 +1028,7 @@ func runPollDirectFull(t *testing.T, srv *Server, path string) (int, string, str
 	var ctx fasthttp.RequestCtx
 	ctx.Request.Header.SetMethod(http.MethodGet)
 	ctx.Request.SetRequestURI(path)
-	ctx.Request.Header.Set("Authorization", "Bearer test")
+	ctx.Request.Header.Set("Authorization", testAuthHeader())
 	app.Handler()(&ctx)
 	return ctx.Response.StatusCode(), string(ctx.Response.Header.ContentType()), string(ctx.Response.Body()), ctx.Response.Header.ConnectionClose()
 }
@@ -1043,7 +1043,7 @@ func TestPolling_SynctestHoldLoop(t *testing.T) {
 			})
 			defer cleanup()
 
-			srv := New(func(context.Context) (*bun.DB, error) { return db, nil }, discardLog{}, "acme")
+			srv := newServer(t, func(context.Context) (*bun.DB, error) { return db, nil }, discardLog{}, "acme")
 			srv.pollMaxHold = 10 * time.Second
 			srv.pollInitialCheckTimeout = 2 * time.Second
 			srv.pollFinalCheckTimeout = 500 * time.Millisecond
@@ -1117,7 +1117,7 @@ func TestPolling_SynctestHoldLoop(t *testing.T) {
 			})
 			defer cleanup()
 
-			srv := New(func(context.Context) (*bun.DB, error) { return db, nil }, discardLog{}, "acme")
+			srv := newServer(t, func(context.Context) (*bun.DB, error) { return db, nil }, discardLog{}, "acme")
 			srv.pollMaxHold = 10 * time.Second
 			srv.pollInitialCheckTimeout = 2 * time.Second
 			srv.pollFinalCheckTimeout = 500 * time.Millisecond
@@ -1173,7 +1173,7 @@ func TestPolling_SynctestHoldLoop(t *testing.T) {
 			})
 			defer cleanup()
 
-			srv := New(func(context.Context) (*bun.DB, error) { return db, nil }, discardLog{}, "acme")
+			srv := newServer(t, func(context.Context) (*bun.DB, error) { return db, nil }, discardLog{}, "acme")
 			srv.pollMaxHold = 10 * time.Second
 			srv.pollInitialCheckTimeout = 2 * time.Second
 			srv.pollFinalCheckTimeout = 500 * time.Millisecond
@@ -1219,7 +1219,7 @@ func TestPolling_SynctestHoldLoop(t *testing.T) {
 			})
 			defer cleanup()
 
-			srv := New(func(context.Context) (*bun.DB, error) { return db, nil }, discardLog{}, "acme")
+			srv := newServer(t, func(context.Context) (*bun.DB, error) { return db, nil }, discardLog{}, "acme")
 			srv.pollMaxHold = 10 * time.Second
 			srv.pollInitialCheckTimeout = 2 * time.Second
 			srv.pollFinalCheckTimeout = 500 * time.Millisecond
@@ -1259,7 +1259,7 @@ func TestPolling_SynctestHoldLoop(t *testing.T) {
 			})
 			defer cleanup()
 
-			srv := New(func(context.Context) (*bun.DB, error) { return db, nil }, discardLog{}, "acme")
+			srv := newServer(t, func(context.Context) (*bun.DB, error) { return db, nil }, discardLog{}, "acme")
 			srv.pollMaxHold = 10 * time.Second
 			srv.pollInitialCheckTimeout = 2 * time.Second
 			srv.pollFinalCheckTimeout = 500 * time.Millisecond
@@ -1302,7 +1302,7 @@ func TestPolling_SynctestHoldLoop(t *testing.T) {
 			})
 			defer cleanup()
 
-			srv := New(func(context.Context) (*bun.DB, error) { return db, nil }, discardLog{}, "acme")
+			srv := newServer(t, func(context.Context) (*bun.DB, error) { return db, nil }, discardLog{}, "acme")
 			srv.pollMaxHold = 10 * time.Second
 			srv.pollInitialCheckTimeout = 2 * time.Second
 			srv.pollFinalCheckTimeout = 500 * time.Millisecond
@@ -1401,7 +1401,7 @@ func TestPolling_SynctestHoldLoop(t *testing.T) {
 					})
 					defer cleanup()
 
-					srv := New(func(context.Context) (*bun.DB, error) { return db, nil }, discardLog{}, "acme")
+					srv := newServer(t, func(context.Context) (*bun.DB, error) { return db, nil }, discardLog{}, "acme")
 					srv.pollMaxHold = 10 * time.Second
 					srv.pollInitialCheckTimeout = 2 * time.Second
 					srv.pollFinalCheckTimeout = 500 * time.Millisecond
@@ -1449,7 +1449,7 @@ func TestPolling_SynctestHoldLoop(t *testing.T) {
 			})
 			defer cleanup()
 
-			srv := New(func(context.Context) (*bun.DB, error) { return db, nil }, discardLog{}, "acme")
+			srv := newServer(t, func(context.Context) (*bun.DB, error) { return db, nil }, discardLog{}, "acme")
 			srv.pollMaxHold = 10 * time.Second
 			srv.pollInitialCheckTimeout = 2 * time.Second
 			srv.pollFinalCheckTimeout = 500 * time.Millisecond
@@ -1492,7 +1492,7 @@ func TestPolling_SynctestHoldLoop(t *testing.T) {
 			})
 			defer cleanup()
 
-			srv := New(func(context.Context) (*bun.DB, error) { return db, nil }, discardLog{}, "acme")
+			srv := newServer(t, func(context.Context) (*bun.DB, error) { return db, nil }, discardLog{}, "acme")
 			srv.pollMaxHold = 10 * time.Second
 			srv.pollInitialCheckTimeout = 2 * time.Second
 			srv.pollFinalCheckTimeout = 500 * time.Millisecond
@@ -1607,7 +1607,7 @@ func TestPolling_SynctestHoldLoop(t *testing.T) {
 					return collectionRevisions{policySets: 1, pips: 1, obligations: 1}, nil
 				})
 				defer cleanup()
-				srv := New(func(context.Context) (*bun.DB, error) { return db, nil }, discardLog{}, "acme")
+				srv := newServer(t, func(context.Context) (*bun.DB, error) { return db, nil }, discardLog{}, "acme")
 				want := collectionRevisions{policySets: 1, pips: 1, obligations: 1}
 				testedDone := make(chan error, 1)
 				go func() {
@@ -1632,7 +1632,7 @@ func TestPolling_SynctestHoldLoop(t *testing.T) {
 			})
 			defer cleanup()
 
-			srv := New(func(context.Context) (*bun.DB, error) { return db, nil }, discardLog{}, "acme")
+			srv := newServer(t, func(context.Context) (*bun.DB, error) { return db, nil }, discardLog{}, "acme")
 			srv.policySetsCache.seed(1, &policySetsSnapshot{hash: hashA64})
 			srv.pipsCache.seed(1, &pipsSnapshot{hash: hashB64})
 			srv.obligationsCache.seed(1, &obligationsSnapshot{hash: hashC64})
@@ -1676,7 +1676,7 @@ func TestPolling_SynctestHoldLoop(t *testing.T) {
 			// Held poll calling srv.Stop() inside srv.pollNow during pollCheckFinal
 			// (after currentCollectionHashes succeeds with checkCtx.Err() == nil)
 			// must still answer 204 Connection: close.
-			srv2 := New(func(context.Context) (*bun.DB, error) { return db, nil }, discardLog{}, "acme")
+			srv2 := newServer(t, func(context.Context) (*bun.DB, error) { return db, nil }, discardLog{}, "acme")
 			srv2.pollMaxHold = 10 * time.Second
 			srv2.pollInitialCheckTimeout = 2 * time.Second
 			srv2.pollFinalCheckTimeout = 500 * time.Millisecond
@@ -1729,7 +1729,7 @@ func TestPolling_SynctestHoldLoop(t *testing.T) {
 			})
 			defer cleanup()
 
-			srv := New(func(context.Context) (*bun.DB, error) { return db, nil }, discardLog{}, "acme")
+			srv := newServer(t, func(context.Context) (*bun.DB, error) { return db, nil }, discardLog{}, "acme")
 			srv.pollMaxHold = 25 * time.Second
 			srv.pollInitialCheckTimeout = 2 * time.Second
 			srv.pollFinalCheckTimeout = 500 * time.Millisecond
@@ -1789,7 +1789,7 @@ func TestPolling_SynctestHoldLoop(t *testing.T) {
 			})
 			defer cleanup()
 
-			srv := New(func(context.Context) (*bun.DB, error) { return db, nil }, discardLog{}, "acme")
+			srv := newServer(t, func(context.Context) (*bun.DB, error) { return db, nil }, discardLog{}, "acme")
 			srv.pollMaxHold = 10 * time.Second
 			srv.pollInitialCheckTimeout = 2 * time.Second
 			srv.pollFinalCheckTimeout = 500 * time.Millisecond
@@ -1835,7 +1835,7 @@ func TestPolling_SynctestHoldLoop(t *testing.T) {
 			})
 			defer cleanup()
 
-			srv := New(func(context.Context) (*bun.DB, error) { return db, nil }, discardLog{}, "acme")
+			srv := newServer(t, func(context.Context) (*bun.DB, error) { return db, nil }, discardLog{}, "acme")
 			srv.pollMaxHold = 10 * time.Second
 			srv.pollInitialCheckTimeout = 2 * time.Second
 			srv.pollFinalCheckTimeout = 500 * time.Millisecond
@@ -1895,7 +1895,7 @@ func TestPolling_SynctestHoldLoop(t *testing.T) {
 			})
 			defer cleanup()
 
-			srv := New(func(context.Context) (*bun.DB, error) { return db, nil }, discardLog{}, "acme")
+			srv := newServer(t, func(context.Context) (*bun.DB, error) { return db, nil }, discardLog{}, "acme")
 			srv.pollMaxHold = 10 * time.Second
 			srv.pollInitialCheckTimeout = 2 * time.Second
 			srv.pollFinalCheckTimeout = 500 * time.Millisecond
@@ -1954,7 +1954,7 @@ func TestPolling_SynctestHoldLoop(t *testing.T) {
 			})
 			defer cleanup()
 
-			srv := New(func(context.Context) (*bun.DB, error) { return db, nil }, discardLog{}, "acme")
+			srv := newServer(t, func(context.Context) (*bun.DB, error) { return db, nil }, discardLog{}, "acme")
 			srv.pollMaxHold = 10 * time.Second
 			srv.pollInitialCheckTimeout = 2 * time.Second
 			srv.pollFinalCheckTimeout = 500 * time.Millisecond
@@ -2012,7 +2012,7 @@ func TestPolling_SynctestHoldLoop(t *testing.T) {
 			})
 			defer cleanup()
 
-			srv := New(func(context.Context) (*bun.DB, error) { return db, nil }, discardLog{}, "acme")
+			srv := newServer(t, func(context.Context) (*bun.DB, error) { return db, nil }, discardLog{}, "acme")
 			srv.pollMaxHold = 10 * time.Second
 			srv.pollInitialCheckTimeout = 2 * time.Second
 			srv.pollFinalCheckTimeout = 500 * time.Millisecond
@@ -2095,7 +2095,7 @@ func TestPolling_SynctestHoldLoop(t *testing.T) {
 			})
 			defer cleanup()
 
-			srv := New(func(context.Context) (*bun.DB, error) { return db, nil }, discardLog{}, "acme")
+			srv := newServer(t, func(context.Context) (*bun.DB, error) { return db, nil }, discardLog{}, "acme")
 			srv.pollMaxHold = 10 * time.Second
 			srv.pollInitialCheckTimeout = 2 * time.Second
 			srv.pollFinalCheckTimeout = 500 * time.Millisecond
@@ -2131,7 +2131,7 @@ func TestPolling_SynctestHoldLoop(t *testing.T) {
 			})
 			defer cleanup()
 
-			srv := New(func(context.Context) (*bun.DB, error) { return db, nil }, discardLog{}, "acme")
+			srv := newServer(t, func(context.Context) (*bun.DB, error) { return db, nil }, discardLog{}, "acme")
 			srv.pollMaxHold = 25 * time.Second
 			srv.pollInitialCheckTimeout = 2 * time.Second
 			srv.pollFinalCheckTimeout = 500 * time.Millisecond
@@ -2173,7 +2173,7 @@ func TestPolling_SynctestHoldLoop(t *testing.T) {
 			})
 			defer cleanup()
 
-			srv := New(func(context.Context) (*bun.DB, error) { return db, nil }, discardLog{}, "acme")
+			srv := newServer(t, func(context.Context) (*bun.DB, error) { return db, nil }, discardLog{}, "acme")
 			srv.pollMaxHold = 25 * time.Second
 			srv.pollInitialCheckTimeout = 5 * time.Second
 			srv.pollFinalCheckTimeout = 500 * time.Millisecond
@@ -2221,7 +2221,7 @@ func TestPolling_SynctestHoldLoop(t *testing.T) {
 			})
 			defer cleanup()
 
-			srv := New(func(context.Context) (*bun.DB, error) { return db, nil }, discardLog{}, "acme")
+			srv := newServer(t, func(context.Context) (*bun.DB, error) { return db, nil }, discardLog{}, "acme")
 			srv.pollMaxHold = 10 * time.Second
 			srv.pollInitialCheckTimeout = 2 * time.Second
 			srv.pollFinalCheckTimeout = 500 * time.Millisecond
@@ -2291,7 +2291,7 @@ func TestPolling_SynctestHoldLoop(t *testing.T) {
 			})
 			defer cleanup()
 
-			srv := New(func(context.Context) (*bun.DB, error) { return db, nil }, discardLog{}, "acme")
+			srv := newServer(t, func(context.Context) (*bun.DB, error) { return db, nil }, discardLog{}, "acme")
 			srv.pollMaxHold = 1 * time.Second
 			srv.pollInitialCheckTimeout = 2 * time.Second
 			srv.pollFinalCheckTimeout = 500 * time.Millisecond
@@ -2333,7 +2333,7 @@ func TestPolling_SynctestHoldLoop(t *testing.T) {
 			})
 			defer cleanup()
 
-			srv := New(func(context.Context) (*bun.DB, error) { return db, nil }, discardLog{}, "acme")
+			srv := newServer(t, func(context.Context) (*bun.DB, error) { return db, nil }, discardLog{}, "acme")
 			srv.pollMaxHold = 10 * time.Second
 			srv.pollInitialCheckTimeout = 2 * time.Second
 			srv.pollFinalCheckTimeout = 500 * time.Millisecond
@@ -2379,7 +2379,7 @@ func TestPolling_SynctestHoldLoop(t *testing.T) {
 			})
 			defer cleanup()
 
-			srv := New(func(context.Context) (*bun.DB, error) { return db, nil }, discardLog{}, "acme")
+			srv := newServer(t, func(context.Context) (*bun.DB, error) { return db, nil }, discardLog{}, "acme")
 			srv.pollMaxHold = 10 * time.Second
 			srv.pollInitialCheckTimeout = 1 * time.Second
 			srv.pollFinalCheckTimeout = 500 * time.Millisecond
@@ -2422,7 +2422,7 @@ func TestPolling_SynctestHoldLoop(t *testing.T) {
 
 func TestPolling_RealClockHoldExpiry(t *testing.T) {
 	config := migratedDatabase(t)
-	srv := New(poolOn(t, config), discardLog{}, "acme")
+	srv := newServer(t, poolOn(t, config), discardLog{}, "acme")
 	srv.pollMaxHold = 60 * time.Millisecond
 	srv.pollFinalCheckTimeout = 500 * time.Millisecond
 	mux := handlerFor(t, srv.PublicPort())
@@ -2457,7 +2457,7 @@ func TestPolling_RealClockHoldExpiry(t *testing.T) {
 	}
 
 	t.Run("stalled final check on real PostgreSQL times out 503 and next poll recovers", func(t *testing.T) {
-		srvStall := New(poolOn(t, config), discardLog{}, "acme")
+		srvStall := newServer(t, poolOn(t, config), discardLog{}, "acme")
 		srvStall.pollMaxHold = 300 * time.Millisecond
 		srvStall.pollFinalCheckTimeout = 150 * time.Millisecond
 		muxStall := handlerFor(t, srvStall.PublicPort())
@@ -2518,7 +2518,7 @@ func TestPolling_RealClockHoldExpiry(t *testing.T) {
 	})
 
 	t.Run("positive client timeout shorter than maxHold expires at client timeout", func(t *testing.T) {
-		srvShort := New(poolOn(t, config), discardLog{}, "acme")
+		srvShort := newServer(t, poolOn(t, config), discardLog{}, "acme")
 		srvShort.pollMaxHold = 5 * time.Second
 		srvShort.pollFinalCheckTimeout = 500 * time.Millisecond
 		muxShort := handlerFor(t, srvShort.PublicPort())
@@ -2577,14 +2577,14 @@ func TestPolling_ConcurrentSynchronizedExpiryAndCrossReplicaRebuild(t *testing.T
 	db1 := bun.NewDB(stdlib.OpenDB(configCopy), pgdialect.New())
 	db1.SetMaxOpenConns(5)
 	t.Cleanup(func() { _ = db1.Close() })
-	srv1 := New(func(context.Context) (*bun.DB, error) { return db1, nil }, discardLog{}, "acme")
+	srv1 := newServer(t, func(context.Context) (*bun.DB, error) { return db1, nil }, discardLog{}, "acme")
 	srv1.pollMaxHold = 5 * time.Second
 	srv1.pollFinalCheckTimeout = 500 * time.Millisecond
 	t.Cleanup(srv1.Stop)
 	mux1 := handlerFor(t, srv1.PublicPort())
 
 	// Server 2 shares the same PostgreSQL database (cross-replica writer).
-	srv2 := New(poolOn(t, config), discardLog{}, "acme")
+	srv2 := newServer(t, poolOn(t, config), discardLog{}, "acme")
 	mux2 := handlerFor(t, srv2.PublicPort())
 
 	cur := fetchV3Hashes(t, mux1)
@@ -2807,7 +2807,7 @@ func TestPolling_PoolSafetyAndDeadConnRecovery(t *testing.T) {
 		// Test both cold (pollDB == nil) and warm (pollDB != nil) servers sharing pgClient.
 		for _, cold := range []bool{true, false} {
 			t.Run(fmt.Sprintf("cold=%v", cold), func(t *testing.T) {
-				srv := New(func(ctx context.Context) (*bun.DB, error) {
+				srv := newServer(t, func(ctx context.Context) (*bun.DB, error) {
 					return pgClient.GetBunDb(ctx)
 				}, discardLog{}, "acme")
 				srv.pollInitialCheckTimeout = 60 * time.Millisecond
@@ -2851,7 +2851,7 @@ func TestPolling_PoolSafetyAndDeadConnRecovery(t *testing.T) {
 		t.Cleanup(func() { _ = db1.Close(); _ = db2.Close() })
 
 		var opens atomic.Int64
-		srv := New(func(context.Context) (*bun.DB, error) {
+		srv := newServer(t, func(context.Context) (*bun.DB, error) {
 			if opens.Add(1) == 1 {
 				return db1, nil
 			}
@@ -2885,7 +2885,7 @@ func TestPolling_PoolSafetyAndDeadConnRecovery(t *testing.T) {
 		defer cleanupStalled()
 
 		var opens atomic.Int64
-		srv := New(func(context.Context) (*bun.DB, error) {
+		srv := newServer(t, func(context.Context) (*bun.DB, error) {
 			if opens.Add(1) == 1 {
 				return stalledDB, nil
 			}
@@ -2942,7 +2942,7 @@ func TestPolling_PoolSafetyAndDeadConnRecovery(t *testing.T) {
 			}
 		})
 
-		srv := New(func(context.Context) (*bun.DB, error) { return db, nil }, discardLog{}, "acme")
+		srv := newServer(t, func(context.Context) (*bun.DB, error) { return db, nil }, discardLog{}, "acme")
 		srv.pollInitialCheckTimeout = 50 * time.Millisecond
 		srv.pollDetachedQueryTimeout = 5 * time.Second
 		mux := handlerFor(t, srv.PublicPort())
@@ -2980,7 +2980,7 @@ func TestPolling_PoolSafetyAndDeadConnRecovery(t *testing.T) {
 			})
 			defer cleanup()
 
-			srv := New(func(context.Context) (*bun.DB, error) { return db, nil }, discardLog{}, "acme")
+			srv := newServer(t, func(context.Context) (*bun.DB, error) { return db, nil }, discardLog{}, "acme")
 			srv.pollInitialCheckTimeout = 5 * time.Second
 			srv.pollDetachedQueryTimeout = 5 * time.Second
 
@@ -3014,7 +3014,7 @@ func TestPolling_PoolSafetyAndDeadConnRecovery(t *testing.T) {
 			openStarted := make(chan struct{})
 			openCanceled := make(chan struct{})
 			var opens atomic.Int64
-			srv := New(nil, discardLog{}, "acme")
+			srv := newServer(t, nil, discardLog{}, "acme")
 			srv.SetPollOpen(func(ctx context.Context) (*bun.DB, error) {
 				if opens.Add(1) == 1 {
 					close(openStarted)
@@ -3085,7 +3085,7 @@ func TestPolling_PoolSafetyAndDeadConnRecovery(t *testing.T) {
 			open1Started := make(chan struct{})
 			unblockStuck := make(chan struct{})
 			var opens atomic.Int64
-			srv := New(nil, discardLog{}, "acme")
+			srv := newServer(t, nil, discardLog{}, "acme")
 			srv.SetPollOpen(func(context.Context) (*bun.DB, error) {
 				if opens.Add(1) == 1 {
 					close(open1Started)
@@ -3151,7 +3151,7 @@ func TestPolling_PoolSafetyAndDeadConnRecovery(t *testing.T) {
 
 			unblockAll := make(chan struct{})
 			var opens atomic.Int64
-			srv := New(nil, discardLog{}, "acme")
+			srv := newServer(t, nil, discardLog{}, "acme")
 			srv.SetPollOpen(func(context.Context) (*bun.DB, error) {
 				if opens.Add(1) <= maxPollOpenGoroutines {
 					<-unblockAll
@@ -3206,7 +3206,7 @@ func TestPolling_PoolSafetyAndDeadConnRecovery(t *testing.T) {
 				})
 				defer cleanup()
 
-				srv := New(nil, discardLog{}, "acme")
+				srv := newServer(t, nil, discardLog{}, "acme")
 				srv.pollDetachedQueryTimeout = time.Hour
 				srv.SetPollOpen(func(ctx context.Context) (*bun.DB, error) {
 					d, _ := ctx.Deadline()
@@ -3237,7 +3237,7 @@ func TestPolling_PoolSafetyAndDeadConnRecovery(t *testing.T) {
 
 				var unavail dbUnavailableError
 				for i := range 20 {
-					srv := New(nil, discardLog{}, "acme")
+					srv := newServer(t, nil, discardLog{}, "acme")
 					srv.pollDetachedQueryTimeout = 50 * time.Millisecond
 					srv.SetPollOpen(func(ctx context.Context) (*bun.DB, error) {
 						<-ctx.Done()
@@ -3270,7 +3270,7 @@ func TestPolling_PoolSafetyAndDeadConnRecovery(t *testing.T) {
 				})
 				defer cleanup()
 
-				srv := New(nil, discardLog{}, "acme")
+				srv := newServer(t, nil, discardLog{}, "acme")
 				srv.pollDetachedQueryTimeout = time.Hour
 				var hookFired atomic.Bool
 				srv.onPollOpenResult = func() {
@@ -3317,7 +3317,7 @@ func TestPolling_PoolSafetyAndDeadConnRecovery(t *testing.T) {
 
 		openerEntered := make(chan struct{}, 1)
 		openerDone := make(chan struct{})
-		srv := New(func(ctx context.Context) (*bun.DB, error) {
+		srv := newServer(t, func(ctx context.Context) (*bun.DB, error) {
 			select {
 			case openerEntered <- struct{}{}:
 			default:
@@ -3382,7 +3382,7 @@ func TestPolling_PoolSafetyAndDeadConnRecovery(t *testing.T) {
 func TestPolling_IncompleteCollectionStateAnswers503(t *testing.T) {
 	config := migratedDatabase(t)
 	open := poolOn(t, config)
-	srv := New(open, discardLog{}, "acme")
+	srv := newServer(t, open, discardLog{}, "acme")
 	t.Cleanup(srv.Stop)
 	mux := handlerFor(t, srv.PublicPort())
 
@@ -3444,10 +3444,10 @@ func TestPolling_AtomicThreeCollectionCoherenceAndFallback(t *testing.T) {
 		config := migratedDatabase(t)
 		// Fetch initial hashes from a separate server so srv's caches start cold
 		// and pipsCache queries PostgreSQL after the intervening commit.
-		seedMux := handlerFor(t, New(poolOn(t, config), discardLog{}, "acme").PublicPort())
+		seedMux := handlerFor(t, newServer(t, poolOn(t, config), discardLog{}, "acme").PublicPort())
 		initial := fetchV3Hashes(t, seedMux)
 
-		srv := New(poolOn(t, config), discardLog{}, "acme")
+		srv := newServer(t, poolOn(t, config), discardLog{}, "acme")
 		mux := handlerFor(t, srv.PublicPort())
 		var fallbackBuilds atomic.Int64
 		srv.allCollectionsFlight.onRebuild = func() { fallbackBuilds.Add(1) }
@@ -3483,7 +3483,7 @@ func TestPolling_AtomicThreeCollectionCoherenceAndFallback(t *testing.T) {
 
 	t.Run("repeated intervening commits coalesce on fallback and seed empty rev-0 cache", func(t *testing.T) {
 		config := migratedDatabase(t)
-		srv := New(poolOn(t, config), discardLog{}, "acme")
+		srv := newServer(t, poolOn(t, config), discardLog{}, "acme")
 
 		// Direct test of empty (hasSnap == false) revision-0 seeding via fallback.
 		hashes, err := srv.allCollectionsFlight.read(context.Background(), srv, collectionRevisions{})
@@ -3501,7 +3501,7 @@ func TestPolling_AtomicThreeCollectionCoherenceAndFallback(t *testing.T) {
 		// Force fallback on a cold server after maxCoherentHashAttempts
 		// intervening commits that advance pips during both attempts so each
 		// iteration observes pipRev > revs.pips.
-		srv2 := New(poolOn(t, config), discardLog{}, "acme")
+		srv2 := newServer(t, poolOn(t, config), discardLog{}, "acme")
 		mux2 := handlerFor(t, srv2.PublicPort())
 		var fallbackBuilds atomic.Int64
 		srv2.allCollectionsFlight.onRebuild = func() { fallbackBuilds.Add(1) }
@@ -3542,7 +3542,7 @@ func TestPolling_AtomicThreeCollectionCoherenceAndFallback(t *testing.T) {
 		exec(t, config, `INSERT INTO policy_sets (tenant, id, status, type, domain, document) VALUES
 			('acme', '11111111-1111-1111-1111-111111111111', 'ACTIVE', 'SIMPLIFIED', 'billing',
 			 '{"policySetId":"11111111-1111-1111-1111-111111111111","policies":1}')`)
-		srv := New(poolOn(t, config), discardLog{}, "acme")
+		srv := newServer(t, poolOn(t, config), discardLog{}, "acme")
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
 		_, err := srv.allCollectionsFlight.read(ctx, srv, collectionRevisions{})
@@ -3557,7 +3557,7 @@ func TestPolling_AtomicThreeCollectionCoherenceAndFallback(t *testing.T) {
 
 	t.Run("fallback panic recovers and unblocks waiters", func(t *testing.T) {
 		config := migratedDatabase(t)
-		srv := New(poolOn(t, config), discardLog{}, "acme")
+		srv := newServer(t, poolOn(t, config), discardLog{}, "acme")
 
 		enterPanic := make(chan struct{})
 		releasePanic := make(chan struct{})
@@ -3634,7 +3634,7 @@ func TestPolling_AtomicThreeCollectionCoherenceAndFallback(t *testing.T) {
 
 	t.Run("fallback REPEATABLE READ transaction isolates from intervening commit after revision read", func(t *testing.T) {
 		config := migratedDatabase(t)
-		writerSrv := New(poolOn(t, config), discardLog{}, "acme")
+		writerSrv := newServer(t, poolOn(t, config), discardLog{}, "acme")
 		writerMux := handlerFor(t, writerSrv.PublicPort())
 
 		// Seed rev (1, 1, 1) across all three collections.
@@ -3652,7 +3652,7 @@ func TestPolling_AtomicThreeCollectionCoherenceAndFallback(t *testing.T) {
 		// Cold reader server runs exportedAllCollectionsOnDB; after it reads
 		// collection_state (1, 1, 1) and before scanning the document tables,
 		// writerMux commits rev (2, 2, 2) across all three collections.
-		srv := New(poolOn(t, config), discardLog{}, "acme")
+		srv := newServer(t, poolOn(t, config), discardLog{}, "acme")
 		var commitOnce sync.Once
 		var commitErr error
 		srv.st.afterRevision = func() {
@@ -3696,7 +3696,7 @@ func TestPolling_LocalPostCommitWakeAndNegativeControls(t *testing.T) {
 	open := poolOn(t, config)
 
 	// Write before any poll arrives must not panic on pollWakeCh.
-	preSrv := New(open, discardLog{}, "acme")
+	preSrv := newServer(t, open, discardLog{}, "acme")
 	t.Cleanup(preSrv.Stop)
 	preMux := handlerFor(t, preSrv.PublicPort())
 	if rec := do(t, preMux, http.MethodPut, policiesPath+"pre",
@@ -3748,7 +3748,7 @@ func TestPolling_LocalPostCommitWakeAndNegativeControls(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			srv := New(open, discardLog{}, "acme")
+			srv := newServer(t, open, discardLog{}, "acme")
 			srv.pollMaxHold = 10 * time.Second
 			mux := handlerFor(t, srv.PublicPort())
 
@@ -3814,7 +3814,7 @@ func TestPolling_LocalPostCommitWakeAndNegativeControls(t *testing.T) {
 	// Negative controls: writes that do not commit a revision bump must record
 	// zero pollCheckWake rechecks.
 	t.Run("negative controls produce zero wakeups", func(t *testing.T) {
-		srv := New(open, discardLog{}, "acme")
+		srv := newServer(t, open, discardLog{}, "acme")
 		srv.pollMaxHold = 10 * time.Second
 		mux := handlerFor(t, srv.PublicPort())
 
@@ -3928,7 +3928,7 @@ func TestPolling_LocalPostCommitWakeAndNegativeControls(t *testing.T) {
 func TestPolling_ConcurrencyCapAndShutdownPrecedence(t *testing.T) {
 	t.Run("R11 caps held polls while allowing immediate 200 and releases slots", func(t *testing.T) {
 		config := migratedDatabase(t)
-		srv := New(poolOn(t, config), discardLog{}, "acme")
+		srv := newServer(t, poolOn(t, config), discardLog{}, "acme")
 		srv.pollMaxHold = 10 * time.Second
 		srv.pollMaxConcurrent = 2
 		t.Cleanup(srv.Stop)
@@ -3991,7 +3991,7 @@ func TestPolling_ConcurrencyCapAndShutdownPrecedence(t *testing.T) {
 
 	t.Run("R12 shutdown answers 204 even after a successful wake recheck", func(t *testing.T) {
 		config := migratedDatabase(t)
-		srv := New(poolOn(t, config), discardLog{}, "acme")
+		srv := newServer(t, poolOn(t, config), discardLog{}, "acme")
 		srv.pollMaxHold = 10 * time.Second
 		t.Cleanup(srv.Stop)
 		ln := serve(t, context.Background(), srv.PublicPort(), discardLog{})
@@ -4036,7 +4036,7 @@ func TestPolling_ConcurrencyCapAndShutdownPrecedence(t *testing.T) {
 				return
 			}
 			defer func() { _ = conn.Close() }()
-			rawReq := fmt.Sprintf("GET %s HTTP/1.1\r\nHost: example\r\nAuthorization: Bearer t\r\n\r\n", matchPath)
+			rawReq := fmt.Sprintf("GET %s HTTP/1.1\r\nHost: example\r\nAuthorization: "+testAuthHeader()+"\r\n\r\n", matchPath)
 			if _, err := io.WriteString(conn, rawReq); err != nil {
 				resCh <- wireResult{err: err}
 				return
@@ -4094,7 +4094,7 @@ func TestPolling_ConcurrencyCapAndShutdownPrecedence(t *testing.T) {
 		db := bun.NewDB(stdlib.OpenDB(*config), pgdialect.New())
 		t.Cleanup(func() { _ = db.Close() })
 		var dbDown atomic.Bool
-		srv := New(func(context.Context) (*bun.DB, error) {
+		srv := newServer(t, func(context.Context) (*bun.DB, error) {
 			if dbDown.Load() {
 				return nil, errors.New("database unreachable")
 			}
@@ -4133,7 +4133,7 @@ func TestPolling_ConcurrencyCapAndShutdownPrecedence(t *testing.T) {
 				resCh <- wireResult{err: err}
 				return
 			}
-			rawReq := fmt.Sprintf("GET %s HTTP/1.1\r\nHost: example\r\nAuthorization: Bearer t\r\n\r\n", matchPath)
+			rawReq := fmt.Sprintf("GET %s HTTP/1.1\r\nHost: example\r\nAuthorization: "+testAuthHeader()+"\r\n\r\n", matchPath)
 			if _, err := io.WriteString(conn, rawReq); err != nil {
 				resCh <- wireResult{err: err}
 				return
@@ -4174,7 +4174,7 @@ func TestPolling_ConcurrencyCapAndShutdownPrecedence(t *testing.T) {
 
 	t.Run("R12 slow snapshot rebuild interrupted immediately on Stop", func(t *testing.T) {
 		config := migratedDatabase(t)
-		srv := New(poolOn(t, config), discardLog{}, "acme")
+		srv := newServer(t, poolOn(t, config), discardLog{}, "acme")
 		srv.pollMaxHold = 10 * time.Second
 		t.Cleanup(srv.Stop)
 		mux := handlerFor(t, srv.PublicPort())
@@ -4238,7 +4238,7 @@ func TestPolling_ConcurrencyCapAndShutdownPrecedence(t *testing.T) {
 
 func TestPolling_ReadOnlyInvariance(t *testing.T) {
 	config := migratedDatabase(t)
-	srv := New(poolOn(t, config), discardLog{}, "acme")
+	srv := newServer(t, poolOn(t, config), discardLog{}, "acme")
 	srv.pollMaxHold = 20 * time.Millisecond
 	mux := handlerFor(t, srv.PublicPort())
 
@@ -4263,7 +4263,7 @@ func TestPolling_ReadOnlyInvariance(t *testing.T) {
 	} {
 		r := httptest.NewRequest(req.method, req.path, nil)
 		if !req.noAuth {
-			r.Header.Set("Authorization", "Bearer test")
+			r.Header.Set("Authorization", testAuthHeader())
 		}
 		rec := httptest.NewRecorder()
 		mux.ServeHTTP(rec, r)
@@ -4306,7 +4306,7 @@ func TestPolling_RevBatcherGenerationsAndAbandonment(t *testing.T) {
 			})
 			defer cleanup()
 
-			srv := New(func(context.Context) (*bun.DB, error) { return db, nil }, discardLog{}, "acme")
+			srv := newServer(t, func(context.Context) (*bun.DB, error) { return db, nil }, discardLog{}, "acme")
 
 			res1 := make(chan collectionRevisions, 1)
 			go func() {
@@ -4373,7 +4373,7 @@ func TestPolling_RevBatcherGenerationsAndAbandonment(t *testing.T) {
 			})
 			defer cleanup()
 
-			srv := New(func(context.Context) (*bun.DB, error) { return db, nil }, discardLog{}, "acme")
+			srv := newServer(t, func(context.Context) (*bun.DB, error) { return db, nil }, discardLog{}, "acme")
 
 			res1 := make(chan error, 1)
 			go func() {
@@ -4432,7 +4432,7 @@ func TestPolling_ConcurrentFallbackAndInterruptibleCacheWaiters(t *testing.T) {
 			})
 			defer cleanup()
 
-			srv := New(func(context.Context) (*bun.DB, error) { return db, nil }, discardLog{}, "acme")
+			srv := newServer(t, func(context.Context) (*bun.DB, error) { return db, nil }, discardLog{}, "acme")
 			want := collectionRevisions{policySets: 2, pips: 2, obligations: 2}
 			results := make(chan collectionHashes, 4)
 			for range 4 {
@@ -4494,7 +4494,7 @@ func TestPolling_ConcurrentFallbackAndInterruptibleCacheWaiters(t *testing.T) {
 					})
 					defer cleanup()
 
-					srv := New(func(context.Context) (*bun.DB, error) { return db, nil }, discardLog{}, "acme")
+					srv := newServer(t, func(context.Context) (*bun.DB, error) { return db, nil }, discardLog{}, "acme")
 					err1 := make(chan error, 1)
 					err2 := make(chan error, 1)
 					go func() {
@@ -4559,7 +4559,7 @@ func TestPolling_ConcurrentFallbackAndInterruptibleCacheWaiters(t *testing.T) {
 			})
 			defer cleanup()
 
-			srv := New(func(context.Context) (*bun.DB, error) { return db, nil }, discardLog{}, "acme")
+			srv := newServer(t, func(context.Context) (*bun.DB, error) { return db, nil }, discardLog{}, "acme")
 			ctx1, cancel1 := context.WithCancel(context.Background())
 			defer cancel1()
 
@@ -4607,7 +4607,7 @@ func TestPolling_ConcurrentFallbackAndInterruptibleCacheWaiters(t *testing.T) {
 			})
 			defer cleanup()
 
-			srv := New(func(context.Context) (*bun.DB, error) { return db, nil }, discardLog{}, "acme")
+			srv := newServer(t, func(context.Context) (*bun.DB, error) { return db, nil }, discardLog{}, "acme")
 			ctx1, cancel1 := context.WithCancel(context.Background())
 			ctx2, cancel2 := context.WithCancel(context.Background())
 
@@ -4656,7 +4656,7 @@ func TestPolling_ConcurrentFallbackAndInterruptibleCacheWaiters(t *testing.T) {
 			})
 			defer cleanup()
 
-			srv := New(func(context.Context) (*bun.DB, error) { return db, nil }, discardLog{}, "acme")
+			srv := newServer(t, func(context.Context) (*bun.DB, error) { return db, nil }, discardLog{}, "acme")
 			srv.pollDetachedQueryTimeout = 30 * time.Second
 
 			done := make(chan error, 1)
@@ -5072,7 +5072,7 @@ func TestPolling_InterruptibleCacheAndFallbackStopGuards(t *testing.T) {
 			})
 			defer cleanup()
 
-			srv := New(func(context.Context) (*bun.DB, error) { return db, nil }, discardLog{}, "acme")
+			srv := newServer(t, func(context.Context) (*bun.DB, error) { return db, nil }, discardLog{}, "acme")
 			srv.allCollectionsFlight.onRebuild = func() { builds.Add(1) }
 			canceledCtx, cancel := context.WithCancel(context.Background())
 			cancel()
@@ -5095,7 +5095,7 @@ func TestPolling_InterruptibleCacheAndFallbackStopGuards(t *testing.T) {
 func TestPolling_CollectionRouteIsolatedFromBrokenPollingPool(t *testing.T) {
 	t.Run("GET v4 policySets joins failing polling rebuild and succeeds on healthy store pool", func(t *testing.T) {
 		config := migratedDatabase(t)
-		srv := New(poolOn(t, config), discardLog{}, "acme")
+		srv := newServer(t, poolOn(t, config), discardLog{}, "acme")
 
 		// Seed a policy so v4 has real content and revision 1.
 		mux := handlerFor(t, srv.PublicPort())
@@ -5987,7 +5987,7 @@ func TestPolling_CollectionRouteIsolatedFromBrokenPollingPool(t *testing.T) {
 func TestV3Polling_PeerDisconnectReleasesSlotAndHeadAtCapacity(t *testing.T) {
 	t.Run("TCP peer disconnect immediately releases held poll slot and keep-alive reuse works (ADR-0110 R11)", func(t *testing.T) {
 		config := migratedDatabase(t)
-		srv := New(poolOn(t, config), discardLog{}, "acme")
+		srv := newServer(t, poolOn(t, config), discardLog{}, "acme")
 		srv.pollMaxHold = 25 * time.Second
 		t.Cleanup(srv.Stop)
 
@@ -6004,7 +6004,7 @@ func TestV3Polling_PeerDisconnectReleasesSlotAndHeadAtCapacity(t *testing.T) {
 			t.Fatalf("dial: %v", err)
 		}
 		path := pollQueryPath(hashes.policySets, hashes.pips, hashes.obligations, "25")
-		if _, err := fmt.Fprintf(conn, "GET %s HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer test\r\n\r\n", path); err != nil {
+		if _, err := fmt.Fprintf(conn, "GET %s HTTP/1.1\r\nHost: localhost\r\nAuthorization: "+testAuthHeader()+"\r\n\r\n", path); err != nil {
 			_ = conn.Close()
 			t.Fatalf("write poll request: %v", err)
 		}
@@ -6032,7 +6032,7 @@ func TestV3Polling_PeerDisconnectReleasesSlotAndHeadAtCapacity(t *testing.T) {
 		defer func() { _ = kaConn.Close() }()
 		br := bufio.NewReader(kaConn)
 		for i := range 2 {
-			if _, err := fmt.Fprintf(kaConn, "GET %s HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer test\r\n\r\n", path); err != nil {
+			if _, err := fmt.Fprintf(kaConn, "GET %s HTTP/1.1\r\nHost: localhost\r\nAuthorization: "+testAuthHeader()+"\r\n\r\n", path); err != nil {
 				t.Fatalf("keep-alive request %d write: %v", i, err)
 			}
 			resp, err := http.ReadResponse(br, nil)
@@ -6049,7 +6049,7 @@ func TestV3Polling_PeerDisconnectReleasesSlotAndHeadAtCapacity(t *testing.T) {
 
 	t.Run("HEAD /access/v3/config/polling answers 503 with empty body at full capacity (ADR-0108 R5, ADR-0110 R11)", func(t *testing.T) {
 		config := migratedDatabase(t)
-		srv := New(poolOn(t, config), discardLog{}, "acme")
+		srv := newServer(t, poolOn(t, config), discardLog{}, "acme")
 		srv.pollMaxConcurrent = 1
 		srv.pollMaxHold = 10 * time.Second
 		t.Cleanup(srv.Stop)
@@ -6080,7 +6080,7 @@ func TestV3Polling_PeerDisconnectReleasesSlotAndHeadAtCapacity(t *testing.T) {
 
 	t.Run("repeated valid timeout answers 400 before touching database (ADR-0110 R10)", func(t *testing.T) {
 		var opens atomic.Int32
-		srv := New(func(context.Context) (*bun.DB, error) {
+		srv := newServer(t, func(context.Context) (*bun.DB, error) {
 			opens.Add(1)
 			return nil, errors.New("database must not be opened")
 		}, discardLog{}, "acme")

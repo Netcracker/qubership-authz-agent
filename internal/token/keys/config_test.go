@@ -17,6 +17,7 @@ package keys
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"maps"
 	"net"
@@ -941,4 +942,57 @@ func TestNew_RefusesAConfigWithoutAProvider(t *testing.T) {
 	if _, err := New(Config{}, testOptions()); err == nil || err.Error() != "no provider is configured" {
 		t.Errorf("New(Config{}) error = %v, want no provider is configured", err)
 	}
+}
+
+func TestConfigValidate_EnforcesMaxDistinctReadinessRealms(t *testing.T) {
+	makeRealms := func(n int) []string {
+		out := make([]string, n)
+		for i := range n {
+			out[i] = fmt.Sprintf("realm-%04d", i)
+		}
+		return out
+	}
+
+	t.Run("1000_distinct_accepted", func(t *testing.T) {
+		p := keycloakProvider()
+		p.ReadinessRealms = makeRealms(defaultMaxRealms)
+		if err := (Config{Providers: []Provider{p}}).Validate(); err != nil {
+			t.Errorf("Validate(1000 distinct) = %v, want nil", err)
+		}
+	})
+
+	t.Run("1001_with_duplicate_accepted", func(t *testing.T) {
+		p := keycloakProvider()
+		p.ReadinessRealms = append(makeRealms(defaultMaxRealms), "realm-0000")
+		if err := (Config{Providers: []Provider{p}}).Validate(); err != nil {
+			t.Errorf("Validate(1001 with dup = 1000 distinct) = %v, want nil", err)
+		}
+	})
+
+	t.Run("1001_distinct_rejected", func(t *testing.T) {
+		realms := makeRealms(defaultMaxRealms + 1)
+		p := keycloakProvider()
+		p.ReadinessRealms = realms
+		if err := (Config{Providers: []Provider{p}}).Validate(); err == nil || !strings.Contains(err.Error(), "1001 distinct realms") {
+			t.Errorf("Validate(1001 distinct) = %v, want error naming 1001 distinct realms", err)
+		}
+		raw, err := json.Marshal(map[string]any{
+			"providers": map[string]any{
+				IdentityProviderID: map[string]any{
+					"type":            "realms",
+					"issuerTemplate":  p.IssuerTemplate,
+					"jwksUri":         p.JWKSURI,
+					"audience":        map[string]any{"mode": "ignore"},
+					"readinessRealms": realms,
+				},
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		dir := providerDir(t, map[string]string{"p.json": string(raw)})
+		if _, err := ReadDir(dir); err == nil || !strings.Contains(err.Error(), "1001 distinct realms") {
+			t.Errorf("ReadDir(1001 distinct) = %v, want error naming 1001 distinct realms", err)
+		}
+	})
 }

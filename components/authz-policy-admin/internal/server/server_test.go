@@ -44,7 +44,7 @@ func TestInternalRoutes_AnswerWhileTheProcessServes(t *testing.T) {
 		{true, "/ready", http.StatusOK, "{\"status\":\"ready\"}"},
 	} {
 		t.Run(fmt.Sprintf("%s when ready is %v", tt.path, tt.ready), func(t *testing.T) {
-			rec := do(t, handlerFor(t, Port{Routes: InternalRoutes(func() bool { return tt.ready }), Metrics: true}), http.MethodGet, tt.path, "")
+			rec := do(t, handlerFor(t, Port{Routes: InternalRoutes(readyBool(func() bool { return tt.ready })), Metrics: true}), http.MethodGet, tt.path, "")
 			if rec.Code != tt.wantStatus || rec.Body.String() != tt.wantBody {
 				t.Errorf("GET %s = %d %q, want %d %q", tt.path, rec.Code, rec.Body.String(), tt.wantStatus, tt.wantBody)
 			}
@@ -53,7 +53,7 @@ func TestInternalRoutes_AnswerWhileTheProcessServes(t *testing.T) {
 }
 
 func TestInternalRoutes_ServeTheMetricsOfTheProcess(t *testing.T) {
-	rec := do(t, handlerFor(t, Port{Routes: InternalRoutes(func() bool { return true }), Metrics: true}), http.MethodGet, "/prometheus", "")
+	rec := do(t, handlerFor(t, Port{Routes: InternalRoutes(readyBool(func() bool { return true })), Metrics: true}), http.MethodGet, "/prometheus", "")
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "go_goroutines ") {
 		t.Errorf("GET /prometheus = %d, want 200 with the metric go_goroutines; body:\n%.500s", rec.Code, rec.Body.String())
 	}
@@ -63,7 +63,7 @@ func TestInternalRoutes_ServeTheMetricsOfTheProcess(t *testing.T) {
 // key that begins like an HTML document as text.
 func TestPublicRoutes_ServeTheDefaultTenantAsPlainText(t *testing.T) {
 	const key = "<!DOCTYPE html>"
-	rec := do(t, handlerFor(t, New(nil, discardLog{}, key).PublicPort()), http.MethodGet, defaultTenantPath, "")
+	rec := do(t, handlerFor(t, newServer(t, nil, discardLog{}, key).PublicPort()), http.MethodGet, defaultTenantPath, "")
 	if got := rec.Header().Get("Content-Type"); rec.Code != http.StatusOK || got != "text/plain; charset=utf-8" || rec.Body.String() != key {
 		t.Errorf("GET %s = %d, Content-Type %q, body %q, want 200, %q, %q",
 			defaultTenantPath, rec.Code, got, rec.Body.String(), "text/plain; charset=utf-8", key)
@@ -73,8 +73,8 @@ func TestPublicRoutes_ServeTheDefaultTenantAsPlainText(t *testing.T) {
 // A supported method that no route of a served path lists answers 405 with an
 // Allow header, and any other path answers 404.
 func TestApp_AnUnlistedMethodAnswers405OnAServedPathAnd404Elsewhere(t *testing.T) {
-	public := New(nil, discardLog{}, "acme").PublicPort()
-	internal := Port{Routes: InternalRoutes(func() bool { return true }), Metrics: true}
+	public := newServer(t, nil, discardLog{}, "acme").PublicPort()
+	internal := Port{Routes: InternalRoutes(readyBool(func() bool { return true })), Metrics: true}
 	for _, tt := range []struct {
 		name       string
 		port       Port
@@ -143,8 +143,8 @@ func TestApp_AnUnlistedMethodAnswers405OnAServedPathAnd404Elsewhere(t *testing.T
 // A method outside [fiber.DefaultMethods] answers 501 in plain text before
 // routing on both ports, whether or not a route serves the path.
 func TestApp_AnUnsupportedMethodAnswers501BeforeRouting(t *testing.T) {
-	public := New(nil, discardLog{}, "acme").PublicPort()
-	internal := Port{Routes: InternalRoutes(func() bool { return true }), Metrics: true}
+	public := newServer(t, nil, discardLog{}, "acme").PublicPort()
+	internal := Port{Routes: InternalRoutes(readyBool(func() bool { return true })), Metrics: true}
 	for _, tt := range []struct {
 		name   string
 		port   Port
@@ -173,8 +173,8 @@ func TestApp_AnUnsupportedMethodAnswers501BeforeRouting(t *testing.T) {
 // The server refuses a body over the limit of the port whatever the method
 // and the path, before it selects a route.
 func TestApp_RefusesABodyOverTheLimitOfThePort(t *testing.T) {
-	public := New(nil, discardLog{}, "acme").PublicPort()
-	internal := Port{Routes: InternalRoutes(func() bool { return true }), Metrics: true}
+	public := newServer(t, nil, discardLog{}, "acme").PublicPort()
+	internal := Port{Routes: InternalRoutes(readyBool(func() bool { return true })), Metrics: true}
 	for _, tt := range []struct {
 		name     string
 		port     Port
@@ -185,7 +185,7 @@ func TestApp_RefusesABodyOverTheLimitOfThePort(t *testing.T) {
 			"BREW /access/v1/unknown HTTP/1.1\r\nHost: authz-policy-admin.test\r\nContent-Length: 41943040\r\n\r\n",
 			`{"message":"the body of the request is too large","errors":[{"code":"LIMIT_EXCEEDED","text":"the body of a request is at most 10485760 bytes"}]}`},
 		{"a chunked body of 10 MiB and one byte on a route that reads the body", public,
-			"PUT " + policiesPath + "LARGE HTTP/1.1\r\nHost: authz-policy-admin.test\r\nAuthorization: Bearer test\r\n" +
+			"PUT " + policiesPath + "LARGE HTTP/1.1\r\nHost: authz-policy-admin.test\r\nAuthorization: " + testAuthHeader() + "\r\n" +
 				"Transfer-Encoding: chunked\r\n\r\na00001\r\n" + strings.Repeat(" ", 10485761) + "\r\n0\r\n\r\n",
 			`{"message":"the body of the request is too large","errors":[{"code":"LIMIT_EXCEEDED","text":"the body of a request is at most 10485760 bytes"}]}`},
 		{"a Content-Length of 5 MiB on the internal port", internal,
@@ -204,7 +204,7 @@ func TestApp_RefusesABodyOverTheLimitOfThePort(t *testing.T) {
 // A chunked body of exactly the limit of the public port is read and stored.
 func TestApp_StoresAChunkedBodyOfExactlyTheLimit(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPut, policiesPath+"LARGE", strings.NewReader(policiesPaddedTo(maxBodyBytes)))
-	req.Header.Set("Authorization", "Bearer test")
+	req.Header.Set("Authorization", testAuthHeader())
 	req.Header.Set("Content-Type", "application/json")
 	req.ContentLength, req.TransferEncoding = -1, []string{"chunked"}
 	rec := httptest.NewRecorder()
@@ -219,7 +219,7 @@ func TestApp_StoresAChunkedBodyOfExactlyTheLimit(t *testing.T) {
 // server's own parser accepts around the field: the case of its name and
 // value, a folded value, and bare LF line ends.
 func TestApp_RefusesATransferEncodingOtherThanChunked(t *testing.T) {
-	internal := Port{Routes: InternalRoutes(func() bool { return true }), Metrics: true}
+	internal := Port{Routes: InternalRoutes(readyBool(func() bool { return true })), Metrics: true}
 	const notImplemented = `{"message":"Not Implemented","errors":[]}`
 	const healthy = `{"status":"healthy"}`
 	for _, tt := range []struct {
@@ -333,7 +333,7 @@ func withHeadersOf(size int) string {
 // A request line and headers of 10240 bytes are read; one byte more answers
 // 431 in the body of every error, before any route runs.
 func TestApp_RefusesHeadersOverTheLimit(t *testing.T) {
-	internal := Port{Routes: InternalRoutes(func() bool { return true }), Metrics: true}
+	internal := Port{Routes: InternalRoutes(readyBool(func() bool { return true })), Metrics: true}
 	for _, tt := range []struct {
 		size       int
 		wantStatus int
@@ -368,7 +368,7 @@ func TestApp_KeepsTheHeaderLimitWhateverThePlatformPropertySays(t *testing.T) {
 			t.Cleanup(func() { configloader.Init(configloader.EnvPropertySource()) })
 			t.Setenv("HTTP_BUFFER_HEADER_MAX_SIZE", tt.value)
 			configloader.Init(configloader.EnvPropertySource())
-			internal := Port{Routes: InternalRoutes(func() bool { return true }), Metrics: true}
+			internal := Port{Routes: InternalRoutes(readyBool(func() bool { return true })), Metrics: true}
 			resp, body := exchange(t, serve(t, context.Background(), internal, discardLog{}), "", writeString(withHeadersOf(tt.size)))
 			if resp.StatusCode != tt.wantStatus {
 				t.Errorf("headers of %d bytes with HTTP_BUFFER_HEADER_MAX_SIZE=%q answered %d %s, want %d",
@@ -382,7 +382,7 @@ func TestApp_KeepsTheHeaderLimitWhateverThePlatformPropertySays(t *testing.T) {
 // without the body of [errorBody]. 16 names are read. An unsupported method
 // answers 501 before the Trailer field-count check runs.
 func TestApp_AnswersMoreThan16TrailerNamesWith431InPlainText(t *testing.T) {
-	internal := Port{Routes: InternalRoutes(func() bool { return true }), Metrics: true}
+	internal := Port{Routes: InternalRoutes(readyBool(func() bool { return true })), Metrics: true}
 	trailer := func(method string, n int) string {
 		names := make([]string, n)
 		for i := range names {
@@ -428,7 +428,7 @@ func TestPublicRoutes_RefuseAContentEncodingOtherThanIdentity(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			req := httptest.NewRequest(http.MethodPut, policiesPath+"ENCODED", strings.NewReader("[]"))
-			req.Header.Set("Authorization", "Bearer test")
+			req.Header.Set("Authorization", testAuthHeader())
 			req.Header.Set("Content-Type", "application/json")
 			for _, e := range tt.encodings {
 				req.Header.Add("Content-Encoding", e)
@@ -504,7 +504,7 @@ func TestApp_ARouteThatFailsAnswers500AndIsLogged(t *testing.T) {
 // second application with metrics in one process fails to build.
 func TestApp_ASecondApplicationWithMetricsFailsToBuild(t *testing.T) {
 	freshRegistry(t)
-	withMetrics := Port{Routes: InternalRoutes(func() bool { return true }), Metrics: true}
+	withMetrics := Port{Routes: InternalRoutes(readyBool(func() bool { return true })), Metrics: true}
 	if _, err := App(context.Background(), withMetrics, discardLog{}); err != nil {
 		t.Fatalf("the first App = %v, want an application", err)
 	}

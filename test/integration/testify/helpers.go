@@ -16,6 +16,7 @@ package runtimetest
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -24,6 +25,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -33,6 +35,10 @@ type RuntimeConfig struct {
 	PIPStubURL            string
 	PIPStubInternalURL    string
 	KcBaseURL             string
+	KcCloudCommonTokenURL string
+	KcM2MClientID         string
+	KcM2MClientSecret     string
+	ExpectedDefaultTenant string
 	KcClientID            string
 	KcClientSecret        string
 	KcExpiredClientID     string
@@ -104,6 +110,10 @@ func LoadConfig() RuntimeConfig {
 		PIPStubURL:            envOr("PIP_STUB_URL", "http://localhost:19999"),
 		PIPStubInternalURL:    envOr("PIP_STUB_INTERNAL_URL", "http://pip-stub:8090"),
 		KcBaseURL:             envOr("KC_BASE_URL", "http://localhost:15556/auth/realms/authz-test"),
+		KcCloudCommonTokenURL: envOr("KC_CLOUD_COMMON_TOKEN_URL", "http://localhost:15556/auth/realms/cloud-common/protocol/openid-connect/token"),
+		KcM2MClientID:         envOr("KC_M2M_CLIENT_ID", "test-app-client"),
+		KcM2MClientSecret:     envOr("KC_M2M_CLIENT_SECRET", "test-app-secret"),
+		ExpectedDefaultTenant: envOr("EXPECTED_DEFAULT_TENANT", "default"),
 		KcClientID:            clientID,
 		KcClientSecret:        clientSecret,
 		KcExpiredClientID:     envOr("KC_EXPIRED_CLIENT_ID", "authz-agent-expired"),
@@ -279,15 +289,138 @@ func UploadPoliciesToACStub(authzPolicyAdminURL string, policies []byte, request
 	return UploadPoliciesToDomain(authzPolicyAdminURL, ACStubDomain, policies, requestID)
 }
 
+type tokenCacheKey struct {
+	tokenURL     string
+	clientID     string
+	clientSecret string
+}
+
+type tokenCache struct {
+	mu      sync.Mutex
+	key     tokenCacheKey
+	cached  string
+	expires time.Time
+	now     func() time.Time
+}
+
+func (c *tokenCache) clock() time.Time {
+	if c.now != nil {
+		return c.now()
+	}
+	return time.Now()
+}
+
+func (c *tokenCache) token(ctx context.Context, cfg RuntimeConfig, requestID string) (string, error) {
+	key := tokenCacheKey{
+		tokenURL:     cfg.KcCloudCommonTokenURL,
+		clientID:     cfg.KcM2MClientID,
+		clientSecret: cfg.KcM2MClientSecret,
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.cached != "" && c.key == key && c.clock().Before(c.expires) {
+		return c.cached, nil
+	}
+	tok, ttl, err := GetKeycloakClientCredentialsTokenContext(ctx, key.tokenURL, key.clientID, key.clientSecret, requestID)
+	if err != nil {
+		return "", err
+	}
+	renewMargin := time.Minute
+	if ttl <= renewMargin {
+		renewMargin = ttl / 2
+	}
+	c.key = key
+	c.cached = tok
+	c.expires = c.clock().Add(ttl - renewMargin)
+	return tok, nil
+}
+
+var policyAdminTokenCache = &tokenCache{}
+
+// GetKeycloakClientCredentialsToken issues an access_token via the OAuth2
+// client_credentials grant against tokenURL with a 10s timeout.
+func GetKeycloakClientCredentialsToken(tokenURL, clientID, clientSecret, requestID string) (string, time.Duration, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	return GetKeycloakClientCredentialsTokenContext(ctx, tokenURL, clientID, clientSecret, requestID)
+}
+
+// GetKeycloakClientCredentialsTokenContext issues an access_token via the
+// OAuth2 client_credentials grant against tokenURL bounded by ctx.
+func GetKeycloakClientCredentialsTokenContext(ctx context.Context, tokenURL, clientID, clientSecret, requestID string) (string, time.Duration, error) {
+	client := &http.Client{}
+	defer client.CloseIdleConnections()
+	form := url.Values{}
+	form.Set("grant_type", "client_credentials")
+	form.Set("client_id", clientID)
+	form.Set("client_secret", clientSecret)
+
+	req, err := http.NewRequestWithContext(ctx, "POST", tokenURL, strings.NewReader(form.Encode()))
+	if err != nil {
+		return "", 0, err
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	setRequestIDHeader(req, requestID)
+
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", 0, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	if resp.StatusCode != 200 {
+		body, _ := io.ReadAll(resp.Body)
+		return "", 0, fmt.Errorf("keycloak client_credentials token request failed: %d %s", resp.StatusCode, string(body))
+	}
+
+	var result struct {
+		AccessToken string `json:"access_token"`
+		ExpiresIn   int    `json:"expires_in"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+		return "", 0, err
+	}
+	if result.AccessToken == "" {
+		return "", 0, fmt.Errorf("no access_token in keycloak client_credentials response")
+	}
+	ttl := time.Duration(result.ExpiresIn) * time.Second
+	if ttl <= 0 {
+		ttl = 5 * time.Minute
+	}
+	return result.AccessToken, ttl, nil
+}
+
+func policyAdminM2MToken(requestID string) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	return policyAdminTokenCache.token(ctx, LoadConfig(), requestID)
+}
+
+func sleepWithContext(ctx context.Context, d time.Duration) bool {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-t.C:
+		return true
+	}
+}
+
 // UploadPoliciesToDomain replaces the simplified policies of domain in the
 // authz-policy-admin at authzPolicyAdminURL with policies. A test that seeds
 // a domain of its own leaves the policies of [ACStubDomain] as they are.
 func UploadPoliciesToDomain(authzPolicyAdminURL, domain string, policies []byte, requestID string) error {
+	tok, err := policyAdminM2MToken(requestID)
+	if err != nil {
+		return fmt.Errorf("acquire M2M token for policy upload: %w", err)
+	}
 	client := &http.Client{Timeout: 30 * time.Second}
 	req, err := http.NewRequest("PUT", authzPolicyAdminURL+"/access/v1/simplifiedPolicies/domainPolicies/"+domain, bytes.NewReader(policies))
 	if err != nil {
 		return err
 	}
+	req.Header.Set("Authorization", "Bearer "+tok)
 	req.Header.Set("Content-Type", "application/json")
 	setRequestIDHeader(req, requestID)
 
@@ -347,11 +480,16 @@ func MergeE2EPIPs(pipStubInternalURL string, overrides []byte) ([]byte, error) {
 // UploadPIPsToACStub sends simplified PIPs to the authz-policy-admin on access-control's
 // own upload path.
 func UploadPIPsToACStub(authzPolicyAdminURL string, pips []byte, requestID string) error {
+	tok, err := policyAdminM2MToken(requestID)
+	if err != nil {
+		return fmt.Errorf("acquire M2M token for PIP upload: %w", err)
+	}
 	client := &http.Client{Timeout: 30 * time.Second}
 	req, err := http.NewRequest("PUT", authzPolicyAdminURL+"/access/v1/simplifiedPolicies/domainPIPs/"+ACStubDomain, bytes.NewReader(pips))
 	if err != nil {
 		return err
 	}
+	req.Header.Set("Authorization", "Bearer "+tok)
 	req.Header.Set("Content-Type", "application/json")
 	setRequestIDHeader(req, requestID)
 
@@ -370,26 +508,48 @@ func UploadPIPsToACStub(authzPolicyAdminURL string, pips []byte, requestID strin
 
 // WaitForACStub polls GET /access/v3/config/policySets of the
 // authz-policy-admin until it answers 200, which it does only once it reads
-// its database, or until timeout.
+// its database and verifies the M2M Bearer token, or until timeout.
 func WaitForACStub(authzPolicyAdminURL string, timeout time.Duration, requestID string) error {
-	deadline := time.Now().Add(timeout)
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
 	client := &http.Client{Timeout: 2 * time.Second}
-	for time.Now().Before(deadline) {
-		req, err := http.NewRequest("GET", authzPolicyAdminURL+"/access/v3/config/policySets", nil)
+	defer client.CloseIdleConnections()
+	var lastErr error
+	for ctx.Err() == nil {
+		tok, err := policyAdminTokenCache.token(ctx, LoadConfig(), requestID)
 		if err != nil {
-			time.Sleep(500 * time.Millisecond)
+			lastErr = fmt.Errorf("acquire M2M token: %w", err)
+			if !sleepWithContext(ctx, 500*time.Millisecond) {
+				break
+			}
 			continue
 		}
-		req.Header.Set("Authorization", "Bearer test")
+		req, err := http.NewRequestWithContext(ctx, "GET", authzPolicyAdminURL+"/access/v3/config/policySets", nil)
+		if err != nil {
+			lastErr = err
+			if !sleepWithContext(ctx, 500*time.Millisecond) {
+				break
+			}
+			continue
+		}
+		req.Header.Set("Authorization", "Bearer "+tok)
 		setRequestIDHeader(req, requestID)
 		resp, err := client.Do(req)
-		if err == nil {
+		if err != nil {
+			lastErr = err
+		} else {
 			_ = resp.Body.Close()
 			if resp.StatusCode == 200 {
 				return nil
 			}
+			lastErr = fmt.Errorf("GET %s/access/v3/config/policySets answered HTTP %d", authzPolicyAdminURL, resp.StatusCode)
 		}
-		time.Sleep(500 * time.Millisecond)
+		if !sleepWithContext(ctx, 500*time.Millisecond) {
+			break
+		}
+	}
+	if lastErr != nil {
+		return fmt.Errorf("authz-policy-admin not ready at %s after %v: %w", authzPolicyAdminURL, timeout, lastErr)
 	}
 	return fmt.Errorf("authz-policy-admin not ready at %s after %v", authzPolicyAdminURL, timeout)
 }
@@ -398,10 +558,15 @@ func WaitForACStub(authzPolicyAdminURL string, timeout time.Duration, requestID 
 // /access/v1/technical/defaultTenant on the authz-policy-admin, the key of the
 // policy data of the default tenant, and an error for any status but 200.
 func DefaultTenantOfPolicyAdmin(authzPolicyAdminURL, requestID string) (string, error) {
+	tok, err := policyAdminM2MToken(requestID)
+	if err != nil {
+		return "", fmt.Errorf("acquire M2M token for defaultTenant: %w", err)
+	}
 	req, err := http.NewRequest(http.MethodGet, authzPolicyAdminURL+"/access/v1/technical/defaultTenant", nil)
 	if err != nil {
 		return "", err
 	}
+	req.Header.Set("Authorization", "Bearer "+tok)
 	setRequestIDHeader(req, requestID)
 	resp, err := (&http.Client{Timeout: 10 * time.Second}).Do(req)
 	if err != nil {

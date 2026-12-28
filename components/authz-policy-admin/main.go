@@ -18,9 +18,8 @@
 // serves them to authz-agent and evaluators over the v1/v3/v4 distribution
 // APIs and /api-version.
 //
-// The paths are those of the existing service, prefix included, so a caller
-// that loads policies there keeps working unchanged. On the public port,
-// AUTHZ_POLICY_ADMIN_PORT:
+// The paths are those of the existing service, prefix included. On the public
+// port, AUTHZ_POLICY_ADMIN_PORT:
 //
 //	GET    /access/v1/simplifiedPolicies/domainPolicies/{domainName}
 //	PUT    /access/v1/simplifiedPolicies/domainPolicies/{domainName}  - replace the policies of a domain
@@ -60,15 +59,12 @@
 //	GET    /api-version                                               - supported API major versions
 //	GET    /access/v1/technical/defaultTenant                         - the default tenant, as plain text
 //
-// The tenant administration routes (simplified policies, policy sets, PIPs,
-// domain obligations, and permissions) read and write the tenant that the query
-// parameter tenant_id or the header Tenant selects, or the default tenant,
-// AUTHZ_DEFAULT_TENANT, where neither does. The collection distribution routes
-// (v1/v3/v4 policy-set exports, v1/v3 PIP exports, and v3 obligations export)
-// and GET /access/v3/config/polling ignore tenant selectors and serve every
-// tenant (ADR-0109 R6, ADR-0114 R5). Nothing is authenticated: the collection
-// distribution routes and GET /access/v3/config/polling check only that
-// Authorization is not empty, and /api-version checks no token.
+// Every route under /access requires a verified Bearer JWT from the trusted
+// providers configured in /etc/authz/providers and passes ADR-0111 caller-class
+// and tenant-selector checks before reaching a handler; GET /api-version needs
+// no token. Refusals under ADR-0111 R1, R3, R5, and R8 take the empty-body
+// ADR-0095 wire format with WWW-Authenticate (401), Retry-After: 60 (503), and
+// X-Request-Id, and emit rate-limited audit/CEF records and refusal metrics.
 //
 // The internal port, 8181, serves the probes and the metrics:
 //
@@ -77,21 +73,24 @@
 //	GET  /prometheus                    - metrics in the Prometheus text format
 //
 // The command reaches its database through the DBaaS client. A start serves
-// the internal port first, with /ready answering 503, then applies the schema
-// migrations, and only then serves the public port and answers /ready with
-// 200. Every replica over one database serves the same answers: each v3/v4
-// collection carries the SHA-256 hex digest of its canonical distributed
-// content and the timestamp of the last write that changed the collection.
+// the internal port first, with /ready answering 503 listing unmet readiness
+// conditions (database migrations, public listener, required JWKS sources, and
+// default-tenant translation), applies the schema migrations, serves the public
+// port, and latches /ready to 200 once every required condition holds.
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
+	"net/http"
 	"os"
 	"os/signal"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -101,8 +100,15 @@ import (
 	"github.com/netcracker/qubership-core-lib-go/v3/configloader"
 	"github.com/netcracker/qubership-core-lib-go/v3/logging"
 	"github.com/netcracker/qubership-core-lib-go/v3/serviceloader"
+	"github.com/prometheus/client_golang/prometheus"
 
+	"authz-agent/components/authz-policy-admin/internal/access"
 	"authz-agent/components/authz-policy-admin/internal/server"
+	"authz-agent/internal/tenant"
+	"authz-agent/internal/token/keys"
+	"authz-agent/internal/token/m2m"
+	"authz-agent/internal/token/namespaces"
+	"authz-agent/internal/token/verify"
 )
 
 // logSink is the part of the platform logger this command uses.
@@ -116,11 +122,21 @@ type logSink interface {
 // logger is shared by every file of the command.
 var logger logSink
 
+// authDiagLoggerName is the platform log class for mandatory auth, JWKS,
+// topology, M2M, and default-tenant diagnostics that must remain visible even
+// under restrictive LOG_LEVEL settings.
+const authDiagLoggerName = "authz-policy-admin.auth"
+
+// readinessPollInterval bounds how long the startup readiness watcher waits
+// between re-checking keys.Set.Unmet() and defaultTenant.ID() before latching
+// /ready to 200 (ADR-0091 R14, R17, R20).
+const readinessPollInterval = 100 * time.Millisecond
+
 func init() {
 	loadConfig()
-	// The applications of the ports are built by the platform's Fiber
-	// builder, which needs a security middleware. The routes check no token
-	// yet, so the one that lets every request through stands in.
+	// The platform Fiber builder requires a FiberServerSecurityMiddleware in
+	// serviceloader; real JWT verification and authorization run in
+	// components/authz-policy-admin/internal/access.
 	serviceloader.Register(1, &security.DummyFiberServerSecurityMiddleware{})
 	logger = logging.GetLogger("authz-policy-admin")
 }
@@ -134,33 +150,187 @@ func loadConfig() {
 	configloader.Init(configloader.EnvPropertySource(), &configloader.PropertySource{Provider: dbaasProperties{}})
 }
 
+// startPaths holds the fixed filesystem paths read at startup. Production
+// main always uses defaultStartPaths; tests pass temp fixture paths.
+type startPaths struct {
+	providersDir string
+	topologyFile string
+	tokenFile    string
+}
+
+var defaultStartPaths = startPaths{
+	providersDir: keys.Dir,
+	topologyFile: namespaces.DefaultTopologyFile,
+	tokenFile:    m2m.DefaultTokenFile,
+}
+
+// runDeps supplies the external dependencies of [runWithSignals].
+type runDeps struct {
+	openDB                  func() (database, error)
+	internalAddr            string
+	paths                   startPaths
+	registerer              prometheus.Registerer
+	diagLog                 *directDiagLogger
+	onPublicServer          func(*server.Server)
+	m2mWatchInterval        time.Duration
+	topologyRefreshInterval time.Duration
+}
+
 func main() {
-	os.Exit(runWithSignals(openDatabase, "0.0.0.0:"+internalPort, nil))
+	os.Exit(runWithSignals(runDeps{
+		openDB:       openDatabase,
+		internalAddr: "0.0.0.0:" + internalPort,
+		paths:        defaultStartPaths,
+		registerer:   prometheus.DefaultRegisterer,
+	}))
 }
 
 // runWithSignals runs authz-policy-admin until SIGINT, SIGTERM, or a fatal
 // error ends it, returning 0 on a signal-driven shutdown and 1 otherwise.
-func runWithSignals(openDB func() (database, error), internalAddr string, onPublicServer func(*server.Server)) int {
-	// Stated on every start, whatever else the start does, because whoever
-	// reads these logs should know it: the upload API accepts policies from
-	// anyone who can reach it.
-	logger.Warnf("the simplified-policy API is unauthenticated — deploy this only in development and test namespaces")
-	cfg, err := readSettings(os.Environ())
+func runWithSignals(deps runDeps) int {
+	paths := deps.paths
+	if paths.providersDir == "" {
+		paths.providersDir = defaultStartPaths.providersDir
+	}
+	if paths.topologyFile == "" {
+		paths.topologyFile = defaultStartPaths.topologyFile
+	}
+	if paths.tokenFile == "" {
+		paths.tokenFile = defaultStartPaths.tokenFile
+	}
+	reg := deps.registerer
+	if reg == nil {
+		reg = prometheus.DefaultRegisterer
+	}
+	diagLog := deps.diagLog
+	if diagLog == nil {
+		diagLog = newDirectDiagLogger(authDiagLoggerName, nil, time.Now)
+	}
+
+	cfg, err := readSettingsWithTokenFile(os.Environ(), paths.tokenFile)
 	if err != nil {
 		logStop("%v", err)
 		return 1
 	}
-	logger.Infof("default tenant: %q, used as given", cfg.defaultTenant)
-	db, err := openDB()
+
+	providersCfg, err := keys.ReadDir(paths.providersDir)
+	if err != nil {
+		logStop("trusted providers: %v", err)
+		return 1
+	}
+	keysSet, err := keys.New(providersCfg, keys.Options{Log: diagLog})
+	if err != nil {
+		logStop("trusted providers: %v", err)
+		return 1
+	}
+
+	allowlist := namespaces.New(namespaces.Options{
+		Namespace:       cfg.namespace,
+		TopologyFile:    paths.topologyFile,
+		RefreshInterval: deps.topologyRefreshInterval,
+		Log:             diagLog,
+	})
+
+	verifier := verify.New(keysSet, verify.Options{Admit: allowlist.Admit})
+
+	defaultReadyGauge, translationFailures, err := registerDefaultTenantMetrics(reg)
+	if err != nil {
+		logStop("default-tenant metrics: %v", err)
+		return 1
+	}
+
+	var m2mSrc *m2m.Source
+	var tenantTransport http.RoundTripper
+	if cfg.managerURL != "" {
+		if deps.m2mWatchInterval > 0 {
+			cfg.m2m.WatchInterval = deps.m2mWatchInterval
+		}
+		if choice := cfg.tokenChoice(); choice != "" {
+			diagLog.Infof("authz-policy-admin: %s", choice)
+		}
+		m2mSrc = m2m.New(cfg.m2m, nil, diagLog)
+		tenantTransport, err = access.NewTenantManagerTransport(nil, cfg.managerURL, m2mSrc.Token)
+		if err != nil {
+			logStop("tenant-manager transport: %v", err)
+			return 1
+		}
+	}
+
+	tenantLog := &tenantMetricLogger{base: diagLog, failures: translationFailures}
+	defaultTenant, err := tenant.NewDefault(tenant.Config{
+		Name:       cfg.defaultTenantName,
+		ManagerURL: cfg.managerURL,
+		Transport:  tenantTransport,
+		Log:        tenantLog,
+	})
+	if err != nil {
+		logStop("default tenant: %v", err)
+		return 1
+	}
+	if defaultTenant.ID() != "" {
+		defaultReadyGauge.Set(1)
+	}
+
+	guard, err := access.New(access.Config{
+		Verifier:           verifier,
+		DefaultTenant:      defaultTenant,
+		TenantAdminRole:    cfg.tenantAdminRole,
+		PolicyManagerRoles: cfg.policyManagerRoles,
+		Registerer:         reg,
+	})
+	if err != nil {
+		logStop("access guard: %v", err)
+		return 1
+	}
+
+	db, err := deps.openDB()
 	if err != nil {
 		logStop("%v", err)
 		return 1
 	}
+
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	ready := &atomic.Bool{}
-	ports := buildWithServer(db.store, db.poll, cfg, ready.Load, internalAddr, onPublicServer)
-	err = start(ctx, ports, db.migrate, ready)
+
+	tracker := &readinessTracker{
+		keysSet:       keysSet,
+		defaultTenant: defaultTenant,
+		readyGauge:    defaultReadyGauge,
+	}
+	ports := buildWithServer(db.store, db.poll, cfg, guard, defaultTenant, tracker.status, deps.internalAddr, deps.onPublicServer)
+	runBG := func(bgCtx context.Context, wg *sync.WaitGroup) {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			keysSet.Run(bgCtx)
+		}()
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			allowlist.Run(bgCtx)
+		}()
+		if m2mSrc != nil {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				m2mSrc.Run(bgCtx)
+			}()
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if m2mSrc != nil {
+				select {
+				case <-m2mSrc.Ready():
+				case <-bgCtx.Done():
+					return
+				}
+			}
+			defaultTenant.Run(bgCtx)
+		}()
+	}
+
+	err = start(ctx, ports, db.migrate, tracker, defaultTenant.Ready(), runBG)
 	if errors.Is(err, context.Canceled) && ctx.Err() != nil {
 		logger.Infof("authz-policy-admin stopped")
 		return 0
@@ -181,16 +351,15 @@ type port struct {
 	spec server.Port
 }
 
-// build returns the ports of the command: the public port on the port of cfg,
-// whose store runs its queries on the pool that open returns and which serves
-// the default tenant of cfg, then the internal port, whose /ready answers what
-// ready returns.
-func build(open server.Open, cfg settings, ready func() bool) []port {
-	return buildWithServer(open, nil, cfg, ready, "0.0.0.0:"+internalPort, nil)
+// build returns the ports of the command: the public port on the port of cfg
+// enforced by guard, then the internal port whose /ready answers what ready
+// returns.
+func build(open server.Open, cfg settings, guard *access.Guard, defaultTenant access.DefaultTenantProvider, ready func() server.ReadyStatus) []port {
+	return buildWithServer(open, nil, cfg, guard, defaultTenant, ready, "0.0.0.0:"+internalPort, nil)
 }
 
-func buildWithServer(open, pollOpen server.Open, cfg settings, ready func() bool, internalAddr string, onPublicServer func(*server.Server)) []port {
-	srv := server.New(open, logger, cfg.defaultTenant)
+func buildWithServer(open, pollOpen server.Open, cfg settings, guard *access.Guard, defaultTenant access.DefaultTenantProvider, ready func() server.ReadyStatus, internalAddr string, onPublicServer func(*server.Server)) []port {
+	srv := server.New(open, logger, guard, defaultTenant)
 	if pollOpen != nil {
 		srv.SetPollOpen(pollOpen)
 	}
@@ -203,15 +372,123 @@ func buildWithServer(open, pollOpen server.Open, cfg settings, ready func() bool
 	}
 }
 
-// start builds the applications of both ports of ports, then serves the
-// internal port, runs migrate, then serves the public port and sets ready. It
-// returns the first error: the one of a port it could not build or bind, the
-// one of migrate, the one that ended a port it served, or the end of ctx. No
-// port is bound before both applications are built, and no route of the
-// public port is served before migrate returns nil. The request contexts of
-// the routes derive from ctx. When it returns, the ports it bound stop
-// accepting and are shut down as [served.stop] does.
-func start(ctx context.Context, ports []port, migrate func(context.Context) error, ready *atomic.Bool) error {
+// readinessTracker tracks the one-way readiness latch and unmet startup
+// conditions for GET /ready (ADR-0091 R14, R17, R20; ADR-0109 R14, R15;
+// ADR-0111 R5).
+type readinessTracker struct {
+	dbMigrated      atomic.Bool
+	publicListening atomic.Bool
+	becameReady     atomic.Bool
+	shuttingDown    atomic.Bool
+	stopCtx         atomic.Pointer[context.Context]
+	keysSet         *keys.Set
+	defaultTenant   access.DefaultTenantProvider
+	readyGauge      prometheus.Gauge
+}
+
+func (r *readinessTracker) isStopping() bool {
+	if r.shuttingDown.Load() {
+		return true
+	}
+	if p := r.stopCtx.Load(); p != nil && (*p).Err() != nil {
+		return true
+	}
+	return false
+}
+
+func (r *readinessTracker) status() server.ReadyStatus {
+	if r.isStopping() {
+		return server.ReadyStatus{Stopping: true}
+	}
+	if r.becameReady.Load() {
+		return server.ReadyStatus{Ready: true}
+	}
+	var unmet []string
+	if !r.dbMigrated.Load() {
+		unmet = append(unmet, "database migrations")
+	}
+	if !r.publicListening.Load() {
+		unmet = append(unmet, "public listener")
+	}
+	if r.keysSet != nil {
+		for _, src := range r.keysSet.Unmet() {
+			if src.Provider != nil && src.Provider.Type == keys.Single {
+				unmet = append(unmet, src.Provider.ID)
+			} else {
+				unmet = append(unmet, src.Realm)
+			}
+		}
+	}
+	if r.defaultTenant != nil && r.defaultTenant.ID() == "" {
+		unmet = append(unmet, "default tenant")
+	} else if r.readyGauge != nil {
+		r.readyGauge.Set(1)
+	}
+	if len(unmet) == 0 {
+		if r.isStopping() {
+			return server.ReadyStatus{Stopping: true}
+		}
+		if r.becameReady.CompareAndSwap(false, true) {
+			if r.readyGauge != nil {
+				r.readyGauge.Set(1)
+			}
+			logger.Infof("authz-policy-admin is ready")
+		}
+		return server.ReadyStatus{Ready: true}
+	}
+	return server.ReadyStatus{Ready: false, Unmet: unmet}
+}
+
+// watchReadiness polls tracker until readiness latches true or ctx ends, also
+// reacting once when tenantReady closes so default-tenant readiness updates
+// immediately without spinning on a closed channel.
+func watchReadiness(ctx context.Context, tracker *readinessTracker, tenantReady <-chan struct{}) {
+	if tracker == nil {
+		return
+	}
+	if tracker.status().Ready {
+		return
+	}
+	ticker := time.NewTicker(readinessPollInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tenantReady:
+			tenantReady = nil
+			if tracker.readyGauge != nil {
+				tracker.readyGauge.Set(1)
+			}
+			if tracker.status().Ready {
+				return
+			}
+		case <-ticker.C:
+			if tracker.status().Ready {
+				return
+			}
+		}
+	}
+}
+
+// start builds the applications of both ports of ports, serves the internal
+// port, starts optional background workers, runs migrate, then serves the
+// public port and lets tracker latch ready once every condition holds. When
+// start returns, shutdown runs in LIFO order: /ready switches to stopping, the
+// public port drains and stops, background workers cancel and join, and the
+// internal port drains and stops.
+func start(
+	ctx context.Context,
+	ports []port,
+	migrate func(context.Context) error,
+	tracker *readinessTracker,
+	tenantReady <-chan struct{},
+	runBackground func(context.Context, *sync.WaitGroup),
+) error {
+	if tracker == nil {
+		tracker = &readinessTracker{}
+	}
+	tracker.stopCtx.Store(&ctx)
 	public, internal := ports[0], ports[1]
 	internalApp, err := buildApp(ctx, internal)
 	if err != nil {
@@ -227,17 +504,51 @@ func start(ctx context.Context, ports []port, migrate func(context.Context) erro
 		return err
 	}
 	defer internalServed.stop()
+
+	stopMark := context.AfterFunc(ctx, func() {
+		tracker.shuttingDown.Store(true)
+	})
+	defer stopMark()
+
+	// Decouple background workers from ctx so LIFO defers drain the public port
+	// before canceling and joining keys, allowlist, m2m, and tenant workers.
+	bgCtx, bgCancel := context.WithCancel(context.Background())
+	var bgWg sync.WaitGroup
+	defer func() {
+		tracker.shuttingDown.Store(true)
+		bgCancel()
+		bgWg.Wait()
+	}()
+	if runBackground != nil {
+		runBackground(bgCtx, &bgWg)
+	}
+	bgWg.Add(1)
+	go func() {
+		defer bgWg.Done()
+		watchReadiness(bgCtx, tracker, tenantReady)
+	}()
+
 	if err := migrate(ctx); err != nil {
 		return fmt.Errorf("preparing the database: %w", err)
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	tracker.dbMigrated.Store(true)
+
 	publicServed, err := serve(publicApp, public, failed)
 	if err != nil {
 		return err
 	}
 	defer publicServed.stop()
-	ready.Store(true)
-	defer ready.Store(false)
-	logger.Infof("authz-policy-admin is ready")
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
+	tracker.publicListening.Store(true)
+	defer tracker.shuttingDown.Store(true)
+	tracker.status()
+
 	select {
 	case err := <-failed:
 		return err
@@ -304,4 +615,114 @@ func logStop(format string, args ...any) {
 	message := strings.ReplaceAll(fmt.Sprintf(format, args...), "\n", "; ")
 	fmt.Fprintf(os.Stderr, "[%s] [ERROR] [request_id=-] [tenant_id=-] [thread=-] [class=authz-policy-admin] "+
 		"[x_channel_request_id=-] %s\n", time.Now().Format(logging.TimeFormat), message)
+}
+
+// directDiagLogger writes single-line INFO and WARN records directly to out
+// (defaulting to os.Stdout) in the platform log format without reading or
+// mutating qubership-core-lib-go's global level map, so LOG_LEVEL=error or
+// LOG_LEVEL=fatal never suppresses mandatory ADR-0104 R29, ADR-0091 R19/R81,
+// ADR-0096 R21/R22, and ADR-0093 R12 diagnostics.
+type directDiagLogger struct {
+	name string
+	mu   sync.Mutex
+	out  io.Writer
+	now  func() time.Time
+}
+
+func newDirectDiagLogger(name string, out io.Writer, now func() time.Time) *directDiagLogger {
+	if now == nil {
+		now = time.Now
+	}
+	return &directDiagLogger{name: name, out: out, now: now}
+}
+
+func (l *directDiagLogger) Infof(format string, args ...any) {
+	l.write("INFO", logging.LvlInfo, format, args...)
+}
+
+func (l *directDiagLogger) Warnf(format string, args ...any) {
+	l.write("WARN", logging.LvlWarn, format, args...)
+}
+
+func (l *directDiagLogger) write(level string, lvl logging.Lvl, format string, args ...any) {
+	msg := strings.ReplaceAll(fmt.Sprintf(format, args...), "\n", "; ")
+	rec := &logging.Record{
+		PackageName: l.name,
+		Time:        l.now(),
+		Lvl:         lvl,
+		Message:     msg,
+	}
+	var b bytes.Buffer
+	fmt.Fprintf(&b, "[%s] [%s] [request_id=-] [tenant_id=-] [thread=-] [class=%s] [x_channel_request_id=-] %s\n",
+		rec.Time.Format(logging.TimeFormat),
+		level,
+		logging.ConstructCallerValueByRecord(rec),
+		logging.JoinStringsWithSpace(logging.AssembleDefaultCustomLogFields(context.Background()), rec.Message),
+	)
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	w := l.out
+	if w == nil {
+		w = os.Stdout
+	}
+	_, _ = w.Write(b.Bytes())
+}
+
+// tenantMetricLogger wraps a diagnostic logger for [tenant.Default] and
+// increments failures on each retry warning (ADR-0093 R12).
+type tenantMetricLogger struct {
+	base     tenant.Logger
+	failures prometheus.Counter
+}
+
+func (l *tenantMetricLogger) Infof(format string, args ...any) {
+	l.base.Infof(format, args...)
+}
+
+func (l *tenantMetricLogger) Warnf(format string, args ...any) {
+	if l.failures != nil {
+		l.failures.Inc()
+	}
+	l.base.Warnf(format, args...)
+}
+
+// registerDefaultTenantMetrics registers the default-tenant readiness gauge
+// and translation-failure counter on reg (ADR-0093 R12). They answer whether a
+// replica is still waiting on tenant-manager and how often translation
+// attempts have failed.
+func registerDefaultTenantMetrics(reg prometheus.Registerer) (prometheus.Gauge, prometheus.Counter, error) {
+	readyGauge := prometheus.NewGauge(prometheus.GaugeOpts{
+		Name: "authz_policy_admin_default_tenant_ready",
+		Help: "Whether authz-policy-admin has resolved its default tenant (1 when ready, 0 while waiting).",
+	})
+	failures := prometheus.NewCounter(prometheus.CounterOpts{
+		Name: "authz_policy_admin_default_tenant_translation_failures_total",
+		Help: "Total number of failed default-tenant translation attempts against tenant-manager.",
+	})
+	if err := reg.Register(readyGauge); err != nil {
+		var already prometheus.AlreadyRegisteredError
+		if errors.As(err, &already) {
+			if existing, ok := already.ExistingCollector.(prometheus.Gauge); ok {
+				readyGauge = existing
+			} else {
+				return nil, nil, err
+			}
+		} else {
+			return nil, nil, err
+		}
+	}
+	if err := reg.Register(failures); err != nil {
+		var already prometheus.AlreadyRegisteredError
+		if errors.As(err, &already) {
+			if existing, ok := already.ExistingCollector.(prometheus.Counter); ok {
+				failures = existing
+			} else {
+				return nil, nil, err
+			}
+		} else {
+			return nil, nil, err
+		}
+	}
+	readyGauge.Set(0)
+	return readyGauge, failures, nil
 }

@@ -1,6 +1,6 @@
 services:
   keycloak:
-    image: quay.io/keycloak/keycloak:26.0@sha256:09a381c715ab0b111835b70f2905955274843a219c6f27efb348e4d9f4086858
+    image: quay.io/keycloak/keycloak:26.8.1@sha256:3f3c5f8e03c614774b4bd9173b88391fefa4153bfc010d8012d59ad825377332
     command: ["start-dev", "--import-realm", "--health-enabled=true"]
     ports:
       - "${SVT_KC_PORT:-25556}:8080"
@@ -9,13 +9,19 @@ services:
       KC_BOOTSTRAP_ADMIN_PASSWORD: kcadmin
       KC_HOSTNAME: http://keycloak:8080
     healthcheck:
-      test: ["CMD-SHELL", "exec 3<>/dev/tcp/localhost/9000"]
+      test:
+        - "CMD-SHELL"
+        - >-
+          exec 3<>/dev/tcp/localhost/8080 &&
+          printf 'GET /realms/svt-test/protocol/openid-connect/certs HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n' >&3 &&
+          out=$$(cat <&3) &&
+          case "$$out" in *"HTTP/1.1 200"*"\"keys\""*) exit 0 ;; *) exit 1 ;; esac
       interval: 2s
       timeout: 3s
       retries: 60
       start_period: 15s
     volumes:
-      - ./keycloak/svt-realm.json:/opt/keycloak/data/import/svt-realm.json:ro
+      - ./keycloak/svt-realm.json:/opt/keycloak/data/import/svt-test-realm.json:ro
 
   # The database of authz-policy-admin, which the DBaaS Operator provides on a
   # platform stand. The data lives in memory: `scripts/up` seeds the policies
@@ -43,6 +49,8 @@ services:
     pull_policy: build
     image: authz-policy-admin:local
     depends_on:
+      keycloak:
+        condition: service_healthy
       authz-policy-admin-postgres:
         condition: service_healthy
         # The database lives in memory, so a new or restarted PostgreSQL
@@ -60,10 +68,13 @@ services:
       # dbaas-secrets/authz-policy-admin/metadata.json names.
       MICROSERVICE_NAME: authz-policy-admin
       MICROSERVICE_NAMESPACE: authz-svt
+      AUTHZ_TENANT_MANAGER_URL: ""
+      AUTHZ_POLICY_MANAGER_ROLES: ROLE_SVT_POLICY_MANAGER
     volumes:
       # The connection properties of the database, in the layout of the
       # Secret the DBaaS Operator mounts.
       - ./dbaas-secrets:/etc/secrets/dbaas-secrets:ro
+      - ./policy-admin-providers:/etc/authz/providers:ro
     healthcheck:
       test: ["CMD-SHELL", "wget -q -O /dev/null http://localhost:8181/ready || exit 1"]
       interval: 2s
@@ -109,14 +120,13 @@ services:
       # drift apart.
       AUTHZ_PAP_CLIENT_SOURCE_URL: http://authz-policy-admin:18090
       AUTHZ_PAP_CLIENT_PULL_INTERVAL: "${SVT_PAP_PULL_INTERVAL:-2}"
-      # The agent sends the token in the file mounted below, with no token
-      # endpoint on the stand (authz-agent-ADR-0096 R2).
-      M2M_AUTH_MODE: k8s
+      # The agent obtains an M2M client-credentials JWT from Keycloak for
+      # pulling configuration from authenticated authz-policy-admin.
+      M2M_AUTH_MODE: legacy
+      AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL: http://keycloak:8080/realms/svt-test/protocol/openid-connect/token
     volumes:
       - ./keycloak/trusted-providers.json:/etc/authz/trusted-providers.json:ro
-      # The agent reads its own token at this path, and a static dummy there
-      # passes the stub's Authorization check.
-      - ./keycloak/ac-pull-token:/var/run/secrets/tokens/netcracker/token:ro
+      - ./keycloak/m2m-secret:/etc/secret:ro
 
   cadvisor:
     image: gcr.io/cadvisor/cadvisor:v0.49.1@sha256:3cde6faf0791ebf7b41d6f8ae7145466fed712ea6f252c935294d2608b1af388

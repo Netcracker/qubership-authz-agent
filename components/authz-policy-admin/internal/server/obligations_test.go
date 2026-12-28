@@ -397,6 +397,7 @@ func TestObligations_LimitsDriftReconciliationAndRollbackRestore(t *testing.T) {
 		}
 		doJSON := func(method, path, body string) *httptest.ResponseRecorder {
 			req := httptest.NewRequest(method, path, strings.NewReader(body))
+			req.Header.Set("Authorization", testAuthHeader())
 			req.Header.Set("Content-Type", "application/json")
 			rec := httptest.NewRecorder()
 			mux.ServeHTTP(rec, req)
@@ -645,6 +646,7 @@ func TestObligations_LimitsDriftReconciliationAndRollbackRestore(t *testing.T) {
 			{"assignPermissions", http.MethodPost, permissionsAssignPath, fmt.Sprintf(`{"role":"ROLE_ADMIN","mapping":[{"permission":%q}]}`, driftPad)},
 		} {
 			req := httptest.NewRequest(tc.method, tc.path, strings.NewReader(tc.body))
+			req.Header.Set("Authorization", testAuthHeader())
 			req.Header.Set("Content-Type", "application/json")
 			rec := httptest.NewRecorder()
 			mux.ServeHTTP(rec, req)

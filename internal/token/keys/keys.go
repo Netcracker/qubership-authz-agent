@@ -358,6 +358,9 @@ func New(cfg Config, opts Options) (*Set, error) {
 		for _, name := range p.ReadinessRealms {
 			s.realms[realmKey{t, name}] = s.newSource(t, Source{Provider: t.provider, Realm: name}, t.jwks.with(name), true)
 		}
+		if len(s.realms) > opts.maxRealms {
+			return nil, fmt.Errorf("%s: readinessRealms names %d distinct realms, more than the %d realms the agent keeps", p.name(), len(s.realms), opts.maxRealms)
+		}
 	}
 	return s, nil
 }

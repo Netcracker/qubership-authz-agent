@@ -15,11 +15,13 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -32,9 +34,12 @@ import (
 	"github.com/getkin/kin-openapi/openapi3filter"
 	"github.com/getkin/kin-openapi/routers"
 	"github.com/getkin/kin-openapi/routers/gorillamux"
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/uptrace/bun"
 
+	"authz-agent/components/authz-policy-admin/internal/access"
 	"authz-agent/components/authz-policy-admin/internal/model"
+	"authz-agent/internal/token/verify"
 )
 
 // contractDocument is the OpenAPI document of the public port.
@@ -90,8 +95,10 @@ func newContractChecker(t *testing.T) *contractChecker {
 }
 
 // validationOptions turns on the check that the status is one the operation
-// lists, and admits any non-empty Authorization header, the only check the
-// service makes of it.
+// lists. For OpenAPI security-scheme validation, kin-openapi only checks that
+// an Authorization header is present; full JWT authentication runs on the
+// /access/ prefix before routing, and per-route role authorization runs on
+// matched handlers.
 var validationOptions = &openapi3filter.Options{
 	IncludeResponseStatus: true,
 	AuthenticationFunc: func(_ context.Context, in *openapi3filter.AuthenticationInput) error {
@@ -118,8 +125,10 @@ func (c *contractChecker) check(t *testing.T, r goldenRequest, rec *httptest.Res
 	if err != nil {
 		t.Fatalf("%s %s: %v", r.method, r.path, err)
 	}
-	if !r.noAuth {
-		req.Header.Set("Authorization", "Bearer test")
+	if r.authHeader != "" {
+		req.Header.Set("Authorization", r.authHeader)
+	} else if !r.noAuth {
+		req.Header.Set("Authorization", testAuthHeader())
 	}
 	switch {
 	case r.contentType == "-":
@@ -297,9 +306,293 @@ func TestRoutesAnswerAsTheContractStates(t *testing.T) {
 		}
 	})
 
+	t.Run("access-refusals", func(t *testing.T) {
+		answerAccessRefusals(t, c, mux, answered)
+	})
+
+	t.Run("distribution-selectors", func(t *testing.T) {
+		answerDistributionSelectors(t, c, mux)
+	})
+
+	t.Run("default-tenant-selectors", func(t *testing.T) {
+		answerDefaultTenantSelectors(t, c, mux, answered)
+	})
+
 	for _, pair := range listedResponses(c.doc) {
 		if !answered[pair] {
 			t.Errorf("no request is answered with %s, which %s lists", pair, contractDocument)
+		}
+	}
+}
+
+// allAccessRequests returns one valid sample request for each of the 36
+// authenticated /access/* operations declared in api/openapi.yaml, along with
+// whether the route is a distribution (ADR-0108 R3) operation and whether a
+// read-only M2M caller (ROLE_M2M without policy-manager role) is admitted.
+func allAccessRequests() []struct {
+	req                goldenRequest
+	distribution       bool
+	readonlyM2MAllowed bool
+} {
+	return []struct {
+		req                goldenRequest
+		distribution       bool
+		readonlyM2MAllowed bool
+	}{
+		{req: goldenRequest{method: http.MethodGet, path: policiesPath + "sales"}, readonlyM2MAllowed: true},
+		{req: goldenRequest{method: http.MethodPut, path: policiesPath + "sales", body: `[]`}},
+		{req: goldenRequest{method: http.MethodGet, path: pipsPath + "sales"}},
+		{req: goldenRequest{method: http.MethodPut, path: pipsPath + "sales", body: `[]`}},
+		{req: goldenRequest{method: http.MethodPost, path: pipsPath + "sales", body: `[{"name":"subject.fail","pipType":"TOKEN","claim":"x"}]`}},
+		{req: goldenRequest{method: http.MethodDelete, path: pipsPath + "sales"}},
+		{req: goldenRequest{method: http.MethodGet, path: allDomainsPath}, readonlyM2MAllowed: true},
+		{req: goldenRequest{method: http.MethodPut, path: allDomainsPath, body: `{"domainPIPs":[{"name":"subject.fail","pipType":"TOKEN","claim":"x"}]}`}},
+		{req: goldenRequest{method: http.MethodPost, path: importPath, body: `[{"policySetId":"11111111-1111-4111-8111-111111111111","name":"Fail"}]`}},
+		{req: goldenRequest{method: http.MethodGet, path: exportPath}},
+		{req: goldenRequest{method: http.MethodPost, path: clearPath, contentType: "-"}},
+		{req: goldenRequest{method: http.MethodPost, path: policySetsPath, body: `{"name":"Fail"}`}},
+		{req: goldenRequest{method: http.MethodGet, path: policySetBase + "11111111-1111-4111-8111-111111111111"}},
+		{req: goldenRequest{method: http.MethodPatch, path: policySetBase + "11111111-1111-4111-8111-111111111111", body: `{"name":"Fail"}`}},
+		{req: goldenRequest{method: http.MethodPost, path: policySetBase + "11111111-1111-4111-8111-111111111111", body: `{"name":"Child"}`}},
+		{req: goldenRequest{method: http.MethodDelete, path: policySetBase + "11111111-1111-4111-8111-111111111111"}},
+		{req: goldenRequest{method: http.MethodPatch, path: policySetBase + "11111111-1111-4111-8111-111111111111/activate", contentType: "-"}},
+		{req: goldenRequest{method: http.MethodPatch, path: policySetBase + "11111111-1111-4111-8111-111111111111/deactivate", contentType: "-"}},
+		{req: goldenRequest{method: http.MethodPatch, path: policySetBase + "11111111-1111-4111-8111-111111111111/draft", contentType: "-"}},
+		{req: goldenRequest{method: http.MethodPatch, path: policySetBase + "11111111-1111-4111-8111-111111111111/archive", contentType: "-"}},
+		{req: goldenRequest{method: http.MethodPost, path: pipImportPath, body: `[{"name":"subject.fail","pipType":"TOKEN","claim":"x"}]`}},
+		{req: goldenRequest{method: http.MethodGet, path: pipExportPath}},
+		{req: goldenRequest{method: http.MethodPut, path: pipReplaceAllPath, body: `[]`}},
+		{req: goldenRequest{method: http.MethodDelete, path: pipDeleteBase + "subject.fail"}},
+		{req: goldenRequest{method: http.MethodPut, path: "/access/v2/obligations/domainObligations/sales", body: `[]`}},
+		{req: goldenRequest{method: http.MethodGet, path: permissionsListPath}},
+		{req: goldenRequest{method: http.MethodGet, path: "/access/v1/permissions/list/ROLE_ADMIN"}},
+		{req: goldenRequest{method: http.MethodPost, path: permissionsAssignPath, body: `{"role":"ROLE_ADMIN","mapping":[]}`}},
+		{req: goldenRequest{method: http.MethodGet, path: defaultTenantPath}, readonlyM2MAllowed: true},
+		{req: goldenRequest{method: http.MethodGet, path: "/access/v3/config/policySets"}, distribution: true, readonlyM2MAllowed: true},
+		{req: goldenRequest{method: http.MethodGet, path: "/access/v4/config/policySets"}, distribution: true, readonlyM2MAllowed: true},
+		{req: goldenRequest{method: http.MethodGet, path: "/access/v3/config/pips"}, distribution: true, readonlyM2MAllowed: true},
+		{req: goldenRequest{method: http.MethodGet, path: "/access/v3/config/obligations"}, distribution: true, readonlyM2MAllowed: true},
+		{req: goldenRequest{method: http.MethodGet, path: "/access/v3/config/polling"}, distribution: true, readonlyM2MAllowed: true},
+		{req: goldenRequest{method: http.MethodGet, path: "/access/v1/config/export/all/active"}, distribution: true, readonlyM2MAllowed: true},
+		{req: goldenRequest{method: http.MethodGet, path: "/access/v1/pip/export/all"}, distribution: true, readonlyM2MAllowed: true},
+	}
+}
+
+type unavailableKeysVerifier struct{}
+
+func (unavailableKeysVerifier) Verify(context.Context, string) (*verify.Token, error) {
+	return nil, &verify.Error{Code: verify.CodeKeysUnavailable, ProviderID: "identity-provider", Realm: "cloud-common"}
+}
+
+func assertADR0095Refusal(t *testing.T, label string, rec *httptest.ResponseRecorder, wantStatus int) {
+	t.Helper()
+	if rec.Code != wantStatus {
+		t.Errorf("%s status = %d, want %d (body=%q)", label, rec.Code, wantStatus, rec.Body.String())
+	}
+	if rec.Body.Len() != 0 {
+		t.Errorf("%s body = %q, want empty ADR-0095 refusal body", label, rec.Body.String())
+	}
+	if ct := rec.Header().Get("Content-Type"); ct != "" {
+		t.Errorf("%s Content-Type = %q, want absent on ADR-0095 refusal", label, ct)
+	}
+	if rid := rec.Header().Get("X-Request-Id"); rid == "" {
+		t.Errorf("%s X-Request-Id is empty, want non-empty", label)
+	}
+	if wantStatus == http.StatusUnauthorized {
+		if wa := rec.Header().Get("WWW-Authenticate"); wa != "Bearer" {
+			t.Errorf("%s WWW-Authenticate = %q, want Bearer", label, wa)
+		}
+	}
+	if wantStatus == http.StatusServiceUnavailable {
+		if ra := rec.Header().Get("Retry-After"); ra != "60" {
+			t.Errorf("%s Retry-After = %q, want 60", label, ra)
+		}
+	}
+}
+
+// answerAccessRefusals verifies 401, 403, and 503 ADR-0095 refusal headers,
+// empty bodies, and OpenAPI compliance across all 36 /access/* operations.
+func answerAccessRefusals(t *testing.T, c *contractChecker, mux http.Handler, answered map[string]bool) {
+	t.Helper()
+	unprivilegedUser := "Bearer " + testSignToken(map[string]any{
+		"tenant-id":    "acme",
+		"realm_access": map[string]any{"roles": []string{"ROLE_USER"}},
+	})
+
+	keysUnavailGuard, err := access.New(access.Config{
+		Verifier:           unavailableKeysVerifier{},
+		DefaultTenant:      staticDefaultTenant("acme"),
+		PolicyManagerRoles: []string{testPolicyManagerRole},
+		RefusalLog:         discardLog{},
+		AuditLog:           discardLog{},
+		CEFLog:             discardLog{},
+		Registerer:         prometheus.NewRegistry(),
+	})
+	if err != nil {
+		t.Fatalf("access.New(keysUnavailable): %v", err)
+	}
+	keysUnavailMux := handlerFor(t, New(nil, discardLog{}, keysUnavailGuard, staticDefaultTenant("acme")).PublicPort())
+
+	noDefaultGuard, err := access.New(access.Config{
+		Verifier:           getTestAuth().verifier,
+		DefaultTenant:      staticDefaultTenant(""),
+		PolicyManagerRoles: []string{testPolicyManagerRole},
+		RefusalLog:         discardLog{},
+		AuditLog:           discardLog{},
+		CEFLog:             discardLog{},
+		Registerer:         prometheus.NewRegistry(),
+	})
+	if err != nil {
+		t.Fatalf("access.New(noDefaultTenant): %v", err)
+	}
+	noDefaultMux := handlerFor(t, New(nil, discardLog{}, noDefaultGuard, staticDefaultTenant("")).PublicPort())
+
+	for _, item := range allAccessRequests() {
+		// 401: missing Authorization header.
+		r401 := item.req
+		r401.noAuth = true
+		rec401 := send(mux, r401)
+		assertADR0095Refusal(t, "401 "+r401.method+" "+r401.path, rec401, http.StatusUnauthorized)
+		if got, op := c.check(t, r401, rec401); got != breaksSecurity {
+			t.Errorf("401 %s %s %s, want %s", r401.method, r401.path, got, breaksSecurity)
+		} else {
+			answered[fmt.Sprintf("%s %d", op, rec401.Code)] = true
+		}
+
+		// 403: caller not allowed (user without tenant-admin role).
+		r403 := item.req
+		r403.authHeader = unprivilegedUser
+		rec403 := send(mux, r403)
+		assertADR0095Refusal(t, "403 "+r403.method+" "+r403.path, rec403, http.StatusForbidden)
+		if got, op := c.check(t, r403, rec403); got != matches {
+			t.Errorf("403 %s %s %s, want %s", r403.method, r403.path, got, matches)
+		} else {
+			answered[fmt.Sprintf("%s %d", op, rec403.Code)] = true
+		}
+
+		// Read-only M2M (ROLE_M2M without policy-manager role): distinguishes
+		// distribution, simplified read, and defaultTenant routes from all
+		// ClassAdmin routes (including GET domainPIPs) in Server.PublicRoutes().
+		rRO := item.req
+		rRO.authHeader = testReadonlyAuthHeader()
+		recRO := send(mux, rRO)
+		if item.readonlyM2MAllowed {
+			if recRO.Code != http.StatusOK {
+				t.Errorf("readonly M2M %s %s = %d %s, want 200", rRO.method, rRO.path, recRO.Code, recRO.Body.String())
+			}
+		} else {
+			assertADR0095Refusal(t, "readonly-M2M-403 "+rRO.method+" "+rRO.path, recRO, http.StatusForbidden)
+		}
+
+		// 503: TOKEN_KEYS_UNAVAILABLE across all 36 /access/* operations.
+		r503 := item.req
+		rec503 := send(keysUnavailMux, r503)
+		assertADR0095Refusal(t, "503 "+r503.method+" "+r503.path, rec503, http.StatusServiceUnavailable)
+		if !item.distribution {
+			// R2 operations declare AuthServiceUnavailable (empty body).
+			if got, op := c.check(t, r503, rec503); got != matches {
+				t.Errorf("503 %s %s %s, want %s", r503.method, r503.path, got, matches)
+			} else {
+				answered[fmt.Sprintf("%s %d", op, rec503.Code)] = true
+			}
+		}
+	}
+
+	// Also verify DEFAULT_TENANT_NOT_TRANSLATED 503 refusal shape on R2 and R3.
+	for _, r := range []goldenRequest{
+		{method: http.MethodGet, path: defaultTenantPath},
+		{method: http.MethodPut, path: policiesPath + "sales", body: `[]`},
+		{
+			method: http.MethodGet,
+			path:   v3PolicySetsPath,
+			authHeader: "Bearer " + testSignToken(map[string]any{
+				"tenant-id":    "acme",
+				"realm_access": map[string]any{"roles": []string{access.DefaultTenantAdminRole}},
+			}),
+		},
+	} {
+		rec := send(noDefaultMux, r)
+		assertADR0095Refusal(t, "503-default-tenant "+r.method+" "+r.path, rec, http.StatusServiceUnavailable)
+	}
+}
+
+// answerDistributionSelectors verifies ADR-0111 R3 selector rules on GET and
+// HEAD across all seven distribution routes for both user and M2M callers.
+func answerDistributionSelectors(t *testing.T, c *contractChecker, mux http.Handler) {
+	t.Helper()
+	defaultAdmin := "Bearer " + testSignToken(map[string]any{
+		"tenant-id":    "acme",
+		"realm_access": map[string]any{"roles": []string{access.DefaultTenantAdminRole}},
+	})
+	nonAdminUser := "Bearer " + testSignToken(map[string]any{
+		"tenant-id":    "acme",
+		"realm_access": map[string]any{"roles": []string{"ROLE_USER"}},
+	})
+	paths := []string{
+		v3PolicySetsPath,
+		v4PolicySetsPath,
+		"/access/v3/config/pips",
+		v3ObligationsPath,
+		"/access/v3/config/polling",
+		v1ActivePolicySetsPath,
+		"/access/v1/pip/export/all",
+	}
+	oversized := strings.Repeat("t", 129)
+	for _, p := range paths {
+		for _, method := range []string{http.MethodGet, http.MethodHead} {
+			// User token with mismatched query selector -> 403 CALLER_TENANT_MISMATCH.
+			rMisQuery := goldenRequest{method: method, path: p + "?tenant_id=other", authHeader: nonAdminUser}
+			recMisQuery := send(mux, rMisQuery)
+			assertADR0095Refusal(t, method+" "+p+" user query mismatch", recMisQuery, http.StatusForbidden)
+			if method == http.MethodGet {
+				c.check(t, rMisQuery, recMisQuery)
+			}
+
+			// User token with mismatched Tenant header -> 403 CALLER_TENANT_MISMATCH.
+			rMisHdr := goldenRequest{method: method, path: p, tenant: "other", authHeader: defaultAdmin}
+			recMisHdr := send(mux, rMisHdr)
+			assertADR0095Refusal(t, method+" "+p+" admin header mismatch", recMisHdr, http.StatusForbidden)
+
+			// Default-tenant admin with matching selector -> 200.
+			rAdminOK := goldenRequest{method: method, path: p + "?tenant_id=acme", tenant: "acme", authHeader: defaultAdmin}
+			recAdminOK := send(mux, rAdminOK)
+			if recAdminOK.Code != http.StatusOK {
+				t.Errorf("%s %s default-tenant admin matching selector = %d, want 200", method, p, recAdminOK.Code)
+			}
+
+			// M2M caller with conflicting/oversized selectors -> 200 (not 400).
+			rM2M := goldenRequest{method: method, path: p + "?tenant_id=a&tenant_id=b", tenant: oversized}
+			recM2M := send(mux, rM2M)
+			if recM2M.Code != http.StatusOK {
+				t.Errorf("%s %s M2M conflicting/oversized selectors = %d, want 200", method, p, recM2M.Code)
+			}
+		}
+	}
+}
+
+// answerDefaultTenantSelectors verifies GET and HEAD selector validation (400
+// FORMAT_INVALID) on GET /access/v1/technical/defaultTenant.
+func answerDefaultTenantSelectors(t *testing.T, c *contractChecker, mux http.Handler, answered map[string]bool) {
+	t.Helper()
+	oversized := strings.Repeat("t", 129)
+	for _, method := range []string{http.MethodGet, http.MethodHead} {
+		rConflict := goldenRequest{method: method, path: defaultTenantPath + "?tenant_id=a&tenant_id=b"}
+		recConflict := send(mux, rConflict)
+		if recConflict.Code != http.StatusBadRequest {
+			t.Errorf("%s defaultTenant conflicting tenant_id = %d %s, want 400", method, recConflict.Code, recConflict.Body)
+		}
+		if method == http.MethodGet {
+			if got, op := c.check(t, rConflict, recConflict); got != matches {
+				t.Errorf("GET defaultTenant conflicting tenant_id %s, want %s", got, matches)
+			} else {
+				answered[fmt.Sprintf("%s %d", op, recConflict.Code)] = true
+			}
+		}
+
+		rInvalidHdr := goldenRequest{method: method, path: defaultTenantPath, tenant: oversized}
+		recInvalidHdr := send(mux, rInvalidHdr)
+		if recInvalidHdr.Code != http.StatusBadRequest {
+			t.Errorf("%s defaultTenant 129-byte Tenant header = %d %s, want 400", method, recInvalidHdr.Code, recInvalidHdr.Body)
 		}
 	}
 }
@@ -309,7 +602,7 @@ func TestRoutesAnswerAsTheContractStates(t *testing.T) {
 // distribution routes answer 503 as the document states, and records each
 // operation and status in answered.
 func answerFromAFailingStore(t *testing.T, c *contractChecker, answered map[string]bool) {
-	failing := handlerFor(t, New(func(context.Context) (*bun.DB, error) {
+	failing := handlerFor(t, newServer(t, func(context.Context) (*bun.DB, error) {
 		return nil, errors.New("the database is unreachable")
 	}, discardLog{}, "acme").PublicPort())
 	for _, r := range []struct {
@@ -403,7 +696,7 @@ func answerV3FromCorruptStore(t *testing.T, c *contractChecker, answered map[str
 func answerPollNoContent(t *testing.T, c *contractChecker, answered map[string]bool) {
 	t.Helper()
 	config := migratedDatabase(t)
-	srv := New(poolOn(t, config), discardLog{}, "acme")
+	srv := newServer(t, poolOn(t, config), discardLog{}, "acme")
 	srv.pollMaxHold = 100 * time.Millisecond
 	mux := handlerFor(t, srv.PublicPort())
 
@@ -605,7 +898,7 @@ func TestContractListsThePublicRoutes(t *testing.T) {
 		}
 	}
 	var patterns []string
-	for _, route := range New(nil, discardLog{}, "acme").PublicRoutes() {
+	for _, route := range newServer(t, nil, discardLog{}, "acme").PublicRoutes() {
 		patterns = append(patterns, route.Method+" "+openAPIPath(route.Path))
 	}
 	slices.Sort(operations)
@@ -617,12 +910,16 @@ func TestContractListsThePublicRoutes(t *testing.T) {
 }
 
 // HEAD on a path that has a GET operation answers with the status,
-// Content-Type, and Content-Length of that GET, a refusal included. The
-// server sends no body for HEAD whatever the handler writes, so
-// Content-Length shows that the handler wrote the same body as for GET.
+// Content-Type, and Content-Length of that GET, a refusal included. On
+// empty-body ADR-0095 refusals (401/403/503), HEAD also carries matching
+// refusal headers and emits zero body bytes on the wire.
 func TestHeadAnswersAsGet(t *testing.T) {
 	server := httptest.NewServer(newTestServer(t))
 	t.Cleanup(server.Close)
+	unprivilegedUser := "Bearer " + testSignToken(map[string]any{
+		"tenant-id":    "acme",
+		"realm_access": map[string]any{"roles": []string{"ROLE_USER"}},
+	})
 	for _, r := range []goldenRequest{
 		{path: policiesPath + "sales"},
 		{path: allDomainsPath},
@@ -643,48 +940,198 @@ func TestHeadAnswersAsGet(t *testing.T) {
 		{path: "/access/v1/pip/export/all"},
 		{path: "/api-version", noAuth: true},
 		{path: defaultTenantPath},
+		{path: defaultTenantPath, noAuth: true},
+		{path: defaultTenantPath + "?tenant_id=a&tenant_id=b"},
+		{path: policiesPath + "sales", authHeader: unprivilegedUser},
+		{path: "/access/v3/config/policySets", authHeader: unprivilegedUser},
 		{path: policiesPath + "bad%0Aname"},
 		{path: pipsPath + "%2e%2e"},
 		{path: "/access/v3/config/policySets", noAuth: true},
 	} {
 		path := r.path
-		get := overTheWire(t, server, http.MethodGet, r)
-		head := overTheWire(t, server, http.MethodHead, r)
-		if get.Header.Get("Content-Length") == "" {
-			t.Fatalf("GET %s answered without Content-Length, so HEAD cannot be compared with it", path)
-		}
-		for _, header := range []string{"Content-Type", "Content-Length"} {
-			if head.Header.Get(header) != get.Header.Get(header) {
-				t.Errorf("HEAD %s answered %s %q, want %q as GET", path, header, head.Header.Get(header), get.Header.Get(header))
-			}
-		}
+		get, getBodyLen := overTheWire(t, server, http.MethodGet, r)
+		head, _ := overTheWire(t, server, http.MethodHead, r)
 		if head.StatusCode != get.StatusCode {
 			t.Errorf("HEAD %s answered %d, want %d as GET", path, head.StatusCode, get.StatusCode)
 		}
+		if head.Header.Get("Content-Type") != get.Header.Get("Content-Type") {
+			t.Errorf("HEAD %s answered Content-Type %q, want %q as GET", path, head.Header.Get("Content-Type"), get.Header.Get("Content-Type"))
+		}
+		if getBodyLen > 0 {
+			if get.Header.Get("Content-Length") == "" {
+				t.Fatalf("GET %s answered without Content-Length, so HEAD cannot be compared with it", path)
+			}
+			if head.Header.Get("Content-Length") != get.Header.Get("Content-Length") {
+				t.Errorf("HEAD %s answered Content-Length %q, want %q as GET", path, head.Header.Get("Content-Length"), get.Header.Get("Content-Length"))
+			}
+		} else {
+			for _, h := range []string{"WWW-Authenticate", "Retry-After"} {
+				if head.Header.Get(h) != get.Header.Get(h) {
+					t.Errorf("HEAD %s answered %s %q, want %q as GET", path, h, head.Header.Get(h), get.Header.Get(h))
+				}
+			}
+			if get.Header.Get("X-Request-Id") != "" && head.Header.Get("X-Request-Id") == "" {
+				t.Errorf("HEAD %s omitted X-Request-Id present on GET", path)
+			}
+		}
+	}
+
+	// Prove GET vs HEAD header parity AND zero wire body bytes on raw TCP HEAD
+	// for 401, 403, and both 503 ADR-0095 refusal conditions
+	// (DEFAULT_TENANT_NOT_TRANSLATED and TOKEN_KEYS_UNAVAILABLE).
+	noDefaultGuard, err := access.New(access.Config{
+		Verifier:           getTestAuth().verifier,
+		DefaultTenant:      staticDefaultTenant(""),
+		PolicyManagerRoles: []string{testPolicyManagerRole},
+		RefusalLog:         discardLog{},
+		AuditLog:           discardLog{},
+		CEFLog:             discardLog{},
+		Registerer:         prometheus.NewRegistry(),
+	})
+	if err != nil {
+		t.Fatalf("access.New (noDefault): %v", err)
+	}
+	keysUnavailGuard, err := access.New(access.Config{
+		Verifier:           stubKeysUnavailableVerifier{},
+		DefaultTenant:      staticDefaultTenant("acme"),
+		PolicyManagerRoles: []string{testPolicyManagerRole},
+		RefusalLog:         discardLog{},
+		AuditLog:           discardLog{},
+		CEFLog:             discardLog{},
+		Registerer:         prometheus.NewRegistry(),
+	})
+	if err != nil {
+		t.Fatalf("access.New (keysUnavailable): %v", err)
+	}
+
+	noDefaultSrv := httptest.NewServer(handlerFor(t, New(nil, discardLog{}, noDefaultGuard, staticDefaultTenant("")).PublicPort()))
+	defer noDefaultSrv.Close()
+	keysUnavailSrv := httptest.NewServer(handlerFor(t, New(nil, discardLog{}, keysUnavailGuard, staticDefaultTenant("acme")).PublicPort()))
+	defer keysUnavailSrv.Close()
+
+	for _, tc := range []struct {
+		name string
+		srv  *httptest.Server
+		req  goldenRequest
+	}{
+		{"503_default_tenant_not_translated", noDefaultSrv, goldenRequest{path: defaultTenantPath}},
+		{"503_token_keys_unavailable_default_tenant", keysUnavailSrv, goldenRequest{path: defaultTenantPath}},
+		{"503_token_keys_unavailable_distribution", keysUnavailSrv, goldenRequest{path: "/access/v3/config/policySets"}},
+	} {
+		t.Run("head_parity/"+tc.name, func(t *testing.T) {
+			get, getBodyLen := overTheWire(t, tc.srv, http.MethodGet, tc.req)
+			head, headBodyLen := overTheWire(t, tc.srv, http.MethodHead, tc.req)
+			if get.StatusCode != http.StatusServiceUnavailable || head.StatusCode != http.StatusServiceUnavailable {
+				t.Fatalf("GET=%d HEAD=%d, want 503/503", get.StatusCode, head.StatusCode)
+			}
+			if getBodyLen != 0 || headBodyLen != 0 {
+				t.Errorf("body lengths GET=%d HEAD=%d, want 0/0", getBodyLen, headBodyLen)
+			}
+			if get.Header.Get("Retry-After") != "60" || head.Header.Get("Retry-After") != "60" {
+				t.Errorf("Retry-After GET=%q HEAD=%q, want 60/60", get.Header.Get("Retry-After"), head.Header.Get("Retry-After"))
+			}
+			if get.Header.Get("Content-Type") != "" || head.Header.Get("Content-Type") != "" {
+				t.Errorf("Content-Type GET=%q HEAD=%q, want empty/empty", get.Header.Get("Content-Type"), head.Header.Get("Content-Type"))
+			}
+			if get.Header.Get("X-Request-Id") == "" || head.Header.Get("X-Request-Id") == "" {
+				t.Errorf("X-Request-Id GET=%q HEAD=%q, want non-empty", get.Header.Get("X-Request-Id"), head.Header.Get("X-Request-Id"))
+			}
+		})
+	}
+
+	fiberLn := serve(t, context.Background(), New(nil, discardLog{}, noDefaultGuard, staticDefaultTenant("")).PublicPort(), discardLog{})
+	keysUnavailLn := serve(t, context.Background(), New(nil, discardLog{}, keysUnavailGuard, staticDefaultTenant("acme")).PublicPort(), discardLog{})
+	for _, tc := range []struct {
+		name           string
+		ln             interface{ Dial() (net.Conn, error) }
+		path           string
+		authHeader     string
+		wantStatus     string
+		wantRetryAfter bool
+	}{
+		{"401", fiberLn, defaultTenantPath, "", "HTTP/1.1 401 Unauthorized", false},
+		{"403", fiberLn, policiesPath + "sales", unprivilegedUser, "HTTP/1.1 403 Forbidden", false},
+		{"503_default_tenant", fiberLn, defaultTenantPath, testAuthHeader(), "HTTP/1.1 503 Service Unavailable", true},
+		{"503_keys_unavailable", keysUnavailLn, "/access/v3/config/policySets", testAuthHeader(), "HTTP/1.1 503 Service Unavailable", true},
+	} {
+		t.Run("raw_tcp_head_zero_body/"+tc.name, func(t *testing.T) {
+			conn, err := tc.ln.Dial()
+			if err != nil {
+				t.Fatalf("dial fiber listener: %v", err)
+			}
+			defer func() { _ = conn.Close() }()
+			_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
+			var req strings.Builder
+			req.WriteString("HEAD " + tc.path + " HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nX-Request-Id: head-raw-" + tc.name + "\r\n")
+			if tc.authHeader != "" {
+				req.WriteString("Authorization: " + tc.authHeader + "\r\n")
+			}
+			req.WriteString("\r\n")
+			if _, err := io.WriteString(conn, req.String()); err != nil {
+				t.Fatalf("write raw HEAD: %v", err)
+			}
+			rawResp, err := io.ReadAll(conn)
+			if err != nil {
+				t.Fatalf("read raw HEAD response: %v", err)
+			}
+			headBytes, bodyBytes, found := bytes.Cut(rawResp, []byte("\r\n\r\n"))
+			if !found {
+				t.Fatalf("raw HEAD response missing header terminator: %q", rawResp)
+			}
+			headText := string(headBytes)
+			if !strings.HasPrefix(headText, tc.wantStatus) {
+				t.Errorf("raw HEAD status line = %q, want prefix %q", headText, tc.wantStatus)
+			}
+			if len(bodyBytes) != 0 {
+				t.Errorf("raw HEAD %s emitted %d body bytes after CRLFCRLF: %q", tc.name, len(bodyBytes), bodyBytes)
+			}
+			if strings.Contains(strings.ToLower(headText), "\r\ncontent-type:") {
+				t.Errorf("raw HEAD %s unexpectedly sent Content-Type:\n%s", tc.name, headText)
+			}
+			if !strings.Contains(strings.ToLower(headText), "\r\nx-request-id:") {
+				t.Errorf("raw HEAD %s omitted X-Request-Id:\n%s", tc.name, headText)
+			}
+			if tc.wantRetryAfter && !strings.Contains(strings.ToLower(headText), "\r\nretry-after: 60") {
+				t.Errorf("raw HEAD %s omitted Retry-After: 60:\n%s", tc.name, headText)
+			}
+		})
 	}
 }
 
+type stubKeysUnavailableVerifier struct{}
+
+func (stubKeysUnavailableVerifier) Verify(context.Context, string) (*verify.Token, error) {
+	return nil, &verify.Error{Code: verify.CodeKeysUnavailable}
+}
+
 // overTheWire sends method on the path of r to server, with an
-// Authorization header unless r.noAuth, and returns the response with its
-// body read and closed.
-func overTheWire(t *testing.T, server *httptest.Server, method string, r goldenRequest) *http.Response {
+// Authorization header unless r.noAuth, and returns the response and its body
+// byte count with its body read and closed.
+func overTheWire(t *testing.T, server *httptest.Server, method string, r goldenRequest) (*http.Response, int64) {
 	t.Helper()
 	req, err := http.NewRequest(method, server.URL+r.path, nil)
 	if err != nil {
 		t.Fatalf("%s %s: %v", method, r.path, err)
 	}
-	if !r.noAuth {
-		req.Header.Set("Authorization", "Bearer test")
+	req.Header.Set("X-Request-Id", "head-parity-req")
+	if r.authHeader != "" {
+		req.Header.Set("Authorization", r.authHeader)
+	} else if !r.noAuth {
+		req.Header.Set("Authorization", testAuthHeader())
+	}
+	if r.tenant != "" {
+		req.Header.Set("Tenant", r.tenant)
 	}
 	resp, err := server.Client().Do(req)
 	if err != nil {
 		t.Fatalf("%s %s: %v", method, r.path, err)
 	}
-	if _, err := io.Copy(io.Discard, resp.Body); err != nil {
+	n, err := io.Copy(io.Discard, resp.Body)
+	if err != nil {
 		t.Fatalf("%s %s: read the body: %v", method, r.path, err)
 	}
 	_ = resp.Body.Close()
-	return resp
+	return resp, n
 }
 
 // openAPIPath returns path, a path in the syntax of Fiber, in the syntax of
@@ -708,7 +1155,7 @@ func TestContractSchemaConstraints_ObligationsAndPermissionLevel(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s %s: %v", method, path, err)
 		}
-		req.Header.Set("Authorization", "Bearer test")
+		req.Header.Set("Authorization", testAuthHeader())
 		if body != "" {
 			req.Header.Set("Content-Type", "application/json")
 		}

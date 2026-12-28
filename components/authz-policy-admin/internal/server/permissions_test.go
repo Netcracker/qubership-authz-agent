@@ -35,7 +35,7 @@ const permissionsByRoleBase = "/access/v1/permissions/list/"
 
 func TestPermissionsList_ActiveOnlyDeprecationQuotesBudgetAndCorrupt(t *testing.T) {
 	config := migratedDatabase(t)
-	srv := New(poolOn(t, config), discardLog{}, "acme")
+	srv := newServer(t, poolOn(t, config), discardLog{}, "acme")
 	mux := handlerFor(t, srv.PublicPort())
 
 	// Seed ACTIVE and DRAFT policy sets.
@@ -119,7 +119,7 @@ func TestPermissionsList_ActiveOnlyDeprecationQuotesBudgetAndCorrupt(t *testing.
 
 func TestPermissionsByRole_LevelsRawHTTPPathAndIsolation(t *testing.T) {
 	config := migratedDatabase(t)
-	srv := New(poolOn(t, config), discardLog{}, "acme")
+	srv := newServer(t, poolOn(t, config), discardLog{}, "acme")
 	mux := handlerFor(t, srv.PublicPort())
 
 	// Seed product-only MAPPING PIP + TOKEN PIP named subject.permissions_v2 with customMapping (ignored).
@@ -176,20 +176,21 @@ func TestPermissionsByRole_LevelsRawHTTPPathAndIsolation(t *testing.T) {
 	// Over-the-wire raw HTTP checks: stray percent-encoding, interior dot-segments,
 	// trailing dot-segment 404, absolute-form target, and oversized request line 431.
 	addr := serve(t, context.Background(), srv.PublicPort(), discardLog{})
+	authLine := "Authorization: " + testAuthHeader() + "\r\n"
 	for _, tc := range []struct {
 		name       string
 		rawReq     string
 		wantStatus int
 		wantSub    string
 	}{
-		{"stray percent", "GET /access/v1/permissions/list/%%370 HTTP/1.1\r\nHost: test\r\n\r\n", http.StatusBadRequest, "FORMAT_INVALID"},
-		{"invalid utf8 percent encoding", "GET /access/v1/permissions/list/%FF HTTP/1.1\r\nHost: test\r\n\r\n", http.StatusBadRequest, "FORMAT_INVALID"},
-		{"encoded prefix with stray percent", "GET /access/v1/permissions/%6cist/%%370 HTTP/1.1\r\nHost: test\r\n\r\n", http.StatusBadRequest, "FORMAT_INVALID"},
-		{"absolute-form with stray percent", "GET http://test/access/v1/permissions/list/%%370 HTTP/1.1\r\nHost: test\r\n\r\n", http.StatusBadRequest, "FORMAT_INVALID"},
-		{"interior single dot", "GET /access/v1/permissions/list/./ROLE_ADMIN HTTP/1.1\r\nHost: test\r\n\r\n", http.StatusOK, `"p1"`},
-		{"interior double dot", "GET /access/v1/permissions/list/a/../ROLE_ADMIN HTTP/1.1\r\nHost: test\r\n\r\n", http.StatusOK, `"p1"`},
-		{"interior encoded double dot", "GET /access/v1/permissions/list/a/.%2e/ROLE_ADMIN HTTP/1.1\r\nHost: test\r\n\r\n", http.StatusOK, `"p1"`},
-		{"trailing dot segment 404", "GET /access/v1/permissions/list/ROLE_ADMIN/. HTTP/1.1\r\nHost: test\r\n\r\n", http.StatusNotFound, ""},
+		{"stray percent", "GET /access/v1/permissions/list/%%370 HTTP/1.1\r\nHost: test\r\n" + authLine + "\r\n", http.StatusBadRequest, "FORMAT_INVALID"},
+		{"invalid utf8 percent encoding", "GET /access/v1/permissions/list/%FF HTTP/1.1\r\nHost: test\r\n" + authLine + "\r\n", http.StatusBadRequest, "FORMAT_INVALID"},
+		{"encoded prefix with stray percent", "GET /access/v1/permissions/%6cist/%%370 HTTP/1.1\r\nHost: test\r\n" + authLine + "\r\n", http.StatusBadRequest, "FORMAT_INVALID"},
+		{"absolute-form with stray percent", "GET http://test/access/v1/permissions/list/%%370 HTTP/1.1\r\nHost: test\r\n" + authLine + "\r\n", http.StatusBadRequest, "FORMAT_INVALID"},
+		{"interior single dot", "GET /access/v1/permissions/list/./ROLE_ADMIN HTTP/1.1\r\nHost: test\r\n" + authLine + "\r\n", http.StatusOK, `"p1"`},
+		{"interior double dot", "GET /access/v1/permissions/list/a/../ROLE_ADMIN HTTP/1.1\r\nHost: test\r\n" + authLine + "\r\n", http.StatusOK, `"p1"`},
+		{"interior encoded double dot", "GET /access/v1/permissions/list/a/.%2e/ROLE_ADMIN HTTP/1.1\r\nHost: test\r\n" + authLine + "\r\n", http.StatusOK, `"p1"`},
+		{"trailing dot segment 404", "GET /access/v1/permissions/list/ROLE_ADMIN/. HTTP/1.1\r\nHost: test\r\n" + authLine + "\r\n", http.StatusNotFound, ""},
 		{"oversized request line 431", "GET /access/v1/permissions/list/" + strings.Repeat("R", headerLimit+100) + " HTTP/1.1\r\nHost: test\r\n\r\n", http.StatusRequestHeaderFieldsTooLarge, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -256,7 +257,7 @@ func TestPermissionsByRole_LevelsRawHTTPPathAndIsolation(t *testing.T) {
 	// without pre-decoding all permissions, and HTTP omitted-level read returns 500 on malformed customMapping.
 	t.Run("store effective-level listPermissionsByRole bounds 100k decode and preserves 500 on corrupt mapping", func(t *testing.T) {
 		cfgBig := migratedDatabase(t)
-		srvBig := New(poolOn(t, cfgBig), discardLog{}, "acme")
+		srvBig := newServer(t, poolOn(t, cfgBig), discardLog{}, "acme")
 		muxBig := handlerFor(t, srvBig.PublicPort())
 		var sb strings.Builder
 		sb.WriteString(`{"name":"subject.permissions","pipType":"MAPPING","productMapping":{"subject.roles":{"ADMIN":[`)
@@ -1152,6 +1153,7 @@ func TestPermissions_TenantIsolationAcrossAllThreeRoutes(t *testing.T) {
 			bodyReader = strings.NewReader(body)
 		}
 		req := httptest.NewRequest(method, target, bodyReader)
+		req.Header.Set("Authorization", testAuthHeader())
 		if body != "" {
 			req.Header.Set("Content-Type", "application/json")
 		}

@@ -18,6 +18,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
@@ -158,12 +159,23 @@ func openDatabase() (db database, err error) {
 // seconds apart: the start repeats its attempts itself, and an attempt that
 // waited for the client's repeats would end at connectTimeout with the
 // client's "Request canceled." in place of the reason the request failed.
+// When API_DBAAS_ADDRESS is unset or blank, dbaasProperties supplies a
+// non-routable loopback placeholder for api.dbaas.address so NewDbaasClient
+// does not panic under M2M_AUTH_MODE=k8s (authz-policy-admin reaches its
+// database through /etc/secrets/dbaas-secrets rather than calling DBaaS).
 type dbaasProperties struct{}
 
-func (dbaasProperties) Read(*koanf.Koanf) (map[string]any, error) {
-	return map[string]any{"dbaas": map[string]any{"baseclient": map[string]any{"retry": map[string]any{
-		"max-attempts": 0,
-	}}}}, nil
+func (dbaasProperties) Read(k *koanf.Koanf) (map[string]any, error) {
+	// Return flat dotted keys matching EnvPropertySource's flattened map so
+	// overriding an empty API_DBAAS_ADDRESS="" replaces the same top-level
+	// koanf entry deterministically rather than racing a nested "api" map.
+	props := map[string]any{
+		"dbaas.baseclient.retry.max-attempts": 0,
+	}
+	if k == nil || strings.TrimSpace(k.String("api.dbaas.address")) == "" {
+		props["api.dbaas.address"] = "http://127.0.0.1:1"
+	}
+	return props, nil
 }
 
 func (dbaasProperties) ReadBytes(*koanf.Koanf) ([]byte, error) {
@@ -187,9 +199,11 @@ var errNoM2MToken = errors.New("authz-policy-admin has no M2M token for DBaaS, s
 	"through a secret mounted under /etc/secrets/dbaas-secrets whose classifier matches")
 
 // noM2MToken is the token provider the DBaaS client requires before it is
-// created. authz-policy-admin has no M2M token, so every call returns
-// errNoM2MToken. Under M2M_AUTH_MODE legacy, the default, a request of the
-// client to DBaaS then fails before it is sent.
+// created. authz-policy-admin gives the DBaaS client no M2M token (outbound
+// M2M tokens are wired only to the tenant-manager transport when
+// AUTHZ_TENANT_MANAGER_URL is set), so every call returns errNoM2MToken. Under
+// M2M_AUTH_MODE legacy, the default, a request of the DBaaS client fails before
+// it is sent.
 type noM2MToken struct{}
 
 var _ security.TokenProvider = (*noM2MToken)(nil)

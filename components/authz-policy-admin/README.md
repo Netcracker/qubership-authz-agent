@@ -21,7 +21,8 @@ the contract test of `internal/server` checks the service's answers against it. 
 
 ### Simplified-policy API (northbound, for seeding policies)
 
-These paths are those of the existing service, so callers that already load policies there work unchanged.
+These paths match those of the existing service. Every route requires a verified Bearer JWT; see
+[Authentication and access control](#authentication-and-access-control) for caller roles and tenant selection.
 
 ```text
 GET    /access/v1/simplifiedPolicies/domainPolicies/{domainName}
@@ -36,10 +37,13 @@ GET    /access/v1/simplifiedPolicies/allDomains
 PUT    /access/v1/simplifiedPolicies/allDomains
 ```
 
-Each request reads and writes one tenant: the query parameter `tenant_id` where it is not empty, else the header
-`Tenant` where it is not empty, else the default tenant (see [Default tenant](#default-tenant)). A tenant or
-`domainName` longer than 128 bytes, not valid UTF-8, or holding a control character (or `/` on `domainName`) answers
-400.
+Each request reads and writes one tenant determined by caller class (see
+[Authentication and access control](#authentication-and-access-control)): M2M callers use the query parameter
+`tenant_id` where it is not empty, else the header `Tenant` where it is not empty, else the default tenant (see
+[Default tenant](#default-tenant)); tenant administrators always operate on their token `tenant-id` claim. A `tenant_id`
+query parameter, `Tenant` header, or `domainName` longer than 128 bytes, not valid UTF-8, or holding a control
+character (or `/` on `domainName`) answers 400; a user token `tenant-id` claim that is blank, longer than 128 bytes,
+not valid UTF-8, or holds a control character answers 401 (`TOKEN_FORMAT_INVALID`).
 
 - `PUT .../domainPolicies/{domainName}` takes a JSON array of simplified policies. Each needs non-blank `resourceType`
   and `operation`, and a subject: a role in `roles`, a service account in `serviceAccounts`, or `allowM2MAccess: true`.
@@ -118,17 +122,51 @@ unchanged stored policy set reads it.
 
 A domain `PUT` or `POST` body is at most 10 MiB, is read as sent, with no `Content-Encoding`, and needs `Content-Type`
 `application/json`; anything else answers 415. Every error answers a JSON object with a `message` and an `errors`
-array, except the empty-body 404/409 responses on `domainPIPs` and the 501/431 responses that
-[`api/openapi.yaml`](api/openapi.yaml) names.
+array, except the empty-body 401/403/503 access refusals, the empty-body 404/409 responses on `domainPIPs`, and the
+501/431 responses that [`api/openapi.yaml`](api/openapi.yaml) names.
 
-The API is **unauthenticated**.  Deploy `authz-policy-admin` only in
-development and test namespaces, never in a namespace that is reachable by
-untrusted callers.
+### Authentication and access control
+
+Every request whose path starts with `/access/` requires a valid `Authorization: Bearer <jwt>` token verified before
+routing against the trusted providers configured under `/etc/authz/providers` (ADR-0111, ADR-0104). `GET /api-version`
+requires no token and reads no database.
+
+Callers are classified from the verified token claims and configured roles:
+
+- **Tenant administrator**: a user token carrying a syntactically valid `tenant-id` claim and the realm role configured
+  in `AUTHZ_TENANT_ADMIN_ROLE` (`ROLE_TENANT-ADMIN` by default, matched byte for byte). Every tenant-scoped request of a
+  user token operates only on its `tenant-id` claim. On non-distribution routes, `tenant_id` query and `Tenant` header
+  syntax and repeated-value conflict checks run first (`400` `FORMAT_INVALID` on invalid or conflicting values), after
+  which any valid non-empty selector differing from the token's `tenant-id` claim answers `403`
+  (`CALLER_TENANT_MISMATCH`). On distribution routes, selector syntax and conflict checks are skipped so M2M selectors
+  are ignored while any non-empty user selector differing from `tenant-id` answers `403` (`CALLER_TENANT_MISMATCH`).
+- **Policy manager**: an M2M token (an `identity-provider` token carrying the realm role `ROLE_M2M` matched byte for
+  byte, or a `level` claim of `m2m` or `key-manager` matched case-insensitively, or a Kubernetes ServiceAccount token
+  admitted by `/etc/topology/data` and `MICROSERVICE_NAMESPACE`) whose realm roles include an entry of
+  `AUTHZ_POLICY_MANAGER_ROLES`, or whose Kubernetes ServiceAccount name `<name>` matches `ROLE_<name>` in
+  `AUTHZ_POLICY_MANAGER_ROLES`.
+- **Read-only M2M**: any verified M2M token without a configured policy manager role.
+
+| Route group | Allowed callers | Tenant selection |
+| --- | --- | --- |
+| Distribution (`/access/v3/config/*`, `/access/v4/config/policySets`, `/access/v1/config/export/all/active`, `/access/v1/pip/export/all`) | Any M2M caller; tenant administrator whose `tenant-id` equals the resolved default tenant | Installation-wide; user `tenant-id` mismatch still answers `403` |
+| Simplified read (`GET /access/v1/simplifiedPolicies/domainPolicies/{domainName}`, `GET /access/v1/simplifiedPolicies/allDomains`) | Any M2M caller; any tenant administrator | M2M: `tenant_id` query, else `Tenant` header, else default tenant. User: `tenant-id` claim |
+| Default tenant (`GET /access/v1/technical/defaultTenant`) | Any M2M caller; any tenant administrator | Returns the resolved default tenant key as `text/plain`; validates `tenant_id` and `Tenant` selectors (`400` on invalid/conflicting) |
+| Administration (all other `/access/*` routes) | Policy manager; any tenant administrator | M2M: `tenant_id` query, else `Tenant` header, else default tenant. User: `tenant-id` claim |
+
+Authentication, authorization, and readiness refusals follow ADR-0095: they return an empty body, no `Content-Type`
+header, and an `X-Request-Id` header. `401` responses include `WWW-Authenticate: Bearer` for `TOKEN_MISSING` and
+`TOKEN_SCHEME_INVALID`, and `WWW-Authenticate: Bearer error="invalid_token"` for every other `401` refusal; `503`
+refusals (`TOKEN_KEYS_UNAVAILABLE` and `DEFAULT_TENANT_NOT_TRANSLATED`) include `Retry-After: 60`. Every refusal
+increments `authz_policy_admin_refusals_total{reason_code}` and emits a refusal log line (`authz-policy-admin.refusal`)
+plus rate-limited audit (`authz-policy-admin.audit`) and CEF (`authz-policy-admin.cef`) records independent of
+`LOG_LEVEL`. Default-tenant resolution exposes `authz_policy_admin_default_tenant_ready` (`0` or `1`) and
+`authz_policy_admin_default_tenant_translation_failures_total` on `/prometheus`.
 
 ### Policy-set API (northbound, for full policy sets)
 
-These routes manage full policy sets (both `DEFAULT` and `SIMPLIFIED`) for one tenant, selected by `tenant_id`,
-`Tenant`, or the default tenant under the same rules as the simplified-policy API:
+These routes require a verified Bearer JWT and manage full policy sets (both `DEFAULT` and `SIMPLIFIED`) for one
+tenant, selected by caller class under [Authentication and access control](#authentication-and-access-control):
 
 ```text
 POST   /access/v1/config/import
@@ -195,8 +233,8 @@ duplicate IDs within the request body, status changes on nested policy sets, and
 
 ### PIP API (northbound, for tenant-wide PIP declarations)
 
-These routes manage domain-scoped and domainless PIP declarations for one tenant, selected by `tenant_id`, `Tenant`, or
-the default tenant under the same rules as the simplified-policy API:
+These routes require a verified Bearer JWT and manage domain-scoped and domainless PIP declarations for one tenant,
+selected by caller class under [Authentication and access control](#authentication-and-access-control):
 
 ```text
 POST   /access/v1/pip/import
@@ -228,8 +266,8 @@ refused because a stored policy set reads it.
 
 ### Obligations and permissions API (northbound)
 
-These routes manage domain field-level obligations and role-permission mappings for one tenant, selected by
-`tenant_id`, `Tenant`, or the default tenant under the same rules as the simplified-policy API:
+These routes require a verified Bearer JWT and manage domain field-level obligations and role-permission mappings for
+one tenant, selected by caller class under [Authentication and access control](#authentication-and-access-control):
 
 ```text
 PUT    /access/v2/obligations/domainObligations/{domainName}
@@ -274,9 +312,10 @@ GET  /access/v1/pip/export/all
 GET  /api-version
 ```
 
-All seven distribution routes under `/access/` (the six collection routes and `GET /access/v3/config/polling`) require a
-non-empty `Authorization` header (the value is not validated, only presence-checked). `GET /api-version` checks no
-token, reads no database, and returns the supported `/access` API major versions (`1`, `2`, `3`, and `4`).
+All seven distribution routes under `/access/` (the six collection routes and `GET /access/v3/config/polling`) verify a
+Bearer JWT under the rules in [Authentication and access control](#authentication-and-access-control) and admit any M2M
+caller or a default-tenant administrator. `GET /api-version` checks no token, reads no database, and returns the
+supported `/access` API major versions (`1`, `2`, `3`, and `4`).
 
 - `GET /access/v3/config/policySets` and `GET /access/v4/config/policySets` return the `ACTIVE` top-level policy sets of
   every tenant (each with `tenantId` at every depth and non-nil `policySets` arrays) wrapped in `{hash,
@@ -305,8 +344,9 @@ token, reads no database, and returns the supported `/access` API major versions
   requests wake early on local revision-bumping commits, release their hold slot immediately when the TCP peer
   disconnects, and verify committed state when the hold ends (bounded by `500ms`) before answering `204` with no body.
   It answers `503` when PostgreSQL cannot be read or when the replica has reached `128` (`maxConcurrentPolls`)
-  concurrently held polls for a matching poll, and wakes every held poll with `204` and `Connection: close` on replica
-  shutdown.
+  concurrently held polls for a matching poll with remaining hold time (matching polls whose hold budget expired before
+  entering the hold complete without taking a hold slot, answering `204` when still unchanged), and wakes every held
+  poll with `204` and `Connection: close` on replica shutdown.
 
 Each v3/v4 collection envelope carries a 64-character lowercase SHA-256 hex `hash` computed from the collection's
 distributed content (independent of route version and `resource_types`), `lastModificationTimestamp`, the time of the
@@ -330,8 +370,9 @@ or containing `*` disables filtering). If any filtered response exceeds 24 MiB (
   matched concrete types, the requested spelling for unlisted types, and `all` when `all` is requested), unrequested
   concrete types are omitted, and `hash` and `lastModificationTimestamp` stay those of the full collection.
 
-The agent reads neither the tenant of a policy set nor a nested policy set yet, so install the service with one tenant:
-send no `tenant_id` and no `Tenant`.
+`authz-agent` currently merges all tenants into one policy document rather than isolating per-tenant snapshots. While
+running the current agent, restrict writes to a single tenant (for example, through single-tenant IdP claims and
+`AUTHZ_POLICY_MANAGER_ROLES` operational controls) rather than assuming isolated multi-tenant evaluation.
 
 ### Default tenant
 
@@ -339,8 +380,10 @@ send no `tenant_id` and no `Tenant`.
 GET  /access/v1/technical/defaultTenant
 ```
 
-Returns the key of the policy data of the default tenant, the tenant of a request that names none, as `text/plain`:
-the value of `AUTHZ_DEFAULT_TENANT`, or `default`. It checks no token.
+Returns the resolved key of the default tenant (the translated UUID when `AUTHZ_TENANT_MANAGER_URL` is set, or the
+literal `AUTHZ_DEFAULT_TENANT` / `default` when empty) as `text/plain`. Requires a valid Bearer JWT of an M2M caller or
+a tenant administrator, validates `tenant_id` and `Tenant` selectors (`400` on invalid or conflicting values), and
+answers `503` (`Retry-After: 60`, empty body) until default-tenant translation finishes.
 
 ### Internal port
 
@@ -349,26 +392,50 @@ internal port, `8181`, serves the probes and the metrics:
 
 ```text
 GET  /health       200 {"status":"healthy"} while the process serves
-GET  /ready        200 {"status":"ready"} once it can take requests
+GET  /ready        200 {"status":"ready"} once migrations, listener, required keys, and default tenant are ready;
+                   503 {"status":"starting","unmet":[...]} while starting; 503 {"status":"stopping"} on shutdown
 GET  /prometheus   metrics in the Prometheus text format
 ```
 
 The Helm chart probes `/health` for startup and liveness and `/ready` for
 readiness, and the Docker Compose health check of the SVT stack reads `/ready`.
-On both ports, a supported method and a path under `/access/` or `/template/`
-that no route lists answer 404 or 405; an unsupported HTTP method answers 501
-before routing.
+On the public port, requests under `/access/` run pre-routing JWT authentication
+(`401` when missing or invalid, `503` when signing keys are unavailable); after
+authentication succeeds, unmatched paths under `/access/` answer 404 or 405.
+Unmatched paths under `/template/` on the public port and unmatched paths on the
+internal port answer 404 or 405 without authentication. On both ports, an
+unsupported HTTP method answers 501 before routing.
 
 ## Environment variables
 
 | Variable | Default | Description |
 | --- | --- | --- |
-| `LOG_LEVEL` | `info` | Level of the platform logger: `debug`, `info`, `warn`, `error`, or `fatal`, in any case. A non-empty `LOGGING_LEVEL_ROOT` takes precedence over it |
+| `LOG_LEVEL` | `info` | Level of the platform logger: `debug`, `info`, `warn`, `error`, or `fatal`, in any case. A non-empty `LOGGING_LEVEL_ROOT` takes precedence over it. Mandatory refusal, audit, CEF, and auth diagnostics still emit regardless of `LOG_LEVEL` |
 | `AUTHZ_POLICY_ADMIN_PORT` | `18090` | TCP port of the public routes, from 1 to 65535 other than 8181, the internal port |
 | `MICROSERVICE_NAME` | none | The `microserviceName` of the classifier of the database; see [Database](#database). The Helm chart sets it to `SERVICE_NAME` |
-| `MICROSERVICE_NAMESPACE` | none | The `namespace` of the classifier of the database. The Helm chart sets it to the namespace of the Pod |
-| `AUTHZ_DEFAULT_TENANT` | `default` | The name of the default tenant, the tenant of a request that names none. The name is the key of the policy data of the tenant, used as given with no white space removed: 1 to 128 bytes of UTF-8 text without control characters |
-| `AUTHZ_TENANT_MANAGER_URL` | empty | Not supported: the service does not ask tenant-manager for the key of the default tenant. A value that is not blank stops the start |
+| `MICROSERVICE_NAMESPACE` | none | The `namespace` of the classifier of the database and the own-namespace fallback for Kubernetes ServiceAccount token admission. The Helm chart sets it to the namespace of the Pod |
+| `AUTHZ_DEFAULT_TENANT` | `default` | Name of the default tenant (used when an M2M caller omits both `tenant_id` and `Tenant`). When `AUTHZ_TENANT_MANAGER_URL` is empty, used verbatim (1 to 128 bytes of UTF-8 without control characters). When `AUTHZ_TENANT_MANAGER_URL` is set, must match `^[A-Za-z0-9._-]{1,128}$` and is translated to its UUID via `tenant-manager` |
+| `AUTHZ_TENANT_MANAGER_URL` | empty (`http://tenant-manager:8080` in chart) | Base HTTP or HTTPS URL of `tenant-manager` (no userinfo, query, or fragment). When set, enables default-tenant translation and activates ADR-0096 outbound M2M token loading |
+| `AUTHZ_TENANT_ADMIN_ROLE` | `ROLE_TENANT-ADMIN` | Realm role that makes a user token carrying a valid `tenant-id` claim a tenant administrator (matched byte for byte; blank or whitespace-only uses the default) |
+| `AUTHZ_POLICY_MANAGER_ROLES` | empty | Comma-separated list of roles (trimmed, empty entries skipped, deduplicated) that grant M2M callers policy-manager access (realm roles for `identity-provider`; `ROLE_<serviceAccount>` for Kubernetes tokens). Empty grants no caller policy-manager access |
+| `M2M_AUTH_MODE` | `legacy` | Outbound M2M token mode (`legacy`, `hybrid`, or `k8s`, case-insensitive; read for outbound tokens only when `AUTHZ_TENANT_MANAGER_URL` is non-empty). In `hybrid`, a present `/var/run/secrets/tokens/netcracker/token` selects file-based tokens with no fallback to client credentials |
+| `AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL` | empty | OAuth2 client-credentials token endpoint (HTTP/HTTPS URL without userinfo, query, or fragment). Read only when `AUTHZ_TENANT_MANAGER_URL` is non-empty; required when client-credentials mode is selected |
+| `AUTHZ_CLIENT_CREDENTIALS_CLIENT_ID_FILE` | `/etc/secret/username` | Path to a readable, non-blank regular file holding the OAuth2 client ID (read only when `AUTHZ_TENANT_MANAGER_URL` is non-empty and client-credentials mode is selected) |
+| `AUTHZ_CLIENT_CREDENTIALS_CLIENT_SECRET_FILE` | `/etc/secret/password` | Path to a readable, non-blank regular file holding the OAuth2 client secret (read only when `AUTHZ_TENANT_MANAGER_URL` is non-empty and client-credentials mode is selected) |
+| `AUTHZ_CLIENT_CREDENTIALS_RENEW_BEFORE_SECONDS` | `60` | Lead time in seconds (`0` to `9223372036`) before token expiry to refresh client-credentials tokens (read only when `AUTHZ_TENANT_MANAGER_URL` is non-empty) |
+
+The service also reads three fixed mount paths that are not configurable through environment variables:
+
+- `/etc/authz/providers`: trusted JWT provider configuration directory holding one or more non-hidden `*.json`
+  provider files (required at startup; an invalid or missing provider configuration stops start with exit status 1).
+  The Helm chart renders its providers into `providers.json`, and its default `kubernetes` provider configures
+  `jwksBearerTokenFile: /var/run/secrets/tokens/apiserver/token` (mounted by default unless
+  `AUTHZ_PROVIDERS_KUBERNETES_TOKEN_ENABLED=false`; any configured `jwksBearerTokenFile` must be readable at startup or
+  start stops with exit status 1).
+- `/etc/topology/data`: optional installation namespace allowlist ConfigMap for Kubernetes ServiceAccount token
+  admission.
+- `/var/run/secrets/tokens/netcracker/token`: projected `netcracker`-audience ServiceAccount token used for outbound
+  `tenant-manager` calls in `k8s` and `hybrid` modes when `AUTHZ_TENANT_MANAGER_URL` is set.
 
 An empty variable takes its default; `MICROSERVICE_NAME` and
 `MICROSERVICE_NAMESPACE` have none. The service checks these variables before
@@ -377,8 +444,7 @@ it listens, and stops with exit status 1 on:
 - a value that its row does not accept;
 - `MICROSERVICE_NAME` or `MICROSERVICE_NAMESPACE` unset or empty, with
   `MICROSERVICE_NAME is not set; the DBaaS client puts it in the classifier of the database it looks for`;
-- `AUTHZ_TENANT_MANAGER_URL` set to a value that is not blank, with
-  `AUTHZ_TENANT_MANAGER_URL is set, and authz-policy-admin does not translate the default tenant through tenant-manager yet; …`;
+- an invalid or missing ADR-0096 token source when `AUTHZ_TENANT_MANAGER_URL` is set;
 - a set variable whose name, in upper case, begins with `AUTHZ_POLICY_ADMIN_`
   and that is not a row of this table as written, such as
   `AUTHZ_POLICY_ADMIN_DATA_DIR` or `authz_policy_admin_data_dir`. A name that
@@ -404,9 +470,11 @@ every replica serves the same content. It reaches the database through the
 DBaaS client, which reads the connection properties from a Secret mounted under
 `/etc/secrets/dbaas-secrets`: the Secret whose `metadata.json` names the type
 `postgresql` and the classifier `microserviceName` `MICROSERVICE_NAME`,
-`namespace` `MICROSERVICE_NAMESPACE`, `scope` `service`. The service holds no
-M2M token and does not ask DBaaS for a database over the network. Until it finds
-such a Secret and reaches the database, it does not report ready, and logs
+`namespace` `MICROSERVICE_NAMESPACE`, `scope` `service`. The DBaaS client
+receives no M2M token and does not ask DBaaS for a database over the network
+(outbound M2M tokens are used only for `tenant-manager` when
+`AUTHZ_TENANT_MANAGER_URL` is set). Until it finds such a Secret and reaches the
+database, it does not report ready, and logs
 `the database of the classifier … is unreachable after <n> attempts`.
 
 The Helm chart mounts the Secret in one of two ways:
@@ -450,6 +518,32 @@ claim in place. The database does not take the policies over:
    ```bash
    kubectl delete pvc authz-policy-admin-data
    ```
+
+### Upgrading from unauthenticated pre-Stage-6 deployments
+
+Rolling in place from an unauthenticated pre-Stage-6 deployment would keep routing traffic to unauthenticated Pods
+while new authenticated Pods wait for JWKS and `tenant-manager` readiness. Upgrading across the authentication boundary
+requires quiescing traffic and scaling the old deployment to `REPLICAS=0` (or performing a clean reinstall) before
+deploying Stage 6. Never roll back to an unauthenticated pre-Stage-6 image in any environment reachable by untrusted
+callers.
+
+In addition, Stage 6 enables `AUTHZ_TENANT_MANAGER_URL` by default in the Helm chart (`http://tenant-manager:8080`) and
+does not perform in-place tenant-key remapping of an existing pre-Stage-6 database. Before starting Stage 6 against any
+existing pre-Stage-6 database (whether `AUTHZ_TENANT_MANAGER_URL` is set or empty), keep writers and pulling
+`authz-agent` consumers isolated during the upgrade window and:
+
+1. Inventory persisted tenant keys from PostgreSQL using the `tenant` column (`SELECT DISTINCT tenant` across
+   `policy_sets`, `pips`, and `obligations`) and compare every key against both the Stage 6 default tenant key (the
+   translated UUID when `AUTHZ_TENANT_MANAGER_URL` is set, or literal `AUTHZ_DEFAULT_TENANT` when empty) and the
+   `tenant-id` claims issued to admitted tenant administrators.
+2. **Matching keys**: if every persisted `tenant` key already matches the Stage 6 target keys, keep the existing
+   database directly after scaling down the old replicas.
+3. **Mismatched or stale keys**: never directly SQL-rename or SQL-delete rows in `policy_sets`, `pips`, or
+   `obligations` (which corrupts `tenant_collection_sizes`, item sizes, `collection_state` revisions, and installation
+   counters), and do not attempt ad-hoc in-place HTTP rekeying. For disposable dev/test installations, start Stage 6 on
+   a fresh database and re-seed from authoritative sources under the Stage 6 target tenant key. For any non-disposable
+   installation with mismatched keys, block the upgrade until a dedicated offline rekey procedure is designed and
+   approved.
 
 ### Mixed-version upgrades and rollback with schema-barrier migrations
 
@@ -550,7 +644,37 @@ ADR-0112 R18, are defined in their owning ADRs):
 | --- | --- | --- | --- |
 | Request header size | `10240 bytes` | `headerLimit` (`internal/server/server.go`) | Maximum size of the request line and headers, including the trailing blank line; larger requests answer 431 |
 | Response write timeout | `30s` | `defaultWriteTimeout` (`internal/server/server.go`) | Maximum time allowed to write one HTTP response after its handler returns, bounding stalled or slow readers so superseded distribution snapshots are not retained indefinitely |
-| Tenant selector length | `128 bytes` | `maxTenantBytes` (`internal/server/tenant.go`) | Maximum UTF-8 byte length of a selected `tenant_id` query parameter or `Tenant` header; longer selectors answer 400 `FORMAT_INVALID` |
+| Tenant selector length | `128 bytes` | `maxTenantBytes` (`internal/access/access.go`) | Maximum UTF-8 byte length of a `tenant_id` query parameter or `Tenant` header on non-distribution routes (longer request selectors answer 400 `FORMAT_INVALID`; distribution routes skip selector syntax checks and ignore M2M selectors while still refusing user mismatches with 403) and of a user token `tenant-id` claim on any `/access/` route (longer claims answer 401 `TOKEN_FORMAT_INVALID`) <!-- ADR-0108 R10 --> |
+| Refusal retry-after delay | `60` | `retryAfterSeconds` (`internal/access/access.go`) | `Retry-After` header value in seconds sent on ADR-0095 503 refusals (`TOKEN_KEYS_UNAVAILABLE`, `DEFAULT_TENANT_NOT_TRANSLATED`) <!-- ADR-0095 R7 --> |
+| Refusal rate-limiter table size | `4096` | `maxRefusalLimiterEntries` (`internal/access/access.go`) | Maximum number of `(clientIP, reasonCode)` keys retained in the in-memory refusal audit/CEF rate limiter |
+| Refusal audit sustained rate | `5` | `refusalAuditRatePerSec` (`internal/access/access.go`) | Sustained rate per second of audit, CEF, and `TOKEN_ISSUER_UNKNOWN` issuer logs per `(clientIP, reasonCode)` key |
+| Refusal audit burst | `10` | `refusalAuditBurst` (`internal/access/access.go`) | Burst allowance of audit, CEF, and `TOKEN_ISSUER_UNKNOWN` issuer logs per `(clientIP, reasonCode)` key |
+| Refusal log path length | `256 bytes` | `maxLogPathBytes` (`internal/access/access.go`) | Maximum request path byte length written into refusal logs, audit records, and CEF events |
+| Readiness poll interval | `100ms` | `readinessPollInterval` (`main.go`) | Polling interval of the startup readiness watcher until `/ready` latches 200 |
+| JWKS HTTP request timeout | `5s` | `DefaultHTTPTimeout` (`../../internal/token/keys/keys.go`) | Maximum duration of one HTTP fetch to a trusted provider's JWKS endpoint |
+| JWKS on-demand reload wait | `3s` | `DefaultReloadWait` (`../../internal/token/keys/keys.go`) | Maximum time an incoming request waits for an in-flight on-demand JWKS reload before answering 503 `TOKEN_KEYS_UNAVAILABLE` <!-- ADR-0091 R71 --> |
+| JWKS scheduled refresh interval | `1h` | `DefaultRefreshInterval` (`../../internal/token/keys/keys.go`) | Scheduled background reload interval for every trusted provider source (with up to 10% per-source jitter) <!-- ADR-0091 R25 --> |
+| JWKS initial retry delay | `1s` | `defaultFirstRetryDelay` (`../../internal/token/keys/keys.go`) | Initial backoff delay after the first failed startup load of a required JWKS source (doubling on subsequent failures) |
+| JWKS maximum retry delay | `10s` | `maxRetryDelay` (`../../internal/token/keys/keys.go`) | Maximum backoff delay between failed startup loads of a required JWKS source <!-- ADR-0091 R19 --> |
+| JWKS per-source on-demand reload interval | `1m` | `reloadInterval` (`../../internal/token/keys/keys.go`) | Minimum interval between two on-demand JWKS loads of the same source (and cooldown for a realm that failed to load) <!-- ADR-0091 R31 --> |
+| JWKS on-demand loads per provider per minute | `10` | `maxLoadsPerMinute` (`../../internal/token/keys/keys.go`) | Maximum number of on-demand JWKS loads started per provider per minute across all sources <!-- ADR-0091 R33 --> |
+| JWKS cached realms per provider | `1000` | `defaultMaxRealms` (`../../internal/token/keys/keys.go`) | Maximum number of `identity-provider` realms retained in the JWKS cache <!-- ADR-0091 R34 --> |
+| JWKS realm name length | `255 bytes` | `maxRealmNameBytes` (`../../internal/token/keys/config.go`) | Maximum decoded UTF-8 byte length of an `identity-provider` realm name in `readinessRealms` or incoming token `iss` claims <!-- ADR-0104 R20 --> |
+| JWKS concurrent refresh fetches | `8` | `reloadConcurrency` (`../../internal/token/keys/keys.go`) | Maximum number of JWKS sources fetched concurrently during a scheduled refresh |
+| JWKS response body size | `1 MiB` | `maxResponseBytes` (`../../internal/token/keys/fetch.go`) | Maximum decoded response body size accepted from a JWKS endpoint (non-404 responses exceeding it are refused) <!-- ADR-0091 R80 --> |
+| Token time-claim leeway | `30s` | `DefaultLeeway` (`../../internal/token/verify/verify.go`) | Clock-skew leeway applied to `exp`, `nbf`, and Kubernetes future `iat` checks <!-- ADR-0091 R44, R48 --> |
+| Verified token cache size | `10000` | `DefaultCacheSize` (`../../internal/token/verify/verify.go`) | Maximum number of verified JWT entries retained in the in-memory LRU cache <!-- ADR-0091 R63 --> |
+| Tenant-manager request timeout | `5s` | `requestTimeout` (`../../internal/tenant/default.go`) | Maximum duration of one default-tenant translation request to `AUTHZ_TENANT_MANAGER_URL` |
+| Tenant-manager initial retry delay | `1s` | `firstRetryDelay` (`../../internal/tenant/default.go`) | Initial backoff delay after the first failed default-tenant translation attempt (doubling on subsequent failures) |
+| Tenant-manager maximum retry delay | `10s` | `maxRetryDelay` (`../../internal/tenant/default.go`) | Maximum backoff delay between failed default-tenant translation attempts |
+| Tenant-manager response body size | `1024 bytes` | `maxResponseBytes` (`../../internal/tenant/default.go`) | Maximum response body size read from the tenant-manager translation endpoint |
+| Projected M2M token watch interval | `15s` | `DefaultWatchInterval` (`../../internal/token/m2m/m2m.go`) | Watch interval for re-reading `/var/run/secrets/tokens/netcracker/token` in `k8s` and `hybrid` modes when `AUTHZ_TENANT_MANAGER_URL` is set <!-- ADR-0096 R22 --> |
+| Client-credentials token HTTP timeout | `30s` | `tokenHTTPTimeout` (`../../internal/token/m2m/m2m.go`) | Maximum duration of one OAuth2 client-credentials token request when using client-credentials authentication |
+| Client-credentials token response body size | `1 MiB` | `maxTokenResponseBytes` (`../../internal/token/m2m/m2m.go`) | Maximum response body size read from the OAuth2 client-credentials token endpoint |
+| Client-credentials minimum renewal interval | `1s` | `minRenewalInterval` (`../../internal/token/m2m/m2m.go`) | Minimum wait between consecutive OAuth2 client-credentials token refreshes |
+| Client-credentials initial retry backoff | `2s` | `initialBackoff` (`../../internal/token/m2m/m2m.go`) | Initial backoff delay after a failed OAuth2 client-credentials token fetch (doubling on subsequent failures) |
+| Client-credentials maximum retry backoff | `5m` | `maxBackoff` (`../../internal/token/m2m/m2m.go`) | Maximum backoff delay between failed OAuth2 client-credentials token fetches |
+| Topology namespace refresh interval | `20s` | `DefaultRefreshInterval` (`../../internal/token/namespaces/namespaces.go`) | Refresh interval for re-reading `/etc/topology/data` to update admitted Kubernetes namespaces <!-- ADR-0094 R21 --> |
 | Domain name length | `128 bytes` | `MaxDomainBytes` (`internal/model/body.go`) | Maximum UTF-8 byte length of a percent-decoded `{domainName}` path parameter or `?domain=` query parameter (longer names answer 400 with an empty `errors` array), or of a non-empty `domain` field in PIP import/replaceAll, `allDomains`, and `POST /access/v1/policySets*` (longer names answer 400 `FORMAT_INVALID`) |
 | Write body JSON nesting depth | `64 levels` | `maxDepth` (`internal/model/body.go`) | Maximum nesting depth of JSON arrays and objects in a write body (the outer array or object is level 1); deeper bodies answer 400 `FORMAT_INVALID` |
 | All-domains upload entry count | `50000` | `maxAllDomainsUploadEntries` (`internal/model/body.go`) | Maximum combined number of entries across `domainPolicies` and `domainPIPs` in one `PUT /access/v1/simplifiedPolicies/allDomains` request (enforced before deduplication or R17 removal); larger bodies answer 400 `LIMIT_EXCEEDED` |
@@ -571,7 +695,7 @@ ADR-0112 R18, are defined in their owning ADRs):
 | Poll maximum hold duration | `25s` | `maxPollHold` (`internal/server/polling.go`) | Maximum duration a replica holds an unchanged `GET /access/v3/config/polling` request (measured from receipt) before running its answer-time comparison (ADR-0110 R10) |
 | Poll initial check timeout | `5s` | `maxPollInitialCheck` (`internal/server/polling.go`) | Maximum duration of the initial committed-state comparison or a local wakeup recheck on `GET /access/v3/config/polling` before answering 503 |
 | Poll final check timeout | `500ms` | `maxPollFinalCheck` (`internal/server/polling.go`) | Maximum duration of the answer-time committed-state comparison run when a held `GET /access/v3/config/polling` hold ends, and maximum cache warm-up lead before expiry (ADR-0110 R10) |
-| Concurrent held polls per replica | `128` | `maxConcurrentPolls` (`internal/server/polling.go`) | Maximum number of concurrently held `GET /access/v3/config/polling` requests per replica; further matching polls answer 503 at once (ADR-0110 R11) |
+| Concurrent held polls per replica | `128` | `maxConcurrentPolls` (`internal/server/polling.go`) | Maximum number of concurrently held `GET /access/v3/config/polling` requests per replica; further matching polls with remaining hold time answer 503 at once (matching polls whose hold budget expired before entering the hold complete without taking a hold slot) (ADR-0110 R11) |
 | Port shutdown wait | `1s` | `shutdownTimeout` (`main.go`) | Maximum drain time a stopping port waits for in-flight handlers after stopping acceptance (held polls wake immediately with 204 and `Connection: close` before draining); logs a warning if the deadline expires |
 | Migration lock wait | `120s` | `lockWait` (`database.go`) | Maximum time a replica waits to acquire the PostgreSQL migration advisory lock before exiting with status 1 (ADR-0109 R10) |
 | Migration lock poll interval | `1s` | `lockPoll` (`database.go`) | Pause between attempts to acquire the PostgreSQL migration advisory lock |

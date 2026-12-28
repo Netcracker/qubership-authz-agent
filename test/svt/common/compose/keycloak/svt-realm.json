@@ -12,6 +12,16 @@
   "roles": {
     "realm": [
       {
+        "name": "ROLE_M2M",
+        "composite": false,
+        "clientRole": false
+      },
+      {
+        "name": "ROLE_SVT_POLICY_MANAGER",
+        "composite": false,
+        "clientRole": false
+      },
+      {
         "name": "ROLE_SVT_ADMIN",
         "composite": false,
         "clientRole": false
@@ -1413,9 +1423,30 @@
           }
         }
       ]
+    },
+    {
+      "clientId": "svt-m2m",
+      "enabled": true,
+      "clientAuthenticatorType": "client-secret",
+      "secret": "svt-m2m-secret",
+      "publicClient": false,
+      "directAccessGrantsEnabled": false,
+      "standardFlowEnabled": false,
+      "implicitFlowEnabled": false,
+      "serviceAccountsEnabled": true,
+      "protocol": "openid-connect"
     }
   ],
   "users": [
+    {
+      "username": "service-account-svt-m2m",
+      "enabled": true,
+      "serviceAccountClientId": "svt-m2m",
+      "realmRoles": [
+        "ROLE_M2M",
+        "ROLE_SVT_POLICY_MANAGER"
+      ]
+    },
     {
       "username": "svt-admin",
       "email": "svt-admin@example.com",

@@ -39,19 +39,30 @@ info:
       - HEAD on a path that has a GET operation answers with the status,
         `Content-Type`, and `Content-Length` of that GET, and no body. Where
         that GET answers no body, HEAD answers no `Content-Length`.
+      - Every path under `/access` requires a verified Bearer JWT (`ADR-0111
+        R1`) before routing (`ADR-0108 R5`). An unauthenticated request under
+        `/access` receives 401 (or 503 when signing keys are unavailable) even
+        for unknown paths or disallowed methods; authenticated requests fall
+        through to 404/405. `GET /api-version` requires no token.
       - Any other supported method on a path that has an operation answers 405,
         with `Allow` listing the methods of the operations of the path, and HEAD
         where GET is one of them.
       - Any other path answers 404.
 
     Every error answers `application/json` with an `Error` body (see
-    `components/responses`), except the 501 for an unsupported HTTP method and
-    the 431 for more than 16 fields in `Trailer`, which the server answers in
-    `text/plain`, and the 404 on `GET`/`DELETE` `domainPIPs` and 409 on `POST`
-    `domainPIPs`, which answer with no body.
+    `components/responses`), except:
+      - 401, 403, and auth/default-tenant 503 refusals (`ADR-0095`), which
+        answer with an empty body and no `Content-Type` (`WWW-Authenticate` on
+        401, `Retry-After: 60` on 503, and `X-Request-Id` on all refusals);
+      - the 501 for an unsupported HTTP method and the 431 for more than 16
+        fields in `Trailer`, which the server answers in `text/plain`;
+      - the 404 on `GET`/`DELETE` `domainPIPs` and 409 on `POST` `domainPIPs`,
+        which answer with no body.
 
     `info.version` mirrors the `version` of
     `helm-templates/authz-policy-admin/Chart.yaml`.
+security:
+  - bearerAuth: []
 servers:
   - url: http://localhost:18090
     description: The public port, reached from the host through a port-forward to the authz-policy-admin Service.
@@ -115,8 +126,14 @@ paths:
                   $ref: '#/components/schemas/Policy'
         '400':
           $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '500':
           $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/AuthServiceUnavailable'
     put:
       operationId: putDomainPolicies
       tags: [simplified]
@@ -158,12 +175,18 @@ paths:
           description: The policy sets are stored. No body.
         '400':
           $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '413':
           $ref: '#/components/responses/PayloadTooLarge'
         '415':
           $ref: '#/components/responses/UnsupportedMediaType'
         '500':
           $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/AuthServiceUnavailable'
   /access/v1/simplifiedPolicies/domainPIPs/{domainName}:
     parameters:
       - $ref: '#/components/parameters/DomainName'
@@ -188,10 +211,16 @@ paths:
                   $ref: '#/components/schemas/PIP'
         '400':
           $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '404':
           description: The domain has no PIP declaration. No body.
         '500':
           $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/AuthServiceUnavailable'
     put:
       operationId: putDomainPIPs
       tags: [simplified]
@@ -239,12 +268,18 @@ paths:
                   $ref: '#/components/schemas/PIP'
         '400':
           $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '413':
           $ref: '#/components/responses/PayloadTooLarge'
         '415':
           $ref: '#/components/responses/UnsupportedMediaType'
         '500':
           $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/AuthServiceUnavailable'
     post:
       operationId: postDomainPIPs
       tags: [simplified]
@@ -279,6 +314,10 @@ paths:
                   $ref: '#/components/schemas/PIP'
         '400':
           $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '409':
           description: The domain already holds at least one PIP declaration. No body.
         '413':
@@ -287,6 +326,8 @@ paths:
           $ref: '#/components/responses/UnsupportedMediaType'
         '500':
           $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/AuthServiceUnavailable'
     delete:
       operationId: deleteDomainPIPs
       tags: [simplified]
@@ -303,10 +344,16 @@ paths:
           description: The PIP declarations of the domain were deleted. No body.
         '400':
           $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '404':
           description: The domain has no PIP declaration. No body.
         '500':
           $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/AuthServiceUnavailable'
   /access/v1/simplifiedPolicies/allDomains:
     parameters:
       - $ref: '#/components/parameters/TenantID'
@@ -352,8 +399,14 @@ paths:
                 $ref: '#/components/schemas/AllDomainsConfiguration'
         '400':
           $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '500':
           $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/AuthServiceUnavailable'
     put:
       operationId: putAllDomains
       tags: [simplified]
@@ -397,6 +450,10 @@ paths:
           description: The simplified configuration is stored. No body.
         '400':
           $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '409':
           $ref: '#/components/responses/Conflict'
         '413':
@@ -405,6 +462,8 @@ paths:
           $ref: '#/components/responses/UnsupportedMediaType'
         '500':
           $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/AuthServiceUnavailable'
   /access/v1/config/import:
     parameters:
       - $ref: '#/components/parameters/TenantID'
@@ -472,12 +531,18 @@ paths:
                   $ref: '#/components/schemas/StoredPolicySet'
         '400':
           $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '413':
           $ref: '#/components/responses/PayloadTooLarge'
         '415':
           $ref: '#/components/responses/UnsupportedMediaType'
         '500':
           $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/AuthServiceUnavailable'
   /access/v1/config/export:
     parameters:
       - $ref: '#/components/parameters/TenantID'
@@ -503,8 +568,14 @@ paths:
                   $ref: '#/components/schemas/StoredPolicySet'
         '400':
           $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '500':
           $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/AuthServiceUnavailable'
   /access/v1/config/clear:
     parameters:
       - $ref: '#/components/parameters/TenantID'
@@ -522,12 +593,18 @@ paths:
           description: The tenant has no policy sets. No body.
         '400':
           $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '413':
           $ref: '#/components/responses/PayloadTooLarge'
         '415':
           $ref: '#/components/responses/UnsupportedContentEncoding'
         '500':
           $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/AuthServiceUnavailable'
   /access/v1/policySets:
     parameters:
       - $ref: '#/components/parameters/TenantID'
@@ -561,12 +638,18 @@ paths:
                 $ref: '#/components/schemas/StoredPolicySet'
         '400':
           $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '413':
           $ref: '#/components/responses/PayloadTooLarge'
         '415':
           $ref: '#/components/responses/UnsupportedMediaType'
         '500':
           $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/AuthServiceUnavailable'
   /access/v1/policySets/{id}:
     parameters:
       - $ref: '#/components/parameters/PolicySetID'
@@ -590,6 +673,10 @@ paths:
                 $ref: '#/components/schemas/StoredPolicySet'
         '400':
           $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '404':
           description: No policy set with this ID exists in the tenant.
           content:
@@ -598,6 +685,8 @@ paths:
                 $ref: '#/components/schemas/Error'
         '500':
           $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/AuthServiceUnavailable'
     patch:
       operationId: patchPolicySet
       tags: [policy-sets]
@@ -634,6 +723,10 @@ paths:
                 $ref: '#/components/schemas/StoredPolicySet'
         '400':
           $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '404':
           description: No policy set with this ID exists in the tenant.
           content:
@@ -646,6 +739,8 @@ paths:
           $ref: '#/components/responses/UnsupportedMediaType'
         '500':
           $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/AuthServiceUnavailable'
     post:
       operationId: createChildPolicySet
       tags: [policy-sets]
@@ -674,6 +769,10 @@ paths:
                 $ref: '#/components/schemas/StoredPolicySet'
         '400':
           $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '404':
           description: The path `id` is not a UUID.
           content:
@@ -686,6 +785,8 @@ paths:
           $ref: '#/components/responses/UnsupportedMediaType'
         '500':
           $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/AuthServiceUnavailable'
     delete:
       operationId: deletePolicySet
       tags: [policy-sets]
@@ -700,6 +801,10 @@ paths:
           description: The policy set was deleted. No body.
         '400':
           $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '404':
           description: No policy set with this ID exists in the tenant.
           content:
@@ -708,6 +813,8 @@ paths:
                 $ref: '#/components/schemas/Error'
         '500':
           $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/AuthServiceUnavailable'
   /access/v1/policySets/{id}/activate:
     parameters:
       - $ref: '#/components/parameters/PolicySetID'
@@ -732,6 +839,10 @@ paths:
                 $ref: '#/components/schemas/StoredPolicySet'
         '400':
           $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '404':
           description: No policy set with this ID exists in the tenant.
           content:
@@ -744,6 +855,8 @@ paths:
           $ref: '#/components/responses/UnsupportedContentEncoding'
         '500':
           $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/AuthServiceUnavailable'
   /access/v1/policySets/{id}/deactivate:
     parameters:
       - $ref: '#/components/parameters/PolicySetID'
@@ -768,6 +881,10 @@ paths:
                 $ref: '#/components/schemas/StoredPolicySet'
         '400':
           $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '404':
           description: No policy set with this ID exists in the tenant.
           content:
@@ -780,6 +897,8 @@ paths:
           $ref: '#/components/responses/UnsupportedContentEncoding'
         '500':
           $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/AuthServiceUnavailable'
   /access/v1/policySets/{id}/draft:
     parameters:
       - $ref: '#/components/parameters/PolicySetID'
@@ -803,6 +922,10 @@ paths:
                 $ref: '#/components/schemas/StoredPolicySet'
         '400':
           $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '404':
           description: No policy set with this ID exists in the tenant.
           content:
@@ -815,6 +938,8 @@ paths:
           $ref: '#/components/responses/UnsupportedContentEncoding'
         '500':
           $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/AuthServiceUnavailable'
   /access/v1/policySets/{id}/archive:
     parameters:
       - $ref: '#/components/parameters/PolicySetID'
@@ -838,6 +963,10 @@ paths:
                 $ref: '#/components/schemas/StoredPolicySet'
         '400':
           $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '404':
           description: No policy set with this ID exists in the tenant.
           content:
@@ -850,6 +979,8 @@ paths:
           $ref: '#/components/responses/UnsupportedContentEncoding'
         '500':
           $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/AuthServiceUnavailable'
   /access/v1/pip/import:
     parameters:
       - $ref: '#/components/parameters/TenantID'
@@ -903,12 +1034,18 @@ paths:
                   $ref: '#/components/schemas/StoredPIP'
         '400':
           $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '413':
           $ref: '#/components/responses/PayloadTooLarge'
         '415':
           $ref: '#/components/responses/UnsupportedMediaType'
         '500':
           $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/AuthServiceUnavailable'
   /access/v1/pip/export:
     parameters:
       - $ref: '#/components/parameters/TenantID'
@@ -933,8 +1070,14 @@ paths:
                   $ref: '#/components/schemas/StoredPIP'
         '400':
           $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '500':
           $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/AuthServiceUnavailable'
   /access/v1/pip/replaceAll:
     parameters:
       - $ref: '#/components/parameters/TenantID'
@@ -987,12 +1130,18 @@ paths:
                   $ref: '#/components/schemas/StoredPIP'
         '400':
           $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '413':
           $ref: '#/components/responses/PayloadTooLarge'
         '415':
           $ref: '#/components/responses/UnsupportedMediaType'
         '500':
           $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/AuthServiceUnavailable'
   /access/v1/pip/delete/{name}:
     parameters:
       - $ref: '#/components/parameters/PIPName'
@@ -1015,8 +1164,14 @@ paths:
           description: The declaration is absent from the tenant. No body.
         '400':
           $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '500':
           $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/AuthServiceUnavailable'
   /access/v3/config/policySets:
     get:
       operationId: getV3PolicySets
@@ -1034,10 +1189,16 @@ paths:
         `target` can match at least one named resource type, evaluated
         conservatively without false negatives. `hash` and
         `lastModificationTimestamp` remain those of the full collection.
+
+        Distribution routes serve every tenant and ignore tenant selectors for
+        M2M callers (conflicting or oversized `tenant_id` / `Tenant` values do
+        not trigger 400). Any user token carrying a `tenant-id` claim whose
+        request sends a non-empty `tenant_id` query parameter or `Tenant`
+        header differing byte for byte from its `tenant-id` claim receives 403
+        `CALLER_TENANT_MISMATCH` (`ADR-0111 R3`). Allowed callers are M2M
+        tokens and tenant administrators of the default tenant (`ADR-0111 R8`).
       parameters:
         - $ref: '#/components/parameters/PolicySetResourceTypes'
-      security:
-        - authorizationHeader: []
       responses:
         '200':
           description: The policy sets.
@@ -1052,6 +1213,8 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '500':
           $ref: '#/components/responses/InternalError'
         '503':
@@ -1076,10 +1239,15 @@ paths:
         `target` can match at least one named resource type, evaluated
         conservatively without false negatives. `hash` and
         `lastModificationTimestamp` remain those of the full collection.
+
+        Distribution routes serve every tenant and ignore tenant selectors for
+        M2M callers. Any user token carrying a `tenant-id` claim whose request
+        sends a non-empty `tenant_id` query parameter or `Tenant` header
+        differing byte for byte from its `tenant-id` claim receives 403
+        `CALLER_TENANT_MISMATCH` (`ADR-0111 R3`). Allowed callers are M2M
+        tokens and tenant administrators of the default tenant (`ADR-0111 R8`).
       parameters:
         - $ref: '#/components/parameters/PolicySetResourceTypes'
-      security:
-        - authorizationHeader: []
       responses:
         '200':
           description: The policy sets with stored expressions.
@@ -1094,6 +1262,8 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '500':
           $ref: '#/components/responses/InternalError'
         '503':
@@ -1109,10 +1279,15 @@ paths:
         rule, and non-nil `policySets` arrays), ordered by tenant byte order
         and policy set ID. Supports the same conservative `resource_types`
         filtering as `GET /access/v3/config/policySets`.
+
+        Distribution routes serve every tenant and ignore tenant selectors for
+        M2M callers. Any user token carrying a `tenant-id` claim whose request
+        sends a non-empty `tenant_id` query parameter or `Tenant` header
+        differing byte for byte from its `tenant-id` claim receives 403
+        `CALLER_TENANT_MISMATCH` (`ADR-0111 R3`). Allowed callers are M2M
+        tokens and tenant administrators of the default tenant (`ADR-0111 R8`).
       parameters:
         - $ref: '#/components/parameters/PolicySetResourceTypes'
-      security:
-        - authorizationHeader: []
       responses:
         '200':
           description: Bare JSON array of ACTIVE policy sets.
@@ -1126,6 +1301,8 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '500':
           $ref: '#/components/responses/InternalError'
         '503':
@@ -1144,8 +1321,13 @@ paths:
         no `domain`) when at least one carries a non-empty `productMapping` or
         a `customMapping`; otherwise the tenant's `MAPPING` declarations are
         omitted from v3.
-      security:
-        - authorizationHeader: []
+
+        Distribution routes serve every tenant and ignore tenant selectors for
+        M2M callers. Any user token carrying a `tenant-id` claim whose request
+        sends a non-empty `tenant_id` query parameter or `Tenant` header
+        differing byte for byte from its `tenant-id` claim receives 403
+        `CALLER_TENANT_MISMATCH` (`ADR-0111 R3`). Allowed callers are M2M
+        tokens and tenant administrators of the default tenant (`ADR-0111 R8`).
       responses:
         '200':
           description: The PIP declarations.
@@ -1158,6 +1340,8 @@ paths:
                 $ref: '#/components/schemas/V3PIPs'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '500':
           $ref: '#/components/responses/InternalError'
         '503':
@@ -1172,8 +1356,13 @@ paths:
         the same merged shape and order as `GET /access/v3/config/pips` (each
         carrying `tenantId`, with `MAPPING` declarations merged into one
         `subject.permissions` entry per tenant when non-empty).
-      security:
-        - authorizationHeader: []
+
+        Distribution routes serve every tenant and ignore tenant selectors for
+        M2M callers. Any user token carrying a `tenant-id` claim whose request
+        sends a non-empty `tenant_id` query parameter or `Tenant` header
+        differing byte for byte from its `tenant-id` claim receives 403
+        `CALLER_TENANT_MISMATCH` (`ADR-0111 R3`). Allowed callers are M2M
+        tokens and tenant administrators of the default tenant (`ADR-0111 R8`).
       responses:
         '200':
           description: Bare JSON array of PIP declarations.
@@ -1185,6 +1374,8 @@ paths:
                   $ref: '#/components/schemas/V3PIP'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '500':
           $ref: '#/components/responses/InternalError'
         '503':
@@ -1212,6 +1403,13 @@ paths:
         requested spelling when unlisted, and `"all"` when `all` is requested),
         unrequested concrete types are omitted, and `hash` and
         `lastModificationTimestamp` remain those of the full collection.
+
+        Distribution routes serve every tenant and ignore tenant selectors for
+        M2M callers. Any user token carrying a `tenant-id` claim whose request
+        sends a non-empty `tenant_id` query parameter or `Tenant` header
+        differing byte for byte from its `tenant-id` claim receives 403
+        `CALLER_TENANT_MISMATCH` (`ADR-0111 R3`). Allowed callers are M2M
+        tokens and tenant administrators of the default tenant (`ADR-0111 R8`).
       parameters:
         - name: resource_types
           in: query
@@ -1224,8 +1422,6 @@ paths:
             `LIMIT_EXCEEDED`. Does not change `hash`.
           schema:
             type: string
-      security:
-        - authorizationHeader: []
       responses:
         '200':
           description: The merged obligations.
@@ -1240,6 +1436,8 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '500':
           $ref: '#/components/responses/InternalError'
         '503':
@@ -1264,6 +1462,13 @@ paths:
         On replica shutdown, every held poll answers `204` with
         `Connection: close` before the server exits, whether or not PostgreSQL
         is reachable.
+
+        Distribution routes serve every tenant and ignore tenant selectors for
+        M2M callers. Any user token carrying a `tenant-id` claim whose request
+        sends a non-empty `tenant_id` query parameter or `Tenant` header
+        differing byte for byte from its `tenant-id` claim receives 403
+        `CALLER_TENANT_MISMATCH` (`ADR-0111 R3`). Allowed callers are M2M
+        tokens and tenant administrators of the default tenant (`ADR-0111 R8`).
       parameters:
         - name: policy_sets_hash
           in: query
@@ -1304,8 +1509,6 @@ paths:
           schema:
             type: string
             pattern: '^$|^[+-]?[0-9]+$'
-      security:
-        - authorizationHeader: []
       responses:
         '200':
           description: At least one collection hash is missing or differs.
@@ -1321,13 +1524,36 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '500':
           $ref: '#/components/responses/InternalError'
         '503':
           description: |
-            PostgreSQL could not be read to serve a committed state, or the
-            replica has reached its concurrent held-poll cap (`128`) for a poll
-            whose hashes all match.
+            Signing keys are unavailable (`TOKEN_KEYS_UNAVAILABLE`), the
+            default tenant has not been translated yet
+            (`DEFAULT_TENANT_NOT_TRANSLATED`, empty body with
+            `Retry-After: 60`), PostgreSQL could not be read to serve a
+            committed state, or the replica has reached its concurrent
+            held-poll cap (`128`) for a matching poll with remaining hold
+            time (matching polls whose hold budget expired before entering
+            the hold complete without taking a hold slot, answering `204`
+            when still unchanged) (JSON `Error` body).
+          headers:
+            X-Request-Id:
+              description: Request correlation identifier.
+              required: true
+              schema:
+                type: string
+            Retry-After:
+              description: |
+                Present with value `60` on ADR-0095 empty-body 503 refusals
+                (`TOKEN_KEYS_UNAVAILABLE`, `DEFAULT_TENANT_NOT_TRANSLATED`);
+                omitted on JSON database or capacity 503 errors.
+              required: false
+              schema:
+                type: string
+                example: '60'
           content:
             application/json:
               schema:
@@ -1336,6 +1562,7 @@ paths:
     get:
       operationId: getApiVersion
       tags: [version]
+      security: []
       summary: Supported API major versions.
       description: |
         Returns the `/access` API version discovery payload listing supported
@@ -1380,12 +1607,18 @@ paths:
                   $ref: '#/components/schemas/Obligation'
         '400':
           $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '413':
           $ref: '#/components/responses/PayloadTooLarge'
         '415':
           $ref: '#/components/responses/UnsupportedMediaType'
         '500':
           $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/AuthServiceUnavailable'
   /access/v1/permissions/list:
     get:
       operationId: listPermissions
@@ -1410,8 +1643,14 @@ paths:
                   $ref: '#/components/schemas/PermissionSummary'
         '400':
           $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '500':
           $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/AuthServiceUnavailable'
   /access/v1/permissions/list/{role}:
     get:
       operationId: listPermissionsByRole
@@ -1436,8 +1675,14 @@ paths:
                 $ref: '#/components/schemas/PermissionsByRoleResponse'
         '400':
           $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '500':
           $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/AuthServiceUnavailable'
   /access/v1/permissions/assign:
     post:
       operationId: assignPermissions
@@ -1476,22 +1721,33 @@ paths:
           description: Permissions assigned.
         '400':
           $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '413':
           $ref: '#/components/responses/PayloadTooLarge'
         '415':
           $ref: '#/components/responses/UnsupportedMediaType'
         '500':
           $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/AuthServiceUnavailable'
   /access/v1/technical/defaultTenant:
+    parameters:
+      - $ref: '#/components/parameters/TenantID'
+      - $ref: '#/components/parameters/Tenant'
     get:
       operationId: getDefaultTenant
       tags: [tenant]
       summary: The key of the policy data of the default tenant.
       description: |
-        Returns the key of the policy data of the default tenant, the tenant
-        of a request that names none: the value of `AUTHZ_DEFAULT_TENANT` as
-        set, or `default` when it is unset or empty. The service checks no
-        token on this operation.
+        Returns the resolved key of the policy data of the default tenant:
+        translated from `AUTHZ_DEFAULT_TENANT` through `AUTHZ_TENANT_MANAGER_URL`
+        when set, or `AUTHZ_DEFAULT_TENANT` as given (`default` when unset or
+        empty) when `AUTHZ_TENANT_MANAGER_URL` is empty (`ADR-0093 R10-R14`,
+        `ADR-0111 R5`). Allowed callers are M2M tokens and tenant
+        administrators (`ADR-0111 R8`).
       responses:
         '200':
           description: The key, with no line break after it.
@@ -1502,6 +1758,14 @@ paths:
                 minLength: 1
                 maxLength: 128
               example: default
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '503':
+          $ref: '#/components/responses/AuthServiceUnavailable'
 components:
   headers:
     SnapshotHeader:
@@ -1515,13 +1779,14 @@ components:
         maxLength: 160
         pattern: '^rev=[0-9]+; policySets=[0-9]+; pips=[0-9]+; obligations=[0-9]+$'
   securitySchemes:
-    authorizationHeader:
-      type: apiKey
-      in: header
-      name: Authorization
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
       description: |
-        Any value that is not empty. The service checks only that the header
-        is present; it verifies no token.
+        Verified Bearer JWT issued by a trusted identity provider or Kubernetes
+        service account configured in `/etc/authz/providers` (`ADR-0111 R1`,
+        `ADR-0091`, `ADR-0092`, `ADR-0094`, `ADR-0104`).
   parameters:
     DomainName:
       name: domainName
@@ -1612,9 +1877,15 @@ components:
       in: query
       required: false
       description: |
-        The tenant whose data the request reads or writes, where it is not
-        empty: at most 128 bytes of UTF-8 with no control character. A value
-        outside that answers 400 with the error `FORMAT_INVALID`.
+        Tenant selector for M2M callers on administration routes (`ADR-0108
+        R2`): at most 128 bytes of valid UTF-8 with no control character.
+        Syntax and repeated-value conflict validation runs first on these
+        routes, so repeated `tenant_id` parameters with different non-empty
+        values or any non-empty value violating this syntax answer 400
+        `FORMAT_INVALID` for both M2M and user callers. Once valid,
+        non-conflicting selector values are parsed, any non-empty `tenant_id`
+        differing byte for byte from a user token's `tenant-id` claim answers
+        403 `CALLER_TENANT_MISMATCH` (`ADR-0111 R3`).
       schema:
         type: string
     Tenant:
@@ -1622,9 +1893,15 @@ components:
       in: header
       required: false
       description: |
-        The tenant, where `tenant_id` is empty or absent and this header is
-        not empty, under the rules of `tenant_id`. With neither, the request
-        reads or writes the default tenant.
+        Fallback tenant selector for M2M callers when `tenant_id` is absent or
+        empty, under the same syntax and repeated-value conflict rules as
+        `tenant_id`. Both `tenant_id` and `Tenant` are validated first whenever
+        non-empty (400 `FORMAT_INVALID` on invalid or conflicting values for
+        both M2M and user callers). Once valid, non-conflicting selector values
+        are parsed, any non-empty `Tenant` differing byte for byte from a user
+        token's `tenant-id` claim answers 403 `CALLER_TENANT_MISMATCH`; with
+        neither selector set, an M2M caller uses the default tenant (`ADR-0111
+        R3`).
       schema:
         type: string
     PolicySetResourceTypes:
@@ -1736,11 +2013,53 @@ components:
           schema:
             $ref: '#/components/schemas/Error'
     Unauthorized:
-      description: The request has no `Authorization` header, or an empty one.
-      content:
-        application/json:
+      description: |
+        Missing, malformed, expired, untrusted, or invalid Bearer token
+        (`ADR-0111 R1`, `ADR-0111 R3`, `ADR-0095 R6-R9`). Empty body with no
+        `Content-Type`.
+      headers:
+        WWW-Authenticate:
+          description: |
+            `Bearer` for `TOKEN_MISSING` and `TOKEN_SCHEME_INVALID`;
+            `Bearer error="invalid_token"` for every other 401 refusal code.
+          required: true
           schema:
-            $ref: '#/components/schemas/Error'
+            type: string
+        X-Request-Id:
+          description: Request correlation identifier.
+          required: true
+          schema:
+            type: string
+    Forbidden:
+      description: |
+        Authenticated caller is not allowed on this route
+        (`CALLER_NOT_ALLOWED`) or sent a tenant selector mismatching its user
+        token `tenant-id` claim (`CALLER_TENANT_MISMATCH`) (`ADR-0111 R3`,
+        `ADR-0111 R8`, `ADR-0095 R6-R9`). Empty body with no `Content-Type`.
+      headers:
+        X-Request-Id:
+          description: Request correlation identifier.
+          required: true
+          schema:
+            type: string
+    AuthServiceUnavailable:
+      description: |
+        Signing keys for the token cannot be loaded (`TOKEN_KEYS_UNAVAILABLE`)
+        or the default tenant required by the request has not been translated
+        yet (`DEFAULT_TENANT_NOT_TRANSLATED`) (`ADR-0111 R1`, `ADR-0111 R5`,
+        `ADR-0095 R6-R9`). Empty body with no `Content-Type`.
+      headers:
+        Retry-After:
+          description: Delay in seconds before retrying (`60`).
+          required: true
+          schema:
+            type: string
+            example: '60'
+        X-Request-Id:
+          description: Request correlation identifier.
+          required: true
+          schema:
+            type: string
     PayloadTooLarge:
       description: |
         The body is over 10 MiB (10485760 bytes). `errors` holds one error,
@@ -1775,10 +2094,28 @@ components:
             $ref: '#/components/schemas/Error'
     ServiceUnavailable:
       description: |
-        The database could not be read to serve a committed collection state,
-        or a stored expression referencing `subject.isM2M` or
-        `subject.serviceAccount` cannot be projected into the role form. The
-        body carries no detail of the database failure.
+        Signing keys are unavailable (`TOKEN_KEYS_UNAVAILABLE`), the default
+        tenant has not been translated yet (`DEFAULT_TENANT_NOT_TRANSLATED`,
+        empty body with `Retry-After: 60`), the database could not be read to
+        serve a committed collection state, or a stored expression referencing
+        `subject.isM2M` or `subject.serviceAccount` cannot be projected into
+        the role form (JSON `Error` body with no detail of the database
+        failure).
+      headers:
+        X-Request-Id:
+          description: Request correlation identifier.
+          required: true
+          schema:
+            type: string
+        Retry-After:
+          description: |
+            Present with value `60` on ADR-0095 empty-body 503 refusals
+            (`TOKEN_KEYS_UNAVAILABLE`, `DEFAULT_TENANT_NOT_TRANSLATED`);
+            omitted on JSON database or role-form 503 errors.
+          required: false
+          schema:
+            type: string
+            example: '60'
       content:
         application/json:
           schema:
@@ -1790,8 +2127,9 @@ components:
       required: [message, errors]
       description: |
         The body of every JSON error of the public port (all errors other than
-        the plain-text pre-routing exceptions listed in `info.description`),
-        such as `{"message":"missing Authorization header","errors":[]}`.
+        the empty-body ADR-0095 refusals, empty-body 404/409 PIP responses, and
+        plain-text pre-routing exceptions listed in `info.description`), such
+        as `{"message":"the tenant selector is refused","errors":[{"code":"FORMAT_INVALID","text":"the query parameter tenant_id is longer than 128 bytes"}]}`.
       properties:
         message:
           type: string

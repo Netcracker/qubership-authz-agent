@@ -35,10 +35,12 @@ A deployment outside the platform also supplies its own identity provider.
 ## Policy source
 
 [`authz-policy-admin`](components/authz-policy-admin/README.md) is the
-supported policy source.  Install its chart beside the agent's, point the
-agent's `AUTHZ_PAP_CLIENT_SOURCE_URL` at its Service
-(`http://authz-policy-admin:18090` with the chart's defaults), and load
-simplified policies and PIPs over its unauthenticated HTTP API.
+supported policy source.  Install its chart beside the agent's, configure its
+trusted token providers (`IDENTITY_PROVIDER_URL` and Kubernetes provider
+settings) and `AUTHZ_POLICY_MANAGER_ROLES`, point the agent's
+`AUTHZ_PAP_CLIENT_SOURCE_URL` at its Service (`http://authz-policy-admin:18090`
+with the chart's defaults), and load policies and PIPs with a Bearer JWT that
+carries a tenant administrator or policy manager role.
 
 Pulling policies from the platform's access-control service is also supported:
 set `AUTHZ_PAP_CLIENT_SOURCE_URL` to the access-control service URL.  When
@@ -94,7 +96,7 @@ verified from a clean clone on public images.
 - Go 1.24+
 - [OPA CLI](https://www.openpolicyagent.org/docs/latest/#1-download-opa) (for Rego tests; `mise install` installs the version `mise.toml` pins)
 - Docker, `kind`, and `kubectl` (for the integration and parity suites, which run on kind)
-- `curl` (for the storage check of authz-policy-admin at the end of `make e2e`)
+- `curl` and `jq` (for the storage check of authz-policy-admin at the end of `make e2e`)
 - Docker Compose (for the load suite only)
 - `helm` 3.19 or later, or 4.x (for the chart render test, and to install the test stand and run the suites on kind); see
   [docs/local-integration-tests.md](docs/local-integration-tests.md#2-prerequisites) for the versions the kind targets
@@ -220,15 +222,16 @@ opa test policies/
 
 ```sh
 bash test/scripts/test-chart-render.sh
-# The agent against its chart, with the helm on PATH
+# The agent and authz-policy-admin against their charts, with the helm on PATH
 go test -count=1 -tags charttest -run TestChart ./components/authz-agent/
+go test -count=1 -tags charttest -run TestChart ./components/authz-policy-admin/
 ```
 
 ### Integration test suite
 
 Runs the Testify suite as a Job inside a kind cluster, against the Helm chart.
 This is the check CI runs (`.github/workflows/integration-tests.yaml`).
-Requires Docker, `kind`, `kubectl`, `helm`, and `curl`.
+Requires Docker, `kind`, `kubectl`, `helm`, `curl`, and `jq`.
 
 ```sh
 make e2e          # cluster, images, harness, chart, suite, storage check

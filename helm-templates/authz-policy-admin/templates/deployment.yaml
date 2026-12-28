@@ -1,124 +1,254 @@
-# authz-policy-admin, the policy stub (authz-agent-ADR-0073).
+{{- include "authz-policy-admin.validateValues" . -}}
+# authz-policy-admin, the policy administration service (ADR-0108, ADR-0111).
 #
-# Serves the v3 config API from policies uploaded over its own control surface,
-# so a team with no other policy source can still feed authz-agent through the
-# production pull path: the agent's AUTHZ_PAP_CLIENT_SOURCE_URL points at this
-# chart's Service.
+# Serves the policy management and v1/v3/v4 distribution APIs from PostgreSQL
+# (ADR-0109) with pre-routing JWT authentication and RBAC enforcement on every
+# /access/* route (ADR-0111). Point authz-agent's AUTHZ_PAP_CLIENT_SOURCE_URL
+# at this chart's Service (http://authz-policy-admin:18090 with chart defaults).
 #
-# NOT a production component: the control surface has no authentication at all,
-# so anything able to reach this Service, or the internal gateway the chart
-# registers it on, can replace the authorization policy set of every agent
-# pulling from it.
-#
-# The stub keeps its state in its PostgreSQL database (authz-agent-ADR-0109),
-# so its replicas serve the same content and can roll one after another between
-# releases without schema-barrier migrations (see spec.strategy and README.md).
+# Fail-closed upgrade from pre-Stage-6 unauthenticated deployments: because
+# this Deployment uses RollingUpdate and the Service selects old and new Pods
+# by name, upgrading in place across the authentication boundary would keep
+# routing writes to unauthenticated Pods while new Pods wait for JWKS and
+# tenant-manager readiness. Quiesce traffic and scale pre-Stage-6 replicas to
+# REPLICAS=0 (or perform a clean reinstall) before deploying Stage 6, and never
+# roll back to an unauthenticated pre-Stage-6 image where untrusted callers can
+# reach the Service or gateway. See components/authz-policy-admin/README.md for
+# persisted-tenant inventory and schema-barrier upgrade procedures.
+{{- $tmEnabled := eq (include "authz-policy-admin.tenantManagerEnabled" .) "true" }}
+{{- $mode := include "authz-policy-admin.m2mAuthMode" . }}
+{{- $k8sTokenEnabled := eq (include "authz-policy-admin.kubernetesTokenEnabled" .) "true" }}
+{{- $hasProjectedTokens := or $k8sTokenEnabled (and $tmEnabled (ne $mode "legacy")) }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: '{{ .Values.SERVICE_NAME }}'
+  name: {{ .Values.SERVICE_NAME | quote }}
   labels:
-    name: '{{ .Values.SERVICE_NAME }}'
-    app.kubernetes.io/name: '{{ .Values.SERVICE_NAME }}'
-    app.kubernetes.io/instance: '{{ cat .Values.SERVICE_NAME "-" .Values.NAMESPACE | nospace | trunc 63 | trimSuffix "-" }}'
-    app.kubernetes.io/version: '{{ .Values.ARTIFACT_DESCRIPTOR_VERSION }}'
-    app.kubernetes.io/component: 'test-double'
-    app.kubernetes.io/part-of: '{{ .Values.APPLICATION_NAME }}'
-    app.kubernetes.io/managed-by: '{{ .Values.MANAGED_BY }}'
-    app.kubernetes.io/technology: 'go'
+    name: {{ .Values.SERVICE_NAME | quote }}
+    app.kubernetes.io/name: {{ .Values.SERVICE_NAME | quote }}
+    app.kubernetes.io/instance: {{ cat .Values.SERVICE_NAME "-" .Values.NAMESPACE | nospace | trunc 63 | trimSuffix "-" | quote }}
+    app.kubernetes.io/version: {{ .Values.ARTIFACT_DESCRIPTOR_VERSION | quote }}
+    app.kubernetes.io/component: "policy-admin"
+    app.kubernetes.io/part-of: {{ .Values.APPLICATION_NAME | quote }}
+    app.kubernetes.io/managed-by: {{ .Values.MANAGED_BY | quote }}
+    app.kubernetes.io/technology: "go"
     {{- if .Values.DEPLOYMENT_SESSION_ID }}
-    deployment.netcracker.com/sessionId: '{{ .Values.DEPLOYMENT_SESSION_ID }}'
+    deployment.netcracker.com/sessionId: {{ .Values.DEPLOYMENT_SESSION_ID | quote }}
     {{- end }}
 spec:
-  # REPLICAS 0 stops the stub; without REPLICAS it runs one Pod.
-  replicas: {{ if kindIs "invalid" .Values.REPLICAS }}1{{ else }}{{ .Values.REPLICAS }}{{ end }}
+  # REPLICAS 0 stops the service; without REPLICAS it runs one Pod.
+  replicas: {{ if kindIs "invalid" .Values.REPLICAS }}1{{ else }}{{ .Values.REPLICAS | int }}{{ end }}
   strategy:
     # A new Pod applies schema migrations before reporting /ready=200. Releases
-    # without schema-barrier migrations can roll in place; upgrades or rollbacks
-    # across a schema-barrier migration (such as 20261222000001_v4_policysets_size;
-    # cross-release mixed-version policy tracked in issue #500) require quiescing
-    # writes and draining pre-migration replicas first (see README.md).
+    # without schema-barrier migrations can roll in place once already running
+    # authenticated Stage 6+; upgrades from pre-Stage-6 unauthenticated Pods or
+    # across a schema-barrier migration require quiescing traffic first (see
+    # components/authz-policy-admin/README.md).
     type: RollingUpdate
   selector:
     matchLabels:
-      name: '{{ .Values.SERVICE_NAME }}'
+      name: {{ .Values.SERVICE_NAME | quote }}
   template:
     metadata:
+      annotations:
+        checksum/providers: {{ include "authz-policy-admin.providersJSON" . | sha256sum | quote }}
       labels:
-        name: '{{ .Values.SERVICE_NAME }}'
-        app.kubernetes.io/name: '{{ .Values.SERVICE_NAME }}'
-        app.kubernetes.io/instance: '{{ cat .Values.SERVICE_NAME "-" .Values.NAMESPACE | nospace | trunc 63 | trimSuffix "-" }}'
-        app.kubernetes.io/version: '{{ .Values.ARTIFACT_DESCRIPTOR_VERSION }}'
-        app.kubernetes.io/component: 'test-double'
-        app.kubernetes.io/part-of: '{{ .Values.APPLICATION_NAME }}'
-        app.kubernetes.io/technology: 'go'
+        name: {{ .Values.SERVICE_NAME | quote }}
+        app.kubernetes.io/name: {{ .Values.SERVICE_NAME | quote }}
+        app.kubernetes.io/instance: {{ cat .Values.SERVICE_NAME "-" .Values.NAMESPACE | nospace | trunc 63 | trimSuffix "-" | quote }}
+        app.kubernetes.io/version: {{ .Values.ARTIFACT_DESCRIPTOR_VERSION | quote }}
+        app.kubernetes.io/component: "policy-admin"
+        app.kubernetes.io/part-of: {{ .Values.APPLICATION_NAME | quote }}
+        app.kubernetes.io/technology: "go"
     spec:
-      # No serviceAccountName and no token mounted: the stub calls no
-      # Kubernetes API.
+      serviceAccountName: {{ .Values.SERVICE_NAME | quote }}
+      # Never auto-mount the default ServiceAccount token (ADR-0094 R31).
+      # Projected tokens for API-server JWKS or outbound M2M calls are mounted
+      # explicitly below only when enabled.
       automountServiceAccountToken: false
       # Kubernetes would otherwise pass the address of the Service
-      # authz-policy-admin as AUTHZ_POLICY_ADMIN_PORT=tcp://..., the name of a
-      # setting of the stub, which then refuses to start.
+      # authz-policy-admin as AUTHZ_POLICY_ADMIN_PORT=tcp://..., which stops
+      # start-time configuration validation.
       enableServiceLinks: false
       # No runAsUser: on OpenShift the restricted SCC assigns the Pod a uid from
       # the namespace range and rejects a pinned one.
       securityContext:
         runAsNonRoot: true
       volumes:
-        # The connection properties of the database, in the layout of the
-        # DBaaS Operator: metadata.json and connectionProperties.json. Not
-        # optional: a Pod without them cannot reach its database, so it waits
-        # in ContainerCreating until the Secret exists. Mode 0444: the Pod sets
-        # no fsGroup, so the files belong to root, and the container's
-        # non-root user reads them through the permission bits for others.
+        # Database connection properties in the layout of the DBaaS Operator:
+        # metadata.json and connectionProperties.json.
         - name: database
           secret:
-            secretName: '{{ include "authz-policy-admin.databaseSecret" . }}'
+            secretName: {{ include "authz-policy-admin.databaseSecret" . | quote }}
             defaultMode: 292
+        # Trusted JWT providers (ADR-0104, ADR-0105), mounted as a directory.
+        - name: providers
+          configMap:
+            name: {{ printf "%v-providers" .Values.SERVICE_NAME | quote }}
+        # Optional installation namespace allowlist for Kubernetes token
+        # admission (ADR-0094 R19).
+        - name: topology
+          configMap:
+            name: topology
+            optional: true
+        # CA trust bundle projected into /tmp/cert for qubership-core-base's
+        # entrypoint on both Kubernetes and OpenShift (ADR-0106 R2, R4, R5).
+        # kube-root-ca.crt is listed last so it takes precedence over any
+        # colliding key in SSL_SECRET.
+        - name: ca-certificates
+          projected:
+            defaultMode: 292
+            sources:
+              {{- if .Values.SSL_SECRET }}
+              - secret:
+                  name: {{ .Values.SSL_SECRET | quote }}
+              {{- end }}
+              - configMap:
+                  name: kube-root-ca.crt
+                  items:
+                    - key: ca.crt
+                      path: kube-root-ca.crt
+        {{- if and $tmEnabled (eq $mode "legacy") }}
+        # OAuth2 client credentials for outbound tenant-manager calls in legacy
+        # mode (ADR-0096 R20, ADR-0111 R5).
+        - name: client-credentials
+          secret:
+            secretName: {{ printf "%v-client-credentials" .Values.SERVICE_NAME | quote }}
+            defaultMode: 292
+        {{- end }}
+        {{- if $hasProjectedTokens }}
+        # Projected ServiceAccount tokens under /var/run/secrets/tokens
+        # (ADR-0094 R26, ADR-0096 R20, ADR-0105 R6).
+        - name: projected-tokens
+          projected:
+            defaultMode: 292
+            sources:
+              {{- if $k8sTokenEnabled }}
+              - serviceAccountToken:
+                  path: apiserver/token
+                  expirationSeconds: 1200
+              {{- end }}
+              {{- if and $tmEnabled (ne $mode "legacy") }}
+              - serviceAccountToken:
+                  path: netcracker/token
+                  audience: netcracker
+                  expirationSeconds: 1200
+              {{- end }}
+        {{- end }}
+        # Writable paths required by qubership-core-base entrypoint when
+        # rebuilding system CA roots under readOnlyRootFilesystem (ADR-0106 R8).
+        - name: tmp
+          emptyDir: {}
+        - name: etc-env
+          emptyDir: {}
+        - name: app-nss
+          emptyDir: {}
+        - name: app-ncdiag
+          emptyDir: {}
+        - name: etc-ssl-certs
+          emptyDir: {}
+        - name: ca-certificates-share
+          emptyDir: {}
       containers:
-        - name: '{{ .Values.SERVICE_NAME }}'
-          image: '{{ .Values.IMAGE_REPOSITORY }}:{{ .Values.TAG }}'
-          imagePullPolicy: '{{ .Values.IMAGE_PULL_POLICY }}'
+        - name: {{ .Values.SERVICE_NAME | quote }}
+          image: {{ printf "%v:%v" .Values.IMAGE_REPOSITORY .Values.TAG | quote }}
+          imagePullPolicy: {{ .Values.IMAGE_PULL_POLICY | quote }}
           ports:
             - name: web
-              containerPort: {{ .Values.AUTHZ_POLICY_ADMIN_PORT }}
+              containerPort: {{ .Values.AUTHZ_POLICY_ADMIN_PORT | int }}
               protocol: TCP
-            # The probes and the metrics.
+            # Probes and Prometheus metrics.
             - name: internal
               containerPort: 8181
               protocol: TCP
           env:
             - name: LOG_LEVEL
-              value: '{{ .Values.LOG_LEVEL }}'
+              value: {{ .Values.LOG_LEVEL | quote }}
             - name: AUTHZ_POLICY_ADMIN_PORT
               value: {{ .Values.AUTHZ_POLICY_ADMIN_PORT | int64 | quote }}
-            # null leaves the variable out, and the stub takes the tenant
-            # named default.
+            # null leaves the variable out so the service defaults to "default".
             {{- if not (kindIs "invalid" .Values.AUTHZ_DEFAULT_TENANT) }}
             - name: AUTHZ_DEFAULT_TENANT
-              value: {{ .Values.AUTHZ_DEFAULT_TENANT | quote }}
+              value: {{ include "authz-policy-admin.escapeEnv" .Values.AUTHZ_DEFAULT_TENANT | quote }}
             {{- end }}
-            # The service whose database the DBaaS client looks up: the
-            # microserviceName and the namespace of its classifier. The
-            # client refuses to start without either.
+            {{- if not (kindIs "invalid" .Values.AUTHZ_TENANT_ADMIN_ROLE) }}
+            - name: AUTHZ_TENANT_ADMIN_ROLE
+              value: {{ include "authz-policy-admin.escapeEnv" .Values.AUTHZ_TENANT_ADMIN_ROLE | quote }}
+            {{- end }}
+            {{- if not (kindIs "invalid" .Values.AUTHZ_POLICY_MANAGER_ROLES) }}
+            - name: AUTHZ_POLICY_MANAGER_ROLES
+              value: {{ include "authz-policy-admin.escapeEnv" .Values.AUTHZ_POLICY_MANAGER_ROLES | quote }}
+            {{- end }}
+            - name: AUTHZ_TENANT_MANAGER_URL
+              value: {{ include "authz-policy-admin.escapeEnv" (include "authz-policy-admin.tenantManagerURL" .) | quote }}
+            {{- if $tmEnabled }}
+            - name: M2M_AUTH_MODE
+              value: {{ $mode | quote }}
+            {{- if eq $mode "legacy" }}
+            - name: AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL
+              value: {{ include "authz-policy-admin.escapeEnv" (include "authz-policy-admin.clientCredentialsTokenURL" .) | quote }}
+            - name: AUTHZ_CLIENT_CREDENTIALS_CLIENT_ID_FILE
+              value: "/etc/secret/username"
+            - name: AUTHZ_CLIENT_CREDENTIALS_CLIENT_SECRET_FILE
+              value: "/etc/secret/password"
+            {{- if not (kindIs "invalid" .Values.AUTHZ_CLIENT_CREDENTIALS_RENEW_BEFORE_SECONDS) }}
+            - name: AUTHZ_CLIENT_CREDENTIALS_RENEW_BEFORE_SECONDS
+              value: {{ .Values.AUTHZ_CLIENT_CREDENTIALS_RENEW_BEFORE_SECONDS | int64 | quote }}
+            {{- end }}
+            {{- end }}
+            {{- end }}
+            {{- if .Values.SSL_SECRET }}
+            - name: {{ printf "CERTIFICATE_BUNDLE_%v_MD5SUM" .Values.SSL_SECRET | quote }}
+              value: {{ include "authz-policy-admin.escapeEnv" (.Values.CERTIFICATE_BUNDLE_MD5SUM | default "") | quote }}
+            {{- end }}
+            # DBaaS classifier and Kubernetes namespace allowlist fallback.
             - name: MICROSERVICE_NAME
-              value: '{{ .Values.SERVICE_NAME }}'
+              value: {{ .Values.SERVICE_NAME | quote }}
             - name: MICROSERVICE_NAMESPACE
               valueFrom:
                 fieldRef:
                   fieldPath: metadata.namespace
           volumeMounts:
-            # The DBaaS client reads every directory under
-            # /etc/secrets/dbaas-secrets and finds the database by the
-            # classifier in its metadata.json, not by the directory name.
+            # The DBaaS client scans every directory under
+            # /etc/secrets/dbaas-secrets by classifier in metadata.json.
             - name: database
-              mountPath: '/etc/secrets/dbaas-secrets/{{ include "authz-policy-admin.databaseSecret" . }}'
+              mountPath: {{ printf "/etc/secrets/dbaas-secrets/%s" (include "authz-policy-admin.databaseSecret" .) | quote }}
               readOnly: true
-          # The internal port answers /health from the start, while the stub
-          # waits for its database, for the migration lock, and for its
-          # migrations; /ready answers 200 only after them (ADR-0109 R14, R15).
-          # A database that is unreachable for a long time therefore keeps the
-          # Pod unready, not restarting.
+            - name: providers
+              mountPath: /etc/authz/providers
+              readOnly: true
+            - name: topology
+              mountPath: /etc/topology
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+            - name: ca-certificates
+              mountPath: /tmp/cert
+              readOnly: true
+            {{- if and $tmEnabled (eq $mode "legacy") }}
+            - name: client-credentials
+              mountPath: /etc/secret
+              readOnly: true
+            {{- end }}
+            {{- if $hasProjectedTokens }}
+            - name: projected-tokens
+              mountPath: /var/run/secrets/tokens
+              readOnly: true
+            {{- end }}
+            - name: etc-env
+              mountPath: /etc/env
+            - name: app-nss
+              mountPath: /app/nss
+            - name: app-ncdiag
+              mountPath: /app/ncdiag
+            - name: etc-ssl-certs
+              mountPath: /etc/ssl/certs
+            - name: ca-certificates-share
+              mountPath: /usr/local/share/ca-certificates
+          # /health answers while the process serves; /ready answers 200 only
+          # after database migrations, public listener bind, required JWKS
+          # sources, and default-tenant resolution all succeed (ADR-0109 R14,
+          # ADR-0091 R14/R17, ADR-0111 R5).
           startupProbe:
             httpGet:
               path: /health
@@ -140,24 +270,20 @@ spec:
             timeoutSeconds: 3
           resources:
             requests:
-              cpu: '{{ .Values.CPU_REQUEST }}'
-              memory: '{{ .Values.MEMORY_REQUEST }}'
-              ephemeral-storage: '{{ .Values.AUTHZ_POLICY_ADMIN_EPHEMERAL_STORAGE_REQUEST }}'
+              cpu: {{ .Values.CPU_REQUEST | toJson }}
+              memory: {{ .Values.MEMORY_REQUEST | quote }}
+              ephemeral-storage: {{ .Values.AUTHZ_POLICY_ADMIN_EPHEMERAL_STORAGE_REQUEST | toJson }}
             limits:
-              cpu: '{{ .Values.CPU_LIMIT }}'
-              memory: '{{ .Values.MEMORY_LIMIT }}'
-              ephemeral-storage: '{{ .Values.AUTHZ_POLICY_ADMIN_EPHEMERAL_STORAGE_LIMIT }}'
+              cpu: {{ .Values.CPU_LIMIT | toJson }}
+              memory: {{ .Values.MEMORY_LIMIT | quote }}
+              ephemeral-storage: {{ .Values.AUTHZ_POLICY_ADMIN_EPHEMERAL_STORAGE_LIMIT | toJson }}
           securityContext:
             allowPrivilegeEscalation: false
             {{- if eq .Values.PAAS_PLATFORM "KUBERNETES" }}
             runAsGroup: 10001
             {{- end }}
-            # Read-only on Kubernetes only, as on the platform's charts. Safe at
-            # any value: the stub writes no file, and the base image's
-            # entrypoint rebuilds the CA store only when it finds certificate
-            # files under /tmp/cert or the service-account mount, neither of
-            # which this Pod has.
-            readOnlyRootFilesystem: {{ and .Values.READONLY_CONTAINER_FILE_SYSTEM_ENABLED (eq .Values.PAAS_PLATFORM "KUBERNETES") }}
+            # Read-only on Kubernetes only, as on the platform's charts.
+            readOnlyRootFilesystem: {{ and .Values.READONLY_CONTAINER_FILE_SYSTEM_ENABLED (eq .Values.PAAS_PLATFORM "KUBERNETES") | toJson }}
             seccompProfile:
               type: RuntimeDefault
             capabilities:

@@ -16,6 +16,11 @@
         "name": "ROLE_ADMINISTRATOR",
         "composite": false,
         "clientRole": false
+      },
+      {
+        "name": "ROLE_TENANT-ADMIN",
+        "composite": false,
+        "clientRole": false
       }
     ]
   },
@@ -30,7 +35,24 @@
       "standardFlowEnabled": false,
       "implicitFlowEnabled": false,
       "serviceAccountsEnabled": false,
-      "protocol": "openid-connect"
+      "protocol": "openid-connect",
+      "protocolMappers": [
+        {
+          "name": "tenant-id",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-attribute-mapper",
+          "consentRequired": false,
+          "config": {
+            "user.attribute": "tenant-id",
+            "claim.name": "tenant-id",
+            "jsonType.label": "String",
+            "id.token.claim": "true",
+            "access.token.claim": "true",
+            "userinfo.token.claim": "true",
+            "multivalued": "false"
+          }
+        }
+      ]
     }
   ],
   "users": [
@@ -41,6 +63,70 @@
       "emailVerified": true,
       "firstName": "Admin",
       "lastName": "User",
+      "credentials": [
+        {
+          "type": "password",
+          "value": "password",
+          "temporary": false
+        }
+      ],
+      "realmRoles": [
+        "ROLE_ADMINISTRATOR"
+      ]
+    },
+    {
+      "username": "tenant-admin",
+      "email": "tenant-admin@example.com",
+      "enabled": true,
+      "emailVerified": true,
+      "firstName": "Tenant",
+      "lastName": "Admin",
+      "attributes": {
+        "tenant-id": [
+          "0d9e8f7a-6b5c-4d3e-2f1a-0b9c8d7e6f5a"
+        ]
+      },
+      "credentials": [
+        {
+          "type": "password",
+          "value": "password",
+          "temporary": false
+        }
+      ],
+      "realmRoles": [
+        "ROLE_TENANT-ADMIN"
+      ]
+    },
+    {
+      "username": "tenant-admin-no-claim",
+      "email": "tenant-admin-no-claim@example.com",
+      "enabled": true,
+      "emailVerified": true,
+      "firstName": "Tenant",
+      "lastName": "AdminNoClaim",
+      "credentials": [
+        {
+          "type": "password",
+          "value": "password",
+          "temporary": false
+        }
+      ],
+      "realmRoles": [
+        "ROLE_TENANT-ADMIN"
+      ]
+    },
+    {
+      "username": "tenant-user",
+      "email": "tenant-user@example.com",
+      "enabled": true,
+      "emailVerified": true,
+      "firstName": "Tenant",
+      "lastName": "User",
+      "attributes": {
+        "tenant-id": [
+          "0d9e8f7a-6b5c-4d3e-2f1a-0b9c8d7e6f5a"
+        ]
+      },
       "credentials": [
         {
           "type": "password",

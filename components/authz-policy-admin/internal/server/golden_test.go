@@ -25,6 +25,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"authz-agent/components/authz-policy-admin/internal/access"
 )
 
 var updateGolden = flag.Bool("update", false, "rewrite testdata/golden from the responses of this run")
@@ -42,6 +44,8 @@ type goldenRequest struct {
 	body   string
 	// noAuth sends the request without an Authorization header.
 	noAuth bool
+	// authHeader, when non-empty, overrides the default test Authorization header.
+	authHeader string
 	// contentEncoding, when set, is sent as the Content-Encoding header. The
 	// body is sent as it is either way.
 	contentEncoding string
@@ -105,7 +109,8 @@ func goldenRequests() []goldenRequest {
 		{name: "api-version", method: http.MethodGet, path: "/api-version", noAuth: true, contract: matches},
 		{name: "post-api-version", method: http.MethodPost, path: "/api-version", noAuth: true, contract: unrouted},
 		{name: "export-policy-sets-empty", method: http.MethodGet, path: exportPath, contract: matches},
-		{name: "get-the-default-tenant", method: http.MethodGet, path: defaultTenantPath, noAuth: true, contract: matches},
+		{name: "get-the-default-tenant", method: http.MethodGet, path: defaultTenantPath, contract: matches},
+		{name: "get-the-default-tenant-without-authorization", method: http.MethodGet, path: defaultTenantPath, noAuth: true, contract: breaksSecurity},
 		{name: "post-the-default-tenant", method: http.MethodPost, path: defaultTenantPath, contract: unrouted},
 		{name: "v3-policy-sets-without-authorization", method: http.MethodGet, path: "/access/v3/config/policySets", noAuth: true, contract: breaksSecurity},
 		{name: "v4-policy-sets-without-authorization", method: http.MethodGet, path: "/access/v4/config/policySets", noAuth: true, contract: breaksSecurity},
@@ -146,6 +151,15 @@ func goldenRequests() []goldenRequest {
 			tenant: "tenant-b", contract: matches},
 		{name: "get-policies-of-a-tenant-of-129-bytes", method: http.MethodGet,
 			path: policiesPath + "billing?tenant_id=" + strings.Repeat("t", 129), contract: matches},
+		{name: "put-policies-caller-not-allowed", method: http.MethodPut, path: policiesPath + "billing",
+			body: `[]`, authHeader: testReadonlyAuthHeader(), contract: matches},
+		{name: "put-policies-caller-tenant-mismatch", method: http.MethodPut, path: policiesPath + "billing?tenant_id=other",
+			body: `[]`, authHeader: "Bearer " + testSignToken(map[string]any{
+				"tenant-id":    "tenant-a",
+				"realm_access": map[string]any{"roles": []string{access.DefaultTenantAdminRole}},
+			}), contract: matches},
+		{name: "put-policies-conflicting-tenant-params", method: http.MethodPut, path: policiesPath + "billing?tenant_id=a&tenant_id=b",
+			body: `[]`, contract: matches},
 
 		{name: "v3-policy-sets", method: http.MethodGet, path: "/access/v3/config/policySets", contract: matches},
 		{name: "v3-policy-sets-filtered-invoice", method: http.MethodGet, path: "/access/v3/config/policySets?resource_types=Invoice", contract: matches},
@@ -493,8 +507,10 @@ func goldenRequests() []goldenRequest {
 // carries Content-Type: application/json unless contentType says otherwise.
 func send(mux http.Handler, r goldenRequest) *httptest.ResponseRecorder {
 	req := httptest.NewRequest(r.method, r.path, strings.NewReader(r.body))
-	if !r.noAuth {
-		req.Header.Set("Authorization", "Bearer test")
+	if r.authHeader != "" {
+		req.Header.Set("Authorization", r.authHeader)
+	} else if !r.noAuth {
+		req.Header.Set("Authorization", testAuthHeader())
 	}
 	switch {
 	case r.contentType == "-":

@@ -197,7 +197,7 @@ func TestRestart_ServesWhatTheDatabaseHolds(t *testing.T) {
 func TestWrites_TakeEffectOneAfterTheOther(t *testing.T) {
 	config := migratedDatabase(t)
 	const rule = `"id":"11111111-1111-1111-1111-111111111111","roles":["ROLE_ADMIN"]}]`
-	first := New(poolOn(t, config), discardLog{}, "acme")
+	first := newServer(t, poolOn(t, config), discardLog{}, "acme")
 	read, release := make(chan struct{}), make(chan struct{})
 	first.st.afterRead = func() {
 		close(read)
@@ -399,7 +399,7 @@ func TestRoutes_AStoreErrorAnswers500WithoutItsText(t *testing.T) {
 				t.Cleanup(cancel)
 			}
 			log := &recordLog{}
-			mux := handlerWithContext(t, ctx, New(failure.open(t), log, "acme").PublicPort())
+			mux := handlerWithContext(t, ctx, newServer(t, failure.open(t), log, "acme").PublicPort())
 			answerStoreFailure(t, mux, log, northboundStoreRoutes, v3StoreRoutes, failure.logHas)
 		})
 	}

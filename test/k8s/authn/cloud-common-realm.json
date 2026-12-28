@@ -25,6 +25,16 @@
         "name": "ROLE_M2M",
         "composite": false,
         "clientRole": false
+      },
+      {
+        "name": "ROLE_POLICY_MANAGER",
+        "composite": false,
+        "clientRole": false
+      },
+      {
+        "name": "ROLE_TENANT-ADMIN",
+        "composite": false,
+        "clientRole": false
       }
     ]
   },
@@ -49,13 +59,37 @@
           "config": {
             "included.client.audience": "test-app",
             "id.token.claim": "true",
-            "access.token.claim": "true"  
+            "access.token.claim": "true"
           }
         }
       ]
+    },
+    {
+      "clientId": "test-m2m-readonly-client",
+      "enabled": true,
+      "clientAuthenticatorType": "client-secret",
+      "secret": "test-m2m-readonly-secret",
+      "publicClient": false,
+      "directAccessGrantsEnabled": false,
+      "standardFlowEnabled": false,
+      "implicitFlowEnabled": false,
+      "serviceAccountsEnabled": true,
+      "protocol": "openid-connect"
     }
   ],
   "users": [
+    {
+      "username": "service-account-test-app-client",
+      "enabled": true,
+      "serviceAccountClientId": "test-app-client",
+      "realmRoles": ["ROLE_M2M", "ROLE_POLICY_MANAGER"]
+    },
+    {
+      "username": "service-account-test-m2m-readonly-client",
+      "enabled": true,
+      "serviceAccountClientId": "test-m2m-readonly-client",
+      "realmRoles": ["ROLE_M2M"]
+    },
     {
       "username": "admin",
       "email": "admin@example.com",

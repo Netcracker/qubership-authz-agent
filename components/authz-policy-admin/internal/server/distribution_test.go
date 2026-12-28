@@ -105,7 +105,7 @@ func TestV3Cache_SingleflightCoalesces100ConcurrentRequests(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			config := migratedDatabase(t)
-			srv := New(poolOn(t, config), discardLog{}, "acme")
+			srv := newServer(t, poolOn(t, config), discardLog{}, "acme")
 			var rebuilds atomic.Int64
 			if tc.name == "policySets" {
 				srv.policySetsCache.onRebuild = func() { rebuilds.Add(1) }
@@ -195,7 +195,7 @@ func TestV3Cache_SingleflightCoalesces100ConcurrentRequests(t *testing.T) {
 func TestV3Cache_EdgeCasesAndConcurrency(t *testing.T) {
 	t.Run("write committing mid-rebuild triggers fresh rebuild and newer snapshot is never replaced", func(t *testing.T) {
 		config := migratedDatabase(t)
-		srv := New(poolOn(t, config), discardLog{}, "acme")
+		srv := newServer(t, poolOn(t, config), discardLog{}, "acme")
 		var rebuilds atomic.Int64
 		srv.policySetsCache.onRebuild = func() { rebuilds.Add(1) }
 		mux := handlerFor(t, srv.PublicPort())
@@ -510,7 +510,7 @@ func TestV3_CachedSnapshotIsNotServedWhenCollectionStateUnreadable(t *testing.T)
 	config := migratedDatabase(t)
 	var failOpen atomic.Bool
 	baseOpen := poolOn(t, config)
-	srv := New(func(ctx context.Context) (*bun.DB, error) {
+	srv := newServer(t, func(ctx context.Context) (*bun.DB, error) {
 		if failOpen.Load() {
 			return nil, errors.New("database unreachable after warm")
 		}
@@ -989,7 +989,7 @@ func TestCollectionSizes_RandomizedWriteSequenceMatchesExactV3Bytes(t *testing.T
 func TestCollectionSizes_R13LimitEnforcementAndR17Exemption(t *testing.T) {
 	t.Run("policySets exact boundary, 1-byte-over refusal, multi-tenant growth refusal, and R17 deactivation", func(t *testing.T) {
 		config := migratedDatabase(t)
-		srv := New(poolOn(t, config), discardLog{}, "acme")
+		srv := newServer(t, poolOn(t, config), discardLog{}, "acme")
 		mux := handlerFor(t, srv.PublicPort())
 
 		// Measure exact v3 response size of one active policy set in tenant t1.
@@ -1123,7 +1123,7 @@ func TestCollectionSizes_R13LimitEnforcementAndR17Exemption(t *testing.T) {
 
 	t.Run("pips exact boundary, 1-byte-over refusal across write routes, and R17 removal exemption", func(t *testing.T) {
 		config := migratedDatabase(t)
-		srv := New(poolOn(t, config), discardLog{}, "acme")
+		srv := newServer(t, poolOn(t, config), discardLog{}, "acme")
 		mux := handlerFor(t, srv.PublicPort())
 
 		const pip1 = `[{"name":"subject.one","pipType":"TOKEN","claim":"c1"}]`
@@ -1173,7 +1173,7 @@ func TestCollectionSizes_R13LimitEnforcementAndR17Exemption(t *testing.T) {
 func TestPIPs_CorruptionTolerantDeletionReconcilesCounters(t *testing.T) {
 	t.Run("DELETE /access/v1/pip/delete/{name} removes corrupt API-created PIP and leaves exact zero counters", func(t *testing.T) {
 		config := migratedDatabase(t)
-		srv := New(poolOn(t, config), discardLog{}, "acme")
+		srv := newServer(t, poolOn(t, config), discardLog{}, "acme")
 		mux := handlerFor(t, srv.PublicPort())
 
 		const pipBody = `[{"name":"subject.corrupt","pipType":"TOKEN","claim":"c1"}]`
@@ -1224,7 +1224,7 @@ func TestPIPs_CorruptionTolerantDeletionReconcilesCounters(t *testing.T) {
 
 	t.Run("DELETE domainPIPs removes corrupt API-created PIP and tolerates unrelated corrupt sibling", func(t *testing.T) {
 		config := migratedDatabase(t)
-		srv := New(poolOn(t, config), discardLog{}, "acme")
+		srv := newServer(t, poolOn(t, config), discardLog{}, "acme")
 		mux := handlerFor(t, srv.PublicPort())
 
 		if rec := request(t, mux, http.MethodPost, pipsPath+"d1",
@@ -1749,7 +1749,7 @@ func TestV3PIPsUpgradeReconcilesCountersForOtherTenants(t *testing.T) {
 		if newT1 <= oldT1 {
 			t.Fatalf("expected growth: old=%d new=%d", oldT1, newT1)
 		}
-		srv := New(poolOn(t, config), discardLog{}, "t2")
+		srv := newServer(t, poolOn(t, config), discardLog{}, "t2")
 		mux := handlerFor(t, srv.PublicPort())
 
 		// Set MaxCollectionBytes strictly between old-counter projection and true reconciled projection:
@@ -1776,7 +1776,7 @@ func TestV3PIPsUpgradeReconcilesCountersForOtherTenants(t *testing.T) {
 		if newT1 >= oldT1 {
 			t.Fatalf("expected shrink: old=%d new=%d", oldT1, newT1)
 		}
-		srv := New(poolOn(t, config), discardLog{}, "t2")
+		srv := newServer(t, poolOn(t, config), discardLog{}, "t2")
 		mux := handlerFor(t, srv.PublicPort())
 
 		// Set MaxCollectionBytes strictly between true reconciled projection and stale oversized projection:
@@ -1812,7 +1812,7 @@ func TestMigrationReconcile_InvalidatesPrewarmedV3Caches(t *testing.T) {
 		sqlID, `{"combiningAlgorithm":"DENY_UNLESS_PERMIT","domain":"","name":"S","policySetId":"`+staleID+`","status":"ACTIVE","target":"true","type":"DEFAULT"}`)
 	exec(t, config, `UPDATE collection_state SET revision = 0, last_modified = '2026-01-01T00:00:00Z'`)
 
-	srv := New(poolOn(t, config), discardLog{}, "t1")
+	srv := newServer(t, poolOn(t, config), discardLog{}, "t1")
 	mux := handlerFor(t, srv.PublicPort())
 
 	// Seed simulated pre-upgrade stale snapshots at snapRev=0 into both caches (representing an
@@ -1928,7 +1928,7 @@ func TestV3Distribution_SnapshotHeaderAndFilteredLimits(t *testing.T) {
 
 	t.Run("resource_types count over 1000 and filtered response over MaxCollectionBytes answer 400 LIMIT_EXCEEDED (ADR-0110 R16)", func(t *testing.T) {
 		config := migratedDatabase(t)
-		srv := New(poolOn(t, config), discardLog{}, "acme")
+		srv := newServer(t, poolOn(t, config), discardLog{}, "acme")
 		mux := handlerFor(t, srv.PublicPort())
 
 		if rec := request(t, mux, http.MethodPut, policiesPath+"billing", billingPolicies); rec.Code != http.StatusOK {

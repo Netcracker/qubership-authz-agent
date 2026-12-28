@@ -16,6 +16,8 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"io"
@@ -51,12 +53,34 @@ import (
 func TestMain(m *testing.M) {
 	switch os.Getenv("POLICY_ADMIN_TEST_RUN_MAIN") {
 	case "1":
-		main()
-		os.Exit(0)
+		os.Exit(runMainHarness())
 	case "signal":
 		os.Exit(runSignalHarness())
 	}
 	pgtest.Main(m)
+}
+
+func harnessStartPaths() startPaths {
+	paths := defaultStartPaths
+	if v := os.Getenv("POLICY_ADMIN_TEST_PROVIDERS_DIR"); v != "" {
+		paths.providersDir = v
+	}
+	if v := os.Getenv("POLICY_ADMIN_TEST_TOPOLOGY_FILE"); v != "" {
+		paths.topologyFile = v
+	}
+	if v := os.Getenv("POLICY_ADMIN_TEST_TOKEN_FILE"); v != "" {
+		paths.tokenFile = v
+	}
+	return paths
+}
+
+func runMainHarness() int {
+	return runWithSignals(runDeps{
+		openDB:       openDatabase,
+		internalAddr: "0.0.0.0:" + internalPort,
+		paths:        harnessStartPaths(),
+		registerer:   prometheus.DefaultRegisterer,
+	})
 }
 
 func runSignalHarness() int {
@@ -85,7 +109,48 @@ func runSignalHarness() int {
 			}()
 		}
 	}
-	return runWithSignals(openDB, internalAddr, onServer)
+	if caFile := os.Getenv("POLICY_ADMIN_TEST_CA_FILE"); caFile != "" {
+		pemBytes, err := os.ReadFile(caFile)
+		if err != nil {
+			logStop("read POLICY_ADMIN_TEST_CA_FILE: %v", err)
+			return 1
+		}
+		pool := x509.NewCertPool()
+		if !pool.AppendCertsFromPEM(pemBytes) {
+			logStop("parse POLICY_ADMIN_TEST_CA_FILE: no certificates found")
+			return 1
+		}
+		tr := http.DefaultTransport.(*http.Transport).Clone()
+		tr.TLSClientConfig = &tls.Config{RootCAs: pool}
+		http.DefaultTransport = tr
+	}
+	var m2mWatchInterval time.Duration
+	if raw := os.Getenv("POLICY_ADMIN_TEST_M2M_WATCH_INTERVAL"); raw != "" {
+		d, err := time.ParseDuration(raw)
+		if err != nil {
+			logStop("parse POLICY_ADMIN_TEST_M2M_WATCH_INTERVAL: %v", err)
+			return 1
+		}
+		m2mWatchInterval = d
+	}
+	var topologyRefreshInterval time.Duration
+	if raw := os.Getenv("POLICY_ADMIN_TEST_TOPOLOGY_REFRESH_INTERVAL"); raw != "" {
+		d, err := time.ParseDuration(raw)
+		if err != nil {
+			logStop("parse POLICY_ADMIN_TEST_TOPOLOGY_REFRESH_INTERVAL: %v", err)
+			return 1
+		}
+		topologyRefreshInterval = d
+	}
+	return runWithSignals(runDeps{
+		openDB:                  openDB,
+		internalAddr:            internalAddr,
+		paths:                   harnessStartPaths(),
+		registerer:              prometheus.DefaultRegisterer,
+		onPublicServer:          onServer,
+		m2mWatchInterval:        m2mWatchInterval,
+		topologyRefreshInterval: topologyRefreshInterval,
+	})
 }
 
 // reported keeps the level and the text of every line a run wrote.
@@ -208,10 +273,11 @@ func containerDatabase(t *testing.T) database {
 // testPorts returns the ports of build over open, on loopback addresses no
 // socket held a moment ago, with a registry of their own for the metrics of
 // the internal port until t ends.
-func testPorts(t *testing.T, open server.Open, ready *atomic.Bool) []port {
+func testPorts(t *testing.T, open server.Open, tracker *readinessTracker) []port {
 	t.Helper()
 	freshRegistry(t)
-	ports := build(open, settings{publicPort: "18090", defaultTenant: "default"}, ready.Load)
+	dt := staticDefaultTenant("default")
+	ports := build(open, settings{publicPort: "18090", defaultTenantName: "default"}, mainTestGuard(t, dt), dt, tracker.status)
 	for i := range ports {
 		ports[i].addr = freeAddress(t)
 	}
@@ -221,11 +287,11 @@ func testPorts(t *testing.T, open server.Open, ready *atomic.Bool) []port {
 // startInBackground runs start in a goroutine until the test ends, then ends
 // its context and fails the test unless start returns that end within 10s.
 // Called after [records], its cleanup runs before the logger is put back.
-func startInBackground(t *testing.T, ports []port, migrate func(context.Context) error, ready *atomic.Bool) {
+func startInBackground(t *testing.T, ports []port, migrate func(context.Context) error, tracker *readinessTracker) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { done <- start(ctx, ports, migrate, ready) }()
+	go func() { done <- start(ctx, ports, migrate, tracker, nil, nil) }()
 	t.Cleanup(func() {
 		cancel()
 		select {
@@ -246,8 +312,8 @@ func startInBackground(t *testing.T, ports []port, migrate func(context.Context)
 func TestStart_ServesTheInternalPortWhileTheDatabaseIsUnreachable(t *testing.T) {
 	records(t)
 	db := containerDatabase(t)
-	ready := &atomic.Bool{}
-	ports := testPorts(t, db.store, ready)
+	tracker := &readinessTracker{}
+	ports := testPorts(t, db.store, tracker)
 	reachable := make(chan struct{})
 	startInBackground(t, ports, func(ctx context.Context) error {
 		select {
@@ -256,7 +322,7 @@ func TestStart_ServesTheInternalPortWhileTheDatabaseIsUnreachable(t *testing.T) 
 		case <-ctx.Done():
 			return ctx.Err()
 		}
-	}, ready)
+	}, tracker)
 	public, internal := "http://"+ports[0].addr, "http://"+ports[1].addr
 
 	for path, want := range map[string]int{"/health": http.StatusOK, "/ready": http.StatusServiceUnavailable} {
@@ -270,10 +336,11 @@ func TestStart_ServesTheInternalPortWhileTheDatabaseIsUnreachable(t *testing.T) 
 	}
 
 	close(reachable)
-	for _, url := range []string{internal + "/ready", public + "/access/v1/simplifiedPolicies/domainPolicies/billing"} {
-		if got, err := getWithin(url, 5*time.Second, http.StatusOK); err != nil || got != http.StatusOK {
-			t.Errorf("GET %s once the database is prepared = %d, %v, want 200", url, got, err)
-		}
+	if got, err := getWithin(internal+"/ready", 5*time.Second, http.StatusOK); err != nil || got != http.StatusOK {
+		t.Errorf("GET %s once the database is prepared = %d, %v, want 200", internal+"/ready", got, err)
+	}
+	if got, err := getAuthWithin(public+"/access/v1/simplifiedPolicies/domainPolicies/billing", mainTestAuthHeader(), 5*time.Second, http.StatusOK); err != nil || got != http.StatusOK {
+		t.Errorf("GET %s once the database is prepared = %d, %v, want 200", public+"/access/v1/simplifiedPolicies/domainPolicies/billing", got, err)
 	}
 }
 
@@ -281,15 +348,15 @@ func TestStart_ServesTheInternalPortWhileTheDatabaseIsUnreachable(t *testing.T) 
 // names the step, and the public port is never bound.
 func TestStart_StopsWhenTheDatabaseCannotBePrepared(t *testing.T) {
 	records(t)
-	ready := &atomic.Bool{}
-	ports := testPorts(t, nil, ready)
+	tracker := &readinessTracker{}
+	ports := testPorts(t, nil, tracker)
 	err := start(context.Background(), ports, func(context.Context) error {
 		return errors.New("migrate: 20261204000001_stub_tables: up: test failure")
-	}, ready)
+	}, tracker, nil, nil)
 	if err == nil || !strings.Contains(err.Error(), "preparing the database: migrate: 20261204000001_stub_tables") {
 		t.Errorf("start = %v, want the error of the migration", err)
 	}
-	if ready.Load() {
+	if tracker.status().Ready {
 		t.Error("the replica reported ready after a failed migration")
 	}
 	if conn, err := net.Dial("tcp", ports[0].addr); err == nil {
@@ -302,8 +369,8 @@ func TestStart_StopsWhenTheDatabaseCannotBePrepared(t *testing.T) {
 // with that error and closes the internal port.
 func TestStart_ReturnsWhenItsContextEndsWhilePreparingTheDatabase(t *testing.T) {
 	records(t)
-	ready := &atomic.Bool{}
-	ports := testPorts(t, nil, ready)
+	tracker := &readinessTracker{}
+	ports := testPorts(t, nil, tracker)
 	ctx, cancel := context.WithCancel(context.Background())
 	migrating := make(chan struct{})
 	go func() {
@@ -314,7 +381,7 @@ func TestStart_ReturnsWhenItsContextEndsWhilePreparingTheDatabase(t *testing.T) 
 		close(migrating)
 		<-ctx.Done()
 		return ctx.Err()
-	}, ready)
+	}, tracker, nil, nil)
 	if !errors.Is(err, context.Canceled) || !strings.HasPrefix(err.Error(), "preparing the database: ") {
 		t.Errorf("start = %v, want the end of its context while preparing the database", err)
 	}
@@ -329,12 +396,12 @@ func TestStart_ReturnsWhenItsContextEndsWhilePreparingTheDatabase(t *testing.T) 
 // before the start.
 func TestStart_StopsWhenAPortCannotBeBuilt(t *testing.T) {
 	records(t)
-	ready := &atomic.Bool{}
-	ports := testPorts(t, nil, ready)
+	tracker := &readinessTracker{}
+	ports := testPorts(t, nil, tracker)
 	if _, err := server.App(context.Background(), ports[1].spec, logger); err != nil {
 		t.Fatalf("building the internal port before the start: %v", err)
 	}
-	err := start(context.Background(), ports, func(context.Context) error { return nil }, ready)
+	err := start(context.Background(), ports, func(context.Context) error { return nil }, tracker, nil, nil)
 	var registered prometheus.AlreadyRegisteredError
 	if !errors.As(err, &registered) || !strings.HasPrefix(err.Error(), "building the internal port: ") {
 		t.Errorf("start = %v, want a prometheus.AlreadyRegisteredError in an error naming the internal port", err)
@@ -349,8 +416,8 @@ func TestStart_StopsWhenAPortCannotBeBuilt(t *testing.T) {
 // bind error instead.
 func TestStart_BuildsBothPortsBeforeServingEither(t *testing.T) {
 	records(t)
-	ready := &atomic.Bool{}
-	ports := testPorts(t, nil, ready)
+	tracker := &readinessTracker{}
+	ports := testPorts(t, nil, tracker)
 	ports[0].spec.Metrics = true
 	held, err := net.Listen("tcp", ports[1].addr)
 	if err != nil {
@@ -361,7 +428,7 @@ func TestStart_BuildsBothPortsBeforeServingEither(t *testing.T) {
 	err = start(context.Background(), ports, func(context.Context) error {
 		migrated = true
 		return nil
-	}, ready)
+	}, tracker, nil, nil)
 	var registered prometheus.AlreadyRegisteredError
 	if !errors.As(err, &registered) || !strings.HasPrefix(err.Error(), "building the public port: ") {
 		t.Errorf("start = %v, want a prometheus.AlreadyRegisteredError in an error naming the public port", err)
@@ -380,22 +447,28 @@ func TestStart_WarnsWhenARequestOutlastsTheShutdown(t *testing.T) {
 	release := sync.OnceFunc(func() { close(released) })
 	t.Cleanup(release)
 	var once sync.Once
-	ready := &atomic.Bool{}
+	tracker := &readinessTracker{}
 	ports := testPorts(t, func(context.Context) (*bun.DB, error) {
 		once.Do(func() { close(entered) })
 		<-released
 		return nil, errors.New("released at the end of the test")
-	}, ready)
+	}, tracker)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { done <- start(ctx, ports, func(context.Context) error { return nil }, ready) }()
+	go func() { done <- start(ctx, ports, func(context.Context) error { return nil }, tracker, nil, nil) }()
 	if got, err := getWithin("http://"+ports[1].addr+"/ready", 5*time.Second, http.StatusOK); err != nil || got != http.StatusOK {
 		cancel()
 		t.Fatalf("GET /ready = %d, %v, want 200", got, err)
 	}
 	answered := make(chan int, 1)
 	go func() {
-		resp, err := http.Get("http://" + ports[0].addr + "/access/v1/simplifiedPolicies/domainPolicies/billing")
+		req, err := http.NewRequest(http.MethodGet, "http://"+ports[0].addr+"/access/v1/simplifiedPolicies/domainPolicies/billing", nil)
+		if err != nil {
+			answered <- 0
+			return
+		}
+		req.Header.Set("Authorization", mainTestAuthHeader())
+		resp, err := http.DefaultClient.Do(req)
 		if err != nil {
 			answered <- 0
 			return
@@ -436,11 +509,11 @@ func TestStart_WarnsWhenARequestOutlastsTheShutdown(t *testing.T) {
 // a warning.
 func TestStart_ShutsDownWithoutAWarningWhenNoRequestIsInARoute(t *testing.T) {
 	rep := records(t)
-	ready := &atomic.Bool{}
-	ports := testPorts(t, nil, ready)
+	tracker := &readinessTracker{}
+	ports := testPorts(t, nil, tracker)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { done <- start(ctx, ports, func(context.Context) error { return nil }, ready) }()
+	go func() { done <- start(ctx, ports, func(context.Context) error { return nil }, tracker, nil, nil) }()
 	if got, err := getWithin("http://"+ports[1].addr+"/ready", 5*time.Second, http.StatusOK); err != nil || got != http.StatusOK {
 		cancel()
 		t.Fatalf("GET /ready = %d, %v, want 200", got, err)
@@ -464,12 +537,12 @@ func TestStart_ShutsDownWithoutAWarningWhenNoRequestIsInARoute(t *testing.T) {
 // banner stays off.
 func TestStart_PrintsNoStartupBanner(t *testing.T) {
 	records(t)
-	ready := &atomic.Bool{}
-	ports := testPorts(t, nil, ready)
+	tracker := &readinessTracker{}
+	ports := testPorts(t, nil, tracker)
 	stdout := captureStdout(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { done <- start(ctx, ports, func(context.Context) error { return nil }, ready) }()
+	go func() { done <- start(ctx, ports, func(context.Context) error { return nil }, tracker, nil, nil) }()
 	if got, err := getWithin("http://"+ports[1].addr+"/ready", 5*time.Second, http.StatusOK); err != nil || got != http.StatusOK {
 		cancel()
 		t.Fatalf("GET /ready = %d, %v, want 200", got, err)
@@ -485,6 +558,9 @@ func TestStart_PrintsNoStartupBanner(t *testing.T) {
 	}
 	out := stdout()
 	for line := range strings.SplitSeq(strings.TrimSuffix(out, "\n"), "\n") {
+		if line == "" {
+			continue
+		}
 		if !platformRecord.MatchString(line) {
 			t.Errorf("stdout while both ports served has the line %q, want only records of the platform logger; stdout:\n%s", line, out)
 			break
@@ -527,22 +603,29 @@ func captureStdout(t *testing.T) func() string {
 }
 
 // A port in use stops the start with its address. The internal port is bound
-// before the database is reached, the public port after it.
+// before the database is reached, the public port after it, and /ready never
+// latches 200 when the public port bind fails.
 func TestStart_RefusesAPortInUse(t *testing.T) {
 	records(t)
 	for i, name := range []string{"public", "internal"} {
 		t.Run(name, func(t *testing.T) {
-			ready := &atomic.Bool{}
-			ports := testPorts(t, nil, ready)
+			tracker := &readinessTracker{}
+			ports := testPorts(t, nil, tracker)
 			held := "0.0.0.0:" + heldPort(t)
 			ports[i].addr = held
 			var migrated bool
-			err := start(context.Background(), ports, func(context.Context) error { migrated = true; return nil }, ready)
+			err := start(context.Background(), ports, func(context.Context) error { migrated = true; return nil }, tracker, nil, nil)
 			if !errors.Is(err, syscall.EADDRINUSE) || !strings.Contains(err.Error(), "listening on "+held+": ") {
 				t.Errorf("start with the %s port in use = %v, want EADDRINUSE in an error naming %s", name, err, held)
 			}
 			if wantMigrated := name == "public"; migrated != wantMigrated {
 				t.Errorf("with the %s port in use the database was prepared: %v, want %v", name, migrated, wantMigrated)
+			}
+			if tracker.becameReady.Load() {
+				t.Errorf("with the %s port in use tracker.becameReady = true, want false", name)
+			}
+			if tracker.status().Ready {
+				t.Errorf("with the %s port in use tracker reported Ready=true, want false", name)
 			}
 		})
 	}
@@ -558,9 +641,9 @@ func TestDbaasDatabase_ServesThroughTheDBaaSClient(t *testing.T) {
 	if err != nil {
 		t.Fatalf("dbaasDatabase: %v", err)
 	}
-	ready := &atomic.Bool{}
-	ports := testPorts(t, db.store, ready)
-	startInBackground(t, ports, db.migrate, ready)
+	tracker := &readinessTracker{}
+	ports := testPorts(t, db.store, tracker)
+	startInBackground(t, ports, db.migrate, tracker)
 
 	public := "http://" + ports[0].addr
 	if got, err := getWithin("http://"+ports[1].addr+"/ready", 30*time.Second, http.StatusOK); err != nil || got != http.StatusOK {
@@ -568,6 +651,7 @@ func TestDbaasDatabase_ServesThroughTheDBaaSClient(t *testing.T) {
 	}
 	policies := `[{"component":"SALES","resourceType":"Invoice","operation":"READ","roles":["ROLE_ADMIN"]}]`
 	req, _ := http.NewRequest(http.MethodPut, public+"/access/v1/simplifiedPolicies/domainPolicies/SALES", strings.NewReader(policies))
+	req.Header.Set("Authorization", mainTestAuthHeader())
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil || resp.StatusCode != http.StatusOK {
@@ -700,14 +784,31 @@ func TestDbaasDatabase_WaitsForTheLockAnotherReplicaHolds(t *testing.T) {
 }
 
 // runMain runs the command as a child process of this test binary with the
-// variables env added to [childEnvironment], and returns what it wrote to
-// stdout and to stderr and how it ended.
+// variables env added to [childEnvironment], supplying a temp providers
+// directory unless env overrides POLICY_ADMIN_TEST_PROVIDERS_DIR, and returns
+// what it wrote to stdout and to stderr and how it ended.
 func runMain(t *testing.T, env ...string) (stdout, stderr string, err error) {
 	t.Helper()
+	hasProviders := false
+	for _, entry := range env {
+		if strings.HasPrefix(entry, "POLICY_ADMIN_TEST_PROVIDERS_DIR=") {
+			hasProviders = true
+			break
+		}
+	}
+	childEnv := append(childEnvironment(), "POLICY_ADMIN_TEST_RUN_MAIN=1")
+	if !hasProviders {
+		childEnv = append(childEnv, "POLICY_ADMIN_TEST_PROVIDERS_DIR="+writeTestProvidersDir(t))
+	}
+	childEnv = append(childEnv,
+		"POLICY_ADMIN_TEST_TOPOLOGY_FILE="+t.TempDir()+"/absent-topology",
+		"POLICY_ADMIN_TEST_TOKEN_FILE="+t.TempDir()+"/absent-token",
+	)
+	childEnv = append(childEnv, env...)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	command := exec.CommandContext(ctx, os.Args[0], "-test.run=^$")
-	command.Env = append(childEnvironment(), append(env, "POLICY_ADMIN_TEST_RUN_MAIN=1")...)
+	command.Env = childEnv
 	var out, errOut strings.Builder
 	command.Stdout, command.Stderr = &out, &errOut
 	err = command.Run()
@@ -749,6 +850,7 @@ func holdInternalPort(t *testing.T) {
 // writes.
 func TestStart_WritesOneLineThatSaysWhyItStopped(t *testing.T) {
 	holdInternalPort(t)
+	absentProviders := t.TempDir() + "/missing-providers"
 	for _, tt := range []struct {
 		name string
 		env  []string
@@ -758,10 +860,10 @@ func TestStart_WritesOneLineThatSaysWhyItStopped(t *testing.T) {
 			"AUTHZ_POLICY_ADMIN_PORT accepts a port number from 1 to 65535"},
 		{"no service name", []string{"MICROSERVICE_NAMESPACE=authz-test"},
 			"MICROSERVICE_NAME is not set; the DBaaS client puts it in the classifier of the database it looks for"},
-		{"a tenant-manager URL", append([]string{"AUTHZ_TENANT_MANAGER_URL=http://tenant-manager:8080"}, identity...),
-			"AUTHZ_TENANT_MANAGER_URL is set, and authz-policy-admin does not translate the default tenant through " +
-				"tenant-manager yet; leave it empty, and set AUTHZ_DEFAULT_TENANT to the key of the policy data of the " +
-				"default tenant"},
+		{"a tenant-manager URL with invalid scheme", append([]string{"AUTHZ_TENANT_MANAGER_URL=ftp://tenant-manager:8080"}, identity...),
+			"AUTHZ_TENANT_MANAGER_URL has no http or https scheme"},
+		{"missing trusted providers directory", append([]string{"POLICY_ADMIN_TEST_PROVIDERS_DIR=" + absentProviders}, identity...),
+			"trusted providers: "},
 		{"an M2M_AUTH_MODE the DBaaS client refuses", append([]string{"M2M_AUTH_MODE=bogus"}, identity...),
 			`the DBaaS client refused to start: M2M_AUTH_MODE has unsupported value "bogus"`},
 		{"two refused variables", []string{"AUTHZ_POLICY_ADMIN_PORT=http", "AUTHZ_POLICY_ADMIN_DATA_DIR=/data"},
@@ -789,31 +891,56 @@ func TestStart_WritesOneLineThatSaysWhyItStopped(t *testing.T) {
 }
 
 // A start that has read its settings reports the default tenant it serves
-// before it reaches the database.
+// before it reaches the database, even under LOG_LEVEL=fatal because
+// authz-policy-admin.auth bypasses restrictive level filters.
 func TestStart_ReportsTheDefaultTenant(t *testing.T) {
 	holdInternalPort(t)
-	stdout, _, _ := runMain(t, append([]string{"AUTHZ_DEFAULT_TENANT=acme", "LOG_LEVEL=info"}, identity...)...)
-	if want := `default tenant: "acme", used as given`; !strings.Contains(stdout, want) {
-		t.Errorf("stdout of authz-policy-admin with AUTHZ_DEFAULT_TENANT=acme:\n%s\nwant a line with %q", stdout, want)
+	for _, level := range []string{"info", "fatal"} {
+		t.Run("LOG_LEVEL="+level, func(t *testing.T) {
+			stdout, _, _ := runMain(t, append([]string{"AUTHZ_DEFAULT_TENANT=acme", "LOG_LEVEL=" + level}, identity...)...)
+			if want := `default tenant: "acme", used as given`; !strings.Contains(stdout, want) {
+				t.Errorf("stdout of authz-policy-admin with AUTHZ_DEFAULT_TENANT=acme at LOG_LEVEL=%s:\n%s\nwant a line with %q", level, stdout, want)
+			}
+		})
 	}
 }
 
-// Every start warns that the upload API is unauthenticated before it reads
-// its settings, so the warning shows whether LOG_LEVEL reached the logger. The
-// refused port ends the start right after the warning.
+// LOG_LEVEL controls the level of ordinary application logger records on
+// authz-policy-admin while mandatory diagnostics on authz-policy-admin.auth
+// still appear under LOG_LEVEL=fatal.
 func TestStart_LogLevelSetsTheLevelOfTheLog(t *testing.T) {
+	pgCfg := pgtest.Database(t)
+	dbURL := fmt.Sprintf("postgresql://%s:%s@%s:%d/%s?sslmode=disable",
+		pgCfg.User, pgCfg.Password, pgCfg.Host, pgCfg.Port, pgCfg.Database)
 	for _, tt := range []struct {
-		level string
-		want  bool
+		level        string
+		wantInfoLine bool
 	}{
-		{"warn", true},
-		{"error", false},
+		{"info", true},
+		{"fatal", false},
 	} {
 		t.Run(tt.level, func(t *testing.T) {
-			stdout, _, _ := runMain(t, append([]string{"AUTHZ_POLICY_ADMIN_PORT=http", "LOG_LEVEL=" + tt.level}, identity...)...)
-			if got := strings.Contains(stdout, "unauthenticated"); got != tt.want {
-				t.Errorf("stdout of authz-policy-admin at LOG_LEVEL=%s holds the warning: %v, want %v; stdout:\n%s",
-					tt.level, got, tt.want, stdout)
+			publicAddr := freeAddress(t)
+			_, publicPort, _ := net.SplitHostPort(publicAddr)
+			internalAddr := freeAddress(t)
+			child := startSignalChildWithLevel(t, dbURL, publicPort, internalAddr, "", tt.level)
+			if got, err := getWithin("http://"+internalAddr+"/ready", 15*time.Second, http.StatusOK); err != nil || got != http.StatusOK {
+				child.stopAndJoin()
+				t.Fatalf("child /ready = %d, %v (stdout:\n%s\nstderr:\n%s)", got, err, child.stdout.String(), child.stderr.String())
+			}
+			_ = child.cmd.Process.Signal(syscall.SIGTERM)
+			select {
+			case <-child.waitDone:
+			case <-time.After(10 * time.Second):
+				child.stopAndJoin()
+				t.Fatal("child did not exit after SIGTERM")
+			}
+			out := child.stdout.String()
+			if got := strings.Contains(out, "authz-policy-admin is ready"); got != tt.wantInfoLine {
+				t.Errorf("stdout at LOG_LEVEL=%s has ordinary info log: %v, want %v; stdout:\n%s", tt.level, got, tt.wantInfoLine, out)
+			}
+			if !strings.Contains(out, `default tenant: "default", used as given`) {
+				t.Errorf("stdout at LOG_LEVEL=%s missing mandatory direct diagnostic; stdout:\n%s", tt.level, out)
 			}
 		})
 	}
@@ -821,19 +948,23 @@ func TestStart_LogLevelSetsTheLevelOfTheLog(t *testing.T) {
 
 // childEnvironment is the environment of this test process without the
 // variables that the command reads or refuses and without the ones that set
-// the level of the platform logger: every name that, in upper case, begins
-// with AUTHZ_POLICY_ADMIN_ or MICROSERVICE_ or is M2M_AUTH_MODE,
-// AUTHZ_DEFAULT_TENANT, or AUTHZ_TENANT_MANAGER_URL, and every
-// name that begins with log.level or logging.level once folded as
-// configloader folds it, to lower case with dots for underscores.
+// the level of the platform logger.
 func childEnvironment() []string {
 	var kept []string
 	for _, entry := range os.Environ() {
 		name, _, _ := strings.Cut(entry, "=")
 		upper := strings.ToUpper(name)
 		key := strings.ReplaceAll(strings.ToLower(name), "_", ".")
-		if strings.HasPrefix(upper, "AUTHZ_POLICY_ADMIN_") || strings.HasPrefix(upper, "MICROSERVICE_") || upper == "M2M_AUTH_MODE" ||
-			upper == "AUTHZ_DEFAULT_TENANT" || upper == "AUTHZ_TENANT_MANAGER_URL" ||
+		if strings.HasPrefix(upper, "AUTHZ_POLICY_ADMIN_") ||
+			strings.HasPrefix(upper, "AUTHZ_CLIENT_CREDENTIALS_") ||
+			strings.HasPrefix(upper, "POLICY_ADMIN_TEST_") ||
+			strings.HasPrefix(upper, "MICROSERVICE_") ||
+			upper == "M2M_AUTH_MODE" ||
+			upper == "AUTHZ_DEFAULT_TENANT" ||
+			upper == "AUTHZ_TENANT_MANAGER_URL" ||
+			upper == "AUTHZ_TENANT_ADMIN_ROLE" ||
+			upper == "AUTHZ_POLICY_MANAGER_ROLES" ||
+			upper == "API_DBAAS_ADDRESS" ||
 			strings.HasPrefix(key, "log.level") || strings.HasPrefix(key, "logging.level") {
 			continue
 		}
@@ -876,6 +1007,31 @@ func getWithin(url string, timeout time.Duration, want ...int) (int, error) {
 	}
 }
 
+func getAuthWithin(url, authHeader string, timeout time.Duration, want ...int) (int, error) {
+	client := &http.Client{Timeout: 2 * time.Second}
+	defer client.CloseIdleConnections()
+	deadline := time.Now().Add(timeout)
+	for {
+		req, err := http.NewRequest(http.MethodGet, url, nil)
+		if err != nil {
+			return 0, err
+		}
+		if authHeader != "" {
+			req.Header.Set("Authorization", authHeader)
+		}
+		resp, err := client.Do(req)
+		if err == nil {
+			_ = resp.Body.Close()
+			if len(want) == 0 || slices.Contains(want, resp.StatusCode) || time.Now().After(deadline) {
+				return resp.StatusCode, nil
+			}
+		} else if time.Now().After(deadline) {
+			return 0, err
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
 func fetchCollectionHashes(t *testing.T, publicURL string) (psHash, pipHash, oblHash string) {
 	t.Helper()
 	client := &http.Client{Timeout: 10 * time.Second}
@@ -885,7 +1041,7 @@ func fetchCollectionHashes(t *testing.T, publicURL string) (psHash, pipHash, obl
 		if err != nil {
 			t.Fatalf("GET %s: %v", path, err)
 		}
-		req.Header.Set("Authorization", "Bearer test")
+		req.Header.Set("Authorization", mainTestAuthHeader())
 		resp, err := client.Do(req)
 		if err != nil {
 			t.Fatalf("GET %s: %v", path, err)
@@ -916,7 +1072,7 @@ func fetchCollectionHashes(t *testing.T, publicURL string) (psHash, pipHash, obl
 func TestStart_DrainsHeldPollWith204EvenWhenReopenBlocks(t *testing.T) {
 	rec := records(t)
 	db := containerDatabase(t)
-	ready := &atomic.Bool{}
+	tracker := &readinessTracker{}
 
 	reopenEntered := make(chan struct{})
 	releaseReopen := make(chan struct{})
@@ -944,15 +1100,16 @@ func TestStart_DrainsHeldPollWith204EvenWhenReopenBlocks(t *testing.T) {
 
 	var pubSrv *server.Server
 	freshRegistry(t)
-	ports := buildWithServer(db.store, pollOpen, settings{publicPort: "18090", defaultTenant: "default"},
-		ready.Load, freeAddress(t), func(s *server.Server) { pubSrv = s })
+	dt := staticDefaultTenant("default")
+	ports := buildWithServer(db.store, pollOpen, settings{publicPort: "18090", defaultTenantName: "default"},
+		mainTestGuard(t, dt), dt, tracker.status, freeAddress(t), func(s *server.Server) { pubSrv = s })
 	ports[0].addr = freeAddress(t)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	var startErr error
 	startExited := make(chan struct{})
 	go func() {
-		startErr = start(ctx, ports, func(context.Context) error { return nil }, ready)
+		startErr = start(ctx, ports, func(context.Context) error { return nil }, tracker, nil, nil)
 		close(startExited)
 	}()
 	t.Cleanup(func() {
@@ -991,7 +1148,7 @@ func TestStart_DrainsHeldPollWith204EvenWhenReopenBlocks(t *testing.T) {
 			pollRes <- pollResult{err: err}
 			return
 		}
-		req.Header.Set("Authorization", "Bearer test")
+		req.Header.Set("Authorization", mainTestAuthHeader())
 		resp, err := client.Do(req)
 		if err != nil {
 			pollRes <- pollResult{err: err}
@@ -1020,7 +1177,7 @@ func TestStart_DrainsHeldPollWith204EvenWhenReopenBlocks(t *testing.T) {
 	if err != nil {
 		t.Fatalf("build PUT: %v", err)
 	}
-	putReq.Header.Set("Authorization", "Bearer test")
+	putReq.Header.Set("Authorization", mainTestAuthHeader())
 	putReq.Header.Set("Content-Type", "application/json")
 	putClient := &http.Client{Timeout: 10 * time.Second}
 	defer putClient.CloseIdleConnections()
@@ -1065,7 +1222,7 @@ func TestStart_DrainsHeldPollWith204EvenWhenReopenBlocks(t *testing.T) {
 		t.Fatal("start() did not exit within 5s")
 	}
 
-	if ready.Load() {
+	if tracker.status().Ready {
 		t.Error("ready remained true after start() returned")
 	}
 	if rec.contains("warn", "shutting a port down") {
@@ -1077,7 +1234,8 @@ func TestStart_DrainsHeldPollWith204EvenWhenReopenBlocks(t *testing.T) {
 // close even when the parent context passed to server.App stays live.
 func TestOnPreShutdown_DrainsHeldPollWhileParentContextLive(t *testing.T) {
 	db := containerDatabase(t)
-	srv := server.New(db.store, logger, "default")
+	dt := staticDefaultTenant("default")
+	srv := server.New(db.store, logger, mainTestGuard(t, dt), dt)
 	srv.SetPollOpen(db.poll)
 	app, err := server.App(context.Background(), srv.PublicPort(), logger)
 	if err != nil {
@@ -1125,7 +1283,7 @@ func TestOnPreShutdown_DrainsHeldPollWhileParentContextLive(t *testing.T) {
 			resCh <- pollResult{err: err}
 			return
 		}
-		req.Header.Set("Authorization", "Bearer test")
+		req.Header.Set("Authorization", mainTestAuthHeader())
 		resp, err := pollClient.Do(req)
 		if err != nil {
 			resCh <- pollResult{err: err}
@@ -1173,10 +1331,33 @@ func TestOnPreShutdown_DrainsHeldPollWhileParentContextLive(t *testing.T) {
 	}
 }
 
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf strings.Builder
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+func (b *syncBuffer) Len() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Len()
+}
+
 type signalChildProcess struct {
 	cmd         *exec.Cmd
-	stdout      *strings.Builder
-	stderr      *strings.Builder
+	stdout      *syncBuffer
+	stderr      *syncBuffer
 	waitDone    chan struct{}
 	waitErr     *error
 	stopAndJoin func()
@@ -1187,6 +1368,11 @@ type signalChildProcess struct {
 // bounded stop-and-join cleanup on t.
 func startSignalChild(t *testing.T, dbURL, publicPort, internalAddr, heldFile string) signalChildProcess {
 	t.Helper()
+	return startSignalChildWithLevel(t, dbURL, publicPort, internalAddr, heldFile, "info")
+}
+
+func startSignalChildWithLevel(t *testing.T, dbURL, publicPort, internalAddr, heldFile, logLevel string, extraEnv ...string) signalChildProcess {
+	t.Helper()
 	exe, err := os.Executable()
 	if err != nil {
 		t.Fatalf("os.Executable: %v", err)
@@ -1196,16 +1382,22 @@ func startSignalChild(t *testing.T, dbURL, publicPort, internalAddr, heldFile st
 		"POLICY_ADMIN_TEST_RUN_MAIN=signal",
 		"POLICY_ADMIN_TEST_DB_URL="+dbURL,
 		"POLICY_ADMIN_TEST_INTERNAL_ADDR="+internalAddr,
+		"POLICY_ADMIN_TEST_PROVIDERS_DIR="+writeTestProvidersDir(t),
+		"POLICY_ADMIN_TEST_TOPOLOGY_FILE="+t.TempDir()+"/absent-topology",
+		"POLICY_ADMIN_TEST_TOKEN_FILE="+t.TempDir()+"/absent-token",
 		"AUTHZ_POLICY_ADMIN_PORT="+publicPort,
-		"LOG_LEVEL=info",
+		"AUTHZ_POLICY_MANAGER_ROLES="+testPolicyManagerRole,
+		"LOG_LEVEL="+logLevel,
 	)
 	if heldFile != "" {
 		env = append(env, "POLICY_ADMIN_TEST_POLL_HELD_FILE="+heldFile)
 	}
-	cmd.Env = append(env, identity...)
-	var stdout, stderr strings.Builder
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
+	env = append(env, identity...)
+	cmd.Env = append(env, extraEnv...)
+	stdout := &syncBuffer{}
+	stderr := &syncBuffer{}
+	cmd.Stdout = stdout
+	cmd.Stderr = stderr
 	if err := cmd.Start(); err != nil {
 		t.Fatalf("start child: %v", err)
 	}
@@ -1229,8 +1421,8 @@ func startSignalChild(t *testing.T, dbURL, publicPort, internalAddr, heldFile st
 	t.Cleanup(stopAndJoin)
 	return signalChildProcess{
 		cmd:         cmd,
-		stdout:      &stdout,
-		stderr:      &stderr,
+		stdout:      stdout,
+		stderr:      stderr,
 		waitDone:    waitDone,
 		waitErr:     &waitErr,
 		stopAndJoin: stopAndJoin,
@@ -1278,7 +1470,7 @@ func TestMain_SignalShutdownDrainsHeldPollsAndExitsZero(t *testing.T) {
 					pollCh <- pollResult{err: err}
 					return
 				}
-				req.Header.Set("Authorization", "Bearer test")
+				req.Header.Set("Authorization", mainTestAuthHeader())
 				resp, err := pollClient.Do(req)
 				if err != nil {
 					pollCh <- pollResult{err: err}

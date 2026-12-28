@@ -122,6 +122,18 @@ log "authz-agent healthy"
 # ── seed PIPs (base + mixed-flow + per-scenario) ────────────────────────────
 # Seed PIPs before policies so write validation (ADR-0112 R2) finds every
 # subject.<pip> referenced by the seed policies.
+log "acquiring M2M policy-manager token (svt-m2m)..."
+SVT_M2M_TOKEN=$(curl -sf -X POST \
+  "http://localhost:${SVT_KC_PORT}/realms/svt-test/protocol/openid-connect/token" \
+  -d "grant_type=client_credentials" \
+  -d "client_id=svt-m2m" \
+  -d "client_secret=svt-m2m-secret" | jq -r '.access_token // empty')
+
+if [ -z "${SVT_M2M_TOKEN}" ]; then
+  log "ERROR: could not acquire svt-m2m client_credentials token"
+  exit 1
+fi
+
 log "uploading seed PIPs (base + mixed-flow + per-scenario, where present)..."
 SEED_PIPS_BASE="${SVT_DIR}/common/compose/seed/svt-pips.json"
 SEED_PIPS_MIXED="${SVT_DIR}/common/compose/seed/svt-mixed-flow-pips.json"
@@ -135,6 +147,7 @@ else
   MERGED_PIPS=$(jq -s 'add | unique_by(.name)' "${SEED_PIP_SOURCES[@]}")
 fi
 HTTP_CODE=$(printf '%s' "${MERGED_PIPS}" | curl -s -o /dev/null -w "%{http_code}" -X PUT \
+  -H "Authorization: Bearer ${SVT_M2M_TOKEN}" \
   -H "Content-Type: application/json" \
   --data-binary @- \
   "http://localhost:${SVT_AUTHZ_POLICY_ADMIN_PORT}/access/v1/simplifiedPolicies/domainPIPs/${SVT_AUTHZ_POLICY_ADMIN_DOMAIN}")
@@ -158,6 +171,7 @@ else
   MERGED_POLICIES=$(jq -s 'add' "${SEED_POLICY_SOURCES[@]}")
 fi
 HTTP_CODE=$(printf '%s' "${MERGED_POLICIES}" | curl -s -o /dev/null -w "%{http_code}" -X PUT \
+  -H "Authorization: Bearer ${SVT_M2M_TOKEN}" \
   -H "Content-Type: application/json" \
   --data-binary @- \
   "http://localhost:${SVT_AUTHZ_POLICY_ADMIN_PORT}/access/v1/simplifiedPolicies/domainPolicies/${SVT_AUTHZ_POLICY_ADMIN_DOMAIN}")

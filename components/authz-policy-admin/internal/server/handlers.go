@@ -33,6 +33,7 @@ import (
 	"github.com/gofiber/fiber/v3"
 	"github.com/uptrace/bun"
 
+	"authz-agent/components/authz-policy-admin/internal/access"
 	"authz-agent/components/authz-policy-admin/internal/model"
 	"authz-agent/components/authz-policy-admin/internal/roleform"
 	"authz-agent/components/authz-policy-admin/internal/validate"
@@ -73,14 +74,15 @@ var apiVersionBody = []byte(`{"specs":[{"specRootUrl":"/access","major":4,"minor
 // Server serves the routes of the public port over one store.
 //
 // The paths are those of the existing service, prefix included, so that its
-// callers reach this service at the URLs they use. Nothing here is
-// authenticated: the collection distribution routes and
-// GET /access/v3/config/polling only check that Authorization is not empty, and
-// GET /api-version checks no token.
+// callers reach this service at the URLs they use. Every route under /access
+// is authenticated and authorized by [access.Guard] (ADR-0108 R5, ADR-0111),
+// while GET /api-version remains unauthenticated.
 type Server struct {
 	st *store
-	// defaultTenant is the tenant of a request that selects none.
-	defaultTenant string
+	// guard authenticates and authorizes every /access request.
+	guard *access.Guard
+	// defaultTenant supplies the resolved default tenant key.
+	defaultTenant access.DefaultTenantProvider
 
 	allDomainsRestoreWorkBudget   int64
 	allDomainsExportBudget        int64
@@ -127,11 +129,19 @@ type Server struct {
 }
 
 // New returns the server whose store runs its queries on the pool that open
-// returns, and which takes defaultTenant as the tenant of a request that
-// selects none.
-func New(open Open, log Logger, defaultTenant string) *Server {
+// returns, whose /access routes are enforced by guard, and which serves
+// defaultTenant on GET /access/v1/technical/defaultTenant. guard and
+// defaultTenant must be non-nil; passing nil panics.
+func New(open Open, log Logger, guard *access.Guard, defaultTenant access.DefaultTenantProvider) *Server {
+	if guard == nil {
+		panic("server.New: guard is nil")
+	}
+	if defaultTenant == nil {
+		panic("server.New: defaultTenant is nil")
+	}
 	stopCtx, stopCancel := context.WithCancel(context.Background())
 	s := &Server{
+		guard:                         guard,
 		defaultTenant:                 defaultTenant,
 		allDomainsRestoreWorkBudget:   maxAllDomainsRestoreWorkBytes,
 		allDomainsExportBudget:        maxAllDomainsExportBytes,
@@ -183,67 +193,79 @@ const (
 	permissionsAssignPath = "/access/v1/permissions/assign"
 )
 
-// PublicPort returns the public port: its routes, a body of at most
-// [maxBodyBytes], and its pre-shutdown hook that wakes held polls with 204.
+// PublicPort returns the public port: its /access authentication middleware,
+// its routes, a body of at most [maxBodyBytes], and its pre-shutdown hook that
+// wakes held polls with 204.
 func (s *Server) PublicPort() Port {
-	return Port{Routes: s.PublicRoutes(), BodyLimit: maxBodyBytes, OnShutdown: s.Stop}
+	return Port{
+		Middleware: []PrefixMiddleware{{Prefix: "/access", Handler: s.guard.Authenticate}},
+		Routes:     s.PublicRoutes(),
+		BodyLimit:  maxBodyBytes,
+		OnShutdown: s.Stop,
+	}
 }
 
-// PublicRoutes returns the routes of the public port.
+// PublicRoutes returns the routes of the public port, with every /access route
+// wrapped by [access.Guard.Authorize] for its ADR-0111 R8 route class.
 func (s *Server) PublicRoutes() []Route {
+	admin := func(h fiber.Handler) fiber.Handler { return s.guard.Authorize(access.ClassAdmin, h) }
+	simplified := func(h fiber.Handler) fiber.Handler { return s.guard.Authorize(access.ClassSimplifiedRead, h) }
+	dist := func(h fiber.Handler) fiber.Handler { return s.guard.Authorize(access.ClassDistribution, h) }
+	defTenant := func(h fiber.Handler) fiber.Handler { return s.guard.Authorize(access.ClassDefaultTenant, h) }
 	return []Route{
-		{http.MethodGet, domainPoliciesPath, s.handleGetDomainPolicies},
-		{http.MethodPut, domainPoliciesPath, s.handlePutDomainPolicies},
-		{http.MethodGet, domainPIPsPath, s.handleGetDomainPIPs},
-		{http.MethodPut, domainPIPsPath, s.handlePutDomainPIPs},
-		{http.MethodPost, domainPIPsPath, s.handlePostDomainPIPs},
-		{http.MethodDelete, domainPIPsPath, s.handleDeleteDomainPIPs},
-		{http.MethodGet, allDomainsPath, s.handleGetAllDomains},
-		{http.MethodPut, allDomainsPath, s.handlePutAllDomains},
-		{http.MethodPost, "/access/v1/config/import", s.handleImportPolicySets},
-		{http.MethodGet, "/access/v1/config/export", s.handleExportPolicySets},
-		{http.MethodPost, "/access/v1/config/clear", s.handleClearPolicySets},
-		{http.MethodPost, policySetsPath, s.handleCreatePolicySet},
-		{http.MethodGet, policySetPath, s.handleGetPolicySet},
-		{http.MethodPatch, policySetPath, s.handlePatchPolicySet},
-		{http.MethodPost, policySetPath, s.handleCreateChildPolicySet},
-		{http.MethodDelete, policySetPath, s.handleDeletePolicySet},
-		{http.MethodPatch, policySetActivatePath, s.handleLifecyclePolicySet("ACTIVE")},
-		{http.MethodPatch, policySetDeactPath, s.handleLifecyclePolicySet("INACTIVE")},
-		{http.MethodPatch, policySetDraftPath, s.handleLifecyclePolicySet("DRAFT")},
-		{http.MethodPatch, policySetArchivePath, s.handleLifecyclePolicySet("ARCHIVED")},
-		{http.MethodPost, "/access/v1/pip/import", s.handleImportPIPs},
-		{http.MethodGet, "/access/v1/pip/export", s.handleExportPIPs},
-		{http.MethodPut, "/access/v1/pip/replaceAll", s.handleReplaceAllPIPs},
-		{http.MethodDelete, pipDeletePath, s.handleDeletePIP},
-		{http.MethodPut, domainObligationsPath, s.handlePutDomainObligations},
-		{http.MethodGet, permissionsListPath, s.handleListPermissions},
-		{http.MethodGet, permissionsByRolePath, s.handleListPermissionsByRole},
-		{http.MethodPost, permissionsAssignPath, s.handleAssignPermissions},
-		{http.MethodGet, "/access/v3/config/policySets", s.handleV3PolicySets},
-		{http.MethodGet, "/access/v4/config/policySets", s.handleV4PolicySets},
-		{http.MethodGet, "/access/v3/config/pips", s.handleV3PIPs},
-		{http.MethodGet, "/access/v3/config/obligations", s.handleV3Obligations},
-		{http.MethodGet, "/access/v3/config/polling", s.handleV3Polling},
-		{http.MethodGet, "/access/v1/config/export/all/active", s.handleV1ExportAllActivePolicySets},
-		{http.MethodGet, "/access/v1/pip/export/all", s.handleV1ExportAllPIPs},
+		{http.MethodGet, domainPoliciesPath, simplified(s.handleGetDomainPolicies)},
+		{http.MethodPut, domainPoliciesPath, admin(s.handlePutDomainPolicies)},
+		{http.MethodGet, domainPIPsPath, admin(s.handleGetDomainPIPs)},
+		{http.MethodPut, domainPIPsPath, admin(s.handlePutDomainPIPs)},
+		{http.MethodPost, domainPIPsPath, admin(s.handlePostDomainPIPs)},
+		{http.MethodDelete, domainPIPsPath, admin(s.handleDeleteDomainPIPs)},
+		{http.MethodGet, allDomainsPath, simplified(s.handleGetAllDomains)},
+		{http.MethodPut, allDomainsPath, admin(s.handlePutAllDomains)},
+		{http.MethodPost, "/access/v1/config/import", admin(s.handleImportPolicySets)},
+		{http.MethodGet, "/access/v1/config/export", admin(s.handleExportPolicySets)},
+		{http.MethodPost, "/access/v1/config/clear", admin(s.handleClearPolicySets)},
+		{http.MethodPost, policySetsPath, admin(s.handleCreatePolicySet)},
+		{http.MethodGet, policySetPath, admin(s.handleGetPolicySet)},
+		{http.MethodPatch, policySetPath, admin(s.handlePatchPolicySet)},
+		{http.MethodPost, policySetPath, admin(s.handleCreateChildPolicySet)},
+		{http.MethodDelete, policySetPath, admin(s.handleDeletePolicySet)},
+		{http.MethodPatch, policySetActivatePath, admin(s.handleLifecyclePolicySet("ACTIVE"))},
+		{http.MethodPatch, policySetDeactPath, admin(s.handleLifecyclePolicySet("INACTIVE"))},
+		{http.MethodPatch, policySetDraftPath, admin(s.handleLifecyclePolicySet("DRAFT"))},
+		{http.MethodPatch, policySetArchivePath, admin(s.handleLifecyclePolicySet("ARCHIVED"))},
+		{http.MethodPost, "/access/v1/pip/import", admin(s.handleImportPIPs)},
+		{http.MethodGet, "/access/v1/pip/export", admin(s.handleExportPIPs)},
+		{http.MethodPut, "/access/v1/pip/replaceAll", admin(s.handleReplaceAllPIPs)},
+		{http.MethodDelete, pipDeletePath, admin(s.handleDeletePIP)},
+		{http.MethodPut, domainObligationsPath, admin(s.handlePutDomainObligations)},
+		{http.MethodGet, permissionsListPath, admin(s.handleListPermissions)},
+		{http.MethodGet, permissionsByRolePath, admin(s.handleListPermissionsByRole)},
+		{http.MethodPost, permissionsAssignPath, admin(s.handleAssignPermissions)},
+		{http.MethodGet, "/access/v3/config/policySets", dist(s.handleV3PolicySets)},
+		{http.MethodGet, "/access/v4/config/policySets", dist(s.handleV4PolicySets)},
+		{http.MethodGet, "/access/v3/config/pips", dist(s.handleV3PIPs)},
+		{http.MethodGet, "/access/v3/config/obligations", dist(s.handleV3Obligations)},
+		{http.MethodGet, "/access/v3/config/polling", dist(s.handleV3Polling)},
+		{http.MethodGet, "/access/v1/config/export/all/active", dist(s.handleV1ExportAllActivePolicySets)},
+		{http.MethodGet, "/access/v1/pip/export/all", dist(s.handleV1ExportAllPIPs)},
 		{http.MethodGet, "/api-version", s.handleApiVersion},
-		{http.MethodGet, "/access/v1/technical/defaultTenant", s.handleDefaultTenant},
+		{http.MethodGet, "/access/v1/technical/defaultTenant", defTenant(s.handleDefaultTenant)},
 	}
 }
 
 // ── Simplified-policy API ─────────────────────────────────────────────────────
 
-// domainAndTenant returns the domain of the path and the tenant of the request
-// of c, or answers 400 and returns ok false.
+// domainAndTenant returns the domain of the path and the pre-resolved request
+// tenant stored by [access.Guard.Authorize], or answers 400/500 and returns ok
+// false.
 func (s *Server) domainAndTenant(c fiber.Ctx) (domain, tenant string, ok bool, err error) {
 	domain, valid := pathDomain(c)
 	if !valid {
 		return "", "", false, refuse(c, http.StatusBadRequest, invalidDomainMessage)
 	}
-	tenant, tenantErr := requestTenant(c, s.defaultTenant)
-	if tenantErr != nil {
-		return "", "", false, refused(c, "the tenant of the request is refused", []model.Error{*tenantErr})
+	tenant, ok = access.TenantFromContext(c)
+	if !ok {
+		return "", "", false, s.internalError(c, errors.New("resolved request tenant missing from context"))
 	}
 	return domain, tenant, true, nil
 }
@@ -415,12 +437,12 @@ func (s *Server) handleDeleteDomainPIPs(c fiber.Ctx) error {
 
 // Policy-set API.
 
-// tenantOnly returns the tenant of the request of c, or answers 400 and
-// returns ok false.
+// tenantOnly returns the pre-resolved request tenant stored by
+// [access.Guard.Authorize], or answers 500 and returns ok false.
 func (s *Server) tenantOnly(c fiber.Ctx) (string, bool, error) {
-	tenant, tenantErr := requestTenant(c, s.defaultTenant)
-	if tenantErr != nil {
-		return "", false, refused(c, "the tenant of the request is refused", []model.Error{*tenantErr})
+	tenant, ok := access.TenantFromContext(c)
+	if !ok {
+		return "", false, s.internalError(c, errors.New("resolved request tenant missing from context"))
 	}
 	return tenant, true, nil
 }
@@ -1021,9 +1043,6 @@ func (s *Server) handleApiVersion(c fiber.Ctx) error {
 // optionally filtered conservatively by the resource_types query parameter
 // (ADR-0110 R2, R4, R7, R8, R12, R15, R16).
 func (s *Server) handleV3PolicySets(c fiber.Ctx) error {
-	if c.Get(fiber.HeaderAuthorization) == "" {
-		return refuse(c, http.StatusUnauthorized, "missing Authorization header")
-	}
 	requested, err := parseResourceTypesQuery(c.Request().URI().QueryArgs().PeekMulti("resource_types"))
 	if errors.Is(err, errResourceTypesLimit) {
 		return refused(c, "resource_types filter exceeds limit", []model.Error{{
@@ -1068,9 +1087,6 @@ func (s *Server) handleV3PolicySets(c fiber.Ctx) error {
 // rewriting, optionally filtered conservatively by resource_types (ADR-0110
 // R1, R2, R4, R7, R8, R12, R15, R16).
 func (s *Server) handleV4PolicySets(c fiber.Ctx) error {
-	if c.Get(fiber.HeaderAuthorization) == "" {
-		return refuse(c, http.StatusUnauthorized, "missing Authorization header")
-	}
 	requested, err := parseResourceTypesQuery(c.Request().URI().QueryArgs().PeekMulti("resource_types"))
 	if errors.Is(err, errResourceTypesLimit) {
 		return refused(c, "resource_types filter exceeds limit", []model.Error{{
@@ -1110,9 +1126,6 @@ func (s *Server) handleV4PolicySets(c fiber.Ctx) error {
 // of every tenant as a bare JSON array in v3 role form, optionally filtered
 // conservatively by resource_types (ADR-0110 R1, R2, R4, R8, R12, R13, R16).
 func (s *Server) handleV1ExportAllActivePolicySets(c fiber.Ctx) error {
-	if c.Get(fiber.HeaderAuthorization) == "" {
-		return refuse(c, http.StatusUnauthorized, "missing Authorization header")
-	}
 	requested, err := parseResourceTypesQuery(c.Request().URI().QueryArgs().PeekMulti("resource_types"))
 	if errors.Is(err, errResourceTypesLimit) {
 		return refused(c, "resource_types filter exceeds limit", []model.Error{{
@@ -1151,9 +1164,6 @@ func (s *Server) handleV1ExportAllActivePolicySets(c fiber.Ctx) error {
 // tenant's MAPPING declarations into one subject.permissions element
 // (ADR-0110 R1, R7, R8, R12, R15).
 func (s *Server) handleV3PIPs(c fiber.Ctx) error {
-	if c.Get(fiber.HeaderAuthorization) == "" {
-		return refuse(c, http.StatusUnauthorized, "missing Authorization header")
-	}
 	vec, err := s.st.snapshotVector(c.Context())
 	if err != nil {
 		return s.serviceUnavailable(c, err)
@@ -1174,9 +1184,6 @@ func (s *Server) handleV3PIPs(c fiber.Ctx) error {
 // JSON array with each tenant's MAPPING declarations merged into one
 // subject.permissions element (ADR-0110 R1, R8, R12).
 func (s *Server) handleV1ExportAllPIPs(c fiber.Ctx) error {
-	if c.Get(fiber.HeaderAuthorization) == "" {
-		return refuse(c, http.StatusUnauthorized, "missing Authorization header")
-	}
 	rev, err := s.st.collectionRevision(c.Context(), collectionPIPs)
 	if err != nil {
 		return s.serviceUnavailable(c, err)
@@ -1192,9 +1199,6 @@ func (s *Server) handleV1ExportAllPIPs(c fiber.Ctx) error {
 // optionally filtered and wildcard-expanded by resource_types (ADR-0110 R1,
 // R2, R3, R7, R8, R12, R15, R16).
 func (s *Server) handleV3Obligations(c fiber.Ctx) error {
-	if c.Get(fiber.HeaderAuthorization) == "" {
-		return refuse(c, http.StatusUnauthorized, "missing Authorization header")
-	}
 	requested, err := parseResourceTypesOrdered(c.Request().URI().QueryArgs().PeekMulti("resource_types"))
 	if errors.Is(err, errResourceTypesLimit) {
 		return refused(c, "resource_types filter exceeds limit", []model.Error{{
@@ -1231,10 +1235,14 @@ func (s *Server) handleV3Obligations(c fiber.Ctx) error {
 
 // ── Default tenant ────────────────────────────────────────────────────────────
 
-// handleDefaultTenant answers the key as text/plain, the content type that
-// SendString sets.
+// handleDefaultTenant answers the resolved default tenant key as text/plain,
+// the content type that SendString sets.
 func (s *Server) handleDefaultTenant(c fiber.Ctx) error {
-	return c.SendString(s.defaultTenant)
+	id := s.defaultTenant.ID()
+	if id == "" {
+		return s.internalError(c, errors.New("default tenant missing after authorization"))
+	}
+	return c.SendString(id)
 }
 
 // internalError logs err and answers 500 with a body that carries none of its
