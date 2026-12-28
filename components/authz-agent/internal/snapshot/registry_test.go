@@ -1893,6 +1893,53 @@ func TestThePermissionScopeIsReadOncePerRequest(t *testing.T) {
 	}
 }
 
+// The permission scope fails without a call where one of the declarations of a
+// repeated PIP name is a PERMISSION_SCOPE PIP, wherever they stand beside a
+// usable one.
+func TestARepeatedPermissionScopePIPFailsTheScopeInAnyOrder(t *testing.T) {
+	const path = "/api/v1/permission-scope/user/u1/policies"
+	pip := func(name, fields string) string {
+		return `{"tenantId": "a", "name": "` + name + `", ` + fields + `}`
+	}
+	token := pip("subject.x", `"pipType": "TOKEN", "claim": "a"`)
+	otherToken := pip("subject.x", `"pipType": "TOKEN", "claim": "b"`)
+	failed := Result{Reason: ReasonUnknown + ": subject.permissionScope"}
+	for _, tc := range []struct {
+		name string
+		// pips returns the declarations, given the usable PERMISSION_SCOPE
+		// PIP and another declaration of that type under the name subject.x.
+		pips  func(usable, scope string) []string
+		want  Result
+		calls int
+	}{
+		{"TOKEN and PERMISSION_SCOPE after the usable one",
+			func(usable, scope string) []string { return []string{usable, token, scope} }, failed, 0},
+		{"TOKEN and PERMISSION_SCOPE around the usable one",
+			func(usable, scope string) []string { return []string{token, usable, scope} }, failed, 0},
+		{"PERMISSION_SCOPE and TOKEN before the usable one",
+			func(usable, scope string) []string { return []string{scope, token, usable} }, failed, 0},
+		{"two TOKEN declarations before the usable one",
+			func(usable, _ string) []string { return []string{token, otherToken, usable} }, Result{Allowed: true}, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, calls := countingServer(t, path,
+				`{"permissionScope": [{"policies": [{"scopeItems": [{"key": "domain", "values": [{"id": "y"}]}]}]}]}`)
+			r := New(Config{HTTP: &regobuiltins.HTTP{Token: func() (string, error) { return "own", nil }}}, tab(t), quiet{})
+			scope := `"pipType": "PERMISSION_SCOPE", "url": "` + srv.URL + `"`
+			loadUnchecked(t, r, strings.Join(tc.pips(pip("subject.ok", scope), pip("subject.x", scope)), ", "), scopeSet("a"))
+
+			got := decide(t, r, readDoc(t, "a", "y", 1))
+
+			if got[0] != tc.want {
+				t.Errorf("Decide of the doc y in the scope = %+v, want %+v", got[0], tc.want)
+			}
+			if got := calls(); len(got) != tc.calls {
+				t.Errorf("requests to the permission scope service = %q, want %d", got, tc.calls)
+			}
+		})
+	}
+}
+
 // A comparison with subject.isM2M reads it as absent, so it is never true:
 // an ALLOW rule over subject.isM2M == 'yes' allows a user nothing, and a DENY
 // rule over subject.isM2M == true denies a user nothing. The load

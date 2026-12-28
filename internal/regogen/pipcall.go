@@ -887,8 +887,9 @@ func (ph bodyFit) resource(b Body) Resolved {
 // like a built-in attribute, such as subject.id, gives no value: the
 // specification's lookup_placeholder reads that name from the subject
 // (resolve_subject), as a condition does. An isolated declaration
-// ([policyir.PIP.Isolated]) of a name that is not a built-in attribute is
-// named too: it has no type, and its value is ERROR ([declSource]).
+// ([policyir.PIP.Isolated]), whose value is ERROR ([declSource]), is named too
+// where the name is not a built-in attribute or the declaration may be a
+// HEADER PIP.
 func attrPIP(expr string, pips func(string) (*policyir.PIP, bool)) (*policyir.PIP, bool) {
 	p, ok := pips(expr)
 	if !ok {
@@ -896,7 +897,7 @@ func attrPIP(expr string, pips func(string) (*policyir.PIP, bool)) (*policyir.PI
 	}
 	_, builtin := policyir.SubjectOperand(expr).(policyir.Subject)
 	switch {
-	case p.Type == policyir.PIPHeader:
+	case p.MayBe(policyir.PIPHeader):
 		return p, true
 	case p.Type == policyir.PIPToken, p.Isolated != "":
 		return p, !builtin

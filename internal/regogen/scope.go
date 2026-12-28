@@ -253,7 +253,7 @@ const maxScopePasses = 10000
 
 // scopeFault says why every call of the permission scope service fails,
 // whatever the request holds; "" where the request decides. decl is the
-// tenant's first PERMISSION_SCOPE PIP ([scopePIPOf]).
+// PIP that decides the tenant's permission scope ([scopePIPOf]).
 // [Module.ReadScope] fails the scope of a request for the reason, and the
 // load names it for an iterate. The scope fails without such a PIP, where it
 // is isolated, without its url, and where [subjectURL] refuses the url of the call,
@@ -275,17 +275,22 @@ func scopeFault(decl *policyir.PIP) (why string, urlErr error) {
 	return "", nil
 }
 
-// scopePIPOf returns the first PIP of pips that is or may be a
-// PERMISSION_SCOPE PIP ([policyir.PIP.MayBe]), whose url [Module.ReadScope]
-// calls; nil for none. An isolated PIP stands where the export first declares
-// its name, with whatever type.
+// scopePIPOf returns the PIP of pips that decides the permission scope: an
+// isolated one that may be a PERMISSION_SCOPE PIP ([policyir.PIP.MayBe]),
+// wherever it stands, and without one the first PERMISSION_SCOPE PIP, whose url
+// [Module.ReadScope] calls; nil for none.
 func scopePIPOf(pips []*policyir.PIP) *policyir.PIP {
+	var first *policyir.PIP
 	for _, p := range pips {
-		if p.MayBe(policyir.PIPPermissionScope) {
+		switch {
+		case !p.MayBe(policyir.PIPPermissionScope):
+		case p.Isolated != "":
 			return p
+		case first == nil:
+			first = p
 		}
 	}
-	return nil
+	return first
 }
 
 // scopeGrants returns the grants of ans, an answer of status 200 of the scope

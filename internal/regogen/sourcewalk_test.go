@@ -133,7 +133,9 @@ func loadGives(t *testing.T, sets, rule, pips string, want loadOutcome) string {
 //     HEADER PIP; any other placeholder reads the subject. A value a
 //     placeholder lacks, a blank claim's included, goes in as null, so the
 //     call is made and no source fails. For an isolated PIP the call is not
-//     made: the PIP of the call fails, and the load names the isolated one;
+//     made: the PIP of the call fails, and the load names the isolated one.
+//     An isolated PIP named like a built-in attribute counts only where one of
+//     its declarations is a HEADER PIP;
 //   - a mapping key fails subject.permissions where its value is an error
 //     (mapping_key_error=ERR), which a GENERAL or FILTERED PIP, a
 //     PERMISSION_SCOPE PIP, an isolated PIP, and a blank claim give whatever
@@ -493,8 +495,9 @@ func TestAProductMappingKeyIsCheckedOnlyWhereNoCustomMappingIsRead(t *testing.T)
 }
 
 // An iterate fails its scope on every request where the tenant declares no
-// PERMISSION_SCOPE PIP, the first such PIP is isolated or has no url, or the url the agent builds from
-// it is refused whatever the subject's id; the load names
+// PERMISSION_SCOPE PIP, one of the declarations of an isolated PIP is a
+// PERMISSION_SCOPE PIP, the first usable PERMISSION_SCOPE PIP has no url, or the url the agent
+// builds from it is refused whatever the subject's id; the load names
 // subject.permissionScope under the set of the iterate. A url that a call can
 // reach loads clean.
 func TestAnIterateWhoseScopeCannotBeReadIsNamedAtLoad(t *testing.T) {
@@ -517,14 +520,14 @@ func TestAnIterateWhoseScopeCannotBeReadIsNamedAtLoad(t *testing.T) {
 		{"a PERMISSION_SCOPE PIP declared twice differently before another", scope(`, "url": "http://one"`) + `, ` +
 			scope(`, "url": "http://two"`) + `, ` + other, failed(ScopePIP)},
 		{"a PERMISSION_SCOPE PIP declared twice differently after another", other + `, ` + scope(`, "url": "http://one"`) +
-			`, ` + scope(`, "url": "http://two"`), clean},
+			`, ` + scope(`, "url": "http://two"`), failed(ScopePIP)},
 		{"a TOKEN PIP declared twice differently before a PERMISSION_SCOPE PIP",
 			`{"name": "subject.t", "pipType": "TOKEN", "claim": "a"}, {"name": "subject.t", "pipType": "TOKEN", "claim": "b"}, ` +
 				other, clean},
 		{"a name declared as TOKEN before a usable PERMISSION_SCOPE PIP and as PERMISSION_SCOPE after it",
 			token + `, ` + other + `, ` + scope(`, "url": "http://one"`), failed(ScopePIP)},
 		{"a name declared as TOKEN and as PERMISSION_SCOPE after a usable PERMISSION_SCOPE PIP",
-			other + `, ` + token + `, ` + scope(`, "url": "http://one"`), clean},
+			other + `, ` + token + `, ` + scope(`, "url": "http://one"`), failed(ScopePIP)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := loadGives(t, sourceSets("", iterate, rule), rule, tc.pips, tc.want); got != "" {

@@ -145,8 +145,8 @@ type Module struct {
 	placeholders []string
 	// permissionsRefused is why the declarations of the tenant's MAPPING PIPs
 	// fail subject.permissions on every request ([permissionsRefusal]), and
-	// scopePIP is the first PERMISSION_SCOPE PIP, whose url
-	// [Module.ReadScope] calls; nil for none.
+	// scopePIP decides the permission scope that [Module.ReadScope] reads
+	// ([scopePIPOf]); nil for none.
 	permissionsRefused readRefusal
 	scopePIP           *policyir.PIP
 	// mapIx indexes the tenant's mapping tables, nil where no request of the

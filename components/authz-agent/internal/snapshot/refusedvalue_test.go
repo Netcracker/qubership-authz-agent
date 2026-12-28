@@ -121,11 +121,15 @@ func checkRefused(t *testing.T, lim refusalcases.Limit, place refusalcases.Place
 // [], and the call is made.
 func TestACallThatReadsAnIsolatedSourceIsNotMade(t *testing.T) {
 	const (
-		x         = `{"tenantId": "a", "name": "subject.x", "pipType": "TOKEN", "claim": "sub"}`
-		otherX    = `{"tenantId": "a", "name": "subject.x", "pipType": "TOKEN", "claim": "other"}`
-		grants    = `{"tenantId": "a", "name": "subject.permissions", "pipType": "MAPPING", "customMapping": {"subject.x": {"u1": ["p1"]}}}`
-		noGrants  = `{"tenantId": "a", "name": "subject.permissions", "pipType": "MAPPING", "customMapping": {}}`
-		undefined = "the tenant declares no MAPPING PIP to give the permissions"
+		x             = `{"tenantId": "a", "name": "subject.x", "pipType": "TOKEN", "claim": "sub"}`
+		otherX        = `{"tenantId": "a", "name": "subject.x", "pipType": "TOKEN", "claim": "other"}`
+		grants        = `{"tenantId": "a", "name": "subject.permissions", "pipType": "MAPPING", "customMapping": {"subject.x": {"u1": ["p1"]}}}`
+		noGrants      = `{"tenantId": "a", "name": "subject.permissions", "pipType": "MAPPING", "customMapping": {}}`
+		idHeader      = `{"tenantId": "a", "name": "subject.id", "pipType": "HEADER", "header": "X-A"}`
+		otherIDHeader = `{"tenantId": "a", "name": "subject.id", "pipType": "HEADER", "header": "X-B"}`
+		idToken       = `{"tenantId": "a", "name": "subject.id", "pipType": "TOKEN", "claim": "a"}`
+		otherIDToken  = `{"tenantId": "a", "name": "subject.id", "pipType": "TOKEN", "claim": "b"}`
+		undefined     = "the tenant declares no MAPPING PIP to give the permissions"
 	)
 	numbered := func(n int) string {
 		list, err := json.Marshal(refusalcases.Numbered(n))
@@ -164,6 +168,14 @@ func TestACallThatReadsAnIsolatedSourceIsNotMade(t *testing.T) {
 			reason: "PIP resolution failed: subject.g"},
 		{name: "as many permissions as the value limit allows", attribute: `"${subject.permissions}"`,
 			pips: []string{grantsOf(numbered(10000)), x}, body: `{"requestAttributes":{"p":` + numbered(10000) + `}}`},
+		{name: "an isolated HEADER PIP named like a built-in attribute", attribute: `"${subject.id}"`,
+			pips:   []string{idHeader, otherIDHeader},
+			reason: "PIP resolution failed: subject.g, subject.id", listed: "PIP subject.id: isolated: declared 2 times"},
+		{name: "an isolated PIP named like a built-in attribute, declared as TOKEN and as HEADER", attribute: `"${subject.id}"`,
+			pips:   []string{idToken, idHeader},
+			reason: "PIP resolution failed: subject.g, subject.id", listed: "PIP subject.id: isolated: declared 2 times"},
+		{name: "an isolated TOKEN PIP named like a built-in attribute", attribute: `"${subject.id}"`,
+			pips: []string{idToken, otherIDToken}, body: `{"requestAttributes":{"p":"u1"}}`},
 		{name: "a PIP declared once", attribute: `"${subject.x}"`, pips: []string{x}, body: `{"requestAttributes":{"p":"u1"}}`},
 		{name: "a claim the token lacks", attribute: `"${subject.x}"`, pips: []string{otherX}, body: `{"requestAttributes":{"p":null}}`},
 		{name: "a PIP the tenant does not declare", attribute: `"${subject.x}"`, body: `{"requestAttributes":{"p":null}}`},
