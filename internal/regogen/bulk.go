@@ -288,6 +288,7 @@ func perItem(r *Ref) bool {
 // records.
 func PrepareBulk(m *Module, req Request, entries []Entry) (*Bulk, []*PreparedItem, error) {
 	b := newBulk(m)
+	b.req = req
 	items, err := b.prepare(entries)
 	if err != nil {
 		return nil, nil, err
@@ -622,6 +623,16 @@ type keyRecord struct {
 // each item after evaluation to release its records and their terms.
 func (b *Bulk) prepare(entries []Entry) ([]*PreparedItem, error) {
 	var items []*PreparedItem
+	// the items share what the calls read of the subject
+	subjects := map[*Ref]*pipRequest{}
+	subject := func(r *Ref) *pipRequest {
+		p := subjects[r]
+		if p == nil {
+			p = readPIPRequest(r, &b.req)
+			subjects[r] = p
+		}
+		return p
+	}
 	for i, e := range entries {
 		view := newResourceView(Body{ResourceType: e.Type.value, Resource: e.Resource, HasResource: e.HasResource})
 		for _, op := range e.Ops {
@@ -637,6 +648,12 @@ func (b *Bulk) prepare(entries []Entry) ([]*PreparedItem, error) {
 			}
 			if err := view.checkOperands(refs); err != nil {
 				return nil, inEntry(i, err)
+			}
+			if ofItem, err := view.checkCalls(refs, subject); err != nil {
+				if ofItem {
+					err = inEntry(i, err)
+				}
+				return nil, err
 			}
 			for _, r := range b.keyRefs {
 				k, read := e.Type, pair[0]

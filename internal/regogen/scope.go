@@ -251,6 +251,15 @@ const (
 // The Limits section of components/authz-agent/README.md lists this limit.
 const maxScopePasses = 10000
 
+// checkScopeCall fails where the call of [Module.ReadScope] would send a
+// subject.id over a limit of recordLimits.
+func (m *Module) checkScopeCall(req *Request) error {
+	if why, _ := scopeFault(m.scopePIP); why != "" {
+		return nil
+	}
+	return checkSubjectID(req, subjectCall(req, ScopePIP, m.scopePIP.URL, scopeBefore, scopeAfter))
+}
+
 // scopeFault says why every call of the permission scope service fails,
 // whatever the request holds; "" where the request decides. decl is the
 // PIP that decides the tenant's permission scope ([scopePIPOf]).

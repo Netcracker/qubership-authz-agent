@@ -51,6 +51,10 @@ type Resolved struct {
 	// requestAttributes read a value it could not read is not made
 	// ([bodyValue], ADR-0098 R20).
 	refusedBy readRefusal
+	// tooBig is the error of a request that carries, over a limit of
+	// recordLimits, a value that a key of the mapping tables names
+	// ([Module.permissions]), nil for none.
+	tooBig error
 }
 
 // readRefusal is why the agent could not read a value: a limit, or a
@@ -699,6 +703,13 @@ func (rec Record) err(name string) error {
 	return nil
 }
 
+// checkCarried returns the error of a request that carries v, read as name,
+// where v is over a limit of recordLimits ([Record.err]).
+func checkCarried(name string, v jsonvalue.Value) error {
+	refused, _ := checkSize(Read{}, Resolved{Value: v})
+	return refused.err(name)
+}
+
 // checkRoles fails where the roles of the request, which a simplified policy
 // reads without a record, are over a limit of recordLimits, as the record of
 // subject.roles would be in a condition.
@@ -1023,7 +1034,8 @@ func (rec *Record) list(r Read, v jsonvalue.Value) {
 // Project builds the input of the module for a request. It fails when the
 // request lacks the resolved value of an operand the module reads, or the
 // permission scope of a module that iterates. A GENERAL or FILTERED PIP
-// needs no value, since the module calls it. A value the request carries
+// needs no value, since the module calls it. A value the request carries,
+// as an operand or for a call or a key of the mapping tables,
 // over a limit of recordLimits ([overLimits]), or whose index is
 // too big to look up, fails it with a [badrequest.Error], the caller's error
 // ([Record.err]).
@@ -1063,6 +1075,9 @@ func Project(m *Module, req Request) (*Input, error) {
 				return nil, fmt.Errorf("no resolved value of %s (%s)", r.Key, r.ID)
 			}
 		}
+		if v.tooBig != nil {
+			return nil, v.tooBig
+		}
 		rec, err := in.projectRecord(r, v)
 		if err != nil {
 			return nil, err
@@ -1072,8 +1087,14 @@ func Project(m *Module, req Request) (*Input, error) {
 	if err := in.view.checkPaths(m.Refs); err != nil {
 		return nil, err
 	}
+	if err := in.setCalls(m, &req); err != nil {
+		return nil, err
+	}
 	if m.Iterates {
 		if req.Scope == nil && req.LoadScope != nil {
+			if err := m.checkScopeCall(&req); err != nil {
+				return nil, err
+			}
 			req.Scope = req.LoadScope()
 		}
 		if req.Scope == nil {
@@ -1116,9 +1137,6 @@ func Project(m *Module, req Request) (*Input, error) {
 			break
 		}
 	}
-	if err := in.setCalls(m, &req); err != nil {
-		return nil, err
-	}
 	in.SubjectGroups = EvalGroups(m, in)
 	return in, nil
 }
@@ -1152,7 +1170,8 @@ func projectPass(t *lists, refs []Read, fields []string, values map[string]Resol
 // setCalls sets in the q of each GENERAL or FILTERED PIP of m on req
 // ([pipCall]) and of each operand of the entitlements service ([entCall]).
 // It fails where req lacks the value of a subject's operand a request of
-// such a PIP reads.
+// such a PIP reads, and with a [badrequest.Error] where a call would send a
+// value of req over a limit of recordLimits ([pipRequest.tooBig]).
 func (in *Input) setCalls(m *Module, req *Request) error {
 	for _, k := range m.placeholders {
 		if _, ok := req.Values[k]; !ok {
@@ -1168,10 +1187,18 @@ func (in *Input) setCalls(m *Module, req *Request) error {
 			in.pipValues = map[string]Resolved{}
 		}
 		if r.ent != nil {
-			in.calls.Insert(strTerm(r.ID), entCall(req))
+			q := entCall(req)
+			if err := checkSubjectID(req, q); err != nil {
+				return err
+			}
+			in.calls.Insert(strTerm(r.ID), q)
 			continue
 		}
-		in.calls.Insert(strTerm(r.ID), pipCall(r.Ref, req))
+		p := readPIPRequest(r.Ref, req).withResource(req.Body)
+		if _, err := p.tooBig(); err != nil {
+			return err
+		}
+		in.calls.Insert(strTerm(r.ID), p.term(req))
 		if v, ok := req.Values[r.Key]; ok {
 			in.pipValues[r.ID] = v
 		}

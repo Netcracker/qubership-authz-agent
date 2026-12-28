@@ -267,8 +267,10 @@ type resourceView struct {
 	// mu guards records, calls, and bodies.
 	mu      sync.Mutex
 	records map[Read]*builtRecord
-	// calls holds the request of each PIP that reads the resource, and
+	// sent holds what each call that reads the resource sends
+	// ([resourceView.checkCalls]), calls the request of each such call, and
 	// bodies the long bodies they share.
+	sent   map[*Ref]*pipRequest
 	calls  map[*Ref]*ast.Term
 	bodies map[string]*ast.Term
 	// compared holds the answers of the comparisons that [lists.answersOf]
@@ -335,6 +337,27 @@ func (v *resourceView) checkOperands(refs []Read) error {
 	return nil
 }
 
+// checkCalls fails where the call of a PIP of refs that reads the resource
+// would send a value over a limit of recordLimits ([pipRequest.tooBig]).
+// subject gives what such a call reads of the subject. resource reports
+// whether the value comes from the resource.
+func (v *resourceView) checkCalls(refs []Read, subject func(*Ref) *pipRequest) (resource bool, err error) {
+	for _, r := range refs {
+		if r.pip == nil || !r.plan.readsResource || v.sent[r.Ref] != nil {
+			continue
+		}
+		p := subject(r.Ref).withResource(v.body)
+		if resource, err = p.tooBig(); err != nil {
+			return resource, err
+		}
+		if v.sent == nil {
+			v.sent = map[*Ref]*pipRequest{}
+		}
+		v.sent[r.Ref] = p
+	}
+	return false, nil
+}
+
 // check fails where refuse refuses the value of r. It resolves the value once,
 // and checks it again only for the left of IS SUBSET, which has a limit of its
 // own.
@@ -392,8 +415,9 @@ func (b *builtRecord) build(t *lists, r Read, rec Record) {
 	rec.fields(t, r.input, func(f string, term *ast.Term) { b.fields = append(b.fields, fieldEntry{f, id, term}) })
 }
 
-// call returns the request of the PIP r, whose call reads the resource. req
-// holds what the entries share.
+// call returns the request of the PIP r, whose call reads the resource and
+// which [resourceView.checkCalls] has checked. req holds what the entries
+// share.
 func (v *resourceView) call(req Request, r *Ref) *ast.Term {
 	v.mu.Lock()
 	defer v.mu.Unlock()
@@ -404,7 +428,7 @@ func (v *resourceView) call(req Request, r *Ref) *ast.Term {
 		v.calls = map[*Ref]*ast.Term{}
 	}
 	req.Body, req.preparedBodies = v.body, v.bodies
-	q := pipCall(r, &req)
+	q := v.sent[r].term(&req)
 	v.calls[r], v.bodies = q, req.preparedBodies
 	return q
 }

@@ -41,7 +41,8 @@ import (
 // attribute is ERROR, or a list or a scalar the PIP's type does not give, makes
 // the whole value ERROR, and so does a key subject.permissionScope.<key>, which
 // has no value outside an iterate (SCOPE_OUTSIDE). Any other key without a
-// value grants nothing.
+// value grants nothing. A value of an attribute that the request carries over a
+// limit of recordLimits fails the request ([Resolved].tooBig).
 //
 // The knobs of the agent profile this follows: assigned_grants=mapping (the
 // export lists assigned permissions as MAPPING), mapping_names=any,
@@ -59,12 +60,14 @@ func (m *Module) permissions(req *Request) Resolved {
 		return Resolved{State: spectables.StateError}
 	}
 	failed := false
+	var tooBig error
 	var perms []jsonvalue.Value
 	seen := map[int]bool{}
 	var hits []mappingHit
 	for _, attr := range m.mapIx.attrs {
-		vals, fail := m.mappingKeyValues(attr, req)
+		vals, fail, over := m.mappingKeyValues(attr, req)
 		failed = failed || fail
+		tooBig = cmp.Or(tooBig, over)
 		hits = append(hits, m.mapIx.match(attr, vals)...)
 	}
 	slices.SortFunc(hits, compareHits)
@@ -78,11 +81,11 @@ func (m *Module) permissions(req *Request) Resolved {
 	}
 	switch {
 	case failed:
-		return Resolved{State: spectables.StateError}
+		return Resolved{State: spectables.StateError, tooBig: tooBig}
 	case len(perms) == 0:
-		return Resolved{State: spectables.StateEmptyColl}
+		return Resolved{State: spectables.StateEmptyColl, tooBig: tooBig}
 	}
-	return Resolved{State: spectables.StateValue, Value: perms}
+	return Resolved{State: spectables.StateValue, Value: perms, tooBig: tooBig}
 }
 
 // mappingIndex holds the tables of the tenant's MAPPING PIPs that count, in
@@ -235,14 +238,15 @@ var mappingErrorStates = map[spectables.State]bool{
 }
 
 // mappingKeyValues returns the values of the subject attribute a mapping
-// key names, and whether its state makes subject.permissions fail. Where
+// key names, whether its state makes subject.permissions fail, and the error
+// of a request that carries it over a limit of recordLimits. Where
 // [mappingKeySource] leaves the state to the request, a built-in attribute
 // of the subject is read from the subject, and a TOKEN or HEADER PIP from its
 // claim or header.
-func (m *Module) mappingKeyValues(key string, req *Request) ([]jsonvalue.Value, bool) {
+func (m *Module) mappingKeyValues(key string, req *Request) (vals []jsonvalue.Value, fail bool, tooBig error) {
 	fit, read := mappingKeySource(key, m.pips)
 	if !read {
-		return nil, false
+		return nil, false, nil
 	}
 	name := strings.TrimPrefix(key, "subject.")
 	v := Resolved{State: fit.state}
@@ -258,16 +262,17 @@ func (m *Module) mappingKeyValues(key string, req *Request) ([]jsonvalue.Value, 
 			v = Resolved{State: spectables.StateAbsent}
 		}
 	}
+	tooBig = checkCarried(key, v.Value)
 	switch v.State {
 	case spectables.StateValue:
 		if l, ok := v.Value.([]jsonvalue.Value); ok {
-			return l, false
+			return l, false, tooBig
 		}
-		return []jsonvalue.Value{v.Value}, false
+		return []jsonvalue.Value{v.Value}, false, tooBig
 	case spectables.StateEmptyColl:
-		return nil, false
+		return nil, false, tooBig
 	}
-	return nil, mappingErrorStates[v.State]
+	return nil, mappingErrorStates[v.State], tooBig
 }
 
 // mappingDeclFaults returns the failures of subject.permissions that the

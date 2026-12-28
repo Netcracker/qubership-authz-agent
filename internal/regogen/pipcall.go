@@ -174,9 +174,11 @@ func pipPlaceholders(decl *policyir.PIP, plan *callPlan) []string {
 // sends: the placeholders a request resolves ([pipPlaceholders]), the body
 // [pipCall] builds, and what the load checks ([gen.fitPIP]) all read body.
 type callPlan struct {
-	// sources holds one selection per placeholder. reply selects the
+	// sources holds one selection per placeholder, and exprs the placeholders
+	// in the order of the requestAttributes. reply selects the
 	// response, with jp identifying it in the generated rule.
 	sources  map[string]bodyFit
+	exprs    []string
 	jp       string
 	reply    *jsonpath.Path
 	replyErr error
@@ -259,6 +261,7 @@ func planCall(decl *policyir.PIP, pips func(string) (*policyir.PIP, bool)) *call
 			mapAttrPlaceholders(a.value, func(expr string) jsonvalue.Value {
 				if _, ok := p.sources[expr]; !ok {
 					p.sources[expr] = bodySource(expr, pips)
+					p.exprs = append(p.exprs, expr)
 					p.readsResource = p.readsResource || p.sources[expr].kind == bodyResource
 				}
 				return nil
@@ -288,37 +291,159 @@ func tokenChar(c byte) bool {
 		strings.IndexByte("!#$%&'*+-.^_`|~", c) >= 0
 }
 
-// pipCall returns the q of the PIP of r on req: the request object of
-// nc.http.send, or the q of [stateCall] for a call the agent does not make:
-// ERROR for one [planCall] refuses, a [refusedCall] for one whose url
-// [callURL] refuses, and a [refusedBodyCall] for one whose requestAttributes
-// read a value the agent could not read ([Resolved.refusedBy]). It is
-// [stateUncalled] for a call that nothing else rules out and that check/filter
-// does not make ([callPlan].readsResource).
+// pipCall returns the q of the PIP of r on req ([pipRequest.term]).
 func pipCall(r *Ref, req *Request) *ast.Term {
-	decl, plan := r.pip, r.plan
+	return readPIPRequest(r, req).withResource(req.Body).term(req)
+}
+
+// pipRequest holds what a request gives the call of a GENERAL or FILTERED PIP.
+// Each value is read once: [pipRequest.term] sends the values that
+// [pipRequest.tooBig] checks.
+type pipRequest struct {
+	decl *policyir.PIP
+	plan *callPlan
+	// state is the state of the record of a call that the subject or the
+	// declaration alone rules out, "" for none.
+	state spectables.State
+	// values holds the value of each placeholder of the requestAttributes
+	// that the call sends.
+	values map[string]sentValue
+	// url is the url of the call, or urlErr says why [callURL] refuses it. id
+	// is the value of subject.id that the url takes, nil for none.
+	url    string
+	urlErr error
+	id     jsonvalue.Value
+	// headers are the headers of the request that the declaration forwards.
+	headers [][2]string
+}
+
+// sentValue is the value that a placeholder puts into the requestAttributes
+// of a call, or why the agent could not read it.
+type sentValue struct {
+	value   jsonvalue.Value
+	refused readRefusal
+}
+
+// readPIPRequest reads what req gives the call of the PIP of r besides the
+// values of the resource, which [pipRequest.withResource] adds.
+func readPIPRequest(r *Ref, req *Request) *pipRequest {
+	p := &pipRequest{decl: r.pip, plan: r.plan}
 	if st, refused := remoteRefused(req); refused {
-		return stateCall(decl.Name, st)
+		p.state = st
+		return p
 	}
-	if plan.refused != "" {
-		return stateCall(decl.Name, spectables.StateError)
-	}
-	if plan.noURL {
+	switch {
+	case p.plan.refused != "":
+		p.state = spectables.StateError
+		return p
+	case p.plan.noURL:
 		// no url, no call: the state of a null body
-		return stateCall(decl.Name, spectables.StatePIPNull)
+		p.state = spectables.StatePIPNull
+		return p
 	}
-	method := plan.method
-	// a call that sends no body, a GET among them, substitutes nothing
+	// a call that sends no body, a GET among them, reads no placeholder
+	p.values = make(map[string]sentValue, len(p.plan.exprs))
+	for _, expr := range p.plan.exprs {
+		if ph := p.plan.sources[expr]; ph.kind != bodyResource {
+			v, why := placeholderValue(expr, req, ph)
+			p.values[expr] = sentValue{v, why}
+		}
+	}
+	p.url, p.urlErr = callURL(p.decl.URL, func(string) jsonvalue.Value {
+		p.id = urlID(req)
+		return p.id
+	})
+	for _, name := range strings.Split(p.decl.Headers, ",") {
+		name = strings.TrimFunc(name, func(r rune) bool { return r <= ' ' })
+		low := strings.ToLower(name)
+		if name == "" || ownHeaders[low] {
+			continue
+		}
+		if v, ok := req.Headers[low]; ok {
+			p.headers = append(p.headers, [2]string{low, v})
+		} else if low == "incoming-token" && req.IncomingToken != "" {
+			p.headers = append(p.headers, [2]string{low, req.IncomingToken})
+		}
+	}
+	return p
+}
+
+// withResource returns p with the values that the call reads from the resource
+// of b, or p itself where it reads none. It leaves p unchanged, so the items
+// of a bulk request share what they read of the subject.
+func (p *pipRequest) withResource(b Body) *pipRequest {
+	if p.state != "" || !p.plan.readsResource {
+		return p
+	}
+	out := *p
+	out.values = maps.Clone(p.values)
+	for _, expr := range p.plan.exprs {
+		if ph := p.plan.sources[expr]; ph.kind == bodyResource {
+			v, why := bodyValue(nvResource, ph.resource(b))
+			if o, ok := v.(*jsonvalue.Object); ok && o != nil {
+				v = nil
+			}
+			out.values[expr] = sentValue{v, why}
+		}
+	}
+	return &out
+}
+
+// refused returns the first placeholder whose value the agent could not read,
+// with the refusal, for which the call must not be made.
+func (p *pipRequest) refused() (string, readRefusal) {
+	for _, expr := range p.plan.exprs {
+		if why := p.values[expr].refused; why.kind != "" {
+			return expr, why
+		}
+	}
+	return "", readRefusal{}
+}
+
+// uncalled reports whether check/filter leaves the call out because it would
+// send the resource ([callPlan].readsResource).
+func (p *pipRequest) uncalled() bool { return p.plan.inFilter && p.plan.readsResource }
+
+// tooBig returns the error of a request that puts a value over a limit of
+// recordLimits into the call (ADR-0098 R25), and whether the value comes from
+// the resource. A call that the agent does not make reads nothing (ADR-0098
+// R22).
+func (p *pipRequest) tooBig() (resource bool, err error) {
+	if _, why := p.refused(); p.state != "" || p.urlErr != nil || why.kind != "" || p.uncalled() {
+		return false, nil
+	}
+	for _, expr := range p.plan.exprs {
+		if err := checkCarried(expr, p.values[expr].value); err != nil {
+			return p.plan.sources[expr].kind == bodyResource, err
+		}
+	}
+	for _, h := range p.headers {
+		if err := checkCarried("the header "+h[0], h[1]); err != nil {
+			return false, err
+		}
+	}
+	return false, checkCarried(urlPlaceholder, p.id)
+}
+
+// term returns the request object of nc.http.send for the call, or the q of
+// [stateCall] for a call the agent does not make: ERROR for one [planCall]
+// refuses, a [refusedCall] for one whose url [callURL] refuses, and a
+// [refusedBodyCall] for one whose requestAttributes read a value the agent
+// could not read ([Resolved.refusedBy]). It is [stateUncalled] for a call that
+// nothing else rules out and that check/filter does not make
+// ([callPlan].readsResource).
+func (p *pipRequest) term(req *Request) *ast.Term {
+	if p.state != "" {
+		return stateCall(p.decl.Name, p.state)
+	}
 	var body *ast.Term
-	var key, expr string
-	var refused readRefusal
-	if plan.sends {
-		key, body, expr, refused = plan.requestBody(req)
+	var key string
+	if p.plan.sends {
+		key, body = p.body(req)
 	}
-	url, err := callURL(decl.URL, func(string) jsonvalue.Value { return urlID(req) })
-	if err != nil || refused.kind != "" {
+	if expr, why := p.refused(); p.urlErr != nil || why.kind != "" {
 		sentBody := ""
-		if plan.sends {
+		if p.plan.sends {
 			if text, ok := body.Value.(ast.String); ok {
 				sentBody = string(text)
 			} else {
@@ -326,65 +451,49 @@ func pipCall(r *Ref, req *Request) *ast.Term {
 			}
 		}
 		digest := regobuiltins.CallDigest(jsonvalue.Encode(urlID(req)), sentBody)
-		if err != nil {
-			return refusedCall(decl.Name, err.Error(), digest)
+		if p.urlErr != nil {
+			return refusedCall(p.decl.Name, p.urlErr.Error(), digest)
 		}
-		why := policyir.Textf("${%s} in requestAttributes: %s", expr, refused.text())
-		return refusedBodyCall(decl.Name, refused.kind, why.String(), digest)
+		text := policyir.Textf("${%s} in requestAttributes: %s", expr, why.text())
+		return refusedBodyCall(p.decl.Name, why.kind, text.String(), digest)
 	}
-	if plan.inFilter && plan.readsResource {
-		return stateCall(decl.Name, stateUncalled)
+	if p.uncalled() {
+		return stateCall(p.decl.Name, stateUncalled)
 	}
 	headers := tenantHeaders(req)
-	for _, name := range strings.Split(decl.Headers, ",") {
-		name = strings.TrimFunc(name, func(r rune) bool { return r <= ' ' })
-		low := strings.ToLower(name)
-		if name == "" || ownHeaders[low] {
-			continue
-		}
-		if v, ok := req.Headers[low]; ok {
-			headers.Insert(ast.StringTerm(low), ast.StringTerm(v))
-		} else if low == "incoming-token" && req.IncomingToken != "" {
-			headers.Insert(ast.StringTerm(low), ast.StringTerm(req.IncomingToken))
-		}
+	for _, h := range p.headers {
+		headers.Insert(ast.StringTerm(h[0]), ast.StringTerm(h[1]))
 	}
 	items := [][2]*ast.Term{
-		ast.Item(ast.StringTerm("method"), ast.StringTerm(method)),
-		ast.Item(ast.StringTerm("url"), ast.StringTerm(url)),
+		ast.Item(ast.StringTerm("method"), ast.StringTerm(p.plan.method)),
+		ast.Item(ast.StringTerm("url"), ast.StringTerm(p.url)),
 		ast.Item(ast.StringTerm("headers"), ast.NewTerm(headers)),
 		ast.Item(ast.StringTerm("raise_error"), ast.BooleanTerm(false)),
-		ast.Item(ast.StringTerm("pip"), ast.StringTerm(decl.Name)),
+		ast.Item(ast.StringTerm("pip"), ast.StringTerm(p.decl.Name)),
 	}
-	if plan.sends {
+	if p.plan.sends {
 		items = append(items, ast.Item(ast.StringTerm(key), body))
 	}
 	return ast.ObjectTerm(items...)
 }
 
-// requestBody keeps a large request as one JSON string, shared by PIPs
-// that send the same body for this resource. Small requests keep their
-// structured form so a Rego mock can inspect individual attributes. It also
-// returns the first placeholder of requestAttributes whose value the agent
-// could not read, with the refusal, for which the call must not be made.
-func (p *callPlan) requestBody(req *Request) (string, *ast.Term, string, readRefusal) {
+// body returns the body of the call and the member of its q that holds it. It
+// keeps a large body as one JSON string, shared by PIPs that send the same
+// body for this resource. Small bodies keep their structured form so a Rego
+// mock can inspect individual attributes.
+func (p *pipRequest) body(req *Request) (string, *ast.Term) {
 	var attrs jsonvalue.Value
-	var expr string
-	var refused readRefusal
-	if !p.nullBody {
+	if !p.plan.nullBody {
 		o := jsonvalue.NewObject()
-		for _, a := range p.body {
-			v, at, why := substituteAttr(a.value, req, p.sources)
-			if refused.kind == "" {
-				expr, refused = at, why
-			}
-			o.Set(a.key, v)
+		for _, a := range p.plan.body {
+			o.Set(a.key, mapAttrPlaceholders(a.value, func(expr string) jsonvalue.Value { return p.values[expr].value }))
 		}
 		attrs = o
 	}
 	body := jsonvalue.NewObject()
 	body.Set("requestAttributes", attrs)
 	if _, small := jsonvalue.EncodeLimit(body, 1024); small {
-		return "body", jsonTerm(body), expr, refused
+		return "body", jsonTerm(body)
 	}
 	text := jsonvalue.EncodeRequest(body)
 	term := req.preparedBodies[text]
@@ -395,7 +504,7 @@ func (p *callPlan) requestBody(req *Request) (string, *ast.Term, string, readRef
 		}
 		req.preparedBodies[text] = term
 	}
-	return regobuiltins.EncodedBody, term, expr, refused
+	return regobuiltins.EncodedBody, term
 }
 
 // urlID returns the value ${subject.id} puts into the url of a call for
@@ -406,6 +515,15 @@ func urlID(req *Request) jsonvalue.Value {
 		return nil
 	}
 	return id.Value
+}
+
+// checkSubjectID returns the error of a request whose subject.id, over a limit
+// of recordLimits, the call q of [subjectCall] sends.
+func checkSubjectID(req *Request, q *ast.Term) error {
+	if _, noCall, err := callState(q); err != nil || noCall {
+		return err
+	}
+	return checkCarried(urlPlaceholder, req.Values[keySubjID].Value)
 }
 
 // urlPlaceholder is the one placeholder a url of a PIP gets a value for.
@@ -718,23 +836,6 @@ func remoteRefused(req *Request) (spectables.State, bool) {
 	return "", false
 }
 
-// substituteAttr returns the value v of requestAttributes with a string that
-// is one placeholder of the subject or the resource replaced by its value, as
-// [mapAttrPlaceholders] finds them. It also returns the first placeholder
-// whose value the agent could not read, with the refusal.
-func substituteAttr(v jsonvalue.Value, req *Request, sources map[string]bodyFit) (jsonvalue.Value, string, readRefusal) {
-	var first string
-	var refused readRefusal
-	out := mapAttrPlaceholders(v, func(expr string) jsonvalue.Value {
-		val, why := placeholderValue(expr, req, sources[expr])
-		if why.kind != "" && refused.kind == "" {
-			first, refused = expr, why
-		}
-		return val
-	})
-	return out, first, refused
-}
-
 // mapAttrPlaceholders returns v with each string that is one placeholder of
 // the subject or the resource, in v or in an object v holds at any depth,
 // replaced by f of the placeholder's expression. A placeholder of another
@@ -759,8 +860,8 @@ func mapAttrPlaceholders(v jsonvalue.Value, f func(expr string) jsonvalue.Value)
 	return v
 }
 
-// placeholderValue returns the value expr, which starts with subject. or
-// resource, puts into the requestAttributes of a call, nil for none, as the
+// placeholderValue returns the value expr, which reads no resource, puts into
+// the requestAttributes of a call, nil for none, as the
 // specification's lookup_placeholder reads it, and the refusal of the value
 // ([Resolved.refusedBy]). [bodySource] decides what expr reads: a PIP that
 // [attrPIP] names gives the value as its declaration reads it; any other
@@ -772,12 +873,6 @@ func placeholderValue(expr string, req *Request, ph bodyFit) (jsonvalue.Value, r
 		return subjectPlaceholder(expr, req)
 	case bodyResourceType:
 		return "${resourceType}", readRefusal{}
-	case bodyResource:
-		val, why := bodyValue(nvResource, ph.resource(req.Body))
-		if o, ok := val.(*jsonvalue.Object); ok && o != nil {
-			val = nil
-		}
-		return val, why
 	}
 	fit, p := ph.fit, ph.fit.decl
 	if fit.state != "" {

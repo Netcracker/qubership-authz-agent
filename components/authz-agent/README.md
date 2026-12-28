@@ -710,7 +710,8 @@ stays until the operations on that resource are decided, and the answer for the 
 
 **A value a condition reads.** The three limits bound the record the agent builds of each value it compares, wherever
 the value comes from: the request body, a token claim, a header, the roles of the token, the permissions of the
-MAPPING tables, the answer of a PIP or of the entitlements service, or one pass of the permission scope.
+MAPPING tables, the answer of a PIP or of the entitlements service, or one pass of the permission scope. They bound a
+value of the request that such a source takes too, in its call or as a key of the MAPPING tables.
 
 | Limit | Value | Over the limit | Constant |
 | --- | --- | --- | --- |
@@ -852,7 +853,12 @@ value, and its indexes. Each value a condition reads can cost that much. The sam
 simplified policy names a role and when a condition reads `subject.roles`.
 
 A value the request carries over any of the limits, in the body, a token claim, or a header, fails the request with 400,
-as a malformed body does, and one such item refuses a whole bulk request.
+as a malformed body does, and one such item refuses a whole bulk request. That includes a value that no condition
+compares, where a source that a condition or a target reads takes it: a value that the call of a GENERAL or FILTERED PIP
+sends in `requestAttributes`, in the `url`, or in a header that its `headers` list; the `subject.id` in the call of the
+entitlements or the permission scope service; and an attribute that a key of the MAPPING tables names. The agent answers
+before it calls any source. A value that no call sends does not count, such as one of a PIP that the agent does not call
+for an anonymous subject.
 The `message` of the response names the operand, as in:
 
 ```text

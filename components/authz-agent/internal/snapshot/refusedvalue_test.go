@@ -34,9 +34,12 @@ import (
 type bodies struct{ got []string }
 
 func (b *bodies) RoundTrip(r *http.Request) (*http.Response, error) {
-	raw, err := io.ReadAll(r.Body)
-	if err != nil {
-		return nil, err
+	var raw []byte
+	if r.Body != nil {
+		var err error
+		if raw, err = io.ReadAll(r.Body); err != nil {
+			return nil, err
+		}
 	}
 	b.got = append(b.got, string(raw))
 	return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(`["y"]`)), Request: r}, nil
