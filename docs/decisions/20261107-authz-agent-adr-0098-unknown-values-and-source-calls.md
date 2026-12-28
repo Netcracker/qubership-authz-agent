@@ -96,8 +96,8 @@ it, answer 200, and read each value from its source at most once per request and
      or R23 denies;
   5. the decision of a policy set that legacy never evaluates, as ADR-0100 defines it;
   6. a value of a PIP that ADR-0090 rule 2 isolates, or `subject.permissions` where it isolates a MAPPING PIP;
-  7. the decision of a policy set that ADR-0090 rule 2 isolates, or of a policy or a policy set that ADR-0100 R10 or
-     ADR-0100 R13 isolates;
+  7. the decision of a policy set that ADR-0090 rule 2 isolates, or of a policy or a policy set that ADR-0100 R10,
+     ADR-0100 R13, or ADR-0100 R16 isolates;
   8. the result of a comparison on which legacy fails with an exception that drops its decision for the resource, over a
      value that the source returned normally, an attribute of the resource, or the roles of the subject, such as
      `IS EMPTY` or `IS NOT EMPTY` over a PIP body `null` or over the `subject.roles` of a subject without roles, or,
@@ -109,16 +109,19 @@ it, answer 200, and read each value from its source at most once per request and
      result of a comparison that ADR-0083 R14 decides, because it reads an absent attribute, that ADR-0083 R15 decides,
      because it is `MATCH` or `NOT MATCH` over an operand that is not a string, that ADR-0083 R16 decides, because it
      reads one value from a PIP with several values, that ADR-0083 R17 makes false, because it reads the literal `null`,
-     that ADR-0098 R18 decides, because it reads the entitlements of a subject of the type `SERVICE` or `ANONYMOUS`, or
-     that ADR-0098 R27 decides, because it reads a PIP that the agent does not call for an anonymous subject, is not
-     such a value;
+     that ADR-0083 R18 decides, because it reads a key of the permission scope that the grant does not hold, that
+     ADR-0098 R18 decides, because it reads the entitlements of a subject of the type `SERVICE` or `ANONYMOUS`, or that
+     ADR-0098 R27 decides, because it reads a PIP that the agent does not call for an anonymous subject, is not such a
+     value;
   9. a value over a limit of R20, or a list that ADR-0083 R13 refuses, which a source other than the permission scope
      service returned, the tenant's MAPPING tables grant as the subject's permissions, or the `defaultValue` of a HEADER
      or TOKEN PIP gives;
   10. the selection of a jsonPath over the resource or over the claims of a token that stops at the work limit of the
-      agent (R26).
-- **Failed value**: an unknown value of item 1, 2, 6, 8, 9, or 10 in the definition of **Unknown value**. Items 4, 5,
-  and 7 are unknown values that are not failed values: R2 alone decides a resource that depends on them.
+      agent (R26);
+  11. during `check/filter`, the value of a PIP that R31 leaves uncalled, and a value that depends on one, such as
+      `subject.permissions` where a key of a mapping table reads the PIP.
+- **Failed value**: an unknown value of item 1, 2, 6, 8, 9, or 10 in the definition of **Unknown value**. Items 4, 5, 7,
+  and 11 are unknown values that are not failed values: R2 alone decides a resource or a row that depends on them.
 - **Subject of the type `SERVICE`**: a subject that R30 gives this type.
 - **Subject without roles**: a subject whose token has no claim `realm_access.roles`, or has `null` in it, or a user
   that a `userId` names and whose answer of User Management has no field `realmRoles`, or has `null` in it. A subject
@@ -133,8 +136,8 @@ it, answer 200, and read each value from its source at most once per request and
 
 - **R1** (`translate`). A condition is evaluated in Kleene's three-valued logic. A comparison with an unknown value is
   unknown, `AND` is false when any operand is false, and `OR` is true when any operand is true. A comparison that
-  ADR-0083 R14, ADR-0083 R15, ADR-0083 R16, ADR-0083 R17, ADR-0098 R18, ADR-0098 R27, or, in a target, ADR-0098 R21
-  makes false is false, also where an operand or its result would otherwise be an unknown value.
+  ADR-0083 R14, ADR-0083 R15, ADR-0083 R16, ADR-0083 R17, ADR-0083 R18, ADR-0098 R18, ADR-0098 R27, or, in a target,
+  ADR-0098 R21 makes false is false, also where an operand or its result would otherwise be an unknown value.
 - **R2** (`translate`). A resource is allowed only if it is allowed for every value that each unknown value could take.
   Otherwise it is denied. R3, R11, and R23 deny some resources that this rule alone would allow. Legacy reads a nested
   decision that failed on a source as an ordinary denial (`q20-allowed-over-a-failing-decision-in-a-deny-rule`,
@@ -149,10 +152,10 @@ it, answer 200, and read each value from its source at most once per request and
   such a comparison is false, and every other comparison of the target keeps its value: with a failed `subject.g`,
   `subject.permissionScope.region IS EMPTY OR subject.g == 'x'` is unknown, and in `check/filter`
   `subject.permissionScope.region IS EMPTY OR resource.a == 'y'` is unknown through `resource.a`.
-- **R3** (`handler`). A source failure, an `iterate` over the permission scope for which the policy data declares no
-  PIP, and a policy or a policy set of item 5 or 7 of the unknown values that a request reaches, never make a check
-  route answer 500. The answer is 200, and each resource gets its decision under R2. A request with `obligations=true`
-  for a subject without roles gets 200 too. Where obligations are on in the agent, as
+- **R3** (`handler`). A source failure, an `iterate` over the permission scope for which the policy data declares no PIP
+  or whose read fails under ADR-0090 rule 2, and a policy or a policy set of item 5 or 7 of the unknown values that a
+  request reaches, never make a check route answer 500. The answer is 200, and each resource gets its decision under R2.
+  A request with `obligations=true` for a subject without roles gets 200 too. Where obligations are on in the agent, as
   `access-control.obligations.enabled` set to `true` turns them on in legacy, the agent denies every resource of the
   request, whatever the policies give. Where they are off, as they are in an agent that does not support them,
   `obligations=true` changes nothing, and each resource gets the decision that it gets without the parameter. Legacy
@@ -194,9 +197,10 @@ it, answer 200, and read each value from its source at most once per request and
      denies (`ax77-75-v17-in-000`);
   2. a request that legacy answers with 400, 404, or 500 because the User Management lookup failed or its URL does not
      parse (R24), or with 500 because the permission scope service failed, because the request reaches an `iterate` over
-     the permission scope and the policy data declares no PIP for it (`r28reach-scope-no-pip-permit-unless-deny`), or
-     because the request reaches a policy set that legacy never evaluates, gets 200, and each resource that does not
-     depend on the failed source, the scope, or the set gets its decision (R3);
+     the permission scope and the policy data declares no PIP for it (`r28reach-scope-no-pip-permit-unless-deny`) or its
+     read fails in legacy too under a repeated PIP name (ADR-0090 rule 2), or because the request reaches a policy set
+     that legacy never evaluates, gets 200, and each resource that does not depend on the failed source, the scope, or
+     the set gets its decision (R3);
   3. a PIP value read afresh for each request can allow where legacy denies from a value it kept from an earlier
      request (R10);
   4. a request that legacy refuses with 400 because a loaded policy set reads a PIP that the domain does not declare,
@@ -222,7 +226,11 @@ it, answer 200, and read each value from its source at most once per request and
      `ob75-check-token`, requests `read-as-a-user`), and so can a DENY rule that would apply without the claim, such as
      `subject.x IS NULL`, which no golden records;
   9. in an agent with obligations off, a request with `obligations=true` for a subject without roles gets the decision
-     of the policies, where legacy with obligations on answers 500 (R3).
+     of the policies, where legacy with obligations on answers 500 (R3);
+  10. in `check/filter`, the answer admits the rows that the policies allow whatever the value of a PIP that R31 leaves
+      uncalled, such as the rows of an ALLOW rule that does not read it. Legacy denies the whole filter where the PIP
+      fails on the `null` that it gets in place of the attribute of the resource, such as with a 404, or where legacy
+      fails at a comparison over the answer of the PIP, such as `IS EMPTY` over `null`.
 
 #### Telemetry
 
@@ -332,6 +340,14 @@ it, answer 200, and read each value from its source at most once per request and
   account that has the type `USER` under R30. No golden counts the calls of a PIP for such an account, but the answers
   of legacy to `check/filter` for one (`r78c-rcell-bare-name-eq-bare`, `r78c-rcell-bare-name-eq-or`) fit only a PIP
   whose value legacy read.
+- **R31** (`client`, `translate`). During `check/filter` the agent does not call a GENERAL or FILTERED PIP whose
+  `requestAttributes` read an attribute of the resource, such as `${resource.id}`, or a value of item 11 of the unknown
+  values, and the value of the PIP is of that item too. `resourceType` is not an attribute of the resource. The rule
+  covers only a call that the agent would otherwise make: R16, R20, R27, and R28 still decide a PIP for which one of
+  them rules the call out. This is not a source failure, so R13 writes no line for it and R14 counts no call. Legacy
+  calls the PIP with `null` in place of the attribute and decides by the answer. Where the call succeeds and legacy
+  fails at no comparison over the answer, the answer is one of the values that the unknown value could take, so this is
+  a narrowing departure. R12 item 10 names the cases in which the agent allows more.
 - **R30** (`translate`). A subject has the type `SERVICE` when the token that gives the subject is an M2M token under
   ADR-0092 R6, ADR-0092 R7, or ADR-0092 R21, or an identity-provider token whose claim `level` has the value `external`,
   compared without regard to case. The exception is a request with `Authorization-Type: anonymous` and without
@@ -390,9 +406,10 @@ it, answer 200, and read each value from its source at most once per request and
   failed or a `defaultValue` over one of these limits, or `subject.permissions` in a tenant that declares no MAPPING PIP
   (item 2). Where the User Management lookup fails, legacy answers the whole request with an error (`r63ob-failures`),
   so no decision reads the PIP. A value the agent does not have, such as a claim that the token lacks, goes in as
-  `null`. A placeholder that names a PIP the policy data does not declare does not fail the call under this rule:
-  ADR-0097 R1 decides it. Inside a longer text, legacy sends it as written (`r36gaps-ra-undeclared-inside-a-text`). This
-  paragraph does not apply to a PIP that R27 or R28 leaves uncalled for the subject.
+  `null`. The exception is an attribute of the resource during `check/filter`, which R31 decides. A placeholder that
+  names a PIP the policy data does not declare does not fail the call under this rule: ADR-0097 R1 decides it. Inside a
+  longer text, legacy sends it as written (`r36gaps-ra-undeclared-inside-a-text`). This paragraph does not apply to a
+  PIP that R27 or R28 leaves uncalled for the subject.
 - **R25** (`translate`, `handler`). A request to a check route, `check/filter` included, in v1 and in v2, is refused
   with 400 when a condition or a target reads a value that the request carries, in its body, a token, or a header, and
   that value is over one of the limits of R20. The roles of a token are such a value, and the roles that User Management
@@ -422,10 +439,10 @@ it, answer 200, and read each value from its source at most once per request and
   the condition reads, for that request.
 - **R23** (`translate`). A request reads the permission scope where the target of a set with `iterate` over it and the
   targets of the sets above it are not false. The targets of the nodes below that set do not count. Where the read
-  fails, or the policy data declares no PIP for the permission scope, `check/resource` denies the resource and
-  `check/filter` answers `DENY`, whatever the nodes below that set and the sets beside it give, also where every node
-  below excludes the request. The exception is a set that ADR-0100 R15 reduces to its target, and a set below a node
-  that it reduces: the request reads no scope for such a set.
+  fails, the policy data declares no PIP for the permission scope, or ADR-0090 rule 2 makes the read fail,
+  `check/resource` denies the resource and `check/filter` answers `DENY`, whatever the nodes below that set and the sets
+  beside it give, also where every node below excludes the request. The exception is a set that ADR-0100 R15 reduces to
+  its target, and a set below a node that it reduces: the request reads no scope for such a set.
 
 #### Calls per request
 
@@ -519,6 +536,10 @@ record, legacy does not call the PIP either, but it denies the resource as it do
 subject of that type the agent treats the value as failed and not as absent. The owner decided on 2026-12-26 that no
 `WARN` line reports it (R28). The type follows the claims that the goldens record and not the name of the account,
 because `ts72-service` shows that legacy reads a service account without them as a `USER` (R30).
+
+A PIP that takes an attribute of the resource answers about one row, and `check/filter` has no row to name. An answer
+for `null` says nothing about the rows of the list, so the owner decided on 2026-12-28 that the agent does not ask for
+it (R31).
 
 A redirect to another host or port would send the call, and the agent token with it, where the configuration did not
 point, and one from `http` to `https` changes the server that answers; limiting the number of redirects ends a loop. The

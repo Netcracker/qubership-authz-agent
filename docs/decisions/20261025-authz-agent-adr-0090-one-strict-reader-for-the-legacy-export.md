@@ -96,18 +96,22 @@ follows five rules.
    once, becomes an isolated set, which holds nothing but the target that ADR-0100 R15 gives it, and whose decision is
    an unknown value of ADR-0098. A PIP name the tenant declares more than once becomes an isolated declaration, which a
    condition reads as a failed PIP. Where a MAPPING PIP is isolated, `subject.permissions` is a failed value of
-   ADR-0098, where legacy joins the grants of the declarations: this is a narrowing departure. Each isolation is listed
-   in `Export.Dropped`. An element the reader cannot read, such as a policy or a set with an unknown combining algorithm
-   that is not blank, or a rule whose effect is not blank and is none of `ALLOW`, `DENY`, `NOT_APPLICABLE`, and
-   `USE_FILTER_CONDITION`, fails the tenant's candidate snapshot (`Export.Failed`) and keeps the previous snapshot. So
-   does a `type` of a set, a `status` of a nested set, or a `ruleType` of a rule that is not blank and that legacy does
-   not know: legacy, by its source code, then answers every request with an error. A condition or a target that is not
-   blank and does not parse, such as `resource.a ==`, is read into the tree as an unsupported form, which rejects the
-   candidate and keeps the previous snapshot too. Such text does not reject the candidate in an isolated node or in a
-   set that legacy never evaluates, whose targets ADR-0100 R15 decides. An `iterate` whose `foreach` or combining
-   algorithm legacy cannot evaluate is read, and makes its set one that legacy never evaluates, as ADR-0100 defines it.
-   The Rego generator and the evaluator rely on these invariants and carry no fallback rule such as "the first
-   declaration wins".
+   ADR-0098, where legacy joins the grants of the declarations: this is a narrowing departure. Where the tenant declares
+   a PIP name more than once and one of the declarations is a PERMISSION_SCOPE PIP, the read of the permission scope
+   fails under ADR-0098 R23, whatever the order of the declarations in the export, and also where the tenant has a
+   PERMISSION_SCOPE PIP under another name that it declares once. This is a narrowing departure too, except in the case
+   of ADR-0098 R12 item 2. A repeated name with no PERMISSION_SCOPE PIP among its declarations does not affect the
+   permission scope. Each isolation is listed in `Export.Dropped`. An element the reader cannot read, such as a policy
+   or a set with an unknown combining algorithm that is not blank, or a rule whose effect is not blank and is none of
+   `ALLOW`, `DENY`, `NOT_APPLICABLE`, and `USE_FILTER_CONDITION`, fails the tenant's candidate snapshot
+   (`Export.Failed`) and keeps the previous snapshot. So does a `type` of a set, a `status` of a nested set, or a
+   `ruleType` of a rule that is not blank and that legacy does not know: legacy, by its source code, then answers every
+   request with an error. A condition or a target that is not blank and does not parse, such as `resource.a ==`, is read
+   into the tree as an unsupported form, which rejects the candidate and keeps the previous snapshot too. Such text does
+   not reject the candidate in an isolated node or in a set that legacy never evaluates, whose targets ADR-0100 R15
+   decides. An `iterate` whose `foreach` or combining algorithm legacy cannot evaluate is read, and makes its set one
+   that legacy never evaluates, as ADR-0100 defines it. The Rego generator and the evaluator rely on these invariants
+   and carry no fallback rule such as "the first declaration wins".
 3. **Text is normalized once, in the reader.** A whole condition equal to `true` or `false`, ignoring ASCII case and
    the characters up to U+0020 around it, which Java's `String.trim` removes, becomes a constant node. A condition that
    is blank after that trim isolates its node under ADR-0100 R13; every other condition is parsed into the tree. The
