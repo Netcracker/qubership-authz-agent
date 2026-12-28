@@ -46,6 +46,9 @@ type status struct {
 	// resource is set when a leaf reads the resource, so that the status may
 	// be unknown because of the row alone.
 	resource bool
+	// source is set when the status may be unknown because of a value other
+	// than one of the resource.
+	source bool
 	// leaves are the statuses of the leaves, by disjunct, from which the
 	// filter reads the value on each row: of a condition that a failed source
 	// may leave unknown, or that reads the resource beside a leaf that may be
@@ -175,7 +178,8 @@ func (fg *filterGen) status(key string, prefix dnf, c *cond) status {
 		return status{konst: *c.isTrue && !prefix.isFalse()}
 	}
 	g := fg.g
-	s := status{key: key, three: c.undefined, resource: anyLeaf(c, func(l leafRails) bool { return l.row })}
+	s := status{key: key, three: c.undefined, resource: anyLeaf(c, func(l leafRails) bool { return l.row }),
+		source: anyLeaf(c, func(l leafRails) bool { return !l.row && l.undefined() || l.undecided || !l.failed.isFalse() })}
 	fg.record(key, g.product(prefix, c.T()))
 	if s.three {
 		fg.nf[key] = g.product(prefix, c.notF())
@@ -529,7 +533,11 @@ func (m *Module) Filter(ctx context.Context, st *Statuses, req *Request) (Filter
 			return FilterAnswer{Result: FilterDeny, Reason: a.unwrittenReason(unwritten)}, nil
 		}
 	}
-	return filterAnswer(a), nil
+	out := filterAnswer(a)
+	if out.Result == FilterDeny && out.Reason == "" {
+		out.Unknown = e.unknown
+	}
+	return out, nil
 }
 
 // leafStatus is the status of one leaf of a condition: keys of the module that

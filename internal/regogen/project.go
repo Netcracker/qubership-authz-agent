@@ -299,6 +299,9 @@ type Input struct {
 	// failed names the sources whose value failed in the projection
 	// ([Input.FailedSources]).
 	failed []string
+	// uncalled names the PIPs that check/filter does not call
+	// ([Input.UncalledPIPs]).
+	uncalled []string
 	// refused holds the values of sources the projection refused, which
 	// [Input.Context] counts once per decision request; the items of a bulk
 	// request share it with the input of their subject.
@@ -867,6 +870,14 @@ func (in *Input) FailedSources() []string {
 	return in.failed
 }
 
+// UncalledPIPs returns the names of the PIPs that the targets and the
+// conditions for in may read and that check/filter does not call because the
+// call would send an attribute of the resource. A name may repeat. It is empty
+// for any other check.
+func (in *Input) UncalledPIPs() []string {
+	return in.uncalled
+}
+
 // pathRecord is the term of rec, the record of the lazily read path name. A
 // builtin's plain error leaves its call undefined, which a negation would
 // read as false, so a record that fails the request halts the evaluation.
@@ -1197,6 +1208,9 @@ func (in *Input) setCalls(m *Module, req *Request) error {
 		p := readPIPRequest(r.Ref, req).withResource(req.Body)
 		if _, err := p.tooBig(); err != nil {
 			return err
+		}
+		if p.uncalled() {
+			in.uncalled = append(in.uncalled, p.decl.Name)
 		}
 		in.calls.Insert(strTerm(r.ID), p.term(req))
 		if v, ok := req.Values[r.Key]; ok {

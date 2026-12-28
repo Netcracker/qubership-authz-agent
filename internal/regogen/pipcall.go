@@ -400,9 +400,12 @@ func (p *pipRequest) refused() (string, readRefusal) {
 	return "", readRefusal{}
 }
 
-// uncalled reports whether check/filter leaves the call out because it would
-// send the resource ([callPlan].readsResource).
-func (p *pipRequest) uncalled() bool { return p.plan.inFilter && p.plan.readsResource }
+// uncalled reports whether check/filter leaves the call out only because it
+// would send the resource ([callPlan].readsResource).
+func (p *pipRequest) uncalled() bool {
+	_, why := p.refused()
+	return p.plan.inFilter && p.plan.readsResource && p.state == "" && p.urlErr == nil && why.kind == ""
+}
 
 // tooBig returns the error of a request that puts a value over a limit of
 // recordLimits into the call (ADR-0098 R25), and whether the value comes from

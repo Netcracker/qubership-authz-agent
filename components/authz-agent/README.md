@@ -123,13 +123,13 @@ decision path=authorize tenant=default decisions=3 denied=1 reason="PIP resoluti
 ```
 
 For check/filter it carries `result` in place of the numbers, and `reason` where the subject's token or its roles were
-refused, the tenant has no published policies, a predicate reads a source that failed or a
-[PIP that depends on the resource](#a-pip-that-depends-on-the-resource), the filter
-[cannot be written in a dialect](#a-deny-rule-that-empties-a-list) of an `ALLOW` rule, or the filter is
-[over its size limit](#the-size-of-a-filter). Any other `DENY` carries `result` alone, including one where a condition
-reads a source that failed; `authz_agent_pip_calls_total` counts such a failed call. For a refused caller, the line
-carries the `status` of the answer. The tenant is the value of the `tenant_id` parameter or of the `Tenant` header, or
-the default tenant. The line holds no claim, no other header, and no value of the resource.
+refused, the tenant has no published policies, a target, a condition, or a predicate depends on a value the agent does
+not know, the filter [cannot be written in a dialect](#a-deny-rule-that-empties-a-list) of an `ALLOW` rule, or the
+filter is [over its size limit](#the-size-of-a-filter). For a target or a condition, the reason is that of a check, such
+as `PIP resolution failed: subject.g`. It also names a PIP that check/filter does not call because the call would
+[send the resource](#a-pip-that-depends-on-the-resource). Any other `DENY` carries `result` alone. For a refused caller,
+the line carries the `status` of the answer. The tenant is the value of the `tenant_id` parameter or of the `Tenant`
+header, or the default tenant. The line holds no claim, no other header, and no value of the resource.
 
 A request refused because its caller may not name the tenant, or because the default tenant has no ID yet, writes this
 line instead:

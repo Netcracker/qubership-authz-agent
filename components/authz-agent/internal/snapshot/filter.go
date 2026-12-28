@@ -17,9 +17,11 @@ package snapshot
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	"github.com/open-policy-agent/opa/v1/rego"
 
+	"authz-agent/internal/regobuiltins"
 	"authz-agent/internal/regogen"
 )
 
@@ -37,7 +39,8 @@ type FilterRequest struct {
 // ([regogen.Subject.RolesRefused]), and then a tenant without a snapshot, give
 // DENY with the reason that [Registry.Decide] gives. The operation ALL gives
 // DENY. A filter over its size limit gives DENY too, and Filter counts it and
-// logs a warning. The error is not a denial. An error that wraps a badrequest.Error fails the
+// logs a warning. A DENY that may rest on a value the agent does not know has
+// the reason that [Registry.Decide] gives. The error is not a denial. An error that wraps a badrequest.Error fails the
 // request because a value of the subject that the request carries is too big to
 // compare. Any other error is a failure of the agent: a defect of the
 // projection or the evaluation.
@@ -60,11 +63,14 @@ func (r *Registry) Filter(ctx context.Context, req FilterRequest) (regogen.Filte
 	}
 	body := regogen.Body{Operation: op, ResourceType: req.ResourceType}
 	m := s.Filter.ForBody(body)
-	in, _, ctx := r.prepare(ctx, m, req.Subject, subj)
+	in, unread, ctx := r.prepare(ctx, m, req.Subject, subj)
 	if m.Iterates {
 		in.LoadScope = func() *regogen.Scope {
 			// Filter reads the same passes again when it renders the predicates.
 			in.Scope = m.ReadScope(ctx, &in)
+			if in.Scope.Failed {
+				unread = append(unread, regogen.ScopePIP)
+			}
 			return in.Scope
 		}
 	}
@@ -92,6 +98,14 @@ func (r *Registry) Filter(ctx context.Context, req FilterRequest) (regogen.Filte
 	a, err := m.Filter(ctx, st, &in)
 	if err != nil {
 		return deny, fmt.Errorf("tenant %s: %w", req.Tenant, err)
+	}
+	if a.Unknown != regogen.UnknownNone {
+		sources := slices.Concat(unread, p.FailedSources(), p.UncalledPIPs())
+		if a.Unknown == regogen.UnknownCertain || len(sources) > 0 || len(regobuiltins.FailedPIPs(ctx)) > 0 {
+			// the type and the operation of body are strings, so m is narrowed
+			parts, _ := m.ApplicableParts()
+			a.Reason = unknownReason(ctx, sources, parts)
+		}
 	}
 	if a.OverLimit() && r.refusedFilters.add(req.Tenant) {
 		r.log.Warnf("policies: tenant %s: check/filter answers DENY in place of the rows the policies allow: %s; "+

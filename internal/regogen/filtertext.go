@@ -712,7 +712,25 @@ type FilterAnswer struct {
 	// policies allow, "" where the agent names nothing. It is for the operator:
 	// MarshalJSON leaves it out.
 	Reason string
+	// Unknown says whether a DENY without a Reason may rest on a value the
+	// agent does not know. The caller names the sources of such a value, as
+	// [Input.FailedSources] and [Input.UncalledPIPs] give them.
+	Unknown Unknown
 }
+
+// Unknown says whether a target or a condition that a filter read was unknown
+// for another reason than an attribute of the resource, which no filter has.
+type Unknown int
+
+const (
+	// UnknownNone: none was.
+	UnknownNone Unknown = iota
+	// UnknownWithSource: a target over both the resource and a source was
+	// unknown, for the source only where that failed or was not called.
+	UnknownWithSource
+	// UnknownCertain: one was.
+	UnknownCertain
+)
 
 // OverLimit reports whether the filter was denied for its size.
 func (a FilterAnswer) OverLimit() bool { return a.Reason == tooLongFilter.Reason }

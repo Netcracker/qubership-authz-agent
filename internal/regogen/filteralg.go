@@ -220,6 +220,9 @@ type filterEval struct {
 	st  *Statuses
 	// vetoAll is set where a failed condition denies some row.
 	vetoAll bool
+	// unknown is the greatest [Unknown] of the targets and the conditions read
+	// so far.
+	unknown Unknown
 	// approx is [Options.FirstApproximation]: a child that denies rows the
 	// filter can name counts as denying every row ([filterEval.combine]).
 	approx bool
@@ -277,9 +280,33 @@ func (e *filterEval) status(s status, pass int) tri {
 	return tri{v: -1}
 }
 
+// target is the status of the target s, whose unknown value it notes in
+// e.unknown.
+func (e *filterEval) target(s status, pass int) tri {
+	t := e.status(s, pass)
+	switch {
+	case t.v != -1:
+	case !s.resource:
+		e.unknown = UnknownCertain
+	case s.source:
+		e.unknown = max(e.unknown, UnknownWithSource)
+	}
+	return t
+}
+
 // cond is the status of the condition s, with its rows where a failed source
-// leaves it unknown and its rows where it is unknown for another reason.
+// leaves it unknown and its rows where it is unknown for another reason. It
+// notes either in e.unknown.
 func (e *filterEval) cond(s status, pass int) tri {
+	c := e.condRows(s, pass)
+	if c.veto != rowsFalse || c.unknown != rowsFalse {
+		e.unknown = UnknownCertain
+	}
+	return c
+}
+
+// condRows is cond without the note.
+func (e *filterEval) condRows(s status, pass int) tri {
 	c := e.status(s, pass)
 	if c.v != -1 {
 		return c
@@ -441,7 +468,7 @@ func (e *filterEval) collectVetoes(n *fnode, pass int) {
 		return
 	}
 	if e.failsAt(n.own) {
-		e.vetoAll = true
+		e.vetoAll, e.unknown = true, UnknownCertain
 		return
 	}
 	if n.kind == kindIterate {
@@ -547,7 +574,7 @@ func (e *filterEval) node(n *fnode, pass int, prefix string) (pair, error) {
 
 // nodeIn evaluates n in pass as node describes, without reusing a pass.
 func (e *filterEval) nodeIn(n *fnode, pass int, prefix string) (pair, error) {
-	t := e.status(n.tgt, pass)
+	t := e.target(n.tgt, pass)
 	if t.v == 0 {
 		return notApplicable, nil
 	}
@@ -567,6 +594,7 @@ func (e *filterEval) nodeIn(n *fnode, pass int, prefix string) (pair, error) {
 // body evaluates node n as node does where its target holds.
 func (e *filterEval) body(n *fnode, pass int, prefix string) (pair, error) {
 	if e.failsAt(n.own) {
+		e.unknown = UnknownCertain
 		// the node's decision is unknown on every row, so its denied rows
 		// are unknown and its parent's algorithm combines them as such
 		// (ADR-0099 R9); a node whose unknown value is a failed one also
@@ -747,7 +775,7 @@ func (acc *ruleRows) denyRows(r *fnode, term *fexpr) {
 
 // rule adds to acc what rule r gives in pass.
 func (e *filterEval) rule(r *fnode, pass int, prefix string, acc *ruleRows) error {
-	t := e.status(r.tgt, pass)
+	t := e.target(r.tgt, pass)
 	if t.v == 0 {
 		return nil
 	}
