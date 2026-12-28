@@ -129,8 +129,9 @@ func (s *Server) failed(c *fiber.Ctx, what, tenant string, err error) error {
 // admit builds the input of the embedded policies, with the tenant of the
 // request, and evaluates their checks of the caller and the subject's token.
 // answered is non-nil when the request is answered already: a refused
-// admission token, with its authError; a failed evaluation, with 500; or a
-// [refusal].
+// admission token, with its authError; a failed evaluation, with 500; a
+// [refusal]; or, once the caller passed these checks, a request that names a
+// user ([namesUser]), with 400.
 //
 // While tenant-manager has not resolved the name of the default tenant, a
 // request that names no tenant, and a caller that is not M2M and has no
@@ -163,6 +164,9 @@ func (s *Server) admit(c *fiber.Ctx) (input, admission map[string]any, answered 
 	}
 	if hasCaller && !callerMayReach(claims, tenant, s.defaultTenant()) {
 		return nil, nil, func() error { return s.reject(c, callerTenantMismatch, tenant) }
+	}
+	if namesUser(c) {
+		return nil, nil, func() error { return s.refuse(c, errUserID) }
 	}
 	return input, admission, nil
 }

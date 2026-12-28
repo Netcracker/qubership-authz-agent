@@ -482,6 +482,20 @@ whose value is `null`, reads as a subject without roles. The subject token is th
 roles of a token in `Authorization` that does not give the subject; ADR-0095 R2 refuses such a token, and one that
 gives the subject, with 401 `TOKEN_ROLES_INVALID`, which #477 tracks.
 
+## The `userId` query parameter
+
+The agent does not support `userId` yet. A request to a check, bulk, or filter route, `/access` or `/preview`, v1 or v2,
+whose `userId` query parameter is not empty is answered 400, and no policy of the tenant is evaluated and no source is
+called for it. An absent or empty `userId` changes nothing. Its `message` reads:
+
+```text
+The userId query parameter is not supported yet. To get the decision for another user, send that user's token in the Incoming-Token header.
+```
+
+This differs from the legacy service, which decides such a request for the user that `userId` names.
+[#397](https://github.com/Netcracker/qubership-authz-agent/issues/397) tracks the support. The checks of the caller and
+the tenant come first: a request that they refuse gets the same answer as without `userId`.
+
 ## Which policies apply to a request
 
 A policy whose target rules out a request cannot change its decision or cause the agent to read more data or call

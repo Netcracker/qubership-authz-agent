@@ -593,3 +593,99 @@ func TestPublic_HealthCountsTheTenantsWithoutNamingThem(t *testing.T) {
 		})
 	}
 }
+
+// userIDRefused is the body that refuses a request with a userId.
+const userIDRefused = `{"message":"The userId query parameter is not supported yet. ` +
+	`To get the decision for another user, send that user's token in the Incoming-Token header."}`
+
+func TestPublic_EveryCheckRouteRefusesAUserID(t *testing.T) {
+	const one = `{"type":"ORDER","operation":"READ"}`
+	const v1ops = `[{"id":"a","type":"ORDER","operations":["READ"]}]`
+	const v2ops = `{"type":"ORDER","entries":[{"id":"a","operations":["READ"]}]}`
+	cases := []struct{ name, path, body string }{
+		{"v1 single", "/access/v1/check/resource", one},
+		{"v1 bulk", "/access/v1/check/resource/bulk", `[{"id":"a","type":"ORDER","operation":"READ"}]`},
+		{"v1 bulk operations", "/access/v1/check/resource/bulk/operations", v1ops},
+		{"v1 bulk operations without an operation", "/access/v1/check/resource/bulk/operations", `[]`},
+		{"v1 preview bulk operations", "/preview/v1/check/resource/bulk/operations", v1ops},
+		{"v1 filter", "/access/v1/check/filter", ""},
+		{"v2 single", "/access/v2/check/resource", one},
+		{"v2 bulk operations", "/access/v2/check/resource/bulk/operations", v2ops},
+		{"v2 bulk operations without an operation", "/access/v2/check/resource/bulk/operations",
+			`{"type":"ORDER","entries":[]}`},
+		{"v2 preview bulk operations", "/preview/v2/check/resource/bulk/operations", v2ops},
+		{"v2 filter", "/access/v2/check/filter", ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			reported := &levels{}
+			app := newPublicAppWithLog(t, reported)
+			path := tc.path + "?userId=u2"
+			code, body, contentType := callUndeclared(t, app, http.MethodPost, path, tc.body, admin)
+			if code != http.StatusBadRequest || body != userIDRefused || contentType != fiber.MIMEApplicationJSON {
+				t.Errorf("POST %s = %d %s (%s), want 400 %s (%s)",
+					path, code, body, contentType, userIDRefused, fiber.MIMEApplicationJSON)
+			}
+			for _, line := range reported.at("debug") {
+				if strings.HasPrefix(line, "decision ") {
+					t.Errorf("POST %s logged %q, want no decision", path, line)
+				}
+			}
+		})
+	}
+}
+
+func TestPublic_OnlyANonEmptyUserIDRefusesARequest(t *testing.T) {
+	app := newPublicApp(t)
+	cases := []struct {
+		name, query string
+		status      int
+		want        string
+	}{
+		{"absent", "", 200, `true`},
+		{"empty", "?userId=", 200, `true`},
+		{"empty twice", "?userId=&userId=", 200, `true`},
+		{"a name in another case", "?userid=u2", 200, `true`},
+		{"a value", "?userId=u2", 400, userIDRefused},
+		{"a value after an empty one", "?userId=&userId=u2", 400, userIDRefused},
+		{"a value before an empty one", "?userId=u2&userId=", 400, userIDRefused},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			path := "/access/v1/check/resource" + tc.query
+			code, body, _ := callUndeclared(t, app, http.MethodPost, path, `{"type":"ORDER","operation":"READ"}`, admin)
+			if code != tc.status || body != tc.want {
+				t.Errorf("POST %s = %d %s, want %d %s", path, code, body, tc.status, tc.want)
+			}
+		})
+	}
+}
+
+func TestPublic_TheCallerIsCheckedBeforeTheUserID(t *testing.T) {
+	app := newPublicApp(t)
+	const one = `{"type":"ORDER","operation":"READ"}`
+	cases := []struct {
+		name, path, body string
+		headers          map[string]string
+		status           int
+		want             string
+	}{
+		{"no token, single", "/access/v1/check/resource", one, nil, 403, `{"message":"no subject"}`},
+		{"no token, filter", "/access/v1/check/filter", "", nil, 403, `{"message":"no subject"}`},
+		{"no token, bulk operations without an operation", "/access/v1/check/resource/bulk/operations", `[]`,
+			nil, 403, `{"message":"no subject"}`},
+		{"a caller of another tenant", "/access/v1/check/resource", one,
+			map[string]string{"Incoming-Token": "Bearer of-b"}, 403, ""},
+		{"a refused subject token", "/access/v1/check/resource", one,
+			map[string]string{"Incoming-Token": "Bearer expired"}, 400, userIDRefused},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			path := tc.path + "?userId=u2"
+			code, body, _ := callUndeclared(t, app, http.MethodPost, path, tc.body, tc.headers)
+			if code != tc.status || body != tc.want {
+				t.Errorf("POST %s = %d %s, want %d %s", path, code, body, tc.status, tc.want)
+			}
+		})
+	}
+}

@@ -17,6 +17,7 @@ package server
 import (
 	"errors"
 	"net/http"
+	"slices"
 
 	"github.com/gofiber/fiber/v2"
 	"github.com/gofiber/fiber/v2/utils"
@@ -27,6 +28,22 @@ import (
 	"authz-agent/components/authz-agent/internal/snapshot"
 	"authz-agent/internal/badrequest"
 )
+
+// errUserID refuses a request that names a user ([namesUser]).
+var errUserID = &badrequest.Error{Message: "The userId query parameter is not supported yet. " +
+	"To get the decision for another user, send that user's token in the Incoming-Token header."}
+
+// namesUser reports whether a userId query parameter of c has a non-empty
+// value, whichever of a repeated one has it.
+//
+// The legacy service decides such a request for the named user. The agent does
+// not support that yet, so it refuses the request rather than answer for the
+// user of the token
+// (https://github.com/Netcracker/qubership-authz-agent/issues/397).
+func namesUser(c *fiber.Ctx) bool {
+	return slices.ContainsFunc(c.Context().QueryArgs().PeekMulti("userId"),
+		func(value []byte) bool { return len(value) > 0 })
+}
 
 // RegisterPublic adds the public routes to app: the routes of the legacy
 // check API translated by package legacy, /api-version,
@@ -174,9 +191,10 @@ func (s *Server) checkResourceBulkOperations(v2 bool) func(*fiber.Ctx, []byte) e
 		if err != nil {
 			return s.refuse(c, err)
 		}
-		if len(entries) == 0 {
+		if len(entries) == 0 && !namesUser(c) {
 			// A request without a single operation has nothing to decide;
-			// the Lua filter answered it without calling OPA.
+			// the Lua filter answered it without calling OPA. One that names
+			// a user goes on to be refused.
 			return sendJSON(c, http.StatusOK, legacy.CheckResourceBulkOperationsResponse(nil, nil, v2))
 		}
 		return s.decide(c, snapshot.Request{Entries: entries, Bulk: true}, func(result any) []byte {
