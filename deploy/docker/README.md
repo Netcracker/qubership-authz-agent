@@ -18,8 +18,8 @@ lists what `hybrid` and `k8s` need on this target
 
 - Docker Engine 28.3.3 or later with the Docker Compose plugin, whose `up` command takes `--wait`. An earlier Engine can
   let another host on the network reach a port published on `127.0.0.1`.
-- A host clock synchronized over NTP. The agent compares the expiry and the not-before time of each token with the
-  host clock, so a clock that drifts makes it refuse valid tokens or accept expired ones.
+- A host clock synchronized over NTP within 30 seconds of the clocks of the token issuers
+  ([ADR-0091](../../docs/decisions/20261029-authz-agent-adr-0091-verify-tokens-before-policy-evaluation.md) R44).
 - A Keycloak that the container can reach, with a client of the agent in the `cloud-common` realm that may use the
   client credentials grant.
 - The base URL of the policy source that the agent pulls its policies from.
@@ -37,8 +37,11 @@ lists what `hybrid` and `k8s` need on this target
    With `false`, it needs the keys of one provider and of every provider marked `"required": true`.
 3. Put the client id of the agent in `secret/username` and its client secret in `secret/password`. The agent runs as
    uid 10001, so that uid has to be able to enter the directory and read each file in it, for example with
-   `chmod 0400 secret/*`, `chmod 0500 secret`, and then `sudo chown -R 10001 secret`. With `user:` set in
-   `compose.yaml`, give that user the same access instead.
+   `chmod 0400 secret/*`, `chmod 0500 secret`, and then `sudo chown -R 10001 secret`. Make sure uid 10001 belongs to
+   no other account on the host, or set an unused uid with `user:` in `compose.yaml` and give that uid the same
+   access instead
+   ([ADR-0101](../../docs/decisions/20261110-authz-agent-adr-0101-run-in-a-container-runtime-without-kubernetes.md)
+   R33).
 4. In `agent.env`, set `AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL` to the token endpoint of the `cloud-common` realm and
    `AUTHZ_PAP_CLIENT_SOURCE_URL` to the base URL of the policy source. Over `http`, anyone on the network path can
    read the client secret and the token of the agent, and can send the agent keys, realms, or policies of their own.
@@ -100,13 +103,13 @@ entrypoint reads.
 ## TLS
 
 The agent serves plain HTTP on both ports, so a reverse proxy in front of the public port, `8080`, terminates TLS.
-`compose.yaml` publishes both ports on `127.0.0.1` alone, where a proxy that runs on the host reaches them. A proxy in a
-container on the same host reaches the agent over the Compose network at `http://authz-agent:8080`, with no port
+`compose.yaml` publishes both ports on `127.0.0.1` alone, where a proxy that runs on the host reaches them. A proxy in
+a container on the same host reaches the agent over the Compose network at `http://authz-agent:8080`, with no port
 published for it: run it as a service in a Compose override file, or attach its container to the network
-`authz-agent_default`. A proxy on another host needs the public port published on an interface that host reaches:
-change the line of `8080` under `ports`. A port that Docker publishes bypasses the rules of ufw and firewalld, so
-publish the public port only where the proxy reaches it, and keep the internal port, `8181`, on `127.0.0.1`: it serves
-the metrics and the probes to anyone who reaches it.
+`authz-agent_default`. A load balancer on another host reaches the agent through that proxy over TLS, never through a
+port of the agent published on another interface, since the agent reads the tokens of its clients over plain HTTP. A
+port that Docker publishes bypasses the rules of ufw and firewalld, so keep both ports on `127.0.0.1`: the internal
+port, `8181`, serves the metrics and the probes to anyone who reaches it.
 
 ## Stop and restart
 
