@@ -775,11 +775,16 @@ func (acc *ruleRows) denyRows(r *fnode, term *fexpr) {
 
 // rule adds to acc what rule r gives in pass.
 func (e *filterEval) rule(r *fnode, pass int, prefix string, acc *ruleRows) error {
+	known := e.unknown
 	t := e.target(r.tgt, pass)
 	if t.v == 0 {
 		return nil
 	}
 	c := e.cond(r.cond, pass)
+	if c.v == 0 {
+		// the rule gives nothing, whatever its target is
+		e.unknown = known
+	}
 	if t.v == -1 {
 		// the filter cannot name the rows where the target holds, so an
 		// ALLOW rule allows none, and a DENY rule whose condition is not

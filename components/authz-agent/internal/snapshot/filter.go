@@ -101,9 +101,9 @@ func (r *Registry) Filter(ctx context.Context, req FilterRequest) (regogen.Filte
 	}
 	if a.Unknown != regogen.UnknownNone {
 		sources := slices.Concat(unread, p.FailedSources(), p.UncalledPIPs())
-		if a.Unknown == regogen.UnknownCertain || len(sources) > 0 || len(regobuiltins.FailedPIPs(ctx)) > 0 {
-			// the type and the operation of body are strings, so m is narrowed
-			parts, _ := m.ApplicableParts()
+		// the type and the operation of body are strings, so m is narrowed
+		parts, _ := m.ApplicableParts()
+		if a.Unknown == regogen.UnknownCertain || len(sources) > 0 || len(parts) > 0 || len(regobuiltins.FailedPIPs(ctx)) > 0 {
 			a.Reason = unknownReason(ctx, sources, parts)
 		}
 	}
