@@ -171,7 +171,7 @@ func readSettingsWithTokenFile(env []string, tokenFile string) (settings, error)
 	// still checks the tenant-manager identifier form in the same startup pass.
 	checkManagerURL := s.managerURL
 	if managerEnabled && checkManagerURL == "" {
-		checkManagerURL = "http://tenant-manager.invalid"
+		checkManagerURL = "https://tenant-manager.invalid"
 	}
 	if _, err := tenant.NewDefault(tenant.Config{Name: values[envDefaultTenant], ManagerURL: checkManagerURL}); err != nil {
 		refused = append(refused, fmt.Errorf("%s: %w", envDefaultTenant, err))
