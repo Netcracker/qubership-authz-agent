@@ -107,10 +107,9 @@ suite:
   activeDeadlineSeconds: 900
   # Optional dotenv text (unquoted KEY=VALUE lines without inline '#' comments;
   # full-line '#' comments and blank lines are ignored), typically passed with
-  # --set-file suite.envFile=<path>. Keys in suite.env override keys from
-  # suite.envFile, and a null value in suite.env removes a key from
-  # suite.envFile. A non-comment line without '=' or with an empty key fails
-  # the render.
+  # --set-file suite.envFile=<path>. Non-null keys in suite.env override keys
+  # from suite.envFile (including setting a value to ''). A non-comment line
+  # without '=' or with an empty key fails the render.
   envFile: ''
   # Plain variables, by name. Overrides matching keys from envFile.
   env: {}

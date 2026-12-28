@@ -1298,7 +1298,7 @@ SHARED=from-file
 WITH_EQ=a=b=c
 EMPTY_IN_FILE=
 SPECIAL=a'b"c\d: #e
-DROP_ME=remove
+KEEP_ON_NULL=from-file
 OVERRIDE_ME=old
 CLEAR_ME=keep-until-cleared
 EOF
@@ -1307,26 +1307,28 @@ if suite_env_json="$(decoded_suite_env \
   --set-file "suite.envFile=${suite_env_fixture}" \
   --set suite.env.OVERRIDE_ME=new \
   --set suite.env.CLEAR_ME= \
-  --set suite.env.DROP_ME=null \
+  --set suite.env.KEEP_ON_NULL=null \
+  --set suite.env.NULL_ONLY=null \
   --set suite.env.ONLY_ENV=extra)" \
   && jq -e '
     .SHARED == "from-file" and
     .WITH_EQ == "a=b=c" and
     .EMPTY_IN_FILE == "" and
     .SPECIAL == "a'\''b\"c\\d: #e" and
+    .KEEP_ON_NULL == "from-file" and
+    (has("NULL_ONLY") | not) and
     .OVERRIDE_ME == "new" and
     .CLEAR_ME == "" and
-    (has("DROP_ME") | not) and
     .ONLY_ENV == "extra"
   ' >/dev/null <<<"${suite_env_json}"; then
-  pass "test-stand suite.envFile parses dotenv entries, preserves YAML-special values, and honors suite.env override/empty/null"
+  pass "test-stand suite.envFile parses dotenv entries, preserves YAML-special values, and honors suite.env overrides"
 else
   fail "test-stand suite.envFile decoded env mismatch: ${suite_env_json:-render failed}"
 fi
 
 # Negative control: omitting suite.envFile keeps suite.env intact.
-if suite_env_only="$(decoded_suite_env --set suite.env.BASE_URL=http://authz-agent:8080)" \
-  && jq -e '. == {"BASE_URL": "http://authz-agent:8080"}' >/dev/null <<<"${suite_env_only}"; then
+if suite_env_only="$(decoded_suite_env --set suite.env.BASE_URL=https://authz-agent.example)" \
+  && jq -e '. == {"BASE_URL": "https://authz-agent.example"}' >/dev/null <<<"${suite_env_only}"; then
   pass "test-stand suite renders suite.env intact when suite.envFile is omitted"
 else
   fail "test-stand suite without suite.envFile decoded env mismatch: ${suite_env_only:-render failed}"

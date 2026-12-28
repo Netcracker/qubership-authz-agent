@@ -58,9 +58,7 @@ spec:
             {{- end }}
             {{- end }}
             {{- range $name, $value := (.Values.suite).env }}
-            {{- if kindIs "invalid" $value }}
-            {{- $_ := unset $env $name }}
-            {{- else }}
+            {{- if not (kindIs "invalid" $value) }}
             {{- $_ := set $env $name $value }}
             {{- end }}
             {{- end }}
