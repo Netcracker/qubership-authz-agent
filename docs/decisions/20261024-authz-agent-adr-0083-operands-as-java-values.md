@@ -175,12 +175,12 @@ number prints in many forms (`5`, `5.0`, `5.00`), while a string that holds a nu
 
 We will read every operand once into the Java value legacy holds, and define every operator over that value. There are
 seven exceptions. We will compare a number with a number or a string by value, where legacy compares their texts. A
-number or a boolean that a GENERAL or FILTERED PIP returned compares as the same number or boolean of a resource
+number or a boolean that a GENERAL, FILTERED, or TOKEN PIP gives compares as the same number or boolean of a resource
 attribute, where legacy denies at some of these comparisons and finds no match at others. A comparison over an attribute
 that the resource does not hold is false, and so are `MATCH` and `NOT MATCH` over an operand that is not a string, a
 comparison that reads one value from a PIP that gives several, and a comparison with the literal `null` where the
 resource has no attribute of that name or that attribute is `null` or an empty list. A comparison that reads one value
-from a PIP answer that is a list of one element other than a string is a failed value.
+from a list that a GENERAL, FILTERED, or TOKEN PIP gives, and whose only element is not a string, is a failed value.
 
 The value of an operand:
 
@@ -189,7 +189,7 @@ The value of an operand:
 - a number literal of a condition is a `BigDecimal`, and an element of a list literal is the number its text reads as;
 - a list read from a document is the set of its elements, and a list inside an element or a member stays a list. The
   agent reads a list of the subject or of a PIP the same way as a list of the resource. R11 and R16 state the exceptions
-  for a list of a PIP, and a list of a HEADER or TOKEN PIP that holds one string, repeated or not, is that string;
+  for a list of a PIP, and a list of a HEADER PIP that holds one string, repeated or not, is that string;
 - a string, a boolean, and an object are themselves;
 - the literal `null` is the value of the attribute of the resource named `null`, as in legacy.
 
@@ -209,8 +209,9 @@ The operators, where R11, R14, R15, R16, or R17 does not decide the comparison:
 - `==` between a list or an object and a string compares the Java text of the structure with the string, ignoring
   case, as legacy does.
 - `==` between any other two operands, two strings included, compares their `String.valueOf` texts ignoring case, as
-  legacy does: `"5.0"` does not equal `"5"`. The exception is two operands that are `null`: they are not equal, as in
-  legacy (`q17-null-on-both-sides-eq`, `q17-null-on-both-sides-ne`).
+  legacy does: `"5.0"` does not equal `"5"`. The exception is an operand that is `null`: it equals no other operand,
+  neither another `null` (`q17-null-on-both-sides-eq`, `q17-null-on-both-sides-ne`) nor the string `'null'`, for which
+  the source code of legacy gives the same, and `!=` is true there.
 - `<`, `<=`, `>`, and `>=` compare `new BigDecimal(String.valueOf(v))` of each operand, and are false where either side
   is not a number `BigDecimal` reads, such as `Infinity`.
 - `MATCH` and `NOT MATCH` test a string against the pattern on the right.
@@ -222,45 +223,47 @@ that number alone.
 
 ### Rules
 
-- **R11** (`translate`). The agent drops the repeats of a list that a GENERAL or FILTERED PIP answers. Two numbers are
-  repeats where `==` between two numbers holds for them, and two other elements where they have the same JSON type and
-  the same text: `[5, 5.0]` is the one value `5`, `["a", "a"]` the one value `"a"`, and `5` and `"5"` are two values. A
-  list left with one value is that value, a number included. The exception is a list with one element, and that element
-  not a string, such as `[5]`, `[true]`, `[null]`, or `[{"k": "v"}]`, that is the whole body of the answer or the value
-  its jsonPath selects: it stays a list of one value. The result of a comparison that reads one value from such a list
-  is a failed value of ADR-0098: under `==`, `!=`, `<`, `<=`, `>`, `>=`, `IS NULL`, and `IS NOT NULL`, on the left of
-  `IN`, `NOT IN`, `MATCH`, and `NOT MATCH`, and on the right of `CONTAINS` and `NOT CONTAINS`. So is the result with
-  `[null]` on the right of `IN` or `NOT IN`. With `[null]` on the left of `CONTAINS`, `NOT CONTAINS`, `CONTAINS ANY`, or
-  `NOT CONTAINS ANY`, the result is a failed value too, also where the right operand is the literal `null`, whatever the
-  resource holds, unless the right operand is an attribute, written as one, that is `null` or, under `CONTAINS ANY` and
-  `NOT CONTAINS ANY`, an empty list. A comparison that ADR-0083 R14, ADR-0083 R16, ADR-0098 R18, or, in a target,
-  ADR-0098 R21 makes false is false with such a list too. Legacy keys a number by its text, so `[5, 5.0]` is two values
-  for it. Under `subject.p IS SUBSET '5','v'` legacy denies where the agent allows, and this departure allows more under
-  ADR-0097 R5. Under `subject.p == '5' OR …` legacy stops the condition at `==` over two values, where the agent
-  compares the value `5`. No golden records a list that repeats an element other than a string, such as `[true, true]`.
-  If legacy fails on it as on `[true]`, reading it as one value allows more under ADR-0097 R5 too.
-- **R12** (`translate`). The agent compares a number or a boolean that a GENERAL or FILTERED PIP returned, as the whole
-  body of the answer or as the value that its jsonPath selects, under every operator as it compares the same number or
-  boolean of a resource attribute. With the number `1000` from the PIP, `subject.p == '1000'`, `subject.p IS NOT NULL`,
-  and `resource.amount <= subject.p` for an `amount` of `500` are true, and `subject.p NOT IN '1000','x'` and
-  `subject.p MATCH 1*` are false (R15 for `MATCH`). A result that is a failed value because of the other operand, under
-  ADR-0083 R11, ADR-0098 R21, or item 8 of the unknown values of ADR-0098, stays one. Legacy denies at some of these
-  comparisons, so the agent can allow a resource that legacy denies, and this departure allows more under ADR-0097 R5:
-  an ALLOW rule can hold through the comparison or through another operand of an `OR`, and where legacy fails the whole
-  decision, the rest of the policies can allow the resource whatever the comparison gives. Legacy also finds no match
-  for a whole body that is a number or a boolean where the agent finds one, under `IN`, `NOT IN`, `CONTAINS`,
-  `NOT CONTAINS`, `CONTAINS ANY`, `IS SUBSET`, and `IS NOT SUBSET`. With the body `5`, the ALLOW rule
-  `subject.p IN '5','x'` applies in the agent and not in legacy (`g21-num-in-in-an-allow-rule`), and the DENY rule
-  `subject.p NOT IN '5','b'` applies in legacy and not in the agent (`op58-scalar-body-not-in-deny`), so both allow
-  more. An ALLOW rule with that `NOT IN` allows less (`op58-scalar-body-not-in`). The goldens record the denial of
+- **R11** (`translate`). The agent drops the repeats of a list that a GENERAL, FILTERED, or TOKEN PIP gives. Two numbers
+  are repeats where `==` between two numbers holds for them, and two other elements where they have the same JSON type
+  and the same text: `[5, 5.0]` is the one value `5`, `["a", "a"]` the one value `"a"`, and `5` and `"5"` are two
+  values. A list left with one value is that value, a number included. The exception is a list with one element, and
+  that element not a string, such as `[5]`, `[true]`, `[null]`, or `[{"k": "v"}]`, that is the whole body of the answer,
+  the value its jsonPath selects, or the value of the claim: it stays a list of one value. A list that holds only `null`
+  elements, such as `[null, null]`, is `[null]` and stays a list too. The result of a comparison that reads one value
+  from such a list is a failed value of ADR-0098: under `==`, `!=`, `<`, `<=`, `>`, `>=`, `IS NULL`, and `IS NOT NULL`,
+  on the left of `IN`, `NOT IN`, `MATCH`, and `NOT MATCH`, and on the right of `CONTAINS` and `NOT CONTAINS`. So is the
+  result with `[null]` on the right of `IN` or `NOT IN`. With `[null]` on the left of `CONTAINS`, `NOT CONTAINS`,
+  `CONTAINS ANY`, or `NOT CONTAINS ANY`, the result is a failed value too, also where the right operand is the literal
+  `null`, whatever the resource holds, unless the right operand is an attribute, written as one, that is `null` or,
+  under `CONTAINS ANY` and `NOT CONTAINS ANY`, an empty list. A comparison that ADR-0083 R14, ADR-0083 R16,
+  ADR-0098 R18, ADR-0098 R27, or, in a target, ADR-0098 R21 makes false is false with such a list too. Legacy keys a
+  number by its text, so `[5, 5.0]` is two values for it. Under `subject.p IS SUBSET '5','v'` legacy denies where the
+  agent allows, and this departure allows more under ADR-0097 R5. Under `subject.p == '5' OR …` legacy stops the
+  condition at `==` over two values, where the agent compares the value `5`. No golden records a list that repeats an
+  element other than a string, such as `[true, true]`. If legacy fails on it as on `[true]`, reading it as one value
+  allows more under ADR-0097 R5 too.
+- **R12** (`translate`). The agent compares a number or a boolean that a GENERAL, FILTERED, or TOKEN PIP gives, as the
+  whole body of the answer, as the value that its jsonPath selects, or as the value of the claim, under every operator
+  as it compares the same number or boolean of a resource attribute. With the number `1000` from the PIP,
+  `subject.p == '1000'`, `subject.p IS NOT NULL`, and `resource.amount <= subject.p` for an `amount` of `500` are true,
+  and `subject.p NOT IN '1000','x'` and `subject.p MATCH 1*` are false (R15 for `MATCH`). A result that is a failed
+  value because of the other operand, under ADR-0083 R11, ADR-0098 R21, or item 8 of the unknown values of ADR-0098,
+  stays one. Legacy denies at some of these comparisons, so the agent can allow a resource that legacy denies, and this
+  departure allows more under ADR-0097 R5: an ALLOW rule can hold through the comparison or through another operand of
+  an `OR`, and where legacy fails the whole decision, the rest of the policies can allow the resource whatever the
+  comparison gives. Legacy also finds no match for a whole body that is a number or a boolean where the agent finds one,
+  under `IN`, `NOT IN`, `CONTAINS`, `NOT CONTAINS`, `CONTAINS ANY`, `IS SUBSET`, and `IS NOT SUBSET`. With the body `5`,
+  the ALLOW rule `subject.p IN '5','x'` applies in the agent and not in legacy (`g21-num-in-in-an-allow-rule`), and the
+  DENY rule `subject.p NOT IN '5','b'` applies in legacy and not in the agent (`op58-scalar-body-not-in-deny`), so both
+  allow more. An ALLOW rule with that `NOT IN` allows less (`op58-scalar-body-not-in`). The goldens record the denial of
   legacy at a number that a jsonPath selected under `<=`, `>=`, `==`, and `IS NOT NULL` (`nv-number-*`,
   `general-pip-dict`), at a number and a boolean that a jsonPath selected under `!=`
   (`non-string-pip-beside-allow-permit-unless-deny`, `non-string-pip-beside-allow-deny-overrides`), and at a whole body
   that is a number or a boolean on the right of `CONTAINS ANY` and `NOT CONTAINS ANY` (`z26-g-066`, `z26-g-064`,
   `z26-g-072`, `z26-g-070`), at the number `5` under `IS NULL` and `IS EMPTY` (`c20-030476`, `o21-c20-008383`), and at
-  the boolean `true` under `IS EMPTY` and `IS NOT EMPTY` (`c21-010223`, `c20-006775`). No golden records a number or a
-  boolean that a jsonPath selected under the other operators, or one that a FILTERED PIP returned. Where legacy denies
-  or finds no match there, the departure allows more there too.
+  the boolean `true` under `IS EMPTY` and `IS NOT EMPTY` (`c21-010223`, `c20-006775`). Where legacy denies or finds no
+  match for a number or a boolean that a jsonPath selected under another operator, or that a FILTERED or TOKEN PIP
+  gives, the departure allows more there too.
 - **R13** (`translate`). A **crowded list** holds elements that are written differently and can all equal one value
   under this record, such as the numbers `"1"`, `"1.0"`, and `"01"` written as strings, or a list and a string with the
   same text, so many of them that looking that value up among the elements takes more steps than the agent's limit
@@ -452,7 +455,7 @@ Negative:
 - A number that is not written as an integer and has more digits than a `Double` holds is the `Double` under every
   operator: `0.300000000000000010` equals `0.3` and is not greater than it, and `1e-400` is `0`. A string keeps every
   digit it holds, so `"0.300000000000000010"` does not equal the number `0.300000000000000010`.
-- A comparison over a number or a boolean that a GENERAL or FILTERED PIP returned gets a different answer wherever
+- A comparison over a number or a boolean from a GENERAL, FILTERED, or TOKEN PIP gets a different answer wherever
   legacy denies at it or finds no match for it (R12). With the limit `1000` from a jsonPath of a PIP, the ALLOW rule
   `resource.amount <= subject.limit` allows an `amount` of 500, where legacy denies, and a DENY rule with that condition
   applies. With the whole body `5`, the ALLOW rule `subject.p NOT IN '5','b'` denies, where legacy allows
