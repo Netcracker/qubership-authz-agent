@@ -432,6 +432,11 @@ func TestPublic_Bulk(t *testing.T) {
 	}
 }
 
+// resourceTypeMissing is the body that refuses a filter request without a
+// resourceType.
+const resourceTypeMissing = `{"message":"The resourceType query parameter is missing. ` +
+	`Send the type of the resources to filter, as in ?resourceType=ORDER."}`
+
 // TestPublic_Filter: the filter routes read the query, not the body, and
 // answer the legacy filter shape with the policy's predicates, a dialect
 // the policy gives none as null.
@@ -449,7 +454,11 @@ func TestPublic_Filter(t *testing.T) {
 		{"a denied operation", "/access/v1/check/filter?resourceType=ORDER&operation=DELETE", "", 200, denied},
 		{"the last resourceType wins", "/access/v1/check/filter?resourceType=DOC&resourceType=ORDER&operation=READ", "", 200, useFilter},
 		{"a body is ignored", "/access/v1/check/filter?resourceType=ORDER&operation=READ", `{"type":"DOC","operation":"DELETE"}`, 200, useFilter},
-		{"no resourceType is denied", "/access/v1/check/filter?operation=READ", "", 200, denied},
+		{"v1 without a resourceType is refused", "/access/v1/check/filter?operation=READ", "", 400, resourceTypeMissing},
+		{"v2 without a resourceType is refused", "/access/v2/check/filter?operation=READ", "", 400, resourceTypeMissing},
+		{"a resourceType in another case is missing", "/access/v1/check/filter?resourcetype=ORDER&operation=READ", "", 400,
+			resourceTypeMissing},
+		{"a resourceType without an equals sign is denied", "/access/v1/check/filter?resourceType&operation=READ", "", 200, denied},
 		{"an empty resourceType is denied", "/access/v2/check/filter?resourceType=&operation=READ", "", 200, denied},
 	}
 	for _, tc := range cases {
@@ -457,6 +466,35 @@ func TestPublic_Filter(t *testing.T) {
 			code, body, _ := call(t, app, http.MethodPost, tc.path, tc.body, admin)
 			if code != tc.status || body != tc.want {
 				t.Errorf("POST %s = %d %s, want %d %s", tc.path, code, body, tc.status, tc.want)
+			}
+		})
+	}
+}
+
+func TestPublicFilter_AMissingResourceTypeIsRefusedAfterTheAdmissionTokenOnly(t *testing.T) {
+	const path = "/access/v1/check/filter?operation=READ"
+	cases := []struct {
+		name       string
+		headers    map[string]string
+		unresolved bool
+		status     int
+		want       string
+	}{
+		{"no token", nil, false, 403, `{"message":"no subject"}`},
+		{"a caller of another tenant", map[string]string{"Incoming-Token": "Bearer of-b"}, false, 400, resourceTypeMissing},
+		{"a refused subject token", map[string]string{"Incoming-Token": "Bearer expired"}, false, 400, resourceTypeMissing},
+		{"a default tenant without an ID", admin, true, 400, resourceTypeMissing},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			app := newPublicAppOver(t, map[string]string{"internals.rego": admissionStub}, Options{
+				Snapshots:             registry(t, `{"policySets": []}`),
+				DefaultTenant:         func() string { return "default" },
+				DefaultTenantResolved: func() bool { return !tc.unresolved },
+			})
+			code, body, _ := call(t, app, http.MethodPost, path, "", tc.headers)
+			if code != tc.status || body != tc.want {
+				t.Errorf("POST %s = %d %s, want %d %s", path, code, body, tc.status, tc.want)
 			}
 		})
 	}
@@ -608,19 +646,22 @@ func TestPublic_EveryCheckRouteRefusesAUserID(t *testing.T) {
 		{"v1 bulk operations", "/access/v1/check/resource/bulk/operations", v1ops},
 		{"v1 bulk operations without an operation", "/access/v1/check/resource/bulk/operations", `[]`},
 		{"v1 preview bulk operations", "/preview/v1/check/resource/bulk/operations", v1ops},
-		{"v1 filter", "/access/v1/check/filter", ""},
+		{"v1 filter", "/access/v1/check/filter?resourceType=ORDER", ""},
 		{"v2 single", "/access/v2/check/resource", one},
 		{"v2 bulk operations", "/access/v2/check/resource/bulk/operations", v2ops},
 		{"v2 bulk operations without an operation", "/access/v2/check/resource/bulk/operations",
 			`{"type":"ORDER","entries":[]}`},
 		{"v2 preview bulk operations", "/preview/v2/check/resource/bulk/operations", v2ops},
-		{"v2 filter", "/access/v2/check/filter", ""},
+		{"v2 filter", "/access/v2/check/filter?resourceType=ORDER", ""},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			reported := &levels{}
 			app := newPublicAppWithLog(t, reported)
 			path := tc.path + "?userId=u2"
+			if strings.Contains(tc.path, "?") {
+				path = tc.path + "&userId=u2"
+			}
 			code, body, contentType := callUndeclared(t, app, http.MethodPost, path, tc.body, admin)
 			if code != http.StatusBadRequest || body != userIDRefused || contentType != fiber.MIMEApplicationJSON {
 				t.Errorf("POST %s = %d %s (%s), want 400 %s (%s)",

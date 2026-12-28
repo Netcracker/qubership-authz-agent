@@ -42,7 +42,7 @@ const tenantHeader = "Tenant"
 // authError, and a refused subject token denies every item with its reason.
 // Without a registry, every item is denied as in a tenant without policies.
 func (s *Server) decide(c *fiber.Ctx, req snapshot.Request, shape func(result any) []byte) error {
-	input, admission, answered := s.admit(c)
+	input, admission, answered := s.admit(c, nil)
 	if answered != nil {
 		return answered()
 	}
@@ -79,9 +79,9 @@ func (s *Server) decide(c *fiber.Ctx, req snapshot.Request, shape func(result an
 // filter answers a check/filter request with the generated filter of the
 // request's tenant, after the same checks of the caller and the subject's
 // token as decide: a refused subject token and a service without a registry
-// get DENY.
-func (s *Server) filter(c *fiber.Ctx, q legacy.FilterQuery) error {
-	input, admission, answered := s.admit(c)
+// get DENY. A non-nil malformed refuses the request, as [Server.admit] says.
+func (s *Server) filter(c *fiber.Ctx, q legacy.FilterQuery, malformed error) error {
+	input, admission, answered := s.admit(c, malformed)
 	if answered != nil {
 		return answered()
 	}
@@ -133,6 +133,10 @@ func (s *Server) failed(c *fiber.Ctx, what, tenant string, err error) error {
 // [refusal]; or, once the caller passed these checks, a request that names a
 // user ([namesUser]), with 400.
 //
+// A non-nil malformed is the fault of the request's parameters. It is refused
+// ([Server.refuse]) right after the admission token was accepted, before the
+// tenant is compared and whatever the subject's token holds (ADR-0095 R22).
+//
 // While tenant-manager has not resolved the name of the default tenant, a
 // request that names no tenant, and a caller that is not M2M and has no
 // non-empty tenant-id claim ([hasTenantClaim]), need the ID of the default
@@ -140,7 +144,7 @@ func (s *Server) failed(c *fiber.Ctx, what, tenant string, err error) error {
 // they get [defaultTenantNotTranslated] before [callerMayReach] is asked.
 // Such a caller gets it even when the request names another tenant, which
 // [callerMayReach] would compare with the ID.
-func (s *Server) admit(c *fiber.Ctx) (input, admission map[string]any, answered func() error) {
+func (s *Server) admit(c *fiber.Ctx, malformed error) (input, admission map[string]any, answered func() error) {
 	ctx := c.UserContext()
 	input = legacy.Input(c.GetReqHeaders())
 	admission, err := s.admission(ctx, input)
@@ -157,6 +161,9 @@ func (s *Server) admit(c *fiber.Ctx) (input, admission map[string]any, answered 
 		status, body, _ := legacy.AuthError(map[string]any{"authError": raw})
 		s.log(c, tenant, refusedCaller(status))
 		return nil, nil, func() error { return sendJSON(c, status, body) }
+	}
+	if malformed != nil {
+		return nil, nil, func() error { return s.refuse(c, malformed) }
 	}
 	claims, hasCaller := admission["callerClaims"].(map[string]any)
 	if unresolved && (!named || hasCaller && !m2mToken(claims) && !hasTenantClaim(claims)) {
@@ -346,7 +353,7 @@ func (s *Server) admission(ctx context.Context, input map[string]any) (map[strin
 // reports that the request named the tenant rather than leaving it to the
 // default.
 func (s *Server) tenant(c *fiber.Ctx) (tenant string, named bool) {
-	if t := lastQuery(c, "tenant_id"); t != "" {
+	if t, _ := lastQuery(c, "tenant_id"); t != "" {
 		return t, true
 	}
 	if t := legacy.Header(c.GetReqHeaders(), tenantHeader); t != "" {

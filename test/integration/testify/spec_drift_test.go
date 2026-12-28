@@ -246,6 +246,7 @@ func TestCustomFilterResponse(t *testing.T) {
 			f := driftFixture{
 				Method:         http.MethodPost,
 				Path:           "/access/v1/check/filter",
+				Query:          "resourceType=ORDER",
 				RequestHeaders: map[string]string{"Content-Type": "application/json"},
 				RequestBody:    json.RawMessage(`{}`),
 				StatusCode:     http.StatusOK,

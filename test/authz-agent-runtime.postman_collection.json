@@ -395,7 +395,7 @@
           "response": []
         },
         {
-          "name": "Missing resourceType (expected DENY)",
+          "name": "Missing resourceType (expected 400)",
           "request": {
             "method": "POST",
             "header": [

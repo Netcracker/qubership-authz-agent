@@ -456,7 +456,7 @@ func TestCheckFilter(t *testing.T) {
 		{"an absent operation stays empty", "ORDER", "", FilterQuery{ResourceType: "ORDER", Operation: ""}},
 		{"values keep their spaces", " ORDER ", " READ", FilterQuery{ResourceType: " ORDER ", Operation: " READ"}},
 		{"a blank resource type is kept", " ", "READ", FilterQuery{ResourceType: " ", Operation: "READ"}},
-		{"an absent resource type stays empty", "", "LIST", FilterQuery{ResourceType: "", Operation: "LIST"}},
+		{"an empty resource type stays empty", "", "LIST", FilterQuery{ResourceType: "", Operation: "LIST"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

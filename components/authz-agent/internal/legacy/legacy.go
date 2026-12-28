@@ -453,10 +453,9 @@ func finishOperations(entries []regogen.Entry, asked []Entry, rawIDs []json.RawM
 }
 
 // CheckFilter builds the question of the check/filter routes from the query
-// parameters. Neither parameter is required: both values are kept as sent,
-// spaces included, and a parameter the request left out is empty, so the
-// policies decide a request without resourceType for the empty type, as the
-// specification's model of legacy does.
+// parameters. Both values are kept as sent, spaces included. An empty
+// resourceType is a type like any other, which the policies decide, and an
+// operation the request left out is empty.
 func CheckFilter(resourceType, operation string) FilterQuery {
 	return FilterQuery{ResourceType: resourceType, Operation: operation}
 }

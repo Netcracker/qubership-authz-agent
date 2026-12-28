@@ -83,9 +83,16 @@ func (s *RuntimeSuite) TestCheckFilter() {
 		s.Assert().NotEmpty(jsonObj(b)["message"], "legacy 401 must include message")
 	})
 
-	s.Step("check_filter.missing_resource_type.deny", func() {
+	s.Step("check_filter.missing_resource_type.400", func() {
 		h := incomingTokenHeader(s.validAdminToken)
 		code, b := s.postRaw("/access/v1/check/filter?operation=READ", h, map[string]interface{}{})
+		s.Require().Equal(400, code)
+		s.Assert().Contains(jsonObj(b)["message"], "resourceType")
+	})
+
+	s.Step("check_filter.empty_resource_type.deny", func() {
+		h := incomingTokenHeader(s.validAdminToken)
+		code, b := s.postRaw("/access/v1/check/filter?resourceType=&operation=READ", h, map[string]interface{}{})
 		s.Require().Equal(200, code)
 		s.Assert().Equal("DENY", jsonObj(b)["calculationResult"])
 	})

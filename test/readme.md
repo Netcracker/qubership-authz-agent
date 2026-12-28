@@ -72,7 +72,8 @@ and every catalog entry must appear in this table. Validation tests enforce bidi
 | `check_filter.missing_operation` | order-reader | `POST /access/v1/check/filter` | ATTACHMENT | - | ROLE_ORDER_MANAGEMENT_RO_USER |
 | `check_filter.unknown_tenant_id.403` | admin | `POST /access/v1/check/filter` | NONEXISTENT | READ | ROLE_ADMINISTRATOR |
 | `check_filter.no_token.401` | n/a | `POST /access/v1/check/filter` | ORDER | READ | none |
-| `check_filter.missing_resource_type.deny` | admin | `POST /access/v1/check/filter` | - | READ | ROLE_ADMINISTRATOR |
+| `check_filter.missing_resource_type.400` | admin | `POST /access/v1/check/filter` | - | READ | ROLE_ADMINISTRATOR |
+| `check_filter.empty_resource_type.deny` | admin | `POST /access/v1/check/filter` | - | READ | ROLE_ADMINISTRATOR |
 | `check_filter.wrong_address.404` | admin | `POST /access/v1/check/filte` | ORDER | READ | ROLE_ADMINISTRATOR |
 | `check_filter.predicate_subject_attr_substituted` | admin | `POST /access/v1/check/filter` | PUBLIC_DOC | READ | ROLE_ADMINISTRATOR |
 | `pip_general.stub_reset` | n/a | `POST (pip-stub reset)` | - | - | none |

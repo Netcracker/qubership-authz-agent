@@ -33,6 +33,11 @@ import (
 var errUserID = &badrequest.Error{Message: "The userId query parameter is not supported yet. " +
 	"To get the decision for another user, send that user's token in the Incoming-Token header."}
 
+// errNoResourceType refuses a check/filter request without a resourceType
+// query parameter (ADR-0095 R22).
+var errNoResourceType = &badrequest.Error{Message: "The resourceType query parameter is missing. " +
+	"Send the type of the resources to filter, as in ?resourceType=ORDER."}
+
 // namesUser reports whether a userId query parameter of c has a non-empty
 // value, whichever of a repeated one has it.
 //
@@ -204,19 +209,24 @@ func (s *Server) checkResourceBulkOperations(v2 bool) func(*fiber.Ctx, []byte) e
 }
 
 func (s *Server) checkFilter(c *fiber.Ctx) error {
-	return s.filter(c, legacy.CheckFilter(lastQuery(c, "resourceType"), lastQuery(c, "operation")))
+	resourceType, named := lastQuery(c, "resourceType")
+	operation, _ := lastQuery(c, "operation")
+	var malformed error
+	if !named {
+		malformed = errNoResourceType
+	}
+	return s.filter(c, legacy.CheckFilter(resourceType, operation), malformed)
 }
 
-// lastQuery is the value of the last query parameter named key, "" when
-// there is none.
-func lastQuery(c *fiber.Ctx, key string) string {
-	value := ""
+// lastQuery is the value of the last query parameter named key. named is
+// false when there is none, and true for a parameter with an empty value.
+func lastQuery(c *fiber.Ctx, key string) (value string, named bool) {
 	for k, v := range c.Context().QueryArgs().All() {
 		if string(k) == key {
-			value = string(v)
+			value, named = string(v), true
 		}
 	}
-	return value
+	return value, named
 }
 
 // refuse sends the first [badrequest.Error] message to the caller and

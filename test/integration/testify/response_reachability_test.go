@@ -33,12 +33,6 @@ import (
 // makes its entry stale, and the lint then asks for the entry to go.
 const checkFamilyRepresentatives = "check-family 400/401/403 is identical across variants; covered by the v1 check/resource, bulk, and filter representatives."
 
-// The filter fixtures send readable claims and unencoded requests.
-// TestDecide_ClaimsThatCannotBeReadAreABadRequest and
-// TestDecide_AFilterHasTheLimitOnlyWhereItKnowsTheRight exercise the
-// corresponding server paths.
-const filterBadRequest = "Filter fixtures use readable claims and values within the size and lookup limits."
-
 // filterBodyTooLarge justifies the 413 of check/filter, which depends on the
 // bytes on the wire alone.
 const filterBodyTooLarge = "check/filter decodes no body, so only an uncompressed body over 4 MiB gets 413, and the agent may close the connection before the client has sent it. Covered by TestBothPortsAnswerABodyOverMaxRequestBodyWith413 in components/authz-agent."
@@ -79,8 +73,7 @@ var reachabilityWhitelist = map[responseTriple]string{
 	{Method: "POST", Path: "/access/v2/check/resource/bulk/operations", Status: 400}: checkFamilyRepresentatives,
 	{Method: "POST", Path: "/access/v2/check/resource/bulk/operations", Status: 401}: checkFamilyRepresentatives,
 	{Method: "POST", Path: "/access/v2/check/resource/bulk/operations", Status: 403}: checkFamilyRepresentatives,
-	{Method: "POST", Path: "/access/v1/check/filter", Status: 400}:                   filterBadRequest,
-	{Method: "POST", Path: "/access/v2/check/filter", Status: 400}:                   filterBadRequest,
+	{Method: "POST", Path: "/access/v2/check/filter", Status: 400}:                   checkFamilyRepresentatives,
 	{Method: "POST", Path: "/access/v2/check/filter", Status: 401}:                   checkFamilyRepresentatives,
 	{Method: "POST", Path: "/access/v2/check/filter", Status: 403}:                   checkFamilyRepresentatives,
 	{Method: "POST", Path: "/access/v1/check/filter", Status: 413}:                   filterBodyTooLarge,

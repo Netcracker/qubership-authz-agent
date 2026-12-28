@@ -535,6 +535,19 @@ This differs from the legacy service, which decides such a request for the user 
 [#397](https://github.com/Netcracker/qubership-authz-agent/issues/397) tracks the support. The checks of the caller and
 the tenant come first: a request that they refuse gets the same answer as without `userId`.
 
+## The `resourceType` query parameter of `check/filter`
+
+`check/filter` needs the `resourceType` query parameter. A request without it is answered 400, and no policy of the
+tenant is evaluated and no source is called for it. Only a refused token in `Authorization` comes first. The `message`
+reads:
+
+```text
+The resourceType query parameter is missing. Send the type of the resources to filter, as in ?resourceType=ORDER.
+```
+
+An empty value, `?resourceType=`, is not refused: the policies decide the request for an empty resource type, so the
+answer is `DENY` unless a policy set applies to every resource type.
+
 ## Which policies apply to a request
 
 A policy whose target rules out a request cannot change its decision or cause the agent to read more data or call

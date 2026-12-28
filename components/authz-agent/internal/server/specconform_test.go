@@ -292,7 +292,8 @@ func refOf(t *testing.T, n yaml.Node) string {
 }
 
 // TestSpecConformance_BadRequestExamples sends the input behind every
-// documented 400. The position of a JSON error depends on the envelope.
+// documented 400: the body of a check, and the query of a filter, which reads
+// no body. The position of a JSON error depends on the envelope.
 func TestSpecConformance_BadRequestExamples(t *testing.T) {
 	d := loadSpec(t)
 	checks, unreadableClaims := newPublicApp(t), newUnreadableClaimsApp(t)
@@ -313,11 +314,14 @@ func TestSpecConformance_BadRequestExamples(t *testing.T) {
 		if err := response.Decode(&r); err != nil {
 			t.Fatal(err)
 		}
-		app, requestPath := checks, path
-		inputs := badRequestInputs(path)
-		if strings.HasSuffix(path, "/filter") {
-			app, requestPath = unreadableClaims, path+"?tenant_id=a&resourceType=doc&operation=read"
-			inputs = map[string]string{"bad_request": "{}"}
+		app, inputs := checks, badRequestInputs(path)
+		filter := strings.HasSuffix(path, "/filter")
+		if filter {
+			app = unreadableClaims
+			inputs = map[string]string{
+				"bad_request":           "?tenant_id=a&resourceType=doc&operation=read",
+				"missing_resource_type": "?tenant_id=a&operation=read",
+			}
 		}
 		examples := r.Content["application/json"].Examples
 		if len(examples) != len(inputs) {
@@ -338,7 +342,11 @@ func TestSpecConformance_BadRequestExamples(t *testing.T) {
 			if err := node.Decode(&example); err != nil {
 				t.Fatal(err)
 			}
-			code, body, _ := call(t, app, http.MethodPost, requestPath, input, admin)
+			requestPath, requestBody := path, input
+			if filter {
+				requestPath, requestBody = path+input, "{}"
+			}
+			code, body, _ := call(t, app, http.MethodPost, requestPath, requestBody, admin)
 			var got map[string]string
 			if code != http.StatusBadRequest || json.Unmarshal([]byte(body), &got) != nil || !maps.Equal(got, example.Value) {
 				t.Errorf("%s example %s with %q returned %d %s, want 400 %v", path, name, input, code, body, example.Value)
