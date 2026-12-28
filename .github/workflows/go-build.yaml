@@ -6,19 +6,20 @@
 #
 # Module configuration note
 # -------------------------
-# This repository has six Go modules with code:
+# This repository has seven Go modules with code:
 #   .                              — the product module (two binaries, zero external deps)
 #   test/parity/suite              — parity-replay test suite
 #   test/integration/testify       — runtime integration suite (needs a running stack)
 #   test/integration/pipstub       — pip-stub service used by the integration suite
 #   test/integration/tenantmanager — tenant-manager emulator the agent calls in the kind harness
+#   test/suitecheck                — the check both suites run to fail a run that checked nothing
 #   tools/mutationreport           — the program that writes the report of make mutation-diff
 #
-# A seventh, tools/mutago, records only the version of the mutago tool that
+# An eighth, tools/mutago, records only the version of the mutago tool that
 # make mutation-diff runs; it has no Go file, and this workflow leaves it out.
 #
 # The shared workflow takes a single go-module-dir and would only build and test
-# the product module.  The explicit go-module-configs list below makes all six
+# the product module.  The explicit go-module-configs list below makes all seven
 # modules visible so CI does not silently skip the test suites.
 #
 # The integration-tagged suites are not built here: without -tags integration
@@ -54,7 +55,7 @@ jobs:
       contents: read
       pull-requests: write
       packages: write
-    uses: Netcracker/qubership-core-infra/.github/workflows/generic-go-build.yaml@91f0316488bc6ab88d060261caa1ebddd6706094 # v2.7.0
+    uses: Netcracker/qubership-core-infra/.github/workflows/generic-go-build.yaml@89d43e2e275f270836ffdcc8af3305d59868916c # v2.7.1
     with:
       sonar-project-key: ${{ vars.SONAR_PROJECT_KEY }}
       # Uploads each module's coverage profile to Codecov from the test run that
@@ -71,6 +72,7 @@ jobs:
           {"dir": "test/integration/testify", "cover-packages": "./..."},
           {"dir": "test/integration/pipstub", "cover-packages": "./..."},
           {"dir": "test/integration/tenantmanager", "cover-packages": "./..."},
+          {"dir": "test/suitecheck",          "cover-packages": "./..."},
           {"dir": "tools/mutationreport", "cover-packages": "./..."}
         ]
     # The shared workflow declares SONAR_TOKEN and the optional CODECOV_TOKEN;

@@ -173,7 +173,8 @@ func TestTransport_LeavesTheCallersRequestUnchanged(t *testing.T) {
 	}
 }
 
-// closeRecorder is a request body that records whether it was closed.
+// closeRecorder is a request or response body that records whether it was
+// closed.
 type closeRecorder struct {
 	io.Reader
 	closed bool

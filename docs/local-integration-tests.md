@@ -3,10 +3,11 @@
 Step-by-step guide: bring up a kind cluster on a clean machine, build the images, install the Helm chart with the test
 harness around it, and run the **runtime integration tests**: the Testify suite under `test/integration/testify/`,
 executed as a Job inside that cluster. CI runs the same Makefile targets
-(`.github/workflows/integration-tests.yaml`).
+(`.github/workflows/integration-tests.yaml`), and the image CA check of [Related checks](#7-related-checks) after it
+builds the images.
 
-> Scope: runtime integration only. OPA contract tests, the chart render check, and the parity replay are in
-> [Related checks](#7-related-checks) at the end.
+> Scope: runtime integration only. OPA contract tests, the chart render check, the image CA check, and the parity replay
+> are in [Related checks](#7-related-checks) at the end.
 
 ---
 
@@ -108,7 +109,7 @@ Step by step, in the order `make e2e` runs them:
 | --- | --- |
 | `e2e-cluster` | Creates the kind cluster `authz-e2e` unless it exists |
 | `e2e-images` | Builds the images above and loads them into the cluster |
-| `e2e-harness` | Generates the realm files (`make test-stand-files`), then installs the test-stand chart: Keycloak, the stubs, the tenant-manager emulator, and the client-credentials Secret; waits until they are Ready. The suite Job is a `helm test` hook, which `e2e-suite` runs |
+| `e2e-harness` | Generates the realm files (`make test-stand-files`), creates the namespace `authz-e2e` unless it exists and labels it to enforce the restricted Pod Security Standard, then installs the test-stand chart: Keycloak, the stubs, the tenant-manager emulator, and the client-credentials Secret; waits until they are Ready. The suite Job is a `helm test` hook, which `e2e-suite` runs |
 | `e2e-install` | `helm upgrade --install` of the stub chart with its dev resource profile and `test/k8s/policy-admin-values.yaml`, then of the agent chart with its dev resource profile and `test/k8s/values.yaml`, each with `--wait` |
 | `e2e-suite` | Runs the suite Job with `helm test`, streams its log, and fails if the Job did not complete |
 
@@ -127,7 +128,7 @@ make e2e-down     # delete the cluster
 
 The same suite also runs under Docker. `test/docker/compose.yaml` is an override file that Compose merges over the
 example of [`deploy/docker`](../deploy/docker/README.md). It replaces the release image with the agent of
-`make stand-images`, runs the agent as a uid in group 0 that has no entry in the image's `/etc/passwd`, and adds
+`make stand-images`, runs the agent as uid `12345` in group `0` with no entry in `/etc/passwd`, and adds
 Keycloak, the policy source, the PIP stubs, and the tenant-manager emulator. CI runs it in the job `Docker end-to-end`.
 
 ```bash
@@ -179,6 +180,9 @@ on the host: the suite reaches the agent by its service name.
   ```
 
   `make e2e-harness` restores the values of `test/k8s/test-stand-values.yaml`.
+
+  A subset in which no step ran without skipping fails, with a log line that starts with
+  `TestRuntimeSuite checked nothing:` (section 8).
 - Poking at the stack from the host, for example with the Postman collection in `test/`:
 
   ```bash
@@ -211,7 +215,15 @@ Chart render check and parity replay:
 
 ```bash
 test/scripts/test-chart-render.sh
+go test -count=1 -tags charttest -run TestChart ./components/authz-agent/
 make parity                    # see test/parity/README.md
+```
+
+Image CA check: runs the agent image the way the chart runs it and checks that a CA under `/tmp/cert` is trusted
+alongside the image's public roots. It needs Docker, `openssl`, `python3`, and the image that `make e2e-images` builds:
+
+```bash
+test/scripts/test-image-ca.sh local/authz-agent:ci
 ```
 
 The minimum CI gate for compatibility-sensitive changes is listed in [test/readme.md](../test/readme.md).
@@ -225,12 +237,13 @@ The minimum CI gate for compatibility-sensitive changes is listed in [test/readm
 | `go test` → `[build failed]` | `GOROOT` points at a different toolchain than `go` on `PATH`. Unset it or fix your profile (section 2). |
 | `make e2e-cluster` fails | Docker is not running, or your user cannot reach `docker.sock` (section 2). |
 | `make e2e-suite` prints `The runtime-suite container did not start within 180 seconds:`, or `make parity-suite` the same for `parity-suite`, and a Pod in `ErrImageNeverPull` | The images are not in the cluster; run `make e2e-images`. On a slow node whose container does start, raise `SUITE_START_SECONDS` (180). |
+| The suite log has a line that starts with `TestRuntimeSuite checked nothing:` or `TestParitySuite checked nothing:`, and `make e2e-suite`, `make parity-suite`, `helm test`, or a `docker run` of a suite image fails | No step or case that the `-test.run` pattern selected ran without skipping. The line names the pattern and, where tests skipped, how many and the first of them. Where they skipped, the `--- SKIP` line of each, which the binary prints under `-test.v`, gives its reason: meet the condition it names, such as `M2M_KEYCLOAK_PROFILE=true` for the steps of `TestM2MKeycloak`, or select tests that do not skip. Where none was selected, correct the pattern where the stand sets it. The runtime stand takes it from `suite.env.RUNTIME_SUITE_RUN` on the test-stand release: set it as section 6 shows, or run `make e2e-harness` to restore the full run of `test/k8s/test-stand-values.yaml`. The parity stand takes it from `suite.args` in `test/k8s/parity/test-stand-values.yaml` or, while that file sets none, in `helm-templates/authz-test-stand/values.yaml`, and `make parity-harness` applies it. A stand installed by hand takes it from `suite.args` in its own values file, and a container run by hand from its `-test.run` argument. |
 | `make e2e-harness` or `make parity-harness` fails with `exists and cannot be imported into the current release: invalid ownership metadata` | The cluster still holds the harness objects an older `make e2e` or `make parity` created with `kubectl apply`. Run `make e2e-down` once, then rerun `make e2e` or `make parity`. |
-| `make e2e-harness` or `make parity-harness` runs out of its 10-minute wait | Check `kubectl -n authz-e2e get pods` (or `-n authz-parity`). A stub or tenant-manager Pod in `ErrImageNeverPull`: the images are not in the cluster, run `make e2e-images`. Keycloak still starting on the first run: the node is still pulling it, rerun the harness target. |
+| `make e2e-harness` or `make parity-harness` runs out of its 10-minute wait | Check `kubectl -n authz-e2e get pods` (or `-n authz-parity`). A stub or tenant-manager Pod in `ErrImageNeverPull`: the images are not in the cluster, run `make e2e-images`. Keycloak still starting on the first run: the node is still pulling it, rerun the harness target. A Deployment with no Pod at all: the API server refused its Pods, see the `PodSecurity` row below. |
+| `helm` prints `would violate PodSecurity "restricted:latest"`, then `make e2e-harness`, `make e2e-install`, `make parity-harness`, or `make parity-install` runs out of its wait, or `make e2e-suite` stops with `The runtime-suite container did not start within 180 seconds:` (`parity-suite` for `make parity-suite`) and lists no Pod. The namespace events (`kubectl -n authz-e2e get events`, or `-n authz-parity`) show `FailedCreate` with `violates PodSecurity "restricted:latest"` | `e2e-harness` and `parity-harness` label their namespace to enforce the restricted Pod Security Standard, and the API server refused a Pod of the test stand or of a chart. The message names each field that breaks the standard, such as `allowPrivilegeEscalation != false`. Set that field in the Pod or container `securityContext` of the chart; do not remove the label. |
 | `setup.wait_for_agent` fails after Keycloak restarted outside `make e2e-harness` | Keycloak has new realm keys and the agent holds the old ones: `kubectl --context kind-authz-e2e -n authz-e2e rollout restart deploy/authz-agent` (namespace `authz-parity` for the parity stand). Under Docker, `make docker-e2e-up`, which creates every container anew. |
-| The suite fails with `catalog step "<name>" was skipped` | A full run (`FULL_RUNTIME_SUITE=true`) runs every catalog step, and this one skipped because the stand lacks something it reads. The reason after the step's name says what; where the message says no reason was recorded, read the condition that skips the step in its code to find what the stand lacks. The `m2m_keycloak` steps skip when `M2M_KEYCLOAK_PROFILE` is not `true`. Where the missing value is an environment variable of the suite, set it on kind in `suite.env` of `test/k8s/test-stand-values.yaml` and run `make e2e-harness e2e-suite`, or under Docker in the `environment` of the `runtime-suite` service of `test/docker/compose.yaml` and run `make docker-e2e-suite`. |
+| The suite fails with `catalog step "<name>" was skipped` | A full run (`FULL_RUNTIME_SUITE=true`) runs every catalog step, and this one skipped because the stand lacks something it reads. The reason after the step's name says what; where the message says no reason was recorded, read the condition that skips the step in its code to find what the stand lacks. The `m2m_keycloak` steps skip when `M2M_KEYCLOAK_PROFILE` is not `true`. Where the missing value is an environment variable of the suite, set it in `suite.env` of `test/k8s/test-stand-values.yaml` (then `make e2e-harness e2e-suite`) or on `runtime-suite` in `test/docker/compose.yaml`. |
 | `make docker-e2e-suite` fails at `setup.wait_for_keycloak` with `keycloak not ready at http://keycloak:8080/auth/realms/authz-test after 1m0s` | Keycloak of the stand is not running, after `make docker-e2e-down` or a restart of Docker: the target starts no service of the stand. Run `make docker-e2e-up` first. |
-| `make docker-e2e-suite` prints `The runtime suite ran no test under Docker:` | The `runtime-suite` command of `test/docker/compose.yaml` lost `-test.v`, which prints the line the target checks, or its `-test.run` pattern does not match `TestRuntimeSuite`, or the suite image was built without the `integration` tag. Fix the command, then run `make stand-images` and `make docker-e2e-suite`. |
 | A long suite stops at 10 minutes with `panic: test timed out after 10m0s`, or `make e2e-suite` or `make parity-suite` fails after 15 minutes while the Job still runs | Three limits bound a suite run: `-test.timeout` in `suite.args` (600s), `suite.activeDeadlineSeconds` of the Job (900), and the `helm test` wait, `E2E_SUITE_TIMEOUT` or `PARITY_SUITE_TIMEOUT` (15m). Raise them together, each no lower than the one before: the first two in the stand's values file, which `make e2e-harness` or `make parity-harness` applies, and the third on the suite target, for example `make parity-suite PARITY_SUITE_TIMEOUT=5h30m`. Under Docker, `-test.timeout` is in the `runtime-suite` command of `test/docker/compose.yaml`, and in CI the job `Docker end-to-end` stops at its `timeout-minutes` (30), which also covers the image builds and the start of the stand. |
 | Need logs after a run | `make e2e-logs`, then look under `test/artifacts/kind/`. |
 | Cluster left behind | `make e2e-down`. |

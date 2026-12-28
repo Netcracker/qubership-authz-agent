@@ -23,7 +23,6 @@ import (
 	"net"
 	"os"
 	"os/signal"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -44,7 +43,6 @@ import (
 	"authz-agent/components/authz-agent/internal/m2m"
 	"authz-agent/components/authz-agent/internal/pull"
 	"authz-agent/components/authz-agent/internal/server"
-	"authz-agent/internal/pips"
 	"authz-agent/policies"
 )
 
@@ -53,22 +51,29 @@ var logger logging.Logger
 func init() {
 	// The environment is the only property source: the image ships no
 	// application.yaml, and the chart configures the service through
-	// AUTHZ_* variables.
+	// environment variables.
 	configloader.Init(configloader.EnvPropertySource())
 	serviceloader.Register(1, &security.DummyFiberServerSecurityMiddleware{})
 	logger = logging.GetLogger("authz-agent")
 }
 
 func main() {
-	cfg := loadConfig(get)
+	cfg, err := loadConfig(os.Environ(), m2m.DefaultTokenFile)
+	if err != nil {
+		logStop("configuration: %v", err)
+		os.Exit(1)
+	}
+	if choice := cfg.tokenChoice(); choice != "" {
+		logger.Infof("authz-agent: %s", choice)
+	}
 	modules, err := policies.Modules()
 	if err != nil {
-		logger.Errorf("policies: %v", err)
+		logStop("policies: %v", err)
 		os.Exit(1)
 	}
 	eng, err := engine.New(engine.Options{Modules: modules})
 	if err != nil {
-		logger.Errorf("policy engine: %v", err)
+		logStop("policy engine: %v", err)
 		os.Exit(1)
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
@@ -82,16 +87,7 @@ func main() {
 		providers = authn.New(cfg.Authn, eng, logger)
 		providers.Bootstrap(ctx)
 	}
-	var tokens *m2m.Source
-	if cfg.M2M.TokenURL != "" || cfg.M2M.TokenFile != "" {
-		tokens = m2m.New(cfg.M2M, eng, logger)
-	}
-	cfg.Pull.Entitlements = pips.LoadEntitlementsConfigFromEnv()
-	var source pull.Tokens
-	if tokens != nil {
-		source = tokens
-	}
-	puller := pull.New(cfg.Pull, eng, source, logger)
+	puller := newPuller(ctx, cfg, eng)
 	opts := server.Options{
 		Log:     logger,
 		Health:  func() server.Report { return report(providers, puller) },
@@ -106,7 +102,7 @@ func main() {
 		DisableStartupMessage: true,
 	}).WithPrometheus("/prometheus").Process()
 	if err != nil {
-		logger.Errorf("fiber: %v", err)
+		logStop("fiber: %v", err)
 		os.Exit(1)
 	}
 	// The public routes match the way Envoy's path matches did: exact,
@@ -119,24 +115,28 @@ func main() {
 		DisableStartupMessage: true,
 	}).Process()
 	if err != nil {
-		logger.Errorf("fiber: %v", err)
+		logStop("fiber: %v", err)
 		os.Exit(1)
 	}
 	srv := server.Register(internal, eng, opts)
 	srv.RegisterPublic(public)
 
-	if tokens != nil {
-		go tokens.Run(ctx)
-	}
-	if puller != nil {
-		go puller.Run(ctx)
-	}
+	go puller.Run(ctx)
 	if providers != nil {
 		go providers.Run(ctx)
 	}
 	if serve(ctx, stop, cfg, len(modules), public, internal) {
 		os.Exit(1)
 	}
+}
+
+// newPuller starts a goroutine that keeps the agent's own token current until
+// ctx ends, from the source that cfg.M2M selects. It returns the policy puller
+// for cfg.Pull, which fetches with that token; the caller starts the puller.
+func newPuller(ctx context.Context, cfg config, eng *engine.Engine) *pull.Puller {
+	tokens := m2m.New(cfg.M2M, eng, logger)
+	go tokens.Run(ctx)
+	return pull.New(cfg.Pull, eng, tokens, logger)
 }
 
 // serve binds the sockets of the public and the internal surface, logs the
@@ -150,13 +150,13 @@ func main() {
 func serve(ctx context.Context, stop func(), cfg config, modules int, public, internal *fiber.App) bool {
 	publicSocket, err := net.Listen("tcp", cfg.PublicAddr)
 	if err != nil {
-		logger.Errorf("public listener on %s: %v", cfg.PublicAddr, err)
+		logStop("public listener on AUTHZ_PUBLIC_ADDR=%q: %v", cfg.PublicAddr, err)
 		return true
 	}
 	internalSocket, err := net.Listen("tcp", cfg.Addr)
 	if err != nil {
 		_ = publicSocket.Close()
-		logger.Errorf("internal listener on %s: %v", cfg.Addr, err)
+		logStop("internal listener on AUTHZ_HTTP_ADDR=%q: %v", cfg.Addr, err)
 		return true
 	}
 	logger.Infof("authz-agent: %d policy modules, public surface on %s, internal surface on %s",
@@ -190,7 +190,7 @@ func serveUntilShutdown(ctx context.Context, stop func(), surfaces []surface) bo
 		go func() {
 			defer servers.Done()
 			if err := s.app.Listener(s.socket); err != nil && ctx.Err() == nil {
-				logger.Errorf("%s server on %s: %v", s.name, s.socket.Addr(), err)
+				logStop("%s server on %s: %v", s.name, s.socket.Addr(), err)
 				failed.Store(true)
 				stop()
 			}
@@ -212,15 +212,18 @@ func serveUntilShutdown(ctx context.Context, stop func(), surfaces []surface) bo
 	return failed.Load()
 }
 
-// get reads one key through configloader, except that an environment
-// variable set to the empty string is returned as the empty string:
-// configloader falls back to the default there, and the chart sets a URL to
-// "" to switch it off.
-func get(key, fallback string) string {
-	if value, ok := os.LookupEnv(strings.ToUpper(strings.ReplaceAll(key, ".", "_"))); ok && value == "" {
-		return ""
+// logStop logs an error after which the agent exits with status 1. Where the
+// agent's logger is at the level fatal, which drops error lines, logStop first
+// raises the level to error, so that the line that says why the agent stops
+// is logged. Fatal is the only level the logger numbers below
+// [logging.LvlError], so logStop leaves every other level as it is: after a
+// surface fails at run time, the warnings of the shutdown that follows are
+// logged at every level that logs warnings.
+func logStop(format string, args ...any) {
+	if logger.GetLevel() < logging.LvlError {
+		logger.SetLevel(logging.LvlError)
 	}
-	return configloader.GetOrDefaultString(key, fallback)
+	logger.Errorf(format, args...)
 }
 
 // report composes the state of the loops: the trusted providers' outcome

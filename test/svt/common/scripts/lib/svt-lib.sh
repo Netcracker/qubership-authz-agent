@@ -35,13 +35,13 @@ PROJECT_NAME="${PROJECT_NAME:-authz-svt}"
 SVT_KC_PORT="${SVT_KC_PORT:-25556}"
 SVT_AUTHZ_PORT="${SVT_AUTHZ_PORT:-28080}"
 SVT_PROMETHEUS_PORT="${SVT_PROMETHEUS_PORT:-29090}"
-# Host-published port of the authz-policy-admin that serves the access-control v3 config
+# Host-published port of the authz-policy-admin that serves the v3 config
 # API.  This is the port host-side tooling seeds through; inside the compose
 # network the agent reaches the stub on its container port, so
 # AUTHZ_PAP_CLIENT_SOURCE_URL is http://authz-policy-admin:18090 regardless of this value.
 SVT_AUTHZ_POLICY_ADMIN_PORT="${SVT_AUTHZ_POLICY_ADMIN_PORT:-28093}"
-# Simplified-policy domain the seeds are uploaded under.  The stub serves
-# access-control's per-domain paths, and its v3 export is the union of all
+# Simplified-policy domain the seeds are uploaded under.  The stub keeps the
+# uploads per domain, and its v3 export is the union of all
 # domains, so one domain is enough for the load stand.
 SVT_AUTHZ_POLICY_ADMIN_DOMAIN="${SVT_AUTHZ_POLICY_ADMIN_DOMAIN:-SVT}"
 # Pull interval of the PolicyPuller, in seconds.  Passed into the compose stack
@@ -145,9 +145,8 @@ svt_merged_seed_pips() {
 }
 
 svt_upload_seeds() {
-  # PUT the merged simplified policies + PIPs to the authz-policy-admin on access-control's
-  # own simplified-policy paths (the stub serves them verbatim —
-  # authz-agent-ADR-0073).  pap-client's PolicyPuller fetches the v3 export on
+  # PUT the merged simplified policies + PIPs to the per-domain simplified-policy
+  # paths of the authz-policy-admin.  pap-client's PolicyPuller fetches the v3 export on
   # the next pull tick and pushes the converted data to OPA.
   # Used both by tests/svt/scripts/up at first boot and by svt_restart_agent
   # after every OPA restart.  The re-seed after a restart is belt-and-braces:

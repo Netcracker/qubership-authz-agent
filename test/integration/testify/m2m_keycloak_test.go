@@ -18,7 +18,7 @@ package runtimetest
 
 // TestM2MKeycloak validates end-to-end policy pull with a Keycloak-issued
 // client_credentials token: the agent obtains the token from the token
-// endpoint that AUTHZ_M2M_TOKEN_URL names, and the pull sends it as the
+// endpoint that AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL names, and the pull sends it as the
 // Authorization header to authz-policy-admin, which refuses a pull without
 // one.
 //
@@ -32,8 +32,9 @@ func (s *RuntimeSuite) TestM2MKeycloak() {
 	// (a) Policy pull succeeds with Keycloak token.
 	//
 	// The agent fetches a real Keycloak access_token (test-app-client,
-	// client_credentials grant), and the pull sends it as the Authorization
-	// header to authz-policy-admin. The suite setup (setup.wait_for_agent)
+	// client_credentials grant) from AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL and
+	// sends it as the Authorization header of its policy pull to
+	// authz-policy-admin. The suite setup (setup.wait_for_agent)
 	// already blocked until the agent became healthy, which requires at least
 	// one successful pull. This step asserts the resulting decision path works
 	// end-to-end — if the pull had failed the agent would not have returned 200.

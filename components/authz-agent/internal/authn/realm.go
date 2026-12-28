@@ -27,10 +27,17 @@ import (
 // credentials.
 const tenantLookupPath = "/api/v4/tenant-manager/registration/tenants"
 
-// realmSegment is the accepted shape of a realm name, applied to the name
-// sent and to the identifier received: it becomes a URL path segment of a
-// discovery request, and tenant-manager's answer is input.
-var realmSegment = regexp.MustCompile(`^[A-Za-z0-9._-]{1,128}$`)
+var realmChars = regexp.MustCompile(`^[A-Za-z0-9._-]{1,128}$`)
+
+// isRealmName reports whether s has the accepted shape of a realm name: 1 to
+// 128 letters, digits, dots, underscores, and hyphens, not all of them dots.
+// The check covers both the name sent to tenant-manager and the identifier it
+// answers, and the answer is untrusted input. Either value becomes a path
+// segment of a discovery URL, and in a URL path a segment of . stands for the
+// path before it and .. for the parent of that path.
+func isRealmName(s string) bool {
+	return realmChars.MatchString(s) && strings.Trim(s, ".") != ""
+}
 
 // realmResolver turns a realm display name into the realm name Keycloak
 // serves under. A tenant realm is created with a generated UUID as its name
@@ -61,13 +68,8 @@ func (r *realmResolver) resolveIssuer(issuer string) (string, bool) {
 	if r == nil {
 		return issuer, false
 	}
-	trimmed := strings.TrimRight(issuer, "/")
-	idx := strings.LastIndex(trimmed, "/")
-	if idx < 0 || idx == len(trimmed)-1 {
-		return issuer, false
-	}
-	prefix, segment := trimmed[:idx], trimmed[idx+1:]
-	if !realmSegment.MatchString(segment) {
+	prefix, segment, ok := issuerRealm(issuer)
+	if !ok {
 		return issuer, false
 	}
 	resolved, ok := r.resolve(segment)
@@ -75,6 +77,26 @@ func (r *realmResolver) resolveIssuer(issuer string) (string, bool) {
 		return issuer, false
 	}
 	return prefix + "/" + resolved, true
+}
+
+// issuerRealm returns the last segment of the URL path of issuer and the
+// part of issuer before that segment, with trailing slashes ignored. ok is
+// false when issuer does not parse as a URL, has a query or a fragment, or
+// has no slash in its path, which includes a bare host such as
+// https://login.example.com. ok is also false when the segment does not
+// have the shape of a realm name.
+func issuerRealm(issuer string) (prefix, segment string, ok bool) {
+	trimmed := strings.TrimRight(issuer, "/")
+	u, err := url.Parse(trimmed)
+	idx := strings.LastIndex(trimmed, "/")
+	if err != nil || u.Path == "" || u.RawQuery != "" || u.Fragment != "" || idx == -1 {
+		return "", "", false
+	}
+	prefix, segment = trimmed[:idx], trimmed[idx+1:]
+	if !isRealmName(segment) {
+		return "", "", false
+	}
+	return prefix, segment, true
 }
 
 // resolve maps a display name to a realm name; ok is false when the name
@@ -108,7 +130,7 @@ func (r *realmResolver) lookup(displayName string) (string, bool) {
 	if resolved == "" {
 		return "", false
 	}
-	if !realmSegment.MatchString(resolved) {
+	if !isRealmName(resolved) {
 		r.log.Warnf("trusted providers: tenant-manager answered %q for realm %q, which is not a usable realm name; ignoring", truncate(resolved), displayName)
 		return "", false
 	}
