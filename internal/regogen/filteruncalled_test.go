@@ -15,12 +15,15 @@
 package regogen
 
 import (
+	"encoding/json"
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
 	"testing"
 
 	"authz-agent/internal/policyir"
+	"authz-agent/internal/regogen/spectables"
 )
 
 // uncalledPIPs declares subject.p, whose call sends an attribute of the
@@ -261,6 +264,217 @@ func TestAPIPKeptUncalledForTheSubjectIsComparedAlikeWhateverItSends(t *testing.
 						t.Errorf("check/filter = %s where the call would send the resource, and %s where it would not", g, w)
 					}
 				})
+			}
+		}
+	}
+}
+
+// A comparison of subject.p with an operand that fails it denies beside an
+// ALLOW rule for every row, and one that only some answer of subject.p would
+// fail does not.
+func TestOnlyTheKnownOperandFailsAComparisonWithAPIPTheFilterDoesNotCall(t *testing.T) {
+	t.Parallel()
+	both := func(first, second string) string {
+		return inappSet("s", "true", inappPO, inappPolicy("p", "true", inappPO, first, second))
+	}
+	all := inappRule("all", "true", "true", "ALLOW")
+	reads := func(effect, condition string) string { return inappRule("r", "true", condition, effect) }
+	null := map[string]fixedAnswer{"g": {http.StatusOK, `[null]`}}
+	for _, tc := range []struct {
+		name, sets string
+		answers    map[string]fixedAnswer
+		want       string
+	}{
+		{"a key of the permission scope outside an iterate",
+			both(all, reads("ALLOW", "subject.p == subject.permissionScope.k")), uncalledAnswers, FilterDeny},
+		{"the same key before the rule for every row",
+			both(reads("ALLOW", "subject.p == subject.permissionScope.k"), all), uncalledAnswers, FilterDeny},
+		{"the same key in a DENY rule",
+			both(all, reads("DENY", "subject.p != subject.permissionScope.k")), uncalledAnswers, FilterDeny},
+		{"a list of one null from a called PIP", both(all, reads("ALLOW", "subject.g == subject.p")), null, FilterDeny},
+		{"the roles beside an answer null", both(all, reads("ALLOW", "subject.roles CONTAINS ANY subject.p")),
+			uncalledAnswers, FilterAllow},
+		{"the roles beside an answer null in a DENY rule",
+			both(all, reads("DENY", "subject.roles NOT CONTAINS ANY subject.p")), uncalledAnswers, FilterAllow},
+		{"the roles beside a list of one null", both(all, reads("ALLOW", "subject.roles CONTAINS subject.p")),
+			uncalledAnswers, FilterAllow},
+		{"a called PIP beside an answer null", both(all, reads("ALLOW", "subject.g CONTAINS ANY subject.p")),
+			uncalledAnswers, FilterAllow},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			req := uncalledRequest(t)
+			req.Values[`["subj","roles"]`] = resolved(t, "VALUE", `["R"]`)
+			fa, _, _ := filterCallsOf(t, tc.sets, uncalledPIPs, req, tc.answers)
+			if fa.Result != tc.want {
+				t.Errorf("check/filter = %s, want %s", fa.Result, tc.want)
+			}
+		})
+	}
+}
+
+// uncalledAnswer is an answer of a PIP that check/filter does not call. fails
+// is set where the answer by itself can fail a comparison: null, an empty
+// list, a list that holds null, and a list of one element that is no string
+// (ADR-0083 R11, item 8 of the unknown values of ADR-0098).
+type uncalledAnswer struct {
+	specOperand
+	fails bool
+}
+
+// uncalledAnswersOf returns the answers of the GENERAL PIP of the side given.
+func uncalledAnswersOf(t *testing.T, side string) []uncalledAnswer {
+	t.Helper()
+	var out []uncalledAnswer
+	for _, o := range specOperands(t, spectables.KindPIPGeneral, side) {
+		if o.State == spectables.StateError || o.State == spectables.StateAbsent {
+			continue // a call that fails, and an anonymous subject
+		}
+		var list []any
+		if err := json.Unmarshal([]byte(o.json), &list); err != nil {
+			list = nil // no list
+		}
+		out = append(out, uncalledAnswer{o, slices.Contains(list, nil) || o.State != spectables.StateValue ||
+			o.Class == spectables.ClassNullElement})
+	}
+	return out
+}
+
+// The expected answer of the filter comes from what check/resource decides
+// for each answer of the PIP: an ALLOW rule on the comparison alone allows
+// where every answer makes it true, a DENY rule where every answer makes it
+// false (ADR-0098 R2), and an ALLOW rule beside one for every row unless the
+// comparison fails with an answer that fails nothing by itself (ADR-0098 R11).
+func TestTheFilterAnswersAComparisonWithAPIPItDoesNotCallByTheAnswersOfTheCheck(t *testing.T) {
+	t.Parallel()
+	for _, kind := range spectables.Kinds {
+		if slices.Contains(specResourceKinds, kind) || kind == spectables.KindNull || kind == spectables.KindPIPGeneral {
+			continue // the filter knows no row, and it calls no GENERAL PIP of these tests
+		}
+		for _, side := range []string{"l", "r"} {
+			if kind == spectables.KindPattern && side == "l" {
+				continue
+			}
+			t.Run(fmt.Sprintf("%s on side %s", kind, side), func(t *testing.T) {
+				t.Parallel()
+				checkUncalledPair(t, kind, side)
+			})
+		}
+	}
+}
+
+// checkUncalledPair asks about every binary operator between each operand of
+// kind, which stands on the side given, and a PIP that the filter does not call.
+func checkUncalledPair(t *testing.T, kind spectables.Kind, side string) {
+	t.Helper()
+	selector, pipSide := "operation", "r"
+	if kind == spectables.KindOperation {
+		selector = "resourceType"
+	}
+	if side == "r" {
+		pipSide = "l"
+	}
+	answers := uncalledAnswersOf(t, pipSide)
+	var known []specOperand
+	points := map[string]bool{}
+	for _, o := range specOperands(t, kind, side) {
+		if !points[o.point()] {
+			points[o.point()], known = true, append(known, o)
+		}
+	}
+	var cases []specCase
+	index := map[specCase]int{}
+	settled := map[spectables.Key]specCell{}
+	var examples []specExample
+	var fails []bool // by example
+	for _, k := range known {
+		for _, a := range answers {
+			l, r := k, a.specOperand
+			if side == "r" {
+				l, r = r, l
+			}
+			if !specTogether(l, r) {
+				continue
+			}
+			e := specExample{l: l, r: &r}
+			for _, op := range spectables.Operators {
+				if op.Unary() || (op == spectables.OpMatch || op == spectables.OpNotMatch) != (kind == spectables.KindPattern) ||
+					specOutcome(t, op, l, &r, settled).cell.Outcome == spectables.OutcomeUnsupported {
+					continue
+				}
+				c := specCase{op: op, l: l.text, r: r.text, unknown: true,
+					iterate: kind == spectables.KindSubjPermissionScope && k.State != spectables.StateScopeOutside}
+				i, ok := index[c]
+				if !ok {
+					i = len(cases)
+					index[c], cases = i, append(cases, c)
+				}
+				e.cases = append(e.cases, i)
+			}
+			examples, fails = append(examples, e), append(fails, a.fails)
+		}
+	}
+	if len(cases) == 0 {
+		return
+	}
+	checks := specAnswers(t, specTree(t, cases, true, specSelector), cases, examples)
+	type question struct {
+		known string
+		c     int
+	}
+	type outcomes struct {
+		known              specOperand
+		notT, notF, failed string // an answer that gives the outcome, "" for none
+	}
+	seen := map[question]*outcomes{}
+	var order []question
+	for x, e := range examples {
+		k, a := e.l, *e.r
+		if side == "r" {
+			k, a = a, k
+		}
+		for y, c := range e.cases {
+			q := question{k.point(), c}
+			if seen[q] == nil {
+				seen[q], order = &outcomes{known: k}, append(order, q)
+			}
+			o, got := seen[q], checks[x][y]
+			if !got.t {
+				o.notT = a.json + " " + string(a.State)
+			}
+			if !got.f {
+				o.notF = a.json + " " + string(a.State)
+			}
+			if got.cause && !fails[x] {
+				o.failed = a.json + " " + string(a.State)
+			}
+		}
+	}
+	m, err := GenerateFilter(specTree(t, cases, true, selector), table(t), agentOptions())
+	if err != nil {
+		t.Fatalf("GenerateFilter: %v", err)
+	}
+	pq := prepareFilter(t, m)
+	for _, x := range order {
+		o := seen[x]
+		for _, way := range []struct{ id, rule, deniedBy string }{
+			{"t", "an ALLOW rule on it", o.notT}, {"f", "a DENY rule on it", o.notF},
+			{"c", "an ALLOW rule on it beside one for every row", o.failed},
+		} {
+			q := specAsk(m, o.known, nil)
+			if name := fmt.Sprintf("%d%s", x.c, way.id); selector == "operation" {
+				q.req.Body.Operation = name
+			} else {
+				q.req.Body.ResourceType = name
+			}
+			q.req.Body.HasResource, q.req.Body.Resource = false, nil
+			want := FilterAllow
+			if way.deniedBy != "" {
+				want = FilterDeny
+			}
+			if got := specFilter(t, m, pq, q); got != want {
+				t.Errorf("%s with %s: check/filter of %s = %s, want %s; check/resource denies with the answer %q",
+					cases[x.c], o.known, way.rule, got, want, way.deniedBy)
 			}
 		}
 	}

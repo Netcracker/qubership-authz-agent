@@ -259,7 +259,7 @@ func (g *gen) compare(c policyir.Compare, ctx spectables.Context) (leafRails, er
 		// check/filter has no resource: what a comparison over it gives
 		// row by row is the predicate's part of the answer
 		g.reportLeaf(leafText(c), nil)
-		return g.compareRows(spectables.Operator(c.Op), L, R, cells)
+		return g.compareRows(spectables.Operator(c.Op), L, R, cells, failsOverResource)
 	}
 	rails, _, templates, err := g.rails(spectables.Operator(c.Op), L, R, cells)
 	if err != nil {
@@ -365,13 +365,11 @@ func keepPoints(cells [][]spectables.Cell, lps, l, rps, r []point) [][]spectable
 
 // compareRows is the leaf of check/filter for a comparison over the resource.
 // Its rails hold what the comparison gives on every row: true or false where
-// it is so at every point of the row, and failed where a source that failed, or
-// a value of a source that fails the comparison, leaves it unknown at some
-// point of the row (ADR-0098 R11), or where it is unknown at every point at
-// which the row holds a value. Where no rail holds, the outcome differs from
-// row to row and is the predicate's to decide. A comparison that one rail
-// decides for every request is an ordinary leaf.
-func (g *gen) compareRows(op spectables.Operator, L, R *side, cells [][]spectables.Cell) (leafRails, error) {
+// it is so at every point of the row, and failed where fails gives it. Where no
+// rail holds, the outcome differs from row to row and is the predicate's to
+// decide. A comparison that one rail decides for every request is an ordinary
+// leaf.
+func (g *gen) compareRows(op spectables.Operator, L, R *side, cells [][]spectables.Cell, fails failsOver) (leafRails, error) {
 	// the rails of a comparison read fields that the clauses holding on every
 	// row do not, so they are built over copies of the sides, and the request
 	// gets the fields those clauses read
@@ -380,20 +378,9 @@ func (g *gen) compareRows(op spectables.Operator, L, R *side, cells [][]spectabl
 	if err != nil {
 		return leafRails{}, err
 	}
-	onEvery := func(d dnf, points func(*side) []point) dnf {
-		var ds []dnf
-		for _, row := range rowsOf(l, r, points) {
-			ds = append(ds, onRow(d, row))
-		}
-		return allOf(ds)
-	}
-	some := dnfFalse
-	for _, row := range rowsOf(l, r, (*side).points) {
-		some = union(some, onRow(cause, row))
-	}
 	out := leafRails{threeValued: true, row: true,
-		t: onEvery(rails.t, (*side).points), f: onEvery(rails.f, (*side).points),
-		failed: orTrue(union(some, onEvery(rails.failed, (*side).valuePoints)))}
+		t: onEvery(rails.t, l, r, (*side).points), f: onEvery(rails.f, l, r, (*side).points),
+		failed: fails(l, r, rails.failed, cause)}
 	if out.t.isTrue() || out.f.isTrue() {
 		return leafRails{t: out.t, f: out.f}, nil
 	}
@@ -408,6 +395,49 @@ func (g *gen) compareRows(op spectables.Operator, L, R *side, cells [][]spectabl
 	return out, nil
 }
 
+// onEvery is the part of d that holds on every row at points of the sides over
+// it.
+func onEvery(d dnf, L, R *side, points func(*side) []point) dnf {
+	var ds []dnf
+	for _, row := range rowsOf(L, R, points) {
+		ds = append(ds, onRow(d, row))
+	}
+	return allOf(ds)
+}
+
+// onSome is the part of d that holds on some row at points of the sides over
+// it.
+func onSome(d dnf, L, R *side, points func(*side) []point) dnf {
+	out := dnfFalse
+	for _, row := range rowsOf(L, R, points) {
+		out = union(out, onRow(d, row))
+	}
+	return orTrue(out)
+}
+
+// failsOver returns the failed rail of a comparison whose sides over the row
+// are among L and R, from the failed rail and the cause that [gen.rails] gives.
+type failsOver func(L, R *side, failed, cause dnf) dnf
+
+// failsOverResource is the [failsOver] of a comparison over the resource. The
+// comparison fails where a source that failed, or a value of a source that
+// fails it, leaves it unknown at some point of the row (ADR-0098 R11), and
+// where it is unknown at every point at which the row holds a value.
+func failsOverResource(L, R *side, failed, cause dnf) dnf {
+	return orTrue(union(onSome(cause, L, R, (*side).points), onEvery(failed, L, R, (*side).valuePoints)))
+}
+
+// failsOverAnswer is the [failsOver] of a comparison over the value of a PIP
+// that check/filter does not call. An unknown outcome is the other operand's
+// where it comes with an answer that by itself fails no comparison
+// ([side.soundPoints]), and then the comparison fails, also where another
+// answer makes it false (ADR-0098 R11, R21). An outcome that is unknown only
+// with the remaining answers comes from a value that the PIP may not have, and
+// is no failure (item 11 of the unknown values).
+func failsOverAnswer(L, R *side, failed, _ dnf) dnf {
+	return onSome(failed, L, R, (*side).soundPoints)
+}
+
 // uncalled reports whether s is a PIP that check/filter does not call
 // ([callPlan].readsResource). Its record holds one of the states ABSENT,
 // ERROR, and [stateUncalled], and side.domain the values it may have.
@@ -415,27 +445,33 @@ func (s *side) uncalled() bool {
 	return s != nil && s.ref != nil && slices.Contains(s.ref.domain.States, stateUncalled)
 }
 
-// reading is a side at the states of its record where at holds.
+// reading is a side at the states of its record where at holds. answer is set
+// where the side stands for every answer that an uncalled PIP may give.
 type reading struct {
-	at   clause
-	side *side
+	at     clause
+	side   *side
+	answer bool
 }
 
 // readings returns s, named name among the sides of its comparison, at each
 // state of the record of an uncalled PIP, and s as it is for any other side. A
 // PIP in [stateUncalled] is read as a value of the resource, which may be
-// anything that a call that does not fail can give.
+// anything that a call that does not fail can give. ABSENT is not among these
+// values: only a PIP of an anonymous subject is absent (ADR-0098 R27), and its
+// record holds that state.
 func (s *side) readings(name string) []reading {
 	if !s.uncalled() {
-		return []reading{{nil, s}}
+		return []reading{{side: s}}
 	}
 	var out []reading
 	for _, st := range s.ref.domain.States {
 		as := &side{kind: s.kind, fixed: st, domain: s.domain}
 		if st == stateUncalled {
-			as = rowOver(s.kind, name, s.domain)
+			answers := s.domain
+			answers.States = without(answers.States, spectables.StateAbsent)
+			as = rowOver(s.kind, name, answers)
 		}
-		out = append(out, reading{s.at(point{st: st}), as})
+		out = append(out, reading{s.at(point{st: st}), as, st == stateUncalled})
 	}
 	return out
 }
@@ -455,7 +491,11 @@ func (g *gen) compareUncalled(op spectables.Operator, L, R *side, ctx spectables
 			}
 			var rails leafRails
 			if l.side.row || r.side != nil && r.side.row {
-				rails, err = g.compareRows(op, l.side, r.side, cells)
+				fails := failsOverResource
+				if l.answer || r.answer {
+					fails = failsOverAnswer
+				}
+				rails, err = g.compareRows(op, l.side, r.side, cells, fails)
 			} else {
 				rails, _, _, err = g.rails(op, l.side, r.side, cells)
 			}
@@ -531,6 +571,13 @@ func (s *side) valuePoints() []point {
 		return s.points()
 	}
 	return ps
+}
+
+// soundPoints are the points of s at a value that fails no comparison by
+// itself: neither null, nor a list that holds null, nor a list of one element
+// that is no string (ADR-0083 R11, item 8 of the unknown values of ADR-0098).
+func (s *side) soundPoints() []point {
+	return slices.DeleteFunc(s.valuePoints(), func(p point) bool { return p.cl == spectables.ClassNullElement })
 }
 
 // rowsOf returns the points a row can be at, by the ID of the sides over it,
