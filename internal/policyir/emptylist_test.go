@@ -45,8 +45,8 @@ func emptyListWarnings(t *testing.T, absent Algorithm, sets ...*PolicySet) []str
 }
 
 // loadWarnings returns EmptyListWarnings of the tree of sets, where a node
-// without an algorithm has absent, and the effect USE_FILTER_CONDITION counts as
-// DENY.
+// without an algorithm has absent, the effect USE_FILTER_CONDITION counts as
+// DENY, and the PIP subject.sends sends the resource.
 func loadWarnings(t *testing.T, absent Algorithm, sets ...*PolicySet) []Warning {
 	t.Helper()
 	tree, err := NewTree(nil, sets, nil)
@@ -63,7 +63,7 @@ func loadWarnings(t *testing.T, absent Algorithm, sets ...*PolicySet) []Warning 
 			return EffectDeny
 		}
 		return e
-	})
+	}, func(pip string) bool { return pip == "subject.sends" })
 	for _, w := range got {
 		if w.Kind != WarnEmptiesList {
 			t.Errorf("warning %v has the kind %s, want %s", w, w.Kind, WarnEmptiesList)
@@ -88,6 +88,10 @@ func TestEmptyListWarningsNamesADenyRuleThatDependsOnTheResource(t *testing.T) {
 			Compare{Op: OpEQ, Left: Subject{Attr: SubjectID}, Right: Resource{Path: ".owner"}})}, true},
 		{"the resource in one conjunct of one disjunct", Rule{Effect: EffectDeny, Condition: &Condition{
 			Place: PlaceRuleCondition, Disjuncts: [][]Atom{{IsM2M{}}, {IsM2M{}, condition.Disjuncts[0][0]}}}}, true},
+		{"a PIP that sends the resource", Rule{Effect: EffectDeny, Condition: one(PlaceRuleCondition,
+			Compare{Op: OpEQ, Left: PIPRef{Name: "subject.sends"}, Right: String{Value: "x"}})}, true},
+		{"a PIP that does not send the resource", Rule{Effect: EffectDeny, Condition: one(PlaceRuleCondition,
+			Compare{Op: OpEQ, Left: PIPRef{Name: "subject.other"}, Right: String{Value: "x"}})}, false},
 		{"an effect that counts as DENY", Rule{Effect: EffectUseFilterCondition, Condition: condition}, true},
 		{"the effect NOT_APPLICABLE", Rule{Effect: EffectNotApplicable, Condition: condition}, false},
 		{"the effect ALLOW", Rule{Effect: EffectAllow, Condition: condition}, false},

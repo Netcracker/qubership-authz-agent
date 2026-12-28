@@ -51,3 +51,76 @@ func TestEmptyListWarningsReadsAlgorithmsAndEffectsFromTheTable(t *testing.T) {
 		})
 	}
 }
+
+// subject.p is a PIP whose call sends an attribute of the resource, and
+// subject.g one whose call sends none. The policies of each row stand in a
+// DENY_OVERRIDES set.
+func TestEmptyListWarningsReadsAPIPThatSendsTheResourceAsTheResource(t *testing.T) {
+	t.Parallel()
+	deny := func(target, condition string) string { return inappRule("r", target, condition, "DENY") }
+	allow := func(target, condition string) string { return inappRule("a", target, condition, "ALLOW") }
+	allRows := inappPolicy("allow", "true", inappPO, allow("true", "true"))
+	overResource := inappPolicy("p", "true", inappDO, deny("true", "resource.a == 'x'"))
+	for _, tc := range []struct {
+		name     string
+		policies []string
+		want     int
+	}{
+		{"the condition of the DENY rule",
+			[]string{allRows, inappPolicy("p", "true", inappDO, deny("true", "subject.p == 'v'"))}, 1},
+		{"the target of the DENY rule",
+			[]string{allRows, inappPolicy("p", "true", inappDO, deny("subject.p == 'v'", "true"))}, 1},
+		{"the right side of a comparison",
+			[]string{allRows, inappPolicy("p", "true", inappDO, deny("true", "subject.id IN subject.p"))}, 1},
+		{"a DENY rule over a PIP that does not send the resource",
+			[]string{allRows, inappPolicy("p", "true", inappDO, deny("true", "subject.g == 'v'"))}, 0},
+		{"the target of a DENY_UNLESS_PERMIT policy above the DENY rule",
+			[]string{allRows, inappPolicy("p", "subject.p == 'v'", inappDUP, deny("true", "resource.a == 'x'"))}, 1},
+		{"the target of such a policy over a PIP that does not send the resource",
+			[]string{allRows, inappPolicy("p", "subject.g == 'v'", inappDUP, deny("true", "resource.a == 'x'"))}, 0},
+		{"the condition of the only ALLOW rule",
+			[]string{inappPolicy("allow", "true", inappPO, allow("true", "subject.p == 'v'")), overResource}, 0},
+		{"the condition of the only ALLOW rule, which has a predicate",
+			[]string{inappPolicy("allow", "true", inappPO, withRSQL(allow("true", "subject.p == 'v'"), "a==x")), overResource}, 1},
+		{"the target of the only ALLOW rule",
+			[]string{inappPolicy("allow", "true", inappPO, withRSQL(allow("subject.p == 'v'", "true"), "a==x")), overResource}, 0},
+		{"the target of the only PERMIT_UNLESS_DENY policy",
+			[]string{inappPolicy("allow", "subject.p == 'v'", inappPUD), overResource}, 0},
+		{"the only ALLOW rule over a PIP that does not send the resource",
+			[]string{inappPolicy("allow", "true", inappPO, allow("true", "subject.g == 'v'")), overResource}, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			tree := specLoad(t, []string{inappSet("s", "true", inappDO, tc.policies...)}, uncalledPIPList)
+			if got := EmptyListWarnings(tree, table(t)); len(got) != tc.want {
+				t.Errorf("EmptyListWarnings = %v, want %d warnings", got, tc.want)
+			}
+		})
+	}
+}
+
+// A comparison with subject.p stands in the only DENY rule, beside an ALLOW
+// rule for every row.
+func TestEmptyListWarningsReadsTheDeclarationOfAPIP(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, pip string
+		want      int
+	}{
+		{"a FILTERED PIP that sends an attribute of the resource inside an object",
+			`"pipType": "FILTERED", "url": "http://p", "requestAttributes": {"q": {"id": "${resource.owner.id}"}, "user": "${subject.id}"}`, 1},
+		{"the resource type", `"pipType": "GENERAL", "url": "http://p", "requestAttributes": {"type": "${resourceType}"}`, 0},
+		{"a GET", `"pipType": "GENERAL", "url": "http://p", "httpMethod": "GET", "requestAttributes": {"id": "${resource.id}"}`, 0},
+		{"a TOKEN PIP", `"pipType": "TOKEN", "claim": "c", "url": "http://p", "requestAttributes": {"id": "${resource.id}"}`, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			tree := specLoad(t, []string{inappSet("s", "true", inappDO, inappPolicy("p", "true", inappDO,
+				inappRule("a", "true", "true", "ALLOW"), inappRule("r", "true", "subject.p == 'v'", "DENY")))},
+				`{"tenantId": "t1", "name": "subject.p", `+tc.pip+`}`)
+			if got := EmptyListWarnings(tree, table(t)); len(got) != tc.want {
+				t.Errorf("EmptyListWarnings = %v, want %d warnings", got, tc.want)
+			}
+		})
+	}
+}

@@ -20,12 +20,18 @@ import (
 )
 
 // EmptyListWarnings returns [policyir.Tree.EmptyListWarnings] of tree, with
-// the algorithms and the effects read as [GenerateFilter] reads them from tab.
+// the algorithms and the effects read as [GenerateFilter] reads them from tab,
+// and the PIPs that check/filter does not call taken from the plans of their
+// calls ([callPlan].readsResource).
 func EmptyListWarnings(tree *policyir.Tree, tab *spectables.Table) []policyir.Warning {
-	g := &gen{nodes: tab.Nodes()}
+	g := &gen{nodes: tab.Nodes(), tree: tree}
 	return tree.EmptyListWarnings(g.alg, func(e policyir.Effect) policyir.Effect {
 		// an effect the table has no outcome for fails the generation
 		name, _ := g.effect(e)
 		return policyir.Effect(name)
+	}, func(name string) bool {
+		decl, ok := tree.PIP(name)
+		return ok && decl.Isolated == "" && (typeOf(decl) == policyir.PIPGeneral || typeOf(decl) == policyir.PIPFiltered) &&
+			g.plan(decl).readsResource
 	})
 }

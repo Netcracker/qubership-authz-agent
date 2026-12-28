@@ -68,7 +68,8 @@ func loadCost(t *testing.T, doc []byte) (kept uint64, notes, text int) {
 	}
 	var lines []string
 	asWritten := func(a Algorithm) Algorithm { return a }
-	for _, w := range append(tree.Warnings(), tree.EmptyListWarnings(asWritten, func(e Effect) Effect { return e })...) {
+	for _, w := range append(tree.Warnings(), tree.EmptyListWarnings(asWritten, func(e Effect) Effect { return e },
+		func(string) bool { return false })...) {
 		lines = append(lines, w.String())
 	}
 	for _, d := range e.Dropped["t"] {

@@ -24,9 +24,13 @@ import "slices"
 //
 // algorithm returns the algorithm that a node written with its argument has,
 // and effect returns [EffectAllow] or [EffectDeny] for an effect that counts
-// as one of them.
-func (t *Tree) EmptyListWarnings(algorithm func(Algorithm) Algorithm, effect func(Effect) Effect) []Warning {
-	l := lister{algorithm: algorithm, effect: effect}
+// as one of them. sendsResource reports whether check/filter leaves the PIP of
+// a name uncalled because its call would send an attribute of the resource
+// (item 11 of the unknown values of ADR-0098); a comparison with such a PIP
+// counts as one with an attribute of the resource.
+func (t *Tree) EmptyListWarnings(algorithm func(Algorithm) Algorithm, effect func(Effect) Effect,
+	sendsResource func(pip string) bool) []Warning {
+	l := lister{algorithm: algorithm, effect: effect, sendsResource: sendsResource}
 	top := labels(t.Sets, setLabel)
 	for i, s := range t.Sets {
 		n := l.set((*node)(nil).at(top[i]), s, true, 1)
@@ -36,9 +40,10 @@ func (t *Tree) EmptyListWarnings(algorithm func(Algorithm) Algorithm, effect fun
 }
 
 type lister struct {
-	algorithm func(Algorithm) Algorithm
-	effect    func(Effect) Effect
-	out       []Warning
+	algorithm     func(Algorithm) Algorithm
+	effect        func(Effect) Effect
+	sendsResource func(pip string) bool
+	out           []Warning
 }
 
 // listNode is what [Tree.EmptyListWarnings] reads of a policy, a set, or an
@@ -46,8 +51,8 @@ type lister struct {
 // kid is the set in a pass.
 type listNode struct {
 	alg Algorithm
-	// readsResource is set where the target of the node reads an attribute of
-	// the resource, and holdsAlone where the target can hold without the
+	// readsResource is set where the target of the node reads the resource
+	// ([lister.readsResource]), and holdsAlone where the target can hold without the
 	// resource.
 	readsResource, holdsAlone bool
 	// lists is set for a PERMIT_UNLESS_DENY node that can list rows, and
@@ -99,7 +104,7 @@ func (n *listNode) beside(w *witnesses, child int) *node {
 // target of every node above it can hold without the resource, and whether
 // that is so for the nodes below it too.
 func (l *lister) node(alg Algorithm, target *Condition, reach bool) (n listNode, below bool) {
-	n = listNode{alg: l.algorithm(alg), readsResource: readsResource(target), holdsAlone: holdsWithoutResource(target)}
+	n = listNode{alg: l.algorithm(alg), readsResource: l.readsResource(target), holdsAlone: l.holdsWithoutResource(target)}
 	below = reach && n.holdsAlone
 	n.lists = below && n.alg == AlgorithmPermitUnlessDeny
 	return n, below
@@ -148,10 +153,10 @@ func (l *lister) policy(here *node, p *Policy, reach bool) listNode {
 			continue
 		}
 		n.allow.add(i, rule)
-		if !below || !holdsWithoutResource(r.Target) {
+		if !below || !l.holdsWithoutResource(r.Target) {
 			continue
 		}
-		n.holds = n.holds || r.Predicates.Present() || holdsWithoutResource(r.Condition)
+		n.holds = n.holds || r.Predicates.Present() || l.holdsWithoutResource(r.Condition)
 		for d, dialect := range ruleDialects {
 			if r.Predicates.Declares(dialect) {
 				n.declares[d].add(i, rule)
@@ -264,7 +269,7 @@ func (l *lister) warnPolicy(p *Policy, n *listNode, a above) {
 		over := a.below(n, i)
 		if r.Predicates.Present() {
 			l.warnLacks(at, r, &over)
-		} else if (over.denied.clear || over.denied.crossed) && (dependsOnResource(r.Condition) || dependsOnResource(r.Target)) {
+		} else if (over.denied.clear || over.denied.crossed) && (l.dependsOnResource(r.Condition) || l.dependsOnResource(r.Target)) {
 			l.out = append(l.out, warning(at, WarnEmptiesList, ""))
 		}
 	}
@@ -305,32 +310,40 @@ func (p Predicates) Declares(d Dialect) bool {
 }
 
 // readsResource reports whether a comparison of c reads an attribute of the
-// resource; an absent condition holds none.
-func readsResource(c *Condition) bool {
+// resource or a PIP that sends one ([lister].sendsResource); an absent
+// condition holds none.
+func (l *lister) readsResource(c *Condition) bool {
 	return c != nil && slices.ContainsFunc(c.Disjuncts, func(d []Atom) bool {
-		return slices.ContainsFunc(d, atomReadsResource)
+		return slices.ContainsFunc(d, l.atomReadsResource)
 	})
 }
 
-// dependsOnResource reports whether c reads an attribute of the resource, or
-// holds an [Access], whose decision can depend on one.
-func dependsOnResource(c *Condition) bool {
-	return readsResource(c) || c != nil && slices.ContainsFunc(c.Disjuncts, func(d []Atom) bool {
+// dependsOnResource reports whether c is one that [lister.readsResource] names,
+// or holds an [Access], whose decision can depend on the resource.
+func (l *lister) dependsOnResource(c *Condition) bool {
+	return l.readsResource(c) || c != nil && slices.ContainsFunc(c.Disjuncts, func(d []Atom) bool {
 		return slices.ContainsFunc(d, func(a Atom) bool { _, ok := a.(Access); return ok })
 	})
 }
 
 // holdsWithoutResource reports whether c is an expression that can hold
 // without the resource, as ADR-0099 defines it. An absent condition is true.
-func holdsWithoutResource(c *Condition) bool {
+func (l *lister) holdsWithoutResource(c *Condition) bool {
 	return c == nil || slices.ContainsFunc(c.Disjuncts, func(d []Atom) bool {
-		return !slices.ContainsFunc(d, func(a Atom) bool { return a == Atom(Const{}) || atomReadsResource(a) })
+		return !slices.ContainsFunc(d, func(a Atom) bool { return a == Atom(Const{}) || l.atomReadsResource(a) })
 	})
 }
 
-func atomReadsResource(a Atom) bool {
+func (l *lister) atomReadsResource(a Atom) bool {
+	reads := func(o Operand) bool {
+		switch o := o.(type) {
+		case Resource:
+			return true
+		case PIPRef:
+			return l.sendsResource(o.Name)
+		}
+		return false
+	}
 	cmp, _ := a.(Compare)
-	_, left := cmp.Left.(Resource)
-	_, right := cmp.Right.(Resource)
-	return left || right
+	return reads(cmp.Left) || reads(cmp.Right)
 }

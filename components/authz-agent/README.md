@@ -619,18 +619,21 @@ inserted before it.
 A `DENY` rule can make `check/filter` answer `DENY`, so that the application shows an empty list, in two cases. The load
 that finds such a rule writes a warning.
 
-The rule has no predicate, such as `rsqlPredicate`, and its target or its condition reads an attribute of the resource,
-or holds `subject allowed` or `subject denied`: the agent knows that the rule may deny some rows, and not which.
+The rule has no predicate, such as `rsqlPredicate`, and its target or its condition reads an attribute of the resource or
+a [PIP that depends on the resource](#a-pip-that-depends-on-the-resource), or holds `subject allowed` or `subject
+denied`: the agent knows that the rule may deny some rows, and not which.
 
 ```text
 policies: tenant default: set "s" > policy "p" > rule "r": the DENY rule depends on the resource and has no predicate, so check/filter can answer DENY because of the DENY rule, whatever dialect the client reads
 ```
 
 To keep the other rows in the list, give the rule a predicate that selects the rows it denies. A predicate removes the
-warning but does not keep the rows in two cases:
+warning but does not keep the rows in three cases:
 
 - The target of a policy or a set above the rule reads an attribute of the resource. Move that comparison to the target
   of the rule.
+- The condition of the rule, or the target of a policy or a set above it, reads a PIP that depends on the resource.
+  [Write the comparison without that PIP](#a-pip-that-depends-on-the-resource).
 - The condition of the rule holds `subject allowed` or `subject denied`, and the decision it asks for depends on the
   resource. Write the comparisons with the resource that decide it into the condition instead.
 
