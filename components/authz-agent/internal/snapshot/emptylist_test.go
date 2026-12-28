@@ -24,9 +24,14 @@ import (
 	"authz-agent/internal/jsonvalue"
 )
 
+// lacksRSQL ends the warning of a DENY rule without an rsqlPredicate beside
+// the ALLOW rule of listSet.
+const lacksRSQL = `: the DENY rule lacks rsqlPredicate, and the ALLOW rule set "s" > policy "p" > rule "allow" ` +
+	`has such a predicate, so check/filter can answer DENY because of the DENY rule, whatever dialect the client reads`
+
 // emptiesList ends the warning of a DENY rule without a predicate.
 const emptiesList = `: the DENY rule depends on the resource and has no predicate, ` +
-	`so check/filter can answer DENY because of it`
+	`so check/filter can answer DENY because of the DENY rule, whatever dialect the client reads`
 
 // calculationResult is the result of r for a filter of resourceType in tenant
 // a by the user u1, who holds the role R.
@@ -88,6 +93,9 @@ func TestALoadWarnsOfADenyRuleThatEmptiesTheList(t *testing.T) {
 					"condition": "resource.a == 'x'", "rsqlPredicate": "a==x"}`, "DENY", []string{warning}},
 		{"the null literal, which reads the member null of the resource", "DENY_OVERRIDES",
 			denies + `"condition": "subject.name != null"}`, "DENY", []string{warning}},
+		{"a predicate in a dialect that the list does not use", "DENY_OVERRIDES",
+			denies + `"condition": "resource.a == 'x'", "sqlPredicate": "a = 'x'"}`, "DENY",
+			[]string{`policies: tenant a: set "s" > policy "q" > rule "deny"` + lacksRSQL}},
 		{"a predicate", "DENY_OVERRIDES",
 			denies + `"condition": "resource.a == 'x'", "rsqlPredicate": "a==x"}`, "USE_FILTER_CONDITION", nil},
 		{"a predicate beside a target over the resource", "DENY_OVERRIDES",
@@ -144,6 +152,35 @@ func TestALaterLoadWarnsOnlyOfTheNewRulesThatEmptyTheList(t *testing.T) {
 	}
 }
 
+func TestALaterLoadDoesNotWarnAgainWhereOnlyTheCauseOfAnEmptyListChanged(t *testing.T) {
+	t.Parallel()
+	list := func(allowID, allowed, denied string) string {
+		return strings.NewReplacer(`"ruleId": "allow"`, `"ruleId": "`+allowID+`"`, `"rsqlPredicate": "c==1"`, allowed).Replace(
+			listSet("DENY_OVERRIDES", `{"ruleId": "deny", "effect": "DENY", "tenantId": "a", "condition": "resource.a == 'x'"`+denied+`}`))
+	}
+	const sql = `, "sqlPredicate": "a = 'x'"`
+	rsql, both := `"rsqlPredicate": "c==1"`, `"rsqlPredicate": "c==1", "customPredicate": {"predicate": "c", "params": {}}`
+	w := &warnings{}
+	r := New(Config{}, tab(t), w)
+	for _, step := range []struct {
+		name, set string
+		lines     int
+	}{
+		{"the first load", list("allow", rsql, sql), 1},
+		{"another ID of the ALLOW rule", list("list", rsql, sql), 0},
+		{"another dialect of the ALLOW rule", list("list", both, sql), 0},
+		{"a DENY rule without a predicate", list("list", both, ""), 0},
+		{"a DENY rule with each dialect", list("allow", rsql, sql+`, "rsqlPredicate": "a==x"`), 0},
+		{"a DENY rule that lacks a dialect again", list("allow", rsql, sql), 1},
+	} {
+		w.lines = nil
+		load(t, r, ``, step.set)
+		if len(w.lines) != step.lines {
+			t.Errorf("warnings of the load with %s = %q, want %d", step.name, w.lines, step.lines)
+		}
+	}
+}
+
 func TestTheWarningOfARuleThatEmptiesTheListEscapesAndCutsItsID(t *testing.T) {
 	t.Parallel()
 	w := &warnings{}
@@ -157,22 +194,28 @@ func TestTheWarningOfARuleThatEmptiesTheListEscapesAndCutsItsID(t *testing.T) {
 
 // listShape is a top-level set over a nested set over a policy that holds a
 // DENY rule on resource.a without a predicate, and an ALLOW rule at one of the
-// three levels. An empty iterate is a nested set without one.
+// three levels. An empty iterate is a nested set without one. With dialects, the
+// ALLOW rule has a predicate in RSQL and SQL, and the DENY rule one in RSQL.
 type listShape struct {
 	root, iterate, nested, policy string
 	nestedTarget, policyTarget    string
 	allowAt                       string
+	dialects                      bool
 }
 
 func (s listShape) String() string {
-	return fmt.Sprintf("top set %s > nested set %s (iterate %q, target %s) > policy %s (target %s), ALLOW rule in the %s",
-		s.root, s.nested, s.iterate, s.nestedTarget, s.policy, s.policyTarget, s.allowAt)
+	return fmt.Sprintf("top set %s > nested set %s (iterate %q, target %s) > policy %s (target %s), ALLOW rule in the %s, dialects %t",
+		s.root, s.nested, s.iterate, s.nestedTarget, s.policy, s.policyTarget, s.allowAt, s.dialects)
 }
 
 // set returns the set of s for a resource type, with the DENY rule where deny
 // is set.
 func (s listShape) set(resourceType string, deny bool) string {
-	allow := `{"ruleId": "allow", "target": "true", "effect": "ALLOW", "tenantId": "a"}`
+	var allowed, denied string
+	if s.dialects {
+		allowed, denied = `, "rsqlPredicate": "c==1", "sqlPredicate": "c = 1"`, `, "rsqlPredicate": "a==x"`
+	}
+	allow := `{"ruleId": "allow", "target": "true", "effect": "ALLOW", "tenantId": "a"` + allowed + `}`
 	allowPolicy := func(level string) string {
 		if s.allowAt != level {
 			return ""
@@ -185,7 +228,7 @@ func (s listShape) set(resourceType string, deny bool) string {
 		rules = append(rules, allow)
 	}
 	if deny {
-		rules = append(rules, `{"ruleId": "deny", "target": "true", "condition": "resource.a == 'x'", "effect": "DENY", "tenantId": "a"}`)
+		rules = append(rules, `{"ruleId": "deny", "target": "true", "condition": "resource.a == 'x'", "effect": "DENY", "tenantId": "a"`+denied+`}`)
 	}
 	policies := []string{fmt.Sprintf(`{"policyId": "p", "target": %q, "combiningAlgorithm": %q, "tenantId": "a", "rules": [%s]}`,
 		s.policyTarget, s.policy, strings.Join(rules, ","))}
@@ -210,7 +253,7 @@ func TestEveryDenyRuleThatTurnsAListIntoDenyIsWarnedOf(t *testing.T) {
 	t.Parallel()
 	algorithms := []string{"DENY_OVERRIDES", "PERMIT_OVERRIDES", "DENY_UNLESS_PERMIT", "PERMIT_UNLESS_DENY"}
 	const overResource = "resource.b == 'x'"
-	var sets, iterates []listShape
+	var sets, iterates, dialects []listShape
 	for _, root := range algorithms {
 		for _, nested := range algorithms {
 			for _, policy := range algorithms {
@@ -229,10 +272,16 @@ func TestEveryDenyRuleThatTurnsAListIntoDenyIsWarnedOf(t *testing.T) {
 			}
 		}
 	}
+	for _, s := range slices.Concat(sets, iterates) {
+		if s.nestedTarget == "true" && s.policyTarget == "true" {
+			s.dialects = true
+			dialects = append(dialects, s)
+		}
+	}
 	for _, tc := range []struct {
 		name   string
 		shapes []listShape
-	}{{"nested sets", sets}, {"nested sets with iterate", iterates}} {
+	}{{"nested sets", sets}, {"nested sets with iterate", iterates}, {"rules in two dialects", dialects}} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			scope, _ := countingServer(t, "/api/v1/permission-scope/user/u1/policies",

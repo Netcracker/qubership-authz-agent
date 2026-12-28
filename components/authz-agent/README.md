@@ -590,13 +590,14 @@ inserted before it.
 
 ### A DENY rule that empties a list
 
-A `DENY` rule without a predicate, such as `rsqlPredicate`, can make `check/filter` answer `DENY`, so that the
-application shows an empty list. This happens where the target or the condition of the rule reads an attribute of the
-resource, or holds `subject allowed` or `subject denied`: the agent knows that the rule may deny some rows, and not
-which. The load that finds such a rule writes a warning:
+A `DENY` rule can make `check/filter` answer `DENY`, so that the application shows an empty list, in two cases. The load
+that finds such a rule writes a warning.
+
+The rule has no predicate, such as `rsqlPredicate`, and its target or its condition reads an attribute of the resource,
+or holds `subject allowed` or `subject denied`: the agent knows that the rule may deny some rows, and not which.
 
 ```text
-policies: tenant default: set "s" > policy "p" > rule "r": the DENY rule depends on the resource and has no predicate, so check/filter can answer DENY because of it
+policies: tenant default: set "s" > policy "p" > rule "r": the DENY rule depends on the resource and has no predicate, so check/filter can answer DENY because of the DENY rule, whatever dialect the client reads
 ```
 
 To keep the other rows in the list, give the rule a predicate that selects the rows it denies. A predicate removes the
@@ -607,20 +608,19 @@ warning but does not keep the rows in two cases:
 - The condition of the rule holds `subject allowed` or `subject denied`, and the decision it asks for depends on the
   resource. Write the comparisons with the resource that decide it into the condition instead.
 
-The agent warns where a policy or a set above the rule is `PERMIT_UNLESS_DENY`, which allows every row that nothing
-denies, or is `DENY_OVERRIDES` and holds something else that can allow rows. It evaluates no condition for this, so the
-rule may leave the answer as it is for some subjects, or for all. The warning changes no decision. The internal
-`/health` lists each such rule under the tenant's `warnings`. The load that finds it logs it once, and a later load logs
-it again only where a policy or a rule with no ID is inserted before it.
-
-A `DENY` rule can also have a predicate, but not in a dialect in which an `ALLOW` rule has one. The agent then has no condition in that
-dialect that leaves the denied rows out. Where the `ALLOW` rule applies to the request and the filter has no condition in
-one of its dialects, the whole answer is `DENY`, also for a client that reads another dialect. The five dialects are
+The rule has a predicate, but not in a dialect in which an `ALLOW` rule has one. The agent then has no condition in that
+dialect that leaves the denied rows out. Where the `ALLOW` rule applies to the request and the filter has no condition
+in one of its dialects, the whole answer is `DENY`, also for a client that reads another dialect. The five dialects are
 `rsqlPredicate`, `sqlPredicate`, `mongodbPredicate`, `predicate`, and `customPredicate`.
 
-Give the `DENY` rule a predicate in that dialect, or remove the dialect from the `ALLOW` rules if no client reads it. When
-a filter is `DENY` for this reason, the `debug` line of the decision names the fields of the answer that cannot be written
-and the `DENY` rules that lack a predicate:
+```text
+policies: tenant default: set "s" > policy "p" > rule "r": the DENY rule lacks sqlPredicate, and the ALLOW rule set "s" > policy "p" > rule "a" has such a predicate, so check/filter can answer DENY because of the DENY rule, whatever dialect the client reads
+```
+
+Give the `DENY` rule a predicate in each dialect that the warning names, or remove that dialect from the `ALLOW` rules
+if no client reads it. The warning names one `ALLOW` rule, and others can have the same dialect. When a filter is `DENY`
+for this reason, the `debug` line of the decision names the fields of the answer that cannot be written and the `DENY`
+rules that lack a predicate:
 
 ```text
 decision path=authorize tenant=default result=DENY reason="the filter cannot be written in sqlFilterCondition: the DENY rule set \"s\" > policy \"p\" > rule \"r\" has no sqlPredicate"
@@ -628,6 +628,13 @@ decision path=authorize tenant=default result=DENY reason="the filter cannot be 
 
 The reason names no rule where a predicate in that dialect would not help, such as where the `rsqlPredicate` of the
 `DENY` rule compares with `=like=`, which has no negation.
+
+The agent warns where a policy or a set above the rule is `PERMIT_UNLESS_DENY`, which allows every row that nothing
+denies, or is `DENY_OVERRIDES` and holds something else that can allow rows. It evaluates no condition for this, so the
+rule may leave the answer as it is for some subjects, or for all. The warning changes no decision. The internal
+`/health` lists each such rule under the tenant's `warnings`. The load that finds it logs it once, and a later load logs
+it again only where a policy or a rule with no ID is inserted before it. A change of the `ALLOW` rule or of the dialects
+that the warning names does not log it again; `/health` shows the current ones.
 
 ## Limits
 

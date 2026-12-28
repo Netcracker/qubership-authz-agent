@@ -34,16 +34,26 @@ func rsql(text string) Predicates {
 }
 
 // emptyListWarnings returns the nodes that EmptyListWarnings names in the tree
-// of sets, where a node without an algorithm has absent, and the effect
-// USE_FILTER_CONDITION counts as DENY.
+// of sets, read as loadWarnings reads it.
 func emptyListWarnings(t *testing.T, absent Algorithm, sets ...*PolicySet) []string {
+	t.Helper()
+	var got []string
+	for _, w := range loadWarnings(t, absent, sets...) {
+		got = append(got, w.Where.String())
+	}
+	return got
+}
+
+// loadWarnings returns EmptyListWarnings of the tree of sets, where a node
+// without an algorithm has absent, and the effect USE_FILTER_CONDITION counts as
+// DENY.
+func loadWarnings(t *testing.T, absent Algorithm, sets ...*PolicySet) []Warning {
 	t.Helper()
 	tree, err := NewTree(nil, sets, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var got []string
-	for _, w := range tree.EmptyListWarnings(func(a Algorithm) Algorithm {
+	got := tree.EmptyListWarnings(func(a Algorithm) Algorithm {
 		if a == AlgorithmAbsent {
 			return absent
 		}
@@ -53,11 +63,11 @@ func emptyListWarnings(t *testing.T, absent Algorithm, sets ...*PolicySet) []str
 			return EffectDeny
 		}
 		return e
-	}) {
+	})
+	for _, w := range got {
 		if w.Kind != WarnEmptiesList {
 			t.Errorf("warning %v has the kind %s, want %s", w, w.Kind, WarnEmptiesList)
 		}
-		got = append(got, w.Where.String())
 	}
 	return got
 }
@@ -124,6 +134,8 @@ func TestEmptyListWarningsNamesARuleBesideANodeThatCanListRows(t *testing.T) {
 		want   bool
 	}{
 		{"an ALLOW rule", Policy{Rules: []*Rule{{Effect: EffectAllow}}}, true},
+		{"an ALLOW rule, then one over the resource",
+			Policy{Rules: []*Rule{{Effect: EffectAllow}, {Effect: EffectAllow, Condition: resourceAt(PlaceRuleCondition)}}}, true},
 		{"an ALLOW rule over the resource with a predicate",
 			Policy{Rules: []*Rule{{Effect: EffectAllow, Condition: resourceAt(PlaceRuleCondition), Predicates: rsql("a==x")}}}, true},
 		{"an ALLOW rule over the subject",
@@ -267,5 +279,108 @@ func TestEmptyListWarningsNamesNothingPastTheDepthLimit(t *testing.T) {
 	}
 	if got := emptyListWarnings(t, AlgorithmPermitOverrides, s); len(got) != 8 {
 		t.Errorf("EmptyListWarnings names %d rules, one in each of 9 nested sets: %q; want 8", len(got), got)
+	}
+}
+
+// In each tree the DENY rule r of policy p has an rsqlPredicate alone.
+func TestEmptyListWarningsNamesADenyRuleThatLacksADialectOfAnAllowRule(t *testing.T) {
+	t.Parallel()
+	in := func(dialects ...Dialect) Predicates {
+		p := Predicates{Text: map[Dialect]PredicateTemplate{}}
+		for _, d := range dialects {
+			if d == DialectCustom {
+				p.Custom = &CustomPredicate{Predicate: "p"}
+				continue
+			}
+			p.Text[d] = NewPredicateTemplate("a")
+		}
+		return p
+	}
+	deny := &Rule{ID: "r", Effect: EffectDeny, Predicates: in(DialectRSQL)}
+	allow := func(dialects ...Dialect) *Rule {
+		return &Rule{ID: "a", Effect: EffectAllow, Predicates: in(dialects...)}
+	}
+	policy := func(id string, a Algorithm, rules ...*Rule) *Policy {
+		return &Policy{ID: id, Algorithm: a, Rules: rules}
+	}
+	set := func(id string, a Algorithm, policies []*Policy, sets ...*PolicySet) *PolicySet {
+		return &PolicySet{ID: id, Algorithm: a, Policies: policies, Sets: sets}
+	}
+	const (
+		do, po, dup, pud = AlgorithmDenyOverrides, AlgorithmPermitOverrides, AlgorithmDenyUnlessPermit, AlgorithmPermitUnlessDeny
+	)
+	alone := func(p *Policy) *PolicySet { return set("s", dup, []*Policy{p}) }
+	// beside is a DENY_OVERRIDES set over a policy that lists rows in SQL and p.
+	beside := func(p *Policy) *PolicySet {
+		return set("s", do, []*Policy{policy("q", dup, allow(DialectSQL)), p})
+	}
+	// under is a DENY_OVERRIDES set over a policy that lists rows in SQL and a
+	// DENY_UNLESS_PERMIT set over policies.
+	under := func(policies ...*Policy) *PolicySet {
+		return set("s", do, []*Policy{policy("q", dup, allow(DialectSQL))}, set("n", dup, policies))
+	}
+	overResource := policy("p", do, deny)
+	overResource.Target = resourceAt(PlacePolicyTarget)
+	denyOverResource, allowOverResource := *deny, *allow(DialectSQL)
+	denyOverResource.Target, allowOverResource.Target = resourceAt(PlaceRuleTarget), resourceAt(PlaceRuleTarget)
+	allowWhere := *allow(DialectSQL)
+	allowWhere.Condition = resourceAt(PlaceRuleCondition)
+	inPasses := func(a Algorithm, s *PolicySet) *PolicySet {
+		s.Iterate = &Iterate{Var: "v", Algorithm: a}
+		return s
+	}
+	const inSet, sqlOfPolicy, sqlOfQ = `set "s" > policy "p" > rule "r"`,
+		`sqlPredicate of set "s" > policy "p" > rule "a"`, `sqlPredicate of set "s" > policy "q" > rule "a"`
+	const inNested = `set "s" > set "n" > policy "p" > rule "r"`
+	for _, tc := range []struct {
+		name        string
+		set         *PolicySet
+		rule, lacks string
+	}{
+		{"an ALLOW rule of the same policy", alone(policy("p", do, allow(DialectRSQL, DialectSQL), deny)), inSet, sqlOfPolicy},
+		{"an ALLOW rule whose condition reads the resource", alone(policy("p", do, &allowWhere, deny)), inSet, sqlOfPolicy},
+		{"an ALLOW rule whose target reads the resource", alone(policy("p", do, &allowOverResource, deny)), "", ""},
+		{"an ALLOW rule after one whose target reads the resource",
+			alone(policy("p", do, deny, &allowOverResource, allow(DialectSQL))), inSet, sqlOfPolicy + " #2"},
+		{"two ALLOW rules of one ID", alone(policy("p", do, allow(DialectRSQL), allow(DialectSQL), deny)), inSet, sqlOfPolicy + " #1"},
+		{"an ALLOW rule with each dialect", alone(policy("p", do, allow(append(Dialects(), DialectCustom)...), deny)), inSet,
+			`sqlPredicate, mongodbPredicate, predicate, customPredicate of set "s" > policy "p" > rule "a"`},
+		{"an ALLOW rule without another dialect", alone(policy("p", do, allow(DialectRSQL), deny)), "", ""},
+		{"a DENY rule whose target reads the resource", alone(policy("p", do, allow(DialectSQL), &denyOverResource)), inSet, sqlOfPolicy},
+		{"PERMIT_UNLESS_DENY", alone(policy("p", pud, allow(DialectSQL), deny)), inSet, sqlOfPolicy},
+		{"PERMIT_OVERRIDES", alone(policy("p", po, allow(DialectSQL), deny)), "", ""},
+		{"DENY_UNLESS_PERMIT", alone(policy("p", dup, allow(DialectSQL), deny)), "", ""},
+		{"an ALLOW rule of another policy", beside(policy("p", do, deny)), inSet, sqlOfQ},
+		{"ALLOW rules of the same PERMIT_OVERRIDES policy and of two others",
+			set("s", do, []*Policy{policy("p", po, allow(DialectSQL), deny), policy("q", dup, allow(DialectSQL)),
+				policy("z", dup, allow(DialectSQL))}), inSet, sqlOfQ},
+		{"an ALLOW rule of another policy, and a policy target over the resource", beside(overResource), "", ""},
+		{"an ALLOW rule of another policy, and a DENY_UNLESS_PERMIT policy", beside(policy("p", dup, allow(DialectRSQL), deny)), "", ""},
+		{"a DENY_UNLESS_PERMIT set over DENY_OVERRIDES without an ALLOW rule", under(policy("p", do, deny)), "", ""},
+		{"a DENY_UNLESS_PERMIT set over DENY_OVERRIDES with an ALLOW rule",
+			under(policy("p", do, allow(DialectRSQL), deny)), inNested, sqlOfQ},
+		{"a DENY_UNLESS_PERMIT set over PERMIT_OVERRIDES with an ALLOW rule",
+			under(policy("p", po, allow(DialectRSQL), deny)), "", ""},
+		{"a DENY_UNLESS_PERMIT set over PERMIT_UNLESS_DENY", under(policy("p", pud, deny)), inNested, sqlOfQ},
+		{"an ALLOW rule of another pass of a DENY_OVERRIDES iterate",
+			inPasses(do, set("s", po, []*Policy{policy("p", po, allow(DialectSQL), deny)})), inSet, sqlOfPolicy},
+		{"an ALLOW rule of another pass of a DENY_UNLESS_PERMIT iterate",
+			inPasses(dup, set("s", po, []*Policy{policy("p", po, allow(DialectSQL), deny)})), "", ""},
+		{"a DENY_UNLESS_PERMIT set over a DENY_OVERRIDES iterate with an ALLOW rule",
+			set("s", do, []*Policy{policy("q", dup, allow(DialectSQL))}, set("n", dup, nil,
+				inPasses(do, set("m", po, []*Policy{policy("p", po, allow(DialectRSQL), deny)})))),
+			`set "s" > set "n" > set "m" > policy "p" > rule "r"`, sqlOfQ},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var rule, lacks string
+			got := loadWarnings(t, AlgorithmAbsent, tc.set)
+			for _, w := range got {
+				rule, lacks = w.Where.String(), w.Lacks.String()+" of "+w.Rival.String()
+			}
+			if len(got) > 1 || rule != tc.rule || lacks != tc.lacks {
+				t.Errorf("EmptyListWarnings = %v, want the rule %q without %q", got, tc.rule, tc.lacks)
+			}
+		})
 	}
 }

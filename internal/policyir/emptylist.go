@@ -17,10 +17,10 @@ package policyir
 import "slices"
 
 // EmptyListWarnings returns, in tree order, one [WarnEmptiesList] for each
-// DENY rule that ADR-0099 R15 names: a rule without a predicate because of
-// which check/filter can answer DENY. It evaluates no condition and no
-// target, so a rule it names can leave the answer as it is for some
-// subjects, or for all of them.
+// DENY rule that ADR-0099 R15 names: a rule because of which check/filter can
+// answer DENY, since it has no predicate, or has none in a dialect that an
+// ALLOW rule declares. It evaluates no condition and no target, so a rule it
+// names can leave the answer as it is for some subjects, or for all of them.
 //
 // algorithm returns the algorithm that a node written with its argument has,
 // and effect returns [EffectAllow] or [EffectDeny] for an effect that counts
@@ -29,8 +29,8 @@ func (t *Tree) EmptyListWarnings(algorithm func(Algorithm) Algorithm, effect fun
 	l := lister{algorithm: algorithm, effect: effect}
 	top := labels(t.Sets, setLabel)
 	for i, s := range t.Sets {
-		n := l.set(s, true, 1)
-		l.warnSet((*node)(nil).at(top[i]), s, &n, denied{})
+		n := l.set((*node)(nil).at(top[i]), s, true, 1)
+		l.warnSet(s, &n, above{})
 	}
 	return l.out
 }
@@ -47,60 +47,168 @@ type lister struct {
 type listNode struct {
 	alg Algorithm
 	// readsResource is set where the target of the node reads an attribute of
-	// the resource.
-	readsResource bool
+	// the resource, and holdsAlone where the target can hold without the
+	// resource.
+	readsResource, holdsAlone bool
 	// lists is set for a PERMIT_UNLESS_DENY node that can list rows, and
 	// holds where a node below can, a rule included.
 	lists, holds bool
+	// allow holds the ALLOW rules below the node, and declares, by the index of
+	// ruleDialects, those that can list rows and have a predicate in the dialect.
+	allow    witnesses
+	declares [len(ruleDialects)]witnesses
+	// iterate marks the node of an iterate, where each pass is another child.
+	iterate bool
 	// kids are the policies of a set and then its sets; a policy has none.
 	kids []listNode
+	// rules are the paths of the rules of a policy.
+	rules []*node
+}
+
+// ruleDialects are the forms in which a rule declares a predicate.
+var ruleDialects = [...]Dialect{DialectRSQL, DialectSQL, DialectMongoDB, DialectQueryDSL, DialectCustom}
+
+// witnesses holds the paths of rules of one kind below a node: the first one,
+// in the child first, and the first one of any other child, each nil for none.
+type witnesses struct {
+	child         int
+	first, second *node
+}
+
+// add adds the rule of a child, nil for none. A child has one call at most.
+func (w *witnesses) add(child int, rule *node) {
+	switch {
+	case rule == nil:
+	case w.first == nil:
+		w.child, w.first = child, rule
+	case w.second == nil:
+		w.second = rule
+	}
+}
+
+// beside returns one of w, witnesses of n, in a child of n other than child,
+// nil for none.
+func (n *listNode) beside(w *witnesses, child int) *node {
+	if w.child == child && !n.iterate {
+		return w.second
+	}
+	return w.first
 }
 
 // node returns the node with alg and target, where reach is set when the
 // target of every node above it can hold without the resource, and whether
 // that is so for the nodes below it too.
 func (l *lister) node(alg Algorithm, target *Condition, reach bool) (n listNode, below bool) {
-	n = listNode{alg: l.algorithm(alg), readsResource: readsResource(target)}
-	below = reach && holdsWithoutResource(target)
+	n = listNode{alg: l.algorithm(alg), readsResource: readsResource(target), holdsAlone: holdsWithoutResource(target)}
+	below = reach && n.holdsAlone
 	n.lists = below && n.alg == AlgorithmPermitUnlessDeny
 	return n, below
 }
 
 func (n *listNode) add(kid listNode) {
+	i := len(n.kids)
 	n.holds = n.holds || kid.lists || kid.holds
+	n.allow.add(i, kid.allow.first)
+	for d := range n.declares {
+		n.declares[d].add(i, kid.declares[d].first)
+	}
 	n.kids = append(n.kids, kid)
 }
 
-func (l *lister) set(s *PolicySet, reach bool, depth int) listNode {
+func (l *lister) set(here *node, s *PolicySet, reach bool, depth int) listNode {
 	if depth > MaxSetDepth || s.AlwaysFails != "" || s.Isolated != "" {
 		// the tenant is refused, or the agent does not evaluate the set
 		return listNode{}
 	}
 	n, below := l.node(s.Algorithm, s.Target, reach)
-	for _, p := range s.Policies {
-		n.add(l.policy(p, below))
+	for i, at := range labels(s.Policies, policyLabel) {
+		n.add(l.policy(here.at(at), s.Policies[i], below))
 	}
-	for _, c := range s.Sets {
-		n.add(l.set(c, below, depth+1))
+	for i, at := range labels(s.Sets, setLabel) {
+		n.add(l.set(here.at(at), s.Sets[i], below, depth+1))
 	}
 	if s.Iterate == nil {
 		return n
 	}
 	it, _ := l.node(s.Iterate.Algorithm, s.Target, reach)
+	it.iterate = true
 	it.add(n)
 	return it
 }
 
-func (l *lister) policy(p *Policy, reach bool) listNode {
+func (l *lister) policy(here *node, p *Policy, reach bool) listNode {
 	if p.Isolated != "" {
 		return listNode{}
 	}
 	n, below := l.node(p.Algorithm, p.Target, reach)
-	n.holds = below && slices.ContainsFunc(p.Rules, func(r *Rule) bool {
-		return l.effect(r.Effect) == EffectAllow && holdsWithoutResource(r.Target) &&
-			(r.Predicates.Present() || holdsWithoutResource(r.Condition))
-	})
+	for i, at := range labels(p.Rules, ruleLabel) {
+		r, rule := p.Rules[i], here.at(at)
+		n.rules = append(n.rules, rule)
+		if l.effect(r.Effect) != EffectAllow {
+			continue
+		}
+		n.allow.add(i, rule)
+		if !below || !holdsWithoutResource(r.Target) {
+			continue
+		}
+		n.holds = n.holds || r.Predicates.Present() || holdsWithoutResource(r.Condition)
+		for d, dialect := range ruleDialects {
+			if r.Predicates.Declares(dialect) {
+				n.declares[d].add(i, rule)
+			}
+		}
+	}
 	return n
+}
+
+// above describes the nodes above a place in the tree by which a DENY rule at
+// that place can empty the list.
+type above struct {
+	denied denied
+	rivals [len(ruleDialects)]rival
+}
+
+// below returns a for the child of n at index child, where a describes the
+// nodes above n.
+func (a above) below(n *listNode, child int) above {
+	a.denied = a.denied.below(n)
+	for d := range a.rivals {
+		a.rivals[d] = a.rivals[d].below(n, &n.declares[d], child)
+	}
+	return a
+}
+
+// rival is an ALLOW rule that can list rows and has a predicate in one
+// dialect, from whose rows a DENY rule at a place in the tree subtracts: a
+// DENY_OVERRIDES or PERMIT_UNLESS_DENY node holds the two in different
+// children, and the target of every node between it and the place can hold
+// without the resource. The zero rival is none.
+type rival struct {
+	rule *node
+	// blocked is set where a DENY_UNLESS_PERMIT node between that node and the
+	// place has no node below it, above the place, that lists rows less those
+	// that the DENY rule denies.
+	blocked bool
+}
+
+// below returns r for the child of n at index child, where r describes the
+// nodes above n and declares are the rules below n that can be a rival.
+func (r rival) below(n *listNode, declares *witnesses, child int) rival {
+	subtracts := n.alg == AlgorithmDenyOverrides || n.alg == AlgorithmPermitUnlessDeny
+	switch {
+	case !n.holdsAlone:
+		r = rival{}
+	case n.alg == AlgorithmDenyUnlessPermit:
+		r.blocked = true
+	case n.alg == AlgorithmPermitUnlessDeny, subtracts && n.beside(&n.allow, child) != nil:
+		r.blocked = false
+	}
+	if subtracts {
+		if rule := n.beside(declares, child); rule != nil {
+			r = rival{rule: rule}
+		}
+	}
+	return r
 }
 
 // denied describes the nodes above a place in the tree by which a DENY rule at
@@ -130,38 +238,71 @@ func (d denied) below(n *listNode) denied {
 	return d
 }
 
-func (l *lister) warnSet(here *node, s *PolicySet, n *listNode, d denied) {
-	d = d.below(n)
-	if s.Iterate != nil && len(n.kids) > 0 {
+func (l *lister) warnSet(s *PolicySet, n *listNode, a above) {
+	if n.iterate {
+		a = a.below(n, 0)
 		n = &n.kids[0]
-		d = d.below(n)
 	}
 	if len(n.kids) == 0 {
 		return
 	}
-	for i, at := range labels(s.Policies, policyLabel) {
-		l.warnPolicy(here.at(at), s.Policies[i], d.below(&n.kids[i]))
+	for i, p := range s.Policies {
+		l.warnPolicy(p, &n.kids[i], a.below(n, i))
 	}
-	for i, at := range labels(s.Sets, setLabel) {
-		l.warnSet(here.at(at), s.Sets[i], &n.kids[len(s.Policies)+i], d)
+	for i, c := range s.Sets {
+		k := len(s.Policies) + i
+		l.warnSet(c, &n.kids[k], a.below(n, k))
 	}
 }
 
-func (l *lister) warnPolicy(here *node, p *Policy, d denied) {
-	if !d.clear && !d.crossed {
-		return
-	}
-	for i, at := range labels(p.Rules, ruleLabel) {
+func (l *lister) warnPolicy(p *Policy, n *listNode, a above) {
+	for i, at := range n.rules {
 		r := p.Rules[i]
-		if l.effect(r.Effect) == EffectDeny && !r.Predicates.Present() &&
-			(dependsOnResource(r.Condition) || dependsOnResource(r.Target)) {
-			l.out = append(l.out, warning(here.at(at), WarnEmptiesList, ""))
+		if l.effect(r.Effect) != EffectDeny {
+			continue
+		}
+		over := a.below(n, i)
+		if r.Predicates.Present() {
+			l.warnLacks(at, r, &over)
+		} else if (over.denied.clear || over.denied.crossed) && (dependsOnResource(r.Condition) || dependsOnResource(r.Target)) {
+			l.out = append(l.out, warning(at, WarnEmptiesList, ""))
 		}
 	}
 }
 
+// warnLacks warns of the DENY rule r at at, which has a predicate, where it
+// lacks a dialect of a rival in a.
+func (l *lister) warnLacks(at *node, r *Rule, a *above) {
+	var lacks []Text
+	var declares *node
+	for d, dialect := range ruleDialects {
+		if v := a.rivals[d]; v.rule != nil && !v.blocked && !r.Predicates.Declares(dialect) {
+			lacks = append(lacks, Clip(dialect.Field()))
+			if declares == nil {
+				declares = v.rule
+			}
+		}
+	}
+	if declares == nil {
+		return
+	}
+	w := warning(at, WarnEmptiesList, "")
+	w.Lacks, w.Rival = Join(", ", lacks...), declares.text(true)
+	l.out = append(l.out, w)
+}
+
 // Present reports whether p holds a predicate in any dialect.
 func (p Predicates) Present() bool { return len(p.Text) > 0 || p.Custom != nil }
+
+// Declares reports whether p holds a predicate in d, which may be
+// [DialectCustom].
+func (p Predicates) Declares(d Dialect) bool {
+	if d == DialectCustom {
+		return p.Custom != nil
+	}
+	_, ok := p.Text[d]
+	return ok
+}
 
 // readsResource reports whether a comparison of c reads an attribute of the
 // resource; an absent condition holds none.

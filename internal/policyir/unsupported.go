@@ -153,8 +153,8 @@ const (
 	// WarnNoEffect is a rule with no effect, which counts as NOT_APPLICABLE
 	// and neither permits nor denies.
 	WarnNoEffect WarningKind = "no-effect"
-	// WarnEmptiesList is a DENY rule without a predicate because of which
-	// check/filter can answer DENY.
+	// WarnEmptiesList is a DENY rule because of which check/filter can answer
+	// DENY: it has no predicate, or lacks a dialect of an ALLOW rule.
 	WarnEmptiesList WarningKind = "empties-list"
 )
 
@@ -170,6 +170,11 @@ type Warning struct {
 	// Atom is the comparison of a WarnIsM2MComparison, as [Clip] cuts it,
 	// empty for the other kinds.
 	Atom Text
+	// Lacks names the predicate fields that the rule of a WarnEmptiesList
+	// lacks beside its other predicates, and Rival is the path of an ALLOW rule
+	// that has one of them. Both are empty for a rule without a predicate and
+	// for the other kinds.
+	Lacks, Rival Text
 }
 
 // String names the node of w and what the agent does with it.
@@ -181,18 +186,24 @@ func (w Warning) String() string {
 	case WarnNoEffect:
 		return w.Where.String() + ": names no effect, so the rule counts as NOT_APPLICABLE and neither permits nor denies"
 	case WarnEmptiesList:
-		return w.Where.String() + ": the DENY rule depends on the resource and has no predicate, " +
-			"so check/filter can answer DENY because of it"
+		const answer = "so check/filter can answer DENY because of the DENY rule, whatever dialect the client reads"
+		if w.Lacks == (Text{}) {
+			return w.Where.String() + ": the DENY rule depends on the resource and has no predicate, " + answer
+		}
+		return fmt.Sprintf("%s: the DENY rule lacks %s, and the ALLOW rule %s has such a predicate, %s",
+			w.Where, w.Lacks, w.Rival, answer)
 	}
 	return fmt.Sprintf("%s: %s", w.Where, w.Kind)
 }
 
-// Identity returns w with the positions of its path left out. A sibling of
-// the same ID inserted ahead of the node changes those positions and nothing
-// else. Siblings that share an ID and a warning have one identity, so a
-// caller that compares two loads counts the identities of each.
+// Identity returns w with the positions of its path, Lacks, and Rival left
+// out. A sibling of the same ID inserted ahead of the node changes those
+// positions and nothing else, and a change of another rule can change Lacks and
+// Rival while the rule of w stays as it is. Siblings that share an ID and a
+// warning have one identity, so a caller that compares two loads counts the
+// identities of each.
 func (w Warning) Identity() Warning {
-	w.Where = w.node
+	w.Where, w.Lacks, w.Rival = w.node, Text{}, Text{}
 	return w
 }
 
