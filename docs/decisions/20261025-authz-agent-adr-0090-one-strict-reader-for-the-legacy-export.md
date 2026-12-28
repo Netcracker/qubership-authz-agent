@@ -45,9 +45,9 @@ the PAP enforces several properties before it stores anything:
   the request body. A child set can only reference a parent of the same tenant, and the key of a set is its
   `policySetId` and its tenant.
 - A rule stores its querydsl template in the field `predicate`. No version of legacy has a field `querydslPredicate`. A
-  simplified policy carries only `rsqlPredicate`, `sqlPredicate`, and `predicates.mongodbPredicate` in the simplified
-  API; the rule legacy builds from it, which the export carries, has only `rsqlPredicate`, `sqlPredicate`, and
-  `mongodbPredicate` (`r29fields-predicates-every-key`). The PAP ignores unknown fields instead of rejecting them.
+  simplified policy carries only `rsqlPredicate` and `predicates.mongodbPredicate` in the simplified API; the rule
+  legacy builds from it, which the export carries, has only `rsqlPredicate` and `mongodbPredicate`
+  (`r29fields-predicates-every-key`). The PAP ignores unknown fields instead of rejecting them.
 - PAP 6.1.6 trims a condition and parses it before storing it, so `True` and `tRUE` are rejected and only `true`,
   `TRUE`, `false`, and `FALSE` are stored as constant conditions.
 

@@ -68,8 +68,8 @@ type, with its condition and its predicates, and grant nothing to its roles with
 
 - **Candidate snapshot**: as ADR-0100 defines it.
 - **Global policy**: a simplified policy whose `component`, `resourceType`, and `operation` are all `ALL`, and that has
-  no condition and no predicate in any dialect. In the export, its set has the `component` `ALL`, the targets of the
-  set and of the policy are `true`, and the condition of its rule is `true`.
+  no condition and no predicate in any dialect. In the export, its set has the `component` `ALL`, the targets of the set
+  and of the policy are `true`, and the condition of its rule is `true`, `null`, or left out.
 
 ### Rules
 
@@ -84,8 +84,8 @@ type, with its condition and its predicates, and grant nothing to its roles with
   operation `ALL`.
 - **R4** (`translate`). A candidate snapshot is rejected, with an error that names the policy, where a set of simplified
   policies, as ADR-0100 defines it, has the target `true` and holds a policy that is not a global policy. The exception
-  is a policy that only a blank condition or target keeps from being a global policy: ADR-0100 R13 decides it. A set
-  whose target is `resourceType == 'ALL'` names a resource type like any other, and does not reject the candidate.
+  is a set that is isolated, for example because of a blank field or a repeated `policySetId`: ADR-0100 R15 decides it.
+  A set whose target is `resourceType == 'ALL'` names a resource type like any other, and does not reject the candidate.
 
 ### Justification
 

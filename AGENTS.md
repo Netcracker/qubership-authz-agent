@@ -20,8 +20,8 @@ at any size.
 Where the target, the condition, and the predicates of a policy disagree with each other, or its predicates in different
 dialects do, the policy author is responsible, not authz-agent
 ([ADR-0099 R11](docs/decisions/20261107-authz-agent-adr-0099-filter-as-a-check-of-each-row.md)). Do not report such a
-disagreement as a defect, and do not add code that guards against it. A predicate that the agent itself negates,
-substitutes, or combines wrongly is a defect.
+disagreement as a defect, and do not add code that guards against it beyond ADR-0099 R5 and ADR-0099 R15. A predicate
+that the agent itself negates, substitutes, or combines wrongly is a defect.
 
 When adding, changing, documenting, or reviewing a limit, timeout, or interval that a service applies in its own code,
 read [Numeric limits and timeouts](docs/AGENTS.md#numeric-limits-and-timeouts).

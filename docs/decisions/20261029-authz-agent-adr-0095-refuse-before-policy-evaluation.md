@@ -52,8 +52,8 @@ token in `Authorization`:
 
 The goldens do not show why the answers differ: the tokens differ in their signer and in other claims, and no golden
 asks for the second token a policy whose condition does not read the subject. No golden records a claim that is a
-number, a boolean, or an object, a list with a `null`, a list, or an object among its elements, a token whose
-`realm_access` is not an object, or a token in `Authorization` whose claim is a string.
+number, a boolean, or an object, a list with a `null`, a list, or an object among its elements, or a token in
+`Authorization` whose claim is a string.
 
 Policies read the identifier of the subject from the claim `sub`, which RFC 7519 defines as a string. Legacy evaluates
 the policies for an `Incoming-Token` whose `sub` is a list or a number. For a list, `subject.id` and `subject.name` are

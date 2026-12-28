@@ -366,9 +366,7 @@ it, answer 200, and read each value from its source at most once per request and
   PIP has the value there that it has for a token without the claim where the PIP declares no `defaultValue`
   (`r63ob-subject`, request `read-claim-caller`, for `==`, and `g72-ob-token-default`, request `absent-as-a-user-a-n`,
   for `CONTAINS`). In the check, legacy denies where an ALLOW rule with `==` reads the claim (`r63ob-check-token`,
-  `ob75-check-token`), and R12 item 8 names the departure. For a TOKEN PIP in the check, no golden records a DENY rule,
-  an operator other than `==`, such as `!=` or `IS NULL`, a `defaultValue`, or a requester whose token is the one in
-  `Authorization`.
+  `ob75-check-token`), and R12 item 8 names the departure.
 - **R19** (`client`, `translate`). A response with status 200 of any source that exceeds a limit of the agent is a
   source failure. No setting changes the limits. The goldens do not record the legacy answer to such a response. The
   limits are:
@@ -390,16 +388,15 @@ it, answer 200, and read each value from its source at most once per request and
   takes it. The header or the claim that such a PIP reads is a value that the request carries, and R25 decides it. A
   value of a pass of the permission scope that is over one of them, or a list of a pass that ADR-0083 R13 refuses, is
   instead a source failure of the permission scope service for the decision request, so every iterate over the scope
-  fails. No setting changes the limits. The goldens do not record the legacy answer to such a value. The limits cover:
+  fails. No setting changes the limits. The limits cover:
   1. the number of elements, counting the elements of its lists and the members of its objects at every level of
      nesting;
   2. the length in bytes of one string, member key, or number;
   3. the length in bytes of all strings, member keys, and numbers together, at every level of nesting.
 
-  A PIP whose `requestAttributes` read, directly or through a mapping key of `${subject.permissions}`, a value that the
-  agent could not read has a source failure: the agent makes no call, and sends no `null` in place of the value. Such a
-  value is one of item 1, 6, 9, or 10 of the unknown values, such as `subject.id` where the User Management lookup
-  failed or a `defaultValue` over one of these limits, or `subject.permissions` where it is a value of item 2. Where the
+  A PIP whose `requestAttributes` read a value that the agent could not read has a source failure: the agent makes no
+  call, and sends no `null` in place of the value. Such a value is one of item 1, 6, 9, or 10 of the unknown values,
+  such as `subject.id` where the User Management lookup failed or a `defaultValue` over one of these limits. Where the
   User Management lookup fails, legacy answers the whole request with an error (`r63ob-failures`), so no decision reads
   the PIP. A value the agent does not have, such as a claim that the token lacks, goes in as `null`. The exception is an
   attribute of the resource during `check/filter`, which R31 decides. A PIP also has a source failure, without a call,
@@ -409,12 +406,12 @@ it, answer 200, and read each value from its source at most once per request and
   `{"a": "${subject.inner}"}` over a GENERAL PIP `subject.inner`. It does not matter whether the agent could read the
   value. The tenant still loads, and the internal `/health` names the PIP and the reason among the failures of the load.
   The PAP of legacy refuses the upload of such a PIP with 400, whether the placeholder names a remote PIP
-  (`r29pipfield-ra-general`, `r30open-ra-filtered`), a MAPPING PIP (`r29pipfield-ra-mapping`), the permissions, also in
-  a tenant without a MAPPING PIP (`r36gaps-ra-empty-permissions`), the entitlements (`r37open-ra-entitled-resources`),
-  the permission scope (`r37open-ra-permission-scope`), or a PIP that the tenant does not declare
-  (`r35gaps-request-attribute-undeclared`). A placeholder inside a longer text is not such a value: legacy accepts it
-  (`r37open-ra-permissions-in-text`), and sends one that names an undeclared PIP as written
-  (`r36gaps-ra-undeclared-inside-a-text`).
+  (`r29pipfield-ra-general`, `r30open-ra-filtered`), a MAPPING PIP (`r29pipfield-ra-mapping`), the permissions
+  (`r36gaps-ra-empty-permissions`), the entitlements (`r37open-ra-entitled-resources`), the permission scope
+  (`r37open-ra-permission-scope`), or a PIP that the tenant does not declare (`r35gaps-request-attribute-undeclared`). A
+  placeholder of the subject inside a longer text is not such a value and reads none: the agent sends the text as
+  written, as legacy does (`r37open-ra-id-in-text`, `r37open-ra-permissions-in-text`,
+  `r36gaps-ra-undeclared-inside-a-text`).
 
   Both causes of a source failure through `requestAttributes` cover only a call that sends them, which a call with the
   `httpMethod` `GET` does not, and not a PIP that R27 or R28 leaves uncalled for the subject.
@@ -424,8 +421,7 @@ it, answer 200, and read each value from its source at most once per request and
   are a value of a source, which R20 decides. One such value refuses the whole request, every other item of a bulk
   request included, and no item gets a decision. The message names the operand, the limit, and, where the value belongs
   to one item of a bulk request, the item. So the condition `resource.a == 'y' OR resource.b == 'z'` with an oversized
-  `b` refuses the request also where `a` is `y`. The limit is new behavior under ADR-0097 R6, and the goldens do not
-  record the legacy answer to such a value.
+  `b` refuses the request also where `a` is `y`. The limit is new behavior under ADR-0097 R6.
 - **R26** (`translate`). A jsonPath over the resource, or over the claims of a token, that stops at the work limit of
   the agent gives a failed value (item 10 of the unknown values) and does not refuse the request: only a resource whose
   decision depends on the value is denied, under R2 or R11, and every other item of a bulk request gets its decision.
@@ -443,11 +439,18 @@ it, answer 200, and read each value from its source at most once per request and
   1. It reads every value that the condition of a rule holds, whatever the other operands there give, where neither the
      target of the rule nor the target of a policy or a set above it is false.
   2. It reads every value that the target of a node holds where no target above the node is false, and the target would
-     not be false for every content of the values in it that R25 or ADR-0083 R13 refuses. The target
-     `resourceType == 'doc' AND resource.b == 'z'` reads `resource.b` only in a request for the type `doc`, and
-     `subject.roles CONTAINS 'R' AND resource.b == 'z'` only for a subject with the role `R`.
+     not be false for every content of the values that R25 or ADR-0083 R13 refuses, among those in it and those that
+     item 4 adds for them. The target `resourceType == 'doc' AND resource.b == 'z'` reads `resource.b` only in a request
+     for the type `doc`, and `subject.roles CONTAINS 'R' AND resource.b == 'z'` only for a subject with the role `R`.
   3. It reads nothing of a node that ADR-0100 R15 reduces to its target except that target.
-  4. A request with a `userId` whose requester does not pass the check of R29 reads the values of that check alone, and
+  4. Where a value that it reads under item 1 or 2 belongs to a PIP, `subject.entitledResources`, or
+     `subject.permissions`, it reads the header or the claim that the PIP takes, the values of the request that the call
+     of the source sends, and those that the keys of the mapping tables name. It reads no claim of the requester's token
+     that R29 keeps out of the decision, and nothing for a call that a rule other than R25 leaves out, such as R27, R28,
+     or R31. A request that reads the permission scope under R23 reads the `subject.id` that the call sends. Where a
+     value that it reads under item 1 or 2 is the result of `subject allowed` or `subject denied`, the request reads
+     what the nested decision reads under these items, for the operation and the resource of that decision.
+  5. A request with a `userId` whose requester does not pass the check of R29 reads the values of that check alone, and
      nothing of the decision for the user.
 
   A condition does not exclude its rule: a rule with the target `true` and the condition

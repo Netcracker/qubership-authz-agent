@@ -320,10 +320,10 @@ that number alone.
   to `y`, allows a resource that legacy denies. A rule, a policy, or a policy set whose target holds without the
   comparison can do so too. Legacy tests the text of a number whose value is `Infinity` or `-Infinity`, so there a DENY
   rule with the condition `resource.x MATCH Inf.*` applies to an `x` of `1e400` (`ol69-match-infinity-deny`). In the
-  agent that rule does not apply, and an ALLOW rule beside it can allow the resource. No golden records `MATCH` or
-  `NOT MATCH` over a number or a boolean that a jsonPath of a GENERAL PIP selected or that a FILTERED PIP returned. If
-  legacy fails the whole decision there, the agent also allows a resource that the rest of the policies allow without
-  that rule, whatever the effect of the rule. These departures allow more under ADR-0097 R5.
+  agent that rule does not apply, and an ALLOW rule beside it can allow the resource. If legacy fails the whole decision
+  for `MATCH` or `NOT MATCH` over a number or a boolean that a jsonPath of a GENERAL PIP selected or that a FILTERED PIP
+  returned, the agent also allows a resource that the rest of the policies allow without that rule, whatever the effect
+  of the rule. These departures allow more under ADR-0097 R5.
 - **R16** (`translate`). A HEADER, GENERAL, FILTERED, or TOKEN PIP has **several values** where two or more elements of
   the list that it gives are left after the repeats, as ADR-0083 R11 defines them, are dropped, such as the header
   `v,w`. An answer that repeats one list, such as `[["x", "y"], ["x", "y"]]`, has one value, that list. A list that is
@@ -446,8 +446,8 @@ order of an `OR`. The owner decided on 2026-12-28 that the agent compares it as 
 - **A11. Make an order comparison over a number from a PIP always false.** Rejected by R12: it makes a limit from a PIP
   unusable and gives `<=` another meaning than `==` over one value. This reverses the choice of the owner on 2026-11-29,
   made because such a comparison grants nothing through itself.
-- **A12. Give a comparison over a number from a PIP a failed value of ADR-0098.** Rejected by R12: it denies the resource
-  although the source answered normally.
+- **A12. Give a comparison over a number from a PIP a failed value of ADR-0098.** Rejected by R12: it denies the
+  resource although the source answered normally.
 - **A13. Test the text of a number that prints as `Infinity` against the pattern of `MATCH`, as legacy does.** Rejected
   by R15: a pattern would then match one number and no other.
 - **A14. Make `NOT MATCH` over an operand that is not a string the opposite of `MATCH`.** Rejected by R15: an ALLOW rule

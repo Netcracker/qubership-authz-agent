@@ -103,9 +103,9 @@ applies:
   and mark it as allowing more if the agent allows what the golden denies
   (ADR-0097 R9). Until an entry has a field for that mark, say so in its
   `Reason`. A legacy bug that allows access is kept until a rule names it (ADR-0097 R1).
-- The answers differ only in an order that ADR-0097 R7 leaves out of the legacy
-  answer: normalize that order in the comparison of the suite. The case gets no
-  entry (ADR-0097 R8).
+- The answers differ only in an order or in the text of an error that ADR-0097 R7
+  leaves out of the legacy answer: normalize it in the comparison of the suite.
+  The case gets no entry (ADR-0097 R8).
 - Repeated recordings of the legacy service agree on another answer than the golden:
   replace the golden with the recorded answer, never with the answer of the
   agent, and name the recordings in the commit message.
@@ -132,9 +132,9 @@ applies:
   entry, even if an issue reports it, and an existing entry is not updated to
   it.
 
-Do not edit a golden file: the goldens are the record of what the legacy
-service did, not a living test spec. The agent's answer goes into the entry
-(ADR-0097 R10).
+Only repeated recordings of the legacy service change a golden file: the goldens
+are the record of what the legacy service did, not a living test spec. The
+agent's answer goes into the entry (ADR-0097 R10).
 
 ## Directory layout
 

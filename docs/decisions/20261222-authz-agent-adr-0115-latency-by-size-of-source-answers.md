@@ -52,8 +52,8 @@ answer of more than 1200 entries, for an entry of more than nine values, or for 
 - **Values of an entry**: the IDs that a policy of the permission scope service lists, or the strings, numbers,
   booleans, and `null`s that any other entry holds at every level of nesting.
 - **Decision time**: the median, over repeated runs of a request in a process that uses at most two CPUs at a time, of
-  the time from the moment the agent has read the body of the request to the moment it starts to write the answer,
-  without the time in which the request only waits for the answers of sources.
+  the time from the moment the agent has read the request, its body included, to the moment it starts to write the
+  answer, without the time in which the request only waits for the answers of sources.
 - **Bulk request**: a request to `check/resource/bulk` or `check/resource/bulk/operations`. Every other decision request
   is a **single request**.
 - **Regular request**: a request with at most 50 items, counted as ADR-0097 R12 counts them, where each condition reads

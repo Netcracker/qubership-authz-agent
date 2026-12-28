@@ -1,10 +1,10 @@
 # Architecture decision records
 
 The records in this directory state what the agent and authz-policy-admin must do and why. Records from ADR-0091 on use
-numbered rules, so that a person or an agent can check a change against each rule. ADR-0083 has numbered rules too,
-beside operator definitions in prose. The other earlier records are prose, so the walk of "Check a change" does not
-reach them: read a change of `internal/jsonpath` against ADR-0082, a change of the reader of the policy export against
-ADR-0090, and a change of a comparison against the operators of ADR-0083.
+numbered rules, so that a person or an agent can check a change against each rule. ADR-0090 has numbered rules too, and
+so does ADR-0083, beside operator definitions in prose. The other earlier records are prose, so the walk of "Check a
+change" does not reach them: read a change of `internal/jsonpath` against ADR-0082, and a change of a comparison against
+the operators of ADR-0083 too.
 
 ## Read a record with numbered rules
 
