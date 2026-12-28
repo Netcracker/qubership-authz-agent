@@ -129,7 +129,7 @@ type substituter struct {
 	// filter. permissions caches subject.permissions, which the mapping
 	// tables give: one lookup per filter, whatever the number of
 	// placeholders that read it.
-	general     map[string]sourceValue
+	general     map[string]generalValue
 	permissions *Resolved
 	// values caches the value of each placeholder that reads no permission
 	// scope key, which every pass gives alike, and scoped that of each other
@@ -150,6 +150,13 @@ type substituter struct {
 	// passes holds, for each template that reads the pass and the values its
 	// scope keys have there, the first pass that gives them.
 	passes map[passValues]int
+}
+
+// generalValue is the value of a GENERAL or FILTERED PIP, or the error that
+// fails a placeholder of it.
+type generalValue struct {
+	sourceValue
+	err error
 }
 
 // scopedSource is the placeholder name, which reads a permission scope key, in
@@ -312,7 +319,8 @@ func (s *substituter) text(name string, d policyir.Dialect, pass, left int) (str
 }
 
 // source returns the value of the placeholder expr. A source that fails the
-// filter is a [failedSource].
+// filter is a [failedSource], or an [uncalledSource] where check/filter does not
+// call the PIP that expr reads.
 func (s *substituter) source(expr string, pass int) (sourceValue, error) {
 	if v, ok := s.values[expr]; ok {
 		return v, nil
@@ -322,7 +330,9 @@ func (s *substituter) source(expr string, pass int) (sourceValue, error) {
 		return v.sourceValue, nil
 	}
 	v, err := s.resolve(expr, pass)
+	_, uncalled := errors.AsType[uncalledSource](err)
 	switch {
+	case uncalled:
 	case errors.Is(err, errDenyAll):
 		err = failedSource(expr)
 	case err != nil:
@@ -409,19 +419,12 @@ func filterForm(f nvForm, expr string) (sourceValue, error) {
 
 // generalValue calls the GENERAL or FILTERED PIP decl, once per filter.
 func (s *substituter) generalValue(decl *policyir.PIP, expr string) (sourceValue, error) {
-	if v, ok := s.general[decl.Name]; ok {
-		if v.kind < 0 {
-			return sourceValue{}, errDenyAll
-		}
-		return v, nil
+	g, ok := s.general[decl.Name]
+	if !ok {
+		g.sourceValue, g.err = s.callGeneral(decl, expr)
+		s.general[decl.Name] = g
 	}
-	v, err := s.callGeneral(decl, expr)
-	if err != nil {
-		s.general[decl.Name] = sourceValue{kind: -1}
-		return sourceValue{}, err
-	}
-	s.general[decl.Name] = v
-	return v, nil
+	return g.sourceValue, g.err
 }
 
 // callGeneral calls the GENERAL or FILTERED PIP decl and renders its value. A
@@ -430,7 +433,8 @@ func (s *substituter) generalValue(decl *policyir.PIP, expr string) (sourceValue
 // does not make that fails the filter is noted as a failed call, as the check
 // path notes one ([noteFailedCall]): an anonymous request, a refused url, a
 // value of requestAttributes that the agent could not read, and a subject the agent does
-// not send to a PIP, such as a service account.
+// not send to a PIP, such as a service account. The error of a PIP in
+// [stateUncalled] is an [uncalledSource], and nothing is noted.
 func (s *substituter) callGeneral(decl *policyir.PIP, expr string) (sourceValue, error) {
 	kind := valUUID
 	if decl.ReturnType == "JSON" || decl.ReturnType == "REGULAR" {
@@ -442,6 +446,8 @@ func (s *substituter) callGeneral(decl *policyir.PIP, expr string) (sourceValue,
 	q := pipCall(&Ref{pip: decl, plan: plan}, &req)
 	if st, ok, err := callState(q); err != nil {
 		return sourceValue{}, errDenyAll
+	} else if st == stateUncalled {
+		return sourceValue{}, uncalledSource(expr)
 	} else if ok {
 		v, err := filterForm(noValue(nvRemote, st, inFilter), expr)
 		if err != nil {

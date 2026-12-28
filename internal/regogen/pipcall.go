@@ -114,7 +114,7 @@ var (
 //	general_single_list_is_odd=true, pip_set_dedupe=true, idiom_pip_set_key=value,
 //	pip_single_as_scalar=true, pip_one_call_per_request=false
 //
-// The functions depart from the profile seven times:
+// The functions depart from the profile eight times:
 //
 //   - A body that is not empty and is not one JSON value in valid UTF-8, such
 //     as an HTML page or truncated JSON, fails the PIP, where the profile and
@@ -140,6 +140,9 @@ var (
 //   - Against request_attr_roles_empty=null, ${subject.roles} in
 //     requestAttributes is [] where the claim realm_access.roles is []; it is
 //     null, as in the profile, where the claim is missing or null.
+//   - check/filter makes no call whose requestAttributes carry the resource
+//     ([callPlan].readsResource), where the profile sends null in place of a
+//     resource that the request does not have.
 
 // pipPlaceholders returns the keys of the subject's operands that a call of
 // the plan plan of decl puts into its request, which [Project] needs in
@@ -179,8 +182,7 @@ func pipPlaceholders(decl *policyir.PIP, plan *callPlan, pips func(string) (*pol
 // callPlan is what the declaration of a GENERAL or FILTERED PIP alone
 // decides about its call ([planCall]). It is the one source of what a call
 // sends: the placeholders a request resolves ([pipPlaceholders]), the body
-// [pipCall] builds, whether the call reads the item of a bulk request
-// ([pipReadsItem]), and what the load checks ([gen.fitPIP]) all read body.
+// [pipCall] builds, and what the load checks ([gen.fitPIP]) all read body.
 type callPlan struct {
 	// sources holds one selection per placeholder. reply selects the
 	// response, with jp identifying it in the generated rule.
@@ -196,6 +198,12 @@ type callPlan struct {
 	// sends is set where a call carries its requestAttributes: the agent
 	// makes it, its method is not GET, and [callURL] takes its url.
 	sends bool
+	// readsResource is set where the body of a call carries the resource or a
+	// value from it, so the call differs between the items of a bulk request
+	// and check/filter does not make it (ADR-0098 R31).
+	readsResource bool
+	// inFilter is set in the plans of the module of [GenerateFilter].
+	inFilter bool
 	// nullBody is set where the declaration has no requestAttributes, so a
 	// call that sends them sends null.
 	nullBody bool
@@ -261,6 +269,7 @@ func planCall(decl *policyir.PIP, pips func(string) (*policyir.PIP, bool)) *call
 			mapAttrPlaceholders(a.value, func(expr string) jsonvalue.Value {
 				if _, ok := p.sources[expr]; !ok {
 					p.sources[expr] = bodySource(expr, pips)
+					p.readsResource = p.readsResource || p.sources[expr].kind == bodyResource
 				}
 				return nil
 			})
@@ -293,7 +302,9 @@ func tokenChar(c byte) bool {
 // nc.http.send, or the q of [stateCall] for a call the agent does not make:
 // ERROR for one [planCall] refuses, a [refusedCall] for one whose url
 // [callURL] refuses, and a [refusedBodyCall] for one whose requestAttributes
-// read a value the agent could not read ([Resolved.refusedBy]).
+// read a value the agent could not read ([Resolved.refusedBy]). It is
+// [stateUncalled] for a call that nothing else rules out and that check/filter
+// does not make ([callPlan].readsResource).
 func pipCall(r *Ref, req *Request) *ast.Term {
 	decl, plan := r.pip, r.plan
 	if st, refused := remoteRefused(req); refused {
@@ -330,6 +341,9 @@ func pipCall(r *Ref, req *Request) *ast.Term {
 		}
 		why := policyir.Textf("${%s} in requestAttributes: %s", expr, refused.text())
 		return refusedBodyCall(decl.Name, refused.kind, why.String(), digest)
+	}
+	if plan.inFilter && plan.readsResource {
+		return stateCall(decl.Name, stateUncalled)
 	}
 	headers := tenantHeaders(req)
 	for _, name := range strings.Split(decl.Headers, ",") {
@@ -610,6 +624,13 @@ const queryBody = "attributes"
 // queryWhy names the member of the q of a refused call that holds the reason
 // ([refusedCall]).
 const queryWhy = "why"
+
+// stateUncalled is the state of a GENERAL or FILTERED PIP that check/filter
+// does not call because the call would send an attribute of the resource: the
+// value is unknown (item 11 of the unknown values of ADR-0098), and no source
+// failed. The specification's tables do not hold it; [gen.compareUncalled]
+// gives a comparison its outcome there.
+const stateUncalled spectables.State = "UNCALLED"
 
 // stateCall returns the q of a call of the source pip the agent does not
 // make, whose record has the state st.

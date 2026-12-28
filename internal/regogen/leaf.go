@@ -46,9 +46,10 @@ type leafRails struct {
 	// where none holds, it is true on the rows it matches.
 	row bool
 	// undecided is set on subject allowed or denied over a decision that
-	// may be unknown (item 4 of ADR-0098): where the leaf is neither true
-	// nor false, it is an unknown value, not a failed one. unknown holds
-	// there; it is false for any other leaf.
+	// may be unknown (item 4 of ADR-0098), and on a comparison over a PIP that
+	// check/filter does not call (item 11): where the leaf is on none of the
+	// rails t, f, and failed, it is an unknown value, not a failed one. unknown
+	// holds there; it is false for any other leaf.
 	undecided bool
 	unknown   dnf
 	// noValue is set where a call of nc.list.compare in a rail may have no
@@ -230,18 +231,28 @@ func (s *side) at(p point) clause {
 // compare builds the rails of a comparison. In check/filter a comparison over
 // the resource is a leaf over the rows ([gen.compareRows]). In a target, a
 // comparison with subject.permissionScope outside an iterate is false whatever
-// the other operand holds (ADR-0098 R21).
+// the other operand holds (ADR-0098 R21). A comparison over a PIP that
+// check/filter does not call is [gen.compareUncalled]'s.
 func (g *gen) compare(c policyir.Compare, ctx spectables.Context) (leafRails, error) {
 	L, R, err := g.sides(c)
 	if err != nil {
 		return leafRails{}, err
+	}
+	falseByScope := targetPlaces[ctx.Place] && (readsScope(c.Left) || readsScope(c.Right))
+	if L.uncalled() || R.uncalled() {
+		g.reportLeaf(leafText(c), nil)
+		rails, err := g.compareUncalled(spectables.Operator(c.Op), L, R, ctx)
+		if falseByScope {
+			rails = leafRails{f: dnfTrue}
+		}
+		return rails, err
 	}
 	cells, err := g.cellsOf(spectables.Operator(c.Op), L, R, ctx)
 	if err != nil {
 		return leafRails{}, err
 	}
 	switch {
-	case targetPlaces[ctx.Place] && (readsScope(c.Left) || readsScope(c.Right)):
+	case falseByScope:
 		g.reportLeaf(leafText(c), nil)
 		return leafRails{f: dnfTrue}, nil
 	case g.filter && (readsResource(c.Left) || readsResource(c.Right)):
@@ -394,6 +405,75 @@ func (g *gen) compareRows(op spectables.Operator, L, R *side, cells [][]spectabl
 	}
 	use(L, l)
 	use(R, r)
+	return out, nil
+}
+
+// uncalled reports whether s is a PIP that check/filter does not call
+// ([callPlan].readsResource). Its record holds one of the states ABSENT,
+// ERROR, and [stateUncalled], and side.domain the values it may have.
+func (s *side) uncalled() bool {
+	return s != nil && s.ref != nil && slices.Contains(s.ref.domain.States, stateUncalled)
+}
+
+// reading is a side at the states of its record where at holds.
+type reading struct {
+	at   clause
+	side *side
+}
+
+// readings returns s, named name among the sides of its comparison, at each
+// state of the record of an uncalled PIP, and s as it is for any other side. A
+// PIP in [stateUncalled] is read as a value of the resource, which may be
+// anything that a call that does not fail can give.
+func (s *side) readings(name string) []reading {
+	if !s.uncalled() {
+		return []reading{{nil, s}}
+	}
+	var out []reading
+	for _, st := range s.ref.domain.States {
+		as := &side{kind: s.kind, fixed: st, domain: s.domain}
+		if st == stateUncalled {
+			as = rowOver(s.kind, name, s.domain)
+		}
+		out = append(out, reading{s.at(point{st: st}), as})
+	}
+	return out
+}
+
+// compareUncalled is the leaf of check/filter for a comparison over a PIP that
+// it does not call. Its rails hold the outcome at each state of the record of
+// the PIP. Where none holds, the leaf is unknown and no source failed: an
+// unknown value of ADR-0098 other than an attribute of the resource, whose
+// rows no predicate gives (ADR-0099 R3).
+func (g *gen) compareUncalled(op spectables.Operator, L, R *side, ctx spectables.Context) (leafRails, error) {
+	out := leafRails{threeValued: true, undecided: true}
+	for _, l := range L.readings("left") {
+		for _, r := range R.readings("right") {
+			cells, err := g.cellsOf(op, l.side, r.side, ctx)
+			if err != nil {
+				return leafRails{}, err
+			}
+			var rails leafRails
+			if l.side.row || r.side != nil && r.side.row {
+				rails, err = g.compareRows(op, l.side, r.side, cells)
+			} else {
+				rails, _, _, err = g.rails(op, l.side, r.side, cells)
+			}
+			if err != nil {
+				return leafRails{}, err
+			}
+			at := dnf{conj(l.at, r.at)}
+			out.t = union(out.t, g.product(at, rails.t))
+			out.f = union(out.f, g.product(at, rails.f))
+			out.failed = union(out.failed, g.product(at, rails.failed))
+		}
+	}
+	out.unknown = g.refRule(union(out.t, out.f, out.failed), prefixRailF, true)
+	for _, s := range []*side{L, R} {
+		if s != nil && s.ref != nil && !s.row {
+			out.operands = append(out.operands, s)
+		}
+	}
 	return out, nil
 }
 
@@ -1244,7 +1324,7 @@ var rightListOp = map[spectables.Operator]bool{spectables.OpEQ: true, spectables
 // stops as too large is left out: that ERROR is a failure of the row, not of
 // the comparison.
 func (g *gen) rowSide(o policyir.Resource, name string) (*side, error) {
-	r := &Ref{ID: "\x00" + name, Var: "row_" + name}
+	var dotState spectables.State
 	if o.TrailingDot {
 		v, err := g.stringKnob("trailing_dot_path")
 		if err != nil {
@@ -1253,27 +1333,39 @@ func (g *gen) rowSide(o policyir.Resource, name string) (*side, error) {
 		if v == "DROP" {
 			o.TrailingDot = false
 		} else {
-			r.dotState = spectables.State(v)
+			dotState = spectables.State(v)
 		}
 	}
 	kind, _, _, err := g.operandKind(o)
 	if err != nil {
 		return nil, err
 	}
-	r.Kind = kind
-	if r.dotState != "" {
-		r.domain.States = []spectables.State{r.dotState}
-		return &side{kind: kind, ref: r, row: true}, nil
+	if dotState != "" {
+		s := rowOver(kind, name, spectables.Domain{})
+		s.ref.dotState, s.ref.domain.States = dotState, []spectables.State{dotState}
+		return s, nil
 	}
 	dom, ok := g.tab.Domain(kind)
 	if !ok {
 		return nil, fmt.Errorf("kind %s has no domain", kind)
 	}
-	r.domain = spectables.Domain{Classes: dom.Classes, States: slices.DeleteFunc(slices.Clone(dom.States),
-		func(st spectables.State) bool {
-			return st == spectables.StateAbsent && kind == spectables.KindResource || st == spectables.StateError
-		})}
-	return &side{kind: kind, ref: r, row: true}, nil
+	if kind == spectables.KindResource {
+		dom.States = without(dom.States, spectables.StateAbsent)
+	}
+	return rowOver(kind, name, dom), nil
+}
+
+// rowOver is the side of kind, named name among the sides of its comparison,
+// that differs from row to row and may be on a row at every point of dom but
+// ERROR, over a reference the request does not carry.
+func rowOver(kind spectables.Kind, name string, dom spectables.Domain) *side {
+	dom.States = without(dom.States, spectables.StateError)
+	return &side{kind: kind, row: true, ref: &Ref{ID: "\x00" + name, Var: "row_" + name, Kind: kind, domain: dom}}
+}
+
+// without is a copy of states without st.
+func without(states []spectables.State, st spectables.State) []spectables.State {
+	return slices.DeleteFunc(slices.Clone(states), func(s spectables.State) bool { return s == st })
 }
 
 // readsResource reports whether operand o reads the resource of the request.

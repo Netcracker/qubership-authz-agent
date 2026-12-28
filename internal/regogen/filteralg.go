@@ -163,6 +163,16 @@ func (e failedSource) Error() string { return "PIP resolution failed: " + string
 
 func (failedSource) Is(target error) bool { return target == errDenyAll }
 
+// uncalledSource is the errDenyAll of a predicate whose placeholder, which it
+// holds, reads a PIP in [stateUncalled].
+type uncalledSource string
+
+func (e uncalledSource) Error() string {
+	return "${" + string(e) + "} reads a PIP that depends on the resource, which check/filter does not have"
+}
+
+func (uncalledSource) Is(target error) bool { return target == errDenyAll }
+
 // unionRows is the union of xs, without the repeats of a group. Its cost
 // follows the groups of xs.
 func unionRows(xs ...rows) rows {

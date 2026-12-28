@@ -238,12 +238,13 @@ func (g *gen) pipSource(decl *policyir.PIP, set string, where policyir.Text) []R
 
 // pipSourceOf is [gen.pipSource] for a request that carries a resource or
 // not, at the site s. A filter request carries none, so a predicate passes
-// resource false: the agent and legacy both send null for a resource path of
-// requestAttributes, inside the subset or not. Of a declaration outside the
-// subset it returns one rejection, which names every part outside it, and,
-// where its requestAttributes read ${subject.permissions}, the rejection of
-// the mapping keys ([gen.readMappings]). A GENERAL or FILTERED PIP read at a
-// filter's site joins the PIPs whose placeholders the module resolves.
+// resource false: check/filter makes no call that would send a resource path of
+// requestAttributes, inside the subset or not ([callPlan].readsResource). Of a
+// declaration outside the subset it returns one rejection, which names every
+// part outside it, and, where its requestAttributes read
+// ${subject.permissions}, the rejection of the mapping keys
+// ([gen.readMappings]). A GENERAL or FILTERED PIP read at a filter's site joins
+// the PIPs whose placeholders the module resolves.
 //
 // It checks each declaration once for each value of resource, however many
 // places read it, and each rejection it returns holds at most

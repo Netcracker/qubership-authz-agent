@@ -1051,8 +1051,8 @@ func TestACallThatSendsNoBodyReadsNoneOfItsAttributes(t *testing.T) {
 			decl := &policyir.PIP{Name: "subject.f", Type: policyir.PIPGeneral, URL: "http://f", HTTPMethod: tc.method,
 				RequestAttributes: map[string]string{"items": `"${resource.items}"`}}
 			plan := planCall(decl, func(string) (*policyir.PIP, bool) { return nil, false })
-			if got := pipReadsItem(plan); got != tc.readsItem {
-				t.Errorf("pipReadsItem = %t, want %t", got, tc.readsItem)
+			if got := plan.readsResource; got != tc.readsItem {
+				t.Errorf("readsResource = %t, want %t", got, tc.readsItem)
 			}
 			if got := len(plan.body) > 0; got != tc.body {
 				t.Errorf("plan.body = %v, want some %t", plan.body, tc.body)

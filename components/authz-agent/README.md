@@ -205,6 +205,7 @@ packets, a request waits up to about
   ([Limits](#limits)).
 - `per-item calls` is the largest number of PIP calls one item makes whose request differs from item to item, such as
   a FILTERED PIP or `requestAttributes` that carry resource values. An item makes these calls one after another.
+  `check/filter` makes no call that would [carry an attribute of the resource](#a-pip-that-depends-on-the-resource).
 - `shared calls` counts the calls made once per request: the entitlements service, the permission scope, and each PIP
   whose request is the same for every item. A failed call is not repeated within the request.
 
@@ -266,6 +267,22 @@ the interval of the other PIP warnings nor the record of a later `ok` call appli
 
 The agent appends the path of its call to the `url` of a PERMISSION_SCOPE PIP, so that URL may hold no `?` and no `#`.
 A URL it refuses fails the permission scope of every request.
+
+### A PIP that depends on the resource
+
+`check/filter` has no resource, so it does not call a GENERAL or FILTERED PIP whose `requestAttributes` read an attribute
+of the resource, such as `{"id": "${resource.id}"}` or `{"id": "${resource}"}`. The value of the PIP is unknown there,
+which is not a failure: the agent writes no warning, and `authz_agent_pip_calls_total` counts no call.
+
+- An `ALLOW` rule whose target or condition depends on the PIP adds no rows, also with a predicate.
+- A `DENY` rule whose condition depends on the PIP denies every row, also with a predicate.
+- A predicate that holds the PIP as a placeholder, such as `x==${subject.p}`, makes the whole answer `DENY` where its
+  rule applies.
+
+To filter by such a value, write the comparison with the resource into the condition and the predicate of the rule, or
+declare a PIP that sends only attributes of the subject. `${resourceType}` is not an attribute of the resource, and a PIP
+with the `httpMethod` `GET` sends no `requestAttributes`, so `check/filter` calls such a PIP. The other checks have the
+resource and call every one of these PIPs.
 
 ### Status codes and redirects of a PIP
 

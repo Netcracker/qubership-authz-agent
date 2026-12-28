@@ -160,9 +160,10 @@ type side struct {
 	// generator knows it: subject.permissionScope outside a pass of iterate, or
 	// a PIP without a usable declaration.
 	fixed spectables.State
-	// domain is the domain of a source that fails on every request, whose
-	// values decide the outcome of the failure ([failedCells]); it is empty for
-	// any other side.
+	// domain is the domain of a source whose reference holds no value of it:
+	// one that fails on every request, whose values decide the outcome of the
+	// failure ([failedCells]), and one that check/filter does not call
+	// ([side.uncalled]). It is empty for any other side.
 	domain spectables.Domain
 	// row is set on a side over the resource in check/filter ([gen.rowSide]).
 	row bool
@@ -569,6 +570,12 @@ func (g *gen) side(o policyir.Operand) (*side, error) {
 		r.pip, _ = g.tree.PIP(p.Name)
 		r.plan = g.plan(r.pip)
 		r.pipPath = r.plan.jp
+		if g.filter && r.plan.readsResource {
+			r.domain = spectables.Domain{States: []spectables.State{spectables.StateAbsent, spectables.StateError, stateUncalled}}
+		}
+	}
+	if s.uncalled() {
+		s.domain, _ = g.tab.Domain(kind)
 	}
 	if e, ok := o.(policyir.Entitled); ok && r.ent == nil {
 		r.ent = &policyir.Entitled{ResourceType: e.ResourceType, As: e.As}

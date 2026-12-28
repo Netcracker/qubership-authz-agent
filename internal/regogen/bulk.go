@@ -266,11 +266,11 @@ func itemOperand(r *Ref) bool {
 // perItem reports whether the items of a bulk request may give r different
 // values: an operand each item resolves from its body ([itemOperand]), a
 // lazily read resource path, the value an iterate's pass binds, and a GENERAL
-// or FILTERED PIP whose call reads the item's resource ([pipReadsItem]). Any
-// other reference, the subject's attributes and every other source, is one
-// value for every item.
+// or FILTERED PIP whose call reads the item's resource
+// ([callPlan].readsResource). Any other reference, the subject's attributes
+// and every other source, is one value for every item.
 func perItem(r *Ref) bool {
-	return itemOperand(r) || r.Path != "" || r.Pass || r.pip != nil && pipReadsItem(r.plan)
+	return itemOperand(r) || r.Path != "" || r.Pass || r.pip != nil && r.plan.readsResource
 }
 
 // PrepareBulk checks every operation of entries before loading the shared
@@ -319,7 +319,7 @@ func (b *Bulk) project(req Request) error {
 	base := *m
 	base.Refs = nil
 	for _, r := range m.Refs {
-		if !itemOperand(r.Ref) && r.Path == "" && (r.pip == nil || !pipReadsItem(r.plan)) {
+		if !itemOperand(r.Ref) && r.Path == "" && (r.pip == nil || !r.plan.readsResource) {
 			base.Refs = append(base.Refs, r)
 		}
 	}
@@ -329,7 +329,7 @@ func (b *Bulk) project(req Request) error {
 	}
 	// A replay can supply a PIP value even when the call reads the item.
 	for _, r := range m.Refs {
-		if r.pip != nil && pipReadsItem(r.plan) {
+		if r.pip != nil && r.plan.readsResource {
 			if v, ok := shared.Values[r.Key]; ok {
 				if in.pipValues == nil {
 					in.pipValues = map[string]Resolved{}
@@ -719,7 +719,7 @@ func (item *PreparedItem) Input() (*Input, error) {
 				return nil, err
 			}
 		}
-		if r.pip == nil || !pipReadsItem(r.plan) {
+		if r.pip == nil || !r.plan.readsResource {
 			continue
 		}
 		if in.calls == nil {

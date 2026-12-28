@@ -723,6 +723,7 @@ func (g *gen) newModule() *Module {
 	}
 	m.plans = g.plans
 	for _, plan := range m.plans {
+		plan.inFilter = g.filter
 		if plan.reply != nil {
 			if m.replyPaths == nil {
 				m.replyPaths = make(map[string]*jsonpath.Path)
@@ -1757,9 +1758,9 @@ func (n *node) failedDenial() bool {
 
 // uncertain reports whether the lo and hi bounds of n can differ: n or a node
 // below it may be unknown by itself ([node.own]), a rule condition at or
-// below n is three-valued, a target at or below n reads subject allowed or
-// denied over a decision that may be unknown, or, in check/filter, a target
-// at or below n reads the resource ([gen.targetRail]).
+// below n is three-valued, a target at or below n may be unknown without a
+// failure ([readsUndecided]), or, in check/filter, a target at or below n
+// reads the resource ([gen.targetRail]).
 func (g *gen) uncertain(n *node) bool {
 	if u, ok := g.uncertainMemo[n]; ok {
 		return u
@@ -1777,9 +1778,10 @@ func (g *gen) uncertain(n *node) bool {
 	return u
 }
 
-// readsUndecided reports whether condition or target c reads subject allowed
-// or denied over a decision that may be unknown, so that c may be an unknown
-// value of item 4 of ADR-0098.
+// readsUndecided reports whether condition or target c may be an unknown value
+// with no source that failed: c reads subject allowed or denied over a
+// decision that may be unknown (item 4 of ADR-0098), or a PIP that
+// check/filter does not call (item 11).
 func readsUndecided(c *cond) bool {
 	return c != nil && c.isTrue == nil && anyLeaf(c, func(l leafRails) bool { return l.undecided })
 }
@@ -1807,9 +1809,8 @@ func (g *gen) rowTarget(t *cond) bool {
 // (ADR-0099 R1). sureDeny and sureDenySkipFailed hold there only where the
 // target is true.
 //
-// A target that reads subject allowed or denied over a decision that may be
-// unknown is itself an unknown value there, not a failed one (item 4 of
-// ADR-0098), so the hi bound reads it as true for a permit and as false for
+// A target that [readsUndecided] is itself an unknown value there, not a
+// failed one, so the hi bound reads it as true for a permit and as false for
 // a denial: mayPermit and mayPermitSkipFailed hold where the target is not
 // false and not unknown through a failed source ([failedFalse]), or where
 // a disjunct is not false and none of its leaves failed on the request
@@ -2596,15 +2597,15 @@ func (g *gen) flagIn(n *node, f nodeFlag) (dnf, error) {
 	return in, nil
 }
 
-// undecided reports whether the target of n, or the condition of a rule n,
-// reads subject allowed or denied over a decision that may be unknown.
+// undecided reports whether the target of n, or the condition of a rule n, may
+// be unknown without a failure ([readsUndecided]).
 func (n *node) undecided() bool {
 	return readsUndecided(n.tgt) || n.kind == kindRule && readsUndecided(n.cond)
 }
 
 // ruleDependsOnUnknown returns dependsOnUnknown of a rule of target t and
-// condition c: where its value may depend on subject allowed or denied over a
-// decision that may be unknown. It holds in two places. The first is where the
+// condition c: where its value may depend on an unknown value that did not fail
+// ([readsUndecided]). It holds in two places. The first is where the
 // target is not false, the condition is not true, and a disjunct of the
 // condition with no failed leaf is not false. The second is where the target
 // is not true, a disjunct of the target with no failed leaf is not false, and
