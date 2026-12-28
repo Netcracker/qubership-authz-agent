@@ -48,6 +48,9 @@ type ruledRows struct {
 	// declared is set where an ALLOW rule that R5 of ADR-0099 counts has a
 	// predicate in the dialect.
 	declared bool
+	// text is set where the allowed rows have a text in the dialect, whether or
+	// not it selects a row, or are every row.
+	text bool
 }
 
 // The rules of ADR-0099 (filter) and ADR-0098 (values) that leave out of a
@@ -151,15 +154,25 @@ type rowModel struct {
 }
 
 // nodeRows are the allowed and the denied rows of a node: an element per row
-// asked about, and a last one for a row that no predicate of an ALLOW rule
-// selects and the predicate of every DENY rule does. A node that denies the
-// last one can deny in the sense of ADR-0099 R9. Denied rows that are unknown
-// are denied on every element.
+// asked about, and the elements [rowModel.worst] and [rowModel.best]. Denied
+// rows that are unknown are denied on every element.
 type nodeRows struct{ a, d []bool }
 
 func (m *rowModel) noRows() nodeRows {
-	return nodeRows{make([]bool, len(m.rows)+1), make([]bool, len(m.rows)+1)}
+	return nodeRows{make([]bool, len(m.rows)+2), make([]bool, len(m.rows)+2)}
 }
+
+// worst is the element of a row that no predicate of an ALLOW rule selects and
+// the predicate of every DENY rule does. A node that denies it can deny in the
+// sense of ADR-0099 R9.
+func (m *rowModel) worst() int { return len(m.rows) }
+
+// best is the element of a row that every predicate written for an ALLOW rule
+// selects and none written for a DENY rule does, whether or not such a row can
+// exist. A node that allows it has a text for its allowed rows, or allows every
+// row: in the algorithms of ADR-0099 R2 a union has a text where one of its
+// members does, and an intersection where each of them does.
+func (m *rowModel) best() int { return len(m.rows) + 1 }
 
 // allowing and denying are nodes that allow or deny every row.
 func (m *rowModel) allowing() nodeRows {
@@ -203,7 +216,8 @@ func rowsByRule(t *testing.T, tr *genTree, checks []diffCheck, s diffSubject, ro
 	for _, set := range tr.sets {
 		sets = append(sets, m.set(set, -1, false))
 	}
-	out.admitted = m.combine("DENY_UNLESS_PERMIT", sets).a[:len(rows)]
+	allowed := m.combine("DENY_UNLESS_PERMIT", sets).a
+	out.admitted, out.text = allowed[:len(rows)], allowed[m.best()]
 	if m.denyAll {
 		clear(out.admitted)
 	}
@@ -226,11 +240,10 @@ func rowsByDialect(t *testing.T, tr *genTree, checks []diffCheck, s diffSubject,
 	return out
 }
 
-// mayBeDenied reports whether R5 of ADR-0099 lets the whole answer be DENY: a
-// dialect that an ALLOW rule declares may have no text, since the rows of the
-// rules hold none of the rows asked about in it.
+// mayBeDenied reports whether R5 of ADR-0099 makes the whole answer DENY: a
+// dialect that an ALLOW rule declares has no text.
 func mayBeDenied(byDialect []ruledRows) bool {
-	return slices.ContainsFunc(byDialect, func(r ruledRows) bool { return r.declared && !slices.Contains(r.admitted, true) })
+	return slices.ContainsFunc(byDialect, func(r ruledRows) bool { return r.declared && !r.text })
 }
 
 func isolatesWrite(sets []*genSet) bool {
@@ -274,7 +287,7 @@ func (m *rowModel) under(target string, pass int, below bool, body func(below bo
 	case canHold:
 		return body(below)
 	}
-	if n := body(true); n.d[len(m.rows)] {
+	if n := body(true); n.d[m.worst()] {
 		return m.narrowed(ruleR9, m.denying())
 	}
 	return m.narrowed(ruleR9, m.noRows())
@@ -356,6 +369,7 @@ func (m *rowModel) rule(r *genRule, simplified bool, pass int, below bool) nodeR
 		}
 		m.out.declared = m.out.declared || !below
 		copy(n.a, m.selected(r.pred, pass))
+		n.a[m.best()] = true
 		return n
 	}
 	switch {
@@ -372,7 +386,7 @@ func (m *rowModel) rule(r *genRule, simplified bool, pass int, below bool) nodeR
 	}
 	n := m.noRows()
 	copy(n.d, m.selected(r.pred, pass))
-	n.d[len(m.rows)] = true
+	n.d[m.worst()] = true
 	if target != canHold {
 		// the rows of the predicate where the target does not hold are denied too
 		return m.narrowed(ruleR9, n)

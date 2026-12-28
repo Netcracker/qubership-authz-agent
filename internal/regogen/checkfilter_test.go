@@ -625,6 +625,11 @@ func checkFilterNamedTrees() map[string]*genTree {
 		"an isolated policy beside one that allows, under PERMIT_UNLESS_DENY": isolatedBeside("PERMIT_UNLESS_DENY", "true"),
 		"an isolated policy under a target over the resource":                 isolatedBeside("DENY_OVERRIDES", "resource.d == 'y'"),
 		"a DENY rule whose predicate only RSQL writes":                        denyBeside(&diffMixed[0]),
+		"an RSQL text that selects no row beside a predicate that RSQL lacks": {sets: []*genSet{
+			set("s", doc, "DENY_UNLESS_PERMIT",
+				policy("p0", "true", "DENY_OVERRIDES",
+					rule("r0", "true", "ALLOW", nil, &genPredicates[0]), rule("r1", "true", "DENY", nil, &genPredicates[0])),
+				policy("p1", "true", "DENY_UNLESS_PERMIT", rule("r2", "true", "ALLOW", nil, &diffMixed[1])))}},
 		"subject denied over a decision that an isolated policy leaves unknown": readBesideAnIsolatedWrite(
 			"DENY_UNLESS_PERMIT",
 			policy("rp", "operation == 'read'", "DENY_UNLESS_PERMIT",
