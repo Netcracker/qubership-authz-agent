@@ -87,6 +87,15 @@ meaning and only toward less access, and record every other departure in an ADR 
 - **R6** (`translate`, `snapshot`, `client`, `handler`, `verify`). A behavior legacy does not have, such as an input it
   does not read, a placeholder it does not substitute, or a check it does not make, is added only by a rule of an ADR.
 
+- **R15** (`translate`). `subject allowed` and `subject denied` read the decision that the agent gives, not the one that
+  legacy would give. Where the agent gives another definite decision than legacy, the decision that reads it can change
+  in either direction, and this is a departure that allows more under R5. A denial that legacy does not give allows more
+  through `subject denied` in an ALLOW rule or `subject allowed` in a DENY rule, and a permission that legacy does not
+  give allows more through `subject allowed` in an ALLOW rule or `subject denied` in a DENY rule. The rule covers every
+  departure of this and other ADRs. Where a rule calls its departure a narrowing departure, or says that it allows
+  nothing more, it speaks of the decision in which the departure occurs, not of a decision that reads it. A decision
+  that depends on an unknown value is not definite: item 4 of the unknown values of ADR-0098 decides it.
+
 #### The text of an answer
 
 - **R7** (`translate`, `handler`). The body of an answer matches the legacy answer byte for byte, including the
@@ -204,6 +213,10 @@ find and argue with (R4). A departure that allows more is the one that can open 
 is recorded, including when it follows from a rule about unknown values (R5, R9). New behavior is a departure too: a
 policy that works only on the agent cannot move back to legacy (R6).
 
+The agent cannot know what legacy would decide for the operation that `subject allowed` or `subject denied` names, so a
+departure in that decision carries over to the one that reads it. The owner decided on 2026-12-28 to accept this for
+every departure, in both directions (R15).
+
 Escaping a value or adding brackets would change what the query of an application matches, so the bytes stay. The text
 of an error is written for a person, and a client reacts to the status, so the owner decided on 2026-12-28 that the text
 is not part of the contract (R7).
@@ -276,16 +289,19 @@ Follow-ups:
 
 - The entries for `general-pip-dict` in `test/parity/suite/accepted_divergences.go` name
   `docs/parity/general-pip-dict-divergences.md`, which is not in the repository, and they allow what legacy denies. The
-  departure is the one that ADR-0083 R12 names, so R8 requires the entries to cite that rule.
+  departure is the one that ADR-0083 R12 names, so R8 requires the entries to cite that rule (#266, #267).
 - The substitution of `${subject.isM2M}` in `requestAttributes`, which legacy does not perform, is a decision of the
   owner without a record. It needs an ADR rule under R6.
-- Four records depart from legacy without a numbered rule that names the departure, so their parity entries have no rule
-  to cite under R8: ADR-0082, whose first Negative table lists the bugs of Jayway 2.9.0 that the agent does not repeat,
-  some of which allow more, such as `=~` over a missing member in the condition of a DENY rule; ADR-0093, whose first
-  Negative bullet turns `tenant-claim/tc7-claim-in-the-end-user-token` from `false` to `true`; ADR-0083, which compares
-  a number with a string by value and a list with its text in document order, and makes an order comparison with the
-  whole `resource` false, such as `resource > 5 OR resource.a == 'y'`, where legacy ends the rule
-  (`ok-whole-resource-greater-than-or`), which allows more; and ADR-0090, whose rule 3 reads the condition `true` with a
-  space before it as a constant, where legacy, by its source code, answers every request of the tenant with 500, so the
-  agent can allow more; only an older PAP stored that text, because the PAP of 6.1.6 trims the space. Each needs a
-  numbered rule that names the departure, as ADR-0083 R12 does for a number or a boolean that a PIP gives.
+- Three records depart from legacy without a numbered rule that names the departure, so their parity entries have no
+  rule to cite under R8. Each needs a rule that names it, as ADR-0083 R12 does for a number or a boolean that a PIP
+  gives:
+  1. ADR-0082, whose first Negative table lists the bugs of Jayway 2.9.0 that the agent does not repeat, some of which
+     allow more, such as `=~` over a missing member in the condition of a DENY rule.
+  2. ADR-0093, whose first Negative bullet turns `tenant-claim/tc7-claim-in-the-end-user-token` from `false` to `true`.
+  3. ADR-0083 (#266), whose rules numbered below 11, which PR #205 adds, define how two values compare and name none of
+     these departures, each of which can allow more: a number equals a number of the same value
+     (`vm-in-numbers-alone/decimal-integral`, `sp44-literals-ln-elem-leading-zero-or/a-n`) and a string that holds it;
+     `IS SUBSET` ignores case (`vm-is-subset-strings-alone/upper-case-string`); an element that is not a string matches
+     on the right of `IS SUBSET` (`v16-is-subset-119/p13-a-n`, `v16-is-subset-119/p09-a-n`); a list compares with its
+     text in document order; and an order comparison with the whole `resource`, such as
+     `resource > 5 OR resource.a == 'y'`, is false, where legacy ends the rule (`ok-whole-resource-greater-than-or`).

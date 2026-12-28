@@ -26,8 +26,10 @@ is reviewed.
   the semantics of a jsonPath, which the reader keeps as written.
 - [authz-agent-ADR-0083: Compare operands as the Java values legacy reads, and a number by value](20261024-authz-agent-adr-0083-operands-as-java-values.md):
   the semantics of a value, which the reader keeps as written.
+- [authz-agent-ADR-0097: Answer as legacy access-control, and depart from it only to narrow access or by a recorded decision](20261107-authz-agent-adr-0097-departures-from-legacy.md):
+  the departures that allow more, one of which ADR-0090 R3 names.
 - [authz-agent-ADR-0098: Treat a value the agent could not read as unknown, and read each value once per request](20261107-authz-agent-adr-0098-unknown-values-and-source-calls.md):
-  the unknown value that the decision of a set isolated by rule 2 is.
+  the unknown value that the decision of a set isolated by ADR-0090 R2 is.
 - [authz-agent-ADR-0100: Reject a tenant's candidate snapshot whole when it holds a form the agent cannot evaluate](20261107-authz-agent-adr-0100-forms-the-agent-cannot-evaluate.md):
   ADR-0100 R13, the node that blank text isolates, and a set that legacy never evaluates.
 
@@ -42,10 +44,10 @@ the PAP enforces several properties before it stores anything:
 - Every element of a policy set tree has a non-empty `tenantId`, and the PAP sets it from the request tenant, not from
   the request body. A child set can only reference a parent of the same tenant, and the key of a set is its
   `policySetId` and its tenant.
-- A rule stores its querydsl template in the field `predicate`. No version of legacy has a field `querydslPredicate`.
-  A simplified policy carries only `rsqlPredicate` and `predicates.mongodbPredicate` in the simplified API; the rule
-  legacy builds from it, which the export carries, has only `rsqlPredicate` and `mongodbPredicate`. The PAP ignores
-  unknown fields instead of rejecting them.
+- A rule stores its querydsl template in the field `predicate`. No version of legacy has a field `querydslPredicate`. A
+  simplified policy carries only `rsqlPredicate`, `sqlPredicate`, and `predicates.mongodbPredicate` in the simplified
+  API; the rule legacy builds from it, which the export carries, has only `rsqlPredicate`, `sqlPredicate`, and
+  `mongodbPredicate` (`r29fields-predicates-every-key`). The PAP ignores unknown fields instead of rejecting them.
 - PAP 6.1.6 trims a condition and parses it before storing it, so `True` and `tRUE` are rejected and only `true`,
   `TRUE`, `false`, and `FALSE` are stored as constant conditions.
 
@@ -69,68 +71,72 @@ there. For MAPPING PIPs with different names, legacy joins the permissions that 
 We will read the export in one place, `internal/policyir`, and nothing else in the agent will parse it. The reader
 follows five rules.
 
-1. **The export is the contract, field by field.** The reader accepts the fields legacy stores and no others. Each
-   field that a decision reads is either mapped into the tree or listed in the tree's unsupported forms:
+### Rules
 
-   - a policy set: `tenantId`, `policySetId`, `name`, `type`, `domain`, `component`, `status`, `target`,
-     `combiningAlgorithm`, `iterate` with `foreach` and `combiningAlgorithm`, `policies`, `policySets`, and
-     `externalId`;
-   - a policy: `tenantId`, `policyId`, `name`, `target`, `combiningAlgorithm`, and `rules`;
-   - a rule: `tenantId`, `ruleId`, `name`, `ruleType`, `target`, `condition`, `effect`, `rsqlPredicate`,
-     `sqlPredicate`, `mongodbPredicate`, `predicate`, and `customPredicate` with `predicate` and `params`;
-   - a PIP declaration: `tenantId`, `name`, `pipType`, `type`, `domain`, `url`, `httpMethod`, `header`, `claim`,
-     `beanName`, `jsonPath`, `resourceType`, `defaultValue`, `headers`, `requestAttributes`, `productMapping`,
-     `customMapping`, `cacheable`, and `cachePeriod`.
+- **R1** (`translate`). The export is the contract, field by field. The reader accepts the fields legacy stores and no
+  others. Each field that a decision reads is either mapped into the tree or listed in the tree's unsupported forms:
 
-   A field legacy stores that no decision reads is known, and the reader skips it: `description` and `deprecated`
-   everywhere, `uiTarget` on a set, a policy, and a rule, `previousStatus` on a set, and `uiCondition` on a rule. The
-   agent defines no input field of its own, except fields that an ADR adds as an explicit extension of the contract
-   (today the PIP request and response extension); that ADR lists them, and they are never inferred. Changing either
-   list takes a change to this record. The reader drops an unknown key, as the PAP does, and lists it in
-   `Export.Dropped`.
-2. **Legacy invariants are checked once, when the export is read.** A top-level set that ADR-0100 R14 drops is left out
-   before every check of this rule. A top-level set or a PIP declaration without a usable `tenantId` belongs to no tree
-   and is reported in `Export.Orphans`. A nested element without `tenantId` takes the tenant of its top-level set. Where
-   the export breaks the tenant properties above, the reader isolates the damaged element, and the tenant keeps the rest
-   of its tree. A top-level set that holds an element of another tenant, or whose `policySetId` the tenant has more than
-   once with top-level sets that differ in any field, becomes an isolated set, which holds nothing but the target that
-   ADR-0100 R15 gives it, and whose decision is an unknown value of ADR-0098. A PIP name that the tenant declares more
-   than once, with declarations that differ in any field, becomes an isolated declaration, which a condition reads as a
-   failed PIP. Where all the declarations of a PIP name of any type, or all the top-level sets with one `policySetId`,
-   are identical in every field, the reader keeps one of them and does not isolate it for the repeat. Where a MAPPING
-   PIP is isolated, `subject.permissions` is a failed value of ADR-0098, where legacy joins the grants of the
-   declarations: this is a narrowing departure. Where one of the declarations of an isolated PIP name is a
-   PERMISSION_SCOPE PIP, the read of the permission scope fails under ADR-0098 R23, whatever the order of the
-   declarations in the export, and also where the tenant has a PERMISSION_SCOPE PIP under another name that it declares
-   once. This is a narrowing departure too, except in the case of ADR-0098 R12 item 2. An isolated name with no
-   PERMISSION_SCOPE PIP among its declarations does not affect the permission scope. Each isolation, and each repeat of
-   which the reader keeps one, is listed in `Export.Dropped`. An element the reader cannot read, such as a policy or a
-   set with an unknown combining algorithm that is not blank, or a rule whose effect is not blank and is none of
-   `ALLOW`, `DENY`, `NOT_APPLICABLE`, and `USE_FILTER_CONDITION`, fails the tenant's candidate snapshot
-   (`Export.Failed`) and keeps the previous snapshot. So does a `type` of a set, a `status` of a nested set, or a
-   `ruleType` of a rule that is not blank and that legacy does not know: legacy, by its source code, then answers every
-   request with an error. A condition or a target that is not blank and does not parse, such as `resource.a ==`, is read
-   into the tree as an unsupported form, which rejects the candidate and keeps the previous snapshot too. Such text does
-   not reject the candidate in an isolated node or in a set that legacy never evaluates, whose targets ADR-0100 R15
-   decides. An `iterate` whose `foreach` or combining algorithm legacy cannot evaluate is read, and makes its set one
-   that legacy never evaluates, as ADR-0100 defines it. The Rego generator and the evaluator rely on these invariants
-   and carry no fallback rule such as "the first declaration wins".
-3. **Text is normalized once, in the reader.** A whole condition equal to `true` or `false`, ignoring ASCII case and
-   the characters up to U+0020 around it, which Java's `String.trim` removes, becomes a constant node. A condition that
-   is blank after that trim isolates its node under ADR-0100 R13; every other condition is parsed into the tree. The
-   Rego generator never reads the text of a condition. The legacy PDP compares the text before trimming it, so
-   trimming is a difference from legacy and is recorded under rule 5: PAP 6.1.6 stores the trimmed text, but an older
-   PAP stored it as written.
-4. **The reader carries no semantics.** It keeps values, paths, and absent fields as written. What they mean belongs to
-   ADR-0082 for jsonPath, ADR-0083 for values, and the Rego generator for everything else, such as an absent combining
-   algorithm, an absent effect, or the effects `NOT_APPLICABLE` and `USE_FILTER_CONDITION`.
-5. **Every difference from legacy at this boundary is documented.** Where the reader is stricter or narrower than
-   legacy, the doc comment of `FromRegular`, or of the tree node the difference produces, states what the reader does
-   and what legacy does, and a test pins what the reader does.
+  - a policy set: `tenantId`, `policySetId`, `name`, `type`, `domain`, `component`, `status`, `target`,
+    `combiningAlgorithm`, `iterate` with `foreach` and `combiningAlgorithm`, `policies`, `policySets`, and
+    `externalId`;
+  - a policy: `tenantId`, `policyId`, `name`, `target`, `combiningAlgorithm`, and `rules`;
+  - a rule: `tenantId`, `ruleId`, `name`, `ruleType`, `target`, `condition`, `effect`, `rsqlPredicate`,
+    `sqlPredicate`, `mongodbPredicate`, `predicate`, and `customPredicate` with `predicate` and `params`;
+  - a PIP declaration: `tenantId`, `name`, `pipType`, `type`, `domain`, `url`, `httpMethod`, `header`, `claim`,
+    `beanName`, `jsonPath`, `resourceType`, `defaultValue`, `headers`, `requestAttributes`, `productMapping`,
+    `customMapping`, `cacheable`, and `cachePeriod`.
+
+  A field legacy stores that no decision reads is known, and the reader skips it: `description` and `deprecated`
+  everywhere, `uiTarget` on a set, a policy, and a rule, `previousStatus` on a set, and `uiCondition` on a rule. The
+  agent defines no input field of its own, except fields that an ADR adds as an explicit extension of the contract
+  (today the PIP request and response extension); that ADR lists them, and they are never inferred. Changing either
+  list takes a change to this record. The reader drops an unknown key, as the PAP does, and lists it in
+  `Export.Dropped`.
+- **R2** (`translate`). Legacy invariants are checked once, when the export is read. A top-level set that ADR-0100 R14
+  drops is left out before every check of this rule. A top-level set or a PIP declaration without a usable `tenantId`
+  belongs to no tree and is reported in `Export.Orphans`. A nested element without `tenantId` takes the tenant of its
+  top-level set. Where the export breaks the tenant properties above, the reader isolates the damaged element, and the
+  tenant keeps the rest of its tree. A top-level set that holds an element of another tenant, or whose `policySetId` the
+  tenant has more than once with top-level sets that differ in any field, becomes an isolated set, which holds nothing
+  but the target that ADR-0100 R15 gives it, and whose decision is an unknown value of ADR-0098. A PIP name that the
+  tenant declares more than once, with declarations that differ in any field, becomes an isolated declaration, which a
+  condition reads as a failed PIP. Where all the declarations of a PIP name of any type, or all the top-level sets with
+  one `policySetId`, are identical in every field, the reader keeps one of them and does not isolate it for the repeat.
+  Where a MAPPING PIP is isolated, `subject.permissions` is a failed value of ADR-0098, where legacy joins the grants of
+  the declarations: this is a narrowing departure. Where one of the declarations of an isolated PIP name is a
+  PERMISSION_SCOPE PIP, the read of the permission scope fails under ADR-0098 R23, whatever the order of the
+  declarations in the export, and also where the tenant has a PERMISSION_SCOPE PIP under another name that it declares
+  once. This is a narrowing departure too, except in the case of ADR-0098 R12 item 2. An isolated name with no
+  PERMISSION_SCOPE PIP among its declarations does not affect the permission scope. Each isolation, and each repeat of
+  which the reader keeps one, is listed in `Export.Dropped`. An element the reader cannot read, such as a policy or a
+  set with an unknown combining algorithm that is not blank, or a rule whose effect is not blank and is none of `ALLOW`,
+  `DENY`, `NOT_APPLICABLE`, and `USE_FILTER_CONDITION`, fails the tenant's candidate snapshot (`Export.Failed`) and
+  keeps the previous snapshot. So does a `type` of a set, a `status` of a nested set, or a `ruleType` of a rule that is
+  not blank and that legacy does not know: legacy, by its source code, then answers every request with an error. A
+  condition or a target that is not blank and does not parse, such as `resource.a ==`, is read into the tree as an
+  unsupported form, which rejects the candidate and keeps the previous snapshot too. None of these faults rejects the
+  candidate inside an isolated node or a set that legacy never evaluates: ADR-0100 R15 decides them there. An `iterate`
+  whose `foreach` or combining algorithm legacy cannot evaluate is read, and makes its set one that legacy never
+  evaluates, as ADR-0100 defines it. The Rego generator and the evaluator rely on these invariants and carry no fallback
+  rule such as "the first declaration wins".
+- **R3** (`translate`). Text is normalized once, in the reader. A whole condition or a whole target equal to `true` or
+  `false`, ignoring ASCII case and the characters up to U+0020 around it, which Java's `String.trim` removes, becomes a
+  constant node. One that is blank after that trim isolates its node under ADR-0100 R13; every other one is parsed into
+  the tree. The Rego generator never reads the text of a condition or a target. The legacy PDP compares the text before
+  trimming it, so by its source code it answers 500 to each request that evaluates the condition `true` with a space
+  before it, where the agent decides the request. This departure allows more under ADR-0097 R5, and so does the same
+  reading of a target if legacy fails there. PAP 6.1.6 stores the trimmed text, so only an older PAP stored such a
+  condition.
+- **R4** (`translate`). The reader carries no semantics. It keeps values, paths, and absent fields as written. What they
+  mean belongs to ADR-0082 for jsonPath, ADR-0083 for values, and the Rego generator for everything else, such as an
+  absent combining algorithm, an absent effect, or the effects `NOT_APPLICABLE` and `USE_FILTER_CONDITION`.
+- **R5** (`translate`). Every difference from legacy at this boundary is documented. Where the reader is stricter or
+  narrower than legacy, the doc comment of `FromRegular`, or of the tree node the difference produces, states what the
+  reader does and what legacy does, and a test pins what the reader does.
 
 ### Justification
 
-The PAP's storage keeps the invariants of rule 2, and the export breaks them only where a tenant has a customization.
+The PAP's storage keeps the invariants of R2, and the export breaks them only where a tenant has a customization.
 Isolating the damaged element confines that defect to the requests the element can affect. Without the checks, each
 consumer of the tree needs its own answer for a duplicate name or a foreign tenant, and those answers drift apart.
 Identical copies leave nothing to choose: whichever is the tenant's own decides alike, so keeping one gives no access
@@ -155,11 +161,11 @@ We considered four alternatives:
   the production rules that carry one. The reader of simplified policies, the policy admin stub, and the parity
   fixtures stop using `querydslPredicate`.
 - `internal/policyir` drops the field `querydslPredicate` and the unsupported finding for it. It isolates a repeated PIP
-  name and a damaged top-level set as rule 2 says, instead of dropping the second declaration or failing the tenant, and
+  name and a damaged top-level set as R2 says, instead of dropping the second declaration or failing the tenant, and
   keeps one of identical copies. It keeps reporting a top-level set or a PIP declaration without a usable tenant in
   `Export.Orphans`; legacy never exports one, so only a hand-made input reaches that path. It lists every unknown key it
   drops in `Export.Dropped`, maps `externalId`, `cacheable`, and `cachePeriod` as written, and trims a constant
-  condition as rule 3 says.
-- New questions about legacy input go to rule 1 or rule 2 first.
+  condition as R3 says.
+- New questions about legacy input go to R1 or R2 first.
 - The runtime reader `internal/acconfig` is replaced by `internal/policyir` once the Rego generator reads the tree.
-  Until then, the runtime reader follows rule 1 for predicate fields.
+  Until then, the runtime reader follows R1 for predicate fields.

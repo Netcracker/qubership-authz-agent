@@ -46,12 +46,14 @@ answer of more than 1200 entries, for an entry of more than nine values, or for 
 
 - **Source**: as ADR-0098 defines it.
 - **Entry**: one element of the list that a PIP or the entitlements service returns, one permission that the tenant's
-  MAPPING tables grant to the subject, or one policy in the answer of the permission scope service.
+  MAPPING tables grant to the subject, or one policy in the answer of the permission scope service. Where a PIP returns
+  an object, each element of each list that no other list contains is an entry, so `{"ids": ["a", "b"]}` has two. An
+  answer without a list is one entry.
 - **Values of an entry**: the IDs that a policy of the permission scope service lists, or the strings, numbers,
   booleans, and `null`s that any other entry holds at every level of nesting.
-- **Decision time**: the median, over repeated runs of a request on two CPUs, of the time from the moment the agent has
-  read the body of the request to the moment it starts to write the answer, without the time in which the request only
-  waits for the answers of sources.
+- **Decision time**: the median, over repeated runs of a request in a process that uses at most two CPUs at a time, of
+  the time from the moment the agent has read the body of the request to the moment it starts to write the answer,
+  without the time in which the request only waits for the answers of sources.
 - **Bulk request**: a request to `check/resource/bulk` or `check/resource/bulk/operations`. Every other decision request
   is a **single request**.
 - **Regular request**: a request with at most 50 items, counted as ADR-0097 R12 counts them, where each condition reads
@@ -63,11 +65,13 @@ answer of more than 1200 entries, for an entry of more than nine values, or for 
 ### Rules
 
 - **R1** (`translate`, `handler`). The decision time of a regular request is at most 5 ms.
-- **R2** (`translate`, `handler`). The decision time of a large request is at most 50 ms for a single request and at most
-  120 ms for a bulk request.
+- **R2** (`translate`, `handler`). The decision time of a large request is at most 50 ms for a single request and at
+  most 120 ms for a bulk request.
 - **R3** (`translate`, `handler`). A request that is neither regular nor large has no latency target.
-- **R4** (`translate`, `handler`). A miss of R2 does not block the merge of a change. A miss of R1 blocks it, except for
-  a form of policy or request that a Negative of this record or `AGENTS.md` names as a known limit.
+- **R4** (`translate`, `handler`). A miss of R2 does not block the merge of a change. A miss of R1 blocks the merge of a
+  change that introduces it, or that makes the decision time of a request that already misses R1 longer. Both are found
+  by runs of the change and of its merge base on one machine. The exception is a form of policy or request that a
+  Negative of this record or `AGENTS.md` names as a known limit: its miss does not block.
 
 ### Justification
 
@@ -85,8 +89,8 @@ its own. A list counts as long above the 50 elements that a source may give in a
 the values of an entry too, and the largest entry in the table of the Context holds nine IDs, so the owner decided on
 2026-12-28 that a request with a larger entry gets no target (R3).
 
-The owner does not want to hold a merge, or to spend much work, on rare cases (R4). A simple fix is still worth making
-at once.
+The owner does not want to hold a merge, or to spend much work, on rare cases, and decided on 2026-12-28 that a change
+does not answer for a miss that it did not cause (R4). A simple fix is still worth making at once.
 
 These targets do not relax any limit on the size of an input. The limits of ADR-0098 R19 and ADR-0098 R20 still bound
 the memory of an answer over 1200 entries, which has no latency target (R3).

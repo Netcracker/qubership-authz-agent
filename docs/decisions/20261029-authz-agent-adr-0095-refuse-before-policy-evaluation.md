@@ -52,8 +52,8 @@ token in `Authorization`:
 
 The goldens do not show why the answers differ: the tokens differ in their signer and in other claims, and no golden
 asks for the second token a policy whose condition does not read the subject. No golden records a claim that is a
-number, a boolean, or an object, a list with a `null`, a list, or an object among its elements, or a token in
-`Authorization` whose claim is a string.
+number, a boolean, or an object, a list with a `null`, a list, or an object among its elements, a token whose
+`realm_access` is not an object, or a token in `Authorization` whose claim is a string.
 
 Policies read the identifier of the subject from the claim `sub`, which RFC 7519 defines as a string. Legacy evaluates
 the policies for an `Incoming-Token` whose `sub` is a list or a number. For a list, `subject.id` and `subject.name` are
@@ -67,20 +67,20 @@ is not `null` (`ic72-sub-number/`). With an absent `sub` or one that is `null`, 
 ## Decision
 
 We will run the checks of a request in one order before policy evaluation, the parsing of its body included. A refusal
-there has an empty response body, and its reason code goes to the audit and a metric. A request body that the agent
-cannot accept gets a 400 with a message instead.
+there has an empty response body, and its reason code goes to the audit and a metric. A request whose parameters or body
+the agent cannot accept gets a 400 with a message instead, or a 413 where the body is too large.
 
 ### Terms
 
 - **Refusal**: the end of a check request before policy evaluation, with a status and a reason code of R16. A token can
-  be refused without a refusal of the request, as R3 states. The 400 of a body that R22 refuses has a message and no
-  reason code, so it is not a refusal in this sense.
+  be refused without a refusal of the request, as R3 states. The 400 and the 413 of R22 have no reason code, so they are
+  not refusals in this sense.
 
 ### Rules
 
 #### The steps before policy evaluation
 
-- **R1** (`handler`). The agent runs these steps in this order, and parses the body where R22 states:
+- **R1** (`handler`). The agent runs these steps in this order, and checks the parameters and the body where R22 states:
   1. Read and verify the token in `Authorization`: ADR-0092 R1, the checks of ADR-0091, ADR-0094, and ADR-0104,
      ADR-0095 R19, and ADR-0095 R21.
   2. Verify the token in `Incoming-Token`: the checks of ADR-0091, ADR-0094, and ADR-0104, ADR-0095 R19, and
@@ -90,16 +90,21 @@ cannot accept gets a 400 with a message instead.
   5. Refuse a request that ADR-0093 R22 item 2 names, and evaluate the policies of that tenant for every other one,
      except where R5, R18, or R20 gives a denial instead.
 - **R2** (`handler`). A refusal in step 1 is a 401, or a 503 for `TOKEN_KEYS_UNAVAILABLE`.
-- **R22** (`handler`). The agent decompresses the body of the request, where `Content-Encoding` names a coding such as
-  `gzip`, and parses it after step 1 of R1 and before step 2. A request that step 1 refuses gets the refusal of R2
-  whatever its body holds. The agent refuses a body with 400 under ADR-0097 R12, ADR-0097 R13, or ADR-0097 R14, and
-  where legacy answers 400 to it whatever the policies hold, such as a body of a route other than `check/filter` with no
-  value in `type`, `operation`, or `operations` (`rp44-088`, `g75-types-bulk`), or a bulk body with two items of one
-  `id`. A request that passes step 1 and whose body the agent refuses in one of these ways gets that 400, and no later
-  step runs, whatever that step would answer, such as a 503, a 403, or the denial of every resource. No later step runs
-  either where the agent refuses the body because it cannot decompress it or because the decompressed body is over a
-  limit; this rule does not state the status of that refusal. A body that the HTTP server refuses for the size in which
-  it arrives is refused before step 1.
+- **R22** (`handler`). The agent checks the parameters and the body of the request after step 1 of R1 and before
+  step 2. A request that step 1 refuses gets the refusal of R2 whatever its parameters and its body hold. A request that
+  passes step 1 and that this rule refuses gets the status of its item, and no later step runs, whatever that step would
+  answer, such as a 503, a 403, or the denial of every resource:
+  1. 400 with a message under ADR-0097 R12, ADR-0097 R13, or ADR-0097 R14, and where legacy answers 400 to the request
+     whatever the policies hold, such as a request to `check/filter` without `resourceType`, a body of another route
+     with no value in `type`, `operation`, or `operations` (`rp44-088`, `g75-types-bulk`), or a bulk body with two items
+     of one `id`;
+  2. 400 with a message where the agent cannot decompress the body, whose `Content-Encoding` names a coding such as
+     `gzip`;
+  3. 413 where the body, as it arrives or decompressed, is over a limit. A body that the HTTP server refuses for the
+     size in which it arrives gets the 413 before step 1.
+
+  The agent reads no body of a request to `check/filter`. The 400 of ADR-0098 R25 and of ADR-0083 R13 comes from the
+  evaluation in step 5, so a request that R5, R18, or R20 answers instead of the evaluation does not get it.
 - **R3** (`handler`). A failure in step 2 does not end the request: R18 gives its answer in step 5. The exception is
   `TOKEN_KEYS_UNAVAILABLE`, which ends the request with a 503, because the tenant of step 3 cannot be known.
 - **R18** (`handler`). In step 5, a request that is not refused and whose `Incoming-Token` failed in step 2 with a
@@ -120,10 +125,11 @@ cannot accept gets a 400 with a message instead.
 #### The roles of a token
 
 - **R19** (`verify`, `handler`). A token in `Authorization` or in `Incoming-Token` fails with `TOKEN_ROLES_INVALID` when
-  its claim `realm_access.roles` is a string, a number, a boolean, or an object, or a list with a `null`, a list, or an
-  object among its elements. A missing claim, a claim whose value is `null`, and a list without such an element pass
-  this check. A token in `Authorization` that fails it is refused under R2, and a request whose `Incoming-Token` fails
-  it gets the denial of R18. The check is a narrowing departure under ADR-0097 R6.
+  its claim `realm_access` is present, is not `null`, and is not an object, or when `realm_access.roles` is a string, a
+  number, a boolean, or an object, or a list with a `null`, a list, or an object among its elements. A `realm_access` or
+  a `realm_access.roles` that is missing or `null`, and a list without such an element, pass this check. A token in
+  `Authorization` that fails it is refused under R2, and a request whose `Incoming-Token` fails it gets the denial of
+  R18. The check is a narrowing departure under ADR-0097 R6.
 
 #### The subject of a token
 
@@ -150,7 +156,7 @@ cannot accept gets a 400 with a message instead.
   of an unverified token.
 - **R17** (`handler`). An audit record or a CEF event names the source of a token only as ADR-0091 R74 allows.
 - **R14** (`handler`). A refusal writes one line in the application log, which has no stack trace and is not an error.
-- **R15** (`handler`). `api/openapi.yaml` drops the body of a 401 and documents the 403 and the 503.
+- **R15** (`handler`). `api/openapi.yaml` drops the body of a 401 and documents the 403, the 413, and the 503.
 
 #### The reason codes
 
@@ -187,8 +193,8 @@ Terms define it, so the translator still needs a branch for it.
 
 The owner decided on 2026-12-26 that the token in `Authorization` comes before the body, so the agent parses no body of
 a caller whose token it did not verify, and that the body comes before every other step, so a body that R22 refuses gets
-the same 400 whatever the user token and the tenant are. The 400 of ADR-0098 R25 and ADR-0083 R13 depends on a condition
-that reads the value, so it belongs to step 5 (R22).
+the same answer whatever the user token and the tenant are. The owner decided the same for the parameters on 2026-12-28.
+The 400 of ADR-0098 R25 and ADR-0083 R13 depends on what the evaluation reads, so it belongs to step 5 (R22).
 
 The reason of a refusal stays where an operator looks, under the `X-Request-Id` (R9, R10). The `WWW-Authenticate` of a
 401 reveals nothing beyond the status (R8). The rate limit keeps a stream of invented tokens from writing one event per
@@ -204,10 +210,10 @@ A `tenant-id` that is not a string states a tenant the agent cannot read. Readin
 reach a tenant that the issuer did not name. Two such values are not compared, because neither names a tenant that the
 caller could belong to (R20).
 
-A string, a number, a boolean, or an object in `realm_access.roles`, or a `null`, a list, or an object among its
-elements, does not come from the default mapper of Keycloak but from a token built by hand or from a broken protocol
-mapper, so no project can rely on how legacy evaluates it (R19). R19 covers both kinds of ADR-0104 R22: the translator
-can drop these forms only if no kind of token brings them into policy evaluation.
+A `realm_access` that is not an object, a string, a number, a boolean, or an object in `realm_access.roles`, or a
+`null`, a list, or an object among its elements, does not come from the default mapper of Keycloak but from a token
+built by hand or from a broken protocol mapper, so no project can rely on how legacy evaluates it (R19). R19 covers both
+kinds of ADR-0104 R22: the translator can drop these forms only if no kind of token brings them into policy evaluation.
 
 Keeping these forms makes the translator build, for each target over the roles, a branch where that target is unknown,
 whether or not such a token ever arrives, and more branches for a node with two or more such targets. On 1113 real
@@ -263,8 +269,9 @@ Negative:
   reads the claims of any token that decodes and decides by them. The goldens
   `check-resource-v1-outcome/regular/it72-signed/`, `it72-alg-none/`, `it72-expired/`, `it72-future/`, and
   `it72-foreign-iss/` record the legacy answer.
-- A token in either header whose `realm_access.roles` has a form that R19 does not accept is refused, or the request
-  denied, where legacy allows a resource for one of the two recorded kinds of `Incoming-Token` whose claim is a string.
+- A token in either header whose `realm_access` or `realm_access.roles` has a form that R19 does not accept is refused,
+  or the request denied, where legacy allows a resource for one of the two recorded kinds of `Incoming-Token` whose
+  claim is a string.
 - A token in either header whose `sub` is a number, a boolean, a list, or an object is refused, or the request denied
   (R21). In legacy, a rule for subjects without an identifier allows a token whose `sub` is a list
   (`check-resource-v1-outcome/regular/ic72-sub-array/id-is-null-a-n`).

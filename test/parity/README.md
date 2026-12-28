@@ -132,8 +132,9 @@ applies:
   entry, even if an issue reports it, and an existing entry is not updated to
   it.
 
-Do not edit a golden file to match the agent: the goldens are the record of
-what the legacy service did, not a living test spec.
+Do not edit a golden file: the goldens are the record of what the legacy
+service did, not a living test spec. The agent's answer goes into the entry
+(ADR-0097 R10).
 
 ## Directory layout
 

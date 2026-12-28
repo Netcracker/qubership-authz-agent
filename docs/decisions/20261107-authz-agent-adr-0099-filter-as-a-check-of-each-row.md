@@ -66,11 +66,11 @@ predicate of each rule as its condition on the row, and narrow that set where a 
   can be DENY, so a node with such a decision of its own is a node that can deny, and so is a policy or a set that such
   a child can make deny. The values of the request are known, and in `check/filter` the attributes of the resource are
   unknown. A DENY rule whose condition is not false for the subject, and a policy or a set with the algorithm
-  `DENY_UNLESS_PERMIT` whose children do not allow every row, are such nodes. A DENY rule whose condition is false for
-  the subject, and a `DENY_UNLESS_PERMIT` node with a child that allows every row, are not. An ALLOW rule whose
-  condition can stay unknown through a failed value is such a node under ADR-0098 R11, and so is a policy or a set with
-  such a node, whose own target is not false on this request, among its children. Any other node can only allow or not
-  apply.
+  `DENY_UNLESS_PERMIT` whose children do not allow every row, are such nodes. An ALLOW rule whose condition can stay
+  unknown through a failed value is one too, under ADR-0098 R11, and so is a policy or a set with such a rule below it
+  where neither the target of the rule nor a target between the two is false on this request. A DENY rule whose
+  condition is false for the subject is not, and neither is a `DENY_UNLESS_PERMIT` node with a child that allows every
+  row, unless a rule below it makes it one under ADR-0098 R11. Any other node can only allow or not apply.
 - **Target of a simplified policy**: its resource type, its operation, and its roles.
 - **Unknown target**: a target that is neither true nor false, under ADR-0098 R1, on the request or on a row: it reads
   an attribute of the resource during `check/filter`, or another unknown value of ADR-0098.
@@ -89,9 +89,9 @@ predicate of each rule as its condition on the row, and narrow that set where a 
 
 - **R1** (`translate`). The rows that a `check/filter` answer admits are the rows that `check/resource` would allow for
   the same subject and operation, where the predicate of each rule is its condition on the row. ADR-0099 R3, for a
-  condition that stays unknown, ADR-0099 R5, ADR-0099 R6, ADR-0099 R9, ADR-0099 R12, ADR-0099 R16, and ADR-0098 R23 are
-  the exceptions. ADR-0098 R11 gives the rows of a rule whose condition stays unknown through a failed value, and its
-  item 2 names the rows that the filter admits although `check/resource` denies them.
+  condition that stays unknown, ADR-0099 R5, ADR-0099 R6, ADR-0099 R9, ADR-0099 R12, ADR-0099 R16, ADR-0098 R11, and
+  ADR-0098 R23 are the exceptions. ADR-0098 R11 item 2 also names the rows that the filter admits although
+  `check/resource` denies them.
 - **R2** (`translate`). With A the allowed rows and D the denied rows of the children of a node, the node gets these
   sets:
 
@@ -116,29 +116,22 @@ predicate of each rule as its condition on the row, and narrow that set where a 
   | unknown through another unknown value of ADR-0098, with or without attributes of the resource | an ALLOW rule: no rows; a DENY rule: denied rows that are unknown | an ALLOW rule: no rows; a DENY rule: denied rows that are unknown |
 
   A rule with a predicate whose condition is false for the subject gives no rows, even where legacy returns its
-  predicate. R9 gives its rows to a rule whose target is an unknown target, and ADR-0098 R11 to a rule whose condition
-  stays unknown because of a failed value. A condition that holds a failed value and that ADR-0098 R1 settles without
-  it, such as an `OR` with a true operand, gets its row here.
+  predicate. R9 gives its rows to a rule whose target is an unknown target, and ADR-0098 R11 gives the answer where a
+  condition stays unknown because of a failed value. A condition that holds a failed value and that ADR-0098 R1 settles
+  without it, such as an `OR` with a true operand, gets its row here.
 
   The result of `subject allowed` or `subject denied` that item 4 of the unknown values of ADR-0098 makes unknown is
   itself another unknown value of ADR-0098, also where the decision that it reads depends only on attributes of the
   resource. So is a value of item 11, although the PIP depends on the row. A condition that is unknown through such a
   result or such a value is therefore never "unknown only through attributes of the resource", in the table and in
   R9 item 1.
-- **R9** (`translate`). In `check/filter`, a rule, a policy, or a set whose target is an unknown target gets its rows
-  as follows, whatever made the target unknown:
+- **R9** (`translate`). In `check/filter`, where ADR-0098 R11 does not give the answer, a rule, a policy, or a set whose
+  target is an unknown target gets its rows as follows, whatever made the target unknown:
   1. a DENY rule with a predicate keeps it where the condition of the rule is true, or is unknown only through
      attributes of the resource, and the predicate holds no placeholder whose value the agent could not read (R6): the
      rule gets the rows of its predicate as denied rows and no allowed rows;
-  2. a node that item 1 does not cover, and that can deny only through rules whose condition depends on a failed value,
-     gets no allowed rows; its denied rows are the rows that ADR-0098 R11 item 2 denies through those rules, and, for
-     each of those rules that is a DENY rule, also the rows on which its condition is true;
-  3. any other node that can deny gets denied rows that are unknown and no allowed rows;
-  4. a node that cannot deny is not applicable to any row.
-
-  An ALLOW rule whose condition depends on a failed value denies under ADR-0098 R11. Such a rule, and a node with
-  such a rule below it, are therefore nodes that can deny, in `check/filter` under this rule and in `check/resource`
-  under R10.
+  2. any other node that can deny gets denied rows that are unknown and no allowed rows;
+  3. a node that cannot deny is not applicable to any row.
 - **R10** (`translate`). In `check/resource`, a rule, a policy, or a set whose target is an unknown target on the
   resource gives DENY if it is a node that can deny, and is not applicable otherwise. ADR-0098 R11 and ADR-0098 R23 are
   the exceptions: a resource that one of them denies stays denied, whatever this rule gives the node and whatever its
@@ -172,9 +165,8 @@ predicate of each rule as its condition on the row, and narrow that set where a 
   rule that holds it. A placeholder that reads one of these is a placeholder whose value the agent could not read too:
   - a GENERAL or FILTERED PIP that the agent does not call because the request names an anonymous subject, although
     ADR-0098 R27 gives a comparison over that PIP a result;
-  - `subject.id` of a subject that has no id, such as that of an M2M token without the claim `client_id`
-    (`c72-service-id-filter`, request `filter-as-m2m`). An anonymous subject whose token has a `sub` has an id, and the
-    agent substitutes it;
+  - `subject.id` of a subject that has no id, such as that of an M2M token without the claim `client_id`. An anonymous
+    subject whose token has a `sub` has an id, and the agent substitutes it;
   - `subject.permissionScope.<key>` in a pass whose grant does not hold the key, although ADR-0083 R18 gives a
     comparison over that key a result (`r35gaps-filter-scope-key-the-grant-lacks`);
   - a value of item 11 of the unknown values of ADR-0098.
@@ -199,20 +191,27 @@ predicate of each rule as its condition on the row, and narrow that set where a 
 
 - **R7** (`translate`). The text of a predicate is the legacy text of ADR-0097 R7, with these changes of meaning:
   1. In mongodb, the agent always wraps a group of DENY predicates in `$and`.
-  2. The negation of a DENY predicate writes the correct opposite of every operator and of every connective, such as `;`
-     as `,`, with parentheses where the precedence of the dialect needs them, and keeps the legacy text wherever legacy
-     writes the correct opposite, such as `=gt=` as `=le=`, `$lt` as `$gte`, or `=in=` as `=out=`. Where legacy writes a
-     wrong one, the agent writes the correct one. The goldens of the parity suite record these: legacy leaves the
-     mongodb `$gt` as `$gt` and writes `$lte` as `$gtee`, writes the RSQL `<=` and `>=` as `>==` and `<==`, and replaces
-     an operator inside a quoted value as well, so `a>"x==y"` becomes `a<="x!=y"`. The agent negates `$gt` as `$lte`,
-     `$lte` as `$gt`, `<=` as `>`, `>=` as `<`, and `a>"x==y"` as `a<="x==y"`. It negates the RSQL `a==1;b==2,c==3` as
+  2. The agent negates the template of a DENY predicate before it substitutes the values (R13), so an operator or a
+     connective inside a value stays as it is: `a==${subject.h}` with the value `1",b=="2` gives `a!="1",b=="2"`. The
+     negation writes the correct opposite of every operator and of every connective, such as `;` as `,`, with
+     parentheses where the precedence of the dialect needs them, and keeps the legacy text wherever legacy writes the
+     correct opposite, such as `=gt=` as `=le=`, `$lt` as `$gte`, or `=in=` as `=out=`. Where legacy writes a wrong one,
+     the agent writes the correct one. The goldens of the parity suite record these: legacy leaves the mongodb `$gt` as
+     `$gt` and writes `$lte` as `$gtee`, writes the RSQL `<=` and `>=` as `>==` and `<==`, and replaces an operator
+     inside a quoted value as well, so `a>"x==y"` becomes `a<="x!=y"`. The agent negates `$gt` as `$lte`, `$lte` as
+     `$gt`, `<=` as `>`, `>=` as `<`, and `a>"x==y"` as `a<="x==y"`. It negates the RSQL `a==1;b==2,c==3` as
      `(a!=1,b!=2);c!=3`, where legacy leaves out the parentheses (`fs69-c-d2r46-88a321f61d`). SQL and QueryDSL negate by
      wrapping, `NOT (...)` and `(...).not()`.
   3. A mongodb fragment that has no opposite operator, such as a bare value, is negated by wrapping it in `$nor`.
 - **R11** (`translate`). The text of a predicate depends only on the rule's template in that dialect and on the values
-  substituted into it under R13, not on the rule's condition. The agent does not check that a template selects the rows
-  on which the condition holds, and adds no guard to a negated predicate for a case where the two can differ, such as
-  a comparison that ignores case, a missing attribute, or a value of another type.
+  substituted into it under R13, not on the rule's condition. The author of the policies is responsible for the
+  agreement of the target, the condition, and the predicates of a rule, and of the predicates of different dialects with
+  each other. Examples of a disagreement are policies that allow every row in one dialect and deny every row in another,
+  and a DENY rule with a predicate in SQL alone. Apart from R5 and R15, the agent neither detects nor corrects one, and
+  the answer that follows from it is not a defect of the agent. So the agent adds no guard to a negated predicate for a
+  case where the condition and the template can differ, such as a comparison that ignores case, a missing attribute, or
+  a value of another type. A wrong negation, substitution, or combination of the predicates by the agent is a defect of
+  the agent.
 - **R13** (`translate`). The agent substitutes the value of a placeholder into the text of a predicate in every dialect
   without escaping any character of it: a quote, a separator, or an operator of the dialect inside the value stays in
   the text. The quotes and the form that surround a value, or stand for a value that is empty or that legacy does not
@@ -225,9 +224,7 @@ predicate of each rule as its condition on the row, and narrow that set where a 
   legacy writes the value of the requester (`ob75-filter-placeholders`, request `filter-as-a-user`). R8 names the
   departures of this rule that allow more.
 - **R14** (`translate`). The agent writes no text that it derives from the condition or the target of a rule, or from
-  the target of a policy or a set above it. Where the rows that ADR-0098 R11 item 2 denies depend on a comparison of
-  such a condition or target with an attribute of the resource, every dialect gets `null` for that subtraction, and the
-  answer follows R5.
+  the target of a policy or a set above it.
 - **R15** (`snapshot`). When a load brings a DENY rule that can empty the list, and the previous snapshot of the tenant
   did not hold the rule or the rule could not empty the list there, the agent writes one `WARN` line for the rule. The
   line names the tenant, the policy set, the policy, and the rule, and says that `check/filter` can answer `DENY`
@@ -267,9 +264,11 @@ predicate of each rule as its condition on the row, and narrow that set where a 
   allows more under ADR-0097 R5, and so are the rows that the text of R7 and R13 adds. The known forms are:
   1. a rule with a predicate whose condition is false for the subject gives no rows (R3), where legacy subtracts or adds
      its predicate;
-  2. a tree whose allowed rows are all rows gets `ALLOW` (R4), where legacy answers `USE_FILTER_CONDITION`, with every
-     predicate `null` (`deny-without-predicate-false-beside-a-predicate-under-permit-unless-deny`) or with the
-     predicates of ALLOW rules that restrict nothing under `PERMIT_UNLESS_DENY` (`d2r46-47b162e91c`);
+  2. an ALLOW rule without a predicate that allows all rows makes the predicates of the other ALLOW rules restrict
+     nothing (R2), where legacy keeps them (`t16-10`), and a tree whose allowed rows are all rows gets `ALLOW` (R4),
+     where legacy answers `USE_FILTER_CONDITION`, with every predicate `null`
+     (`deny-without-predicate-false-beside-a-predicate-under-permit-unless-deny`) or with the predicates of ALLOW rules
+     that restrict nothing under `PERMIT_UNLESS_DENY` (`d2r46-47b162e91c`);
   3. the corrected negation of a DENY predicate (R7), where the legacy negation selects other rows or is not a valid
      query;
   4. a placeholder inside a substituted value written as text (R13), where legacy substitutes it again;
@@ -277,7 +276,10 @@ predicate of each rule as its condition on the row, and narrow that set where a 
      as `resource.x == 'a' OR subject.roles CONTAINS 'R'` for a subject with the role `R`, where legacy stops at the
      comparison and leaves the rule out (`resource-or-subject-without-predicate-alone`);
   6. the value of the user that a `userId` names in place of the value of the requester (R13): the predicate
-     `owner==${subject.id}` admits the rows of the user, where legacy admits those of the requester.
+     `owner==${subject.id}` admits the rows of the user, where legacy admits those of the requester;
+  7. a subject without a `subject.id`, such as that of an M2M token without the claim `client_id`, gets the rows that
+     the policies allow (R1), where legacy answers `DENY` as soon as a rule contributes a predicate, also one without a
+     placeholder (`ax76-158-r30open-replace-without-effect-with-predicate`, request `filter-before`).
 
 ### Justification
 
@@ -339,8 +341,8 @@ target does not hold (R9).
 
 The predicate does not name every row the rule denies where the condition of the rule depends on a failed value. With
 the condition `subject.g == 'y' OR resource.a == 'n'`, the predicate `a==n`, and a failed `subject.g`, `check/resource`
-also denies the rows whose `a` is not `n`, because their condition is unknown (ADR-0098 R11). A filter that subtracted
-only the predicate would admit those rows, so such a rule does not keep its predicate (R9).
+also denies the rows whose `a` is not `n`, because their condition is unknown. A filter that subtracted only the
+predicate would admit those rows, so the answer is `DENY` (ADR-0098 R11).
 
 The legacy text of a DENY group in mongodb and of some negated operators changes which rows the query matches, so these
 are changes of meaning that ADR-0097 R7 allows. The pairs that legacy already writes correctly keep their text, because
@@ -349,10 +351,10 @@ an application may compare or parse it (R7).
 The author of a policy writes the condition and the template of a rule separately, in different languages, and they are
 evaluated by different rules. `==` in a condition ignores case and converts types, and a comparison in SQL, RSQL, or
 mongodb follows the collation and the column types of the application's store. The author knows the store and the
-consumer that reads the text, so keeping the template in step with the condition is the author's task (R11). The agent
-knows neither, so it writes no text of its own for the rows that ADR-0098 R11 denies through a failed value, which the
-condition describes and no template does. The owner decided on 2026-11-26 that the agent writes no text for such a
-subtraction (R14).
+consumer that reads the text, so keeping the target, the condition, and the templates of every dialect in step is the
+author's task, as the owner confirmed on 2026-12-28 (R11). The agent knows neither, so it writes no text of its own for
+the rows that a failed value denies, which the condition describes and no template does. The owner decided on 2026-11-26
+that the agent writes no such text (R14), and the filter answers `DENY` there (ADR-0098 R11).
 
 Each of the departures of R8 agrees with `check/resource`, and still admits rows that a project may never have seen in a
 legacy filter (R8).
@@ -390,19 +392,19 @@ legacy filter (R8).
   quotes around the placeholder, and some substitute a list that forms part of the syntax, so escaping would change the
   predicates they produce today. Failing the request on a value that holds a separator or an operator would refuse those
   templates.
-- **A13. Derive the text of the rows that ADR-0098 R11 denies from the condition, such as `a=="y"` for
+- **A13. Derive the text of the rows that a failed value denies from the condition, such as `a=="y"` for
   `resource.a == 'y'`.** Rejected by R14: the text compares by the rules of the store, and an RSQL text also by those of
   its consumer, so where another rule allows a row, the text can admit it although `check/resource` denies it. With
-  `subject.x == 'v' AND resource.a == 'y'` and a failed `subject.x`, ADR-0098 R11 denies every row whose `a` equals `y`
-  ignoring case, and in a store that compares case-sensitively the text `a=="y"` misses `{"a":"Y"}`. With
-  `subject.x == 'v' AND resource.a != 'y*'` and a failed `subject.x`, ADR-0098 R11 denies every row whose `a` differs
-  from `y*` ignoring case, and at a consumer that reads `*` as a pattern the text `a!="y*"` misses `{"a":"yes"}`. Legacy
-  writes no text derived from a condition, so ADR-0097 R6 would require a rule for it, and that rule would have to
-  accept such rows against R1 and R5.
-- **A14. Derive that text only where it admits fewer rows than the rows ADR-0098 R11 leaves to the rest of the tree,
-  such as `a=="y"` for `subject.x == 'v' OR resource.a == 'y'` in a store that compares case-sensitively.** Rejected by
-  R14: a store whose collation ignores accents or trailing spaces matches rows that `==` does not, because `==` folds
-  only case, so the text can still admit a row that `check/resource` denies.
+  `subject.x == 'v' AND resource.a == 'y'` and a failed `subject.x`, `check/resource` denies every row whose `a` equals
+  `y` ignoring case, and in a store that compares case-sensitively the text `a=="y"` misses `{"a":"Y"}`. With
+  `subject.x == 'v' AND resource.a != 'y*'` and a failed `subject.x`, `check/resource` denies every row whose `a`
+  differs from `y*` ignoring case, and at a consumer that reads `*` as a pattern the text `a!="y*"` misses
+  `{"a":"yes"}`. Legacy writes no text derived from a condition, so ADR-0097 R6 would require a rule for it, and that
+  rule would have to accept such rows against R1 and R5.
+- **A14. Derive that text only where it admits fewer rows than the rows that the failed value does not deny, such as
+  `a=="y"` for `subject.x == 'v' OR resource.a == 'y'` in a store that compares case-sensitively.** Rejected by R14: a
+  store whose collation ignores accents or trailing spaces matches rows that `==` does not, because `==` folds only
+  case, so the text can still admit a row that `check/resource` denies.
 
 ## Consequences
 
@@ -415,6 +417,8 @@ Negative:
 - A DENY rule without a predicate next to a condition on the resource, under `DENY_OVERRIDES` or `PERMIT_UNLESS_DENY`,
   makes the answer `DENY`, where legacy returns the ALLOW predicate (R5). An application that lists rows of such a
   resource type gets an empty list until the author gives the rule a predicate, and the load names the rule (R15).
+- An M2M token without the claim `client_id` lists rows wherever the policies allow them, where legacy answers `DENY` as
+  soon as a rule contributes a predicate (R8 item 7).
 - A DENY rule whose condition reads a PIP with `${resource.id}` in its `requestAttributes` makes the answer `DENY` under
   the same algorithms, also where the rule has a predicate, and an ALLOW rule with such a condition gives no rows
   (ADR-0098 R31, ADR-0099 R3). Legacy decides by the answer of the PIP for `null`.
@@ -449,15 +453,13 @@ Negative:
   in the filter and the agent writes `a=in=("${subject.id}")`. The parity case `regular/id44-template-0/filter` of
   `check-filter-v1-outcome` records the legacy answer; `id44-template-1` (`$${...}`) and `id44-template-2`
   (`${...:-d}`) answer the same in both.
-- A filter in which ADR-0098 R11 denies the rows of a condition that reads both a failed value and an attribute of the
-  resource gets `null` in every dialect for that subtraction (R14), and R5 then decides the answer. The rows that
-  `check/resource` allows there are not admitted. The state lasts as long as the value is failed: during an outage of
-  its source, and on every request of a subject of the type `SERVICE` for a GENERAL or FILTERED PIP (ADR-0098 R28).
+- A filter with a condition that a failed value leaves unknown answers `DENY` (ADR-0098 R11), also for the rows that
+  `check/resource` allows there, such as the rows with `a` equal to `y` for `subject.x == 'v' OR resource.a == 'y'`. The
+  state lasts as long as the value is failed: during an outage of its source, and on every request of a subject of the
+  type `SERVICE` for a GENERAL or FILTERED PIP (ADR-0098 R28).
 
 Follow-ups:
 
-- A warning at load time for a DENY rule whose template and condition visibly differ, such as a case-sensitive
-  template for a `==` condition on a string, is left for a later change.
 - A page for policy authors that states how a value is substituted into each dialect, and that `customPredicate` is the
   form for a value a caller controls (R13), is #268.
 - An option of a policy set that turns on escaping of substituted values, off by default, is a compatible way to fix
