@@ -43,6 +43,11 @@ type renderedDoc struct {
 	Metadata map[string]any    `yaml:"metadata"`
 	Data     map[string]string `yaml:"data"`
 	Spec     struct {
+		Ports []struct {
+			Name       string `yaml:"name"`
+			Port       int    `yaml:"port"`
+			TargetPort any    `yaml:"targetPort"`
+		} `yaml:"ports"`
 		Template struct {
 			Metadata struct {
 				Annotations map[string]string `yaml:"annotations"`
@@ -1578,4 +1583,42 @@ func TestChart_ReadinessRealmsDistinctLimit(t *testing.T) {
 			t.Errorf("helm template error = %q, want substring %q", out, "1001 distinct realms")
 		}
 	})
+}
+
+// Verifies the production authz-policy-admin Service exposes strictly one port
+// (web on AUTHZ_POLICY_ADMIN_PORT -> same targetPort) and never exposes the
+// internal port 8181, parsed with yaml.v3 independent of field order or style.
+func TestChart_ServiceExposesOnlyPublicPort(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		overrides map[string]any
+		wantPort  int
+	}{
+		{"default_18090", nil, 18090},
+		{"custom_19090", map[string]any{"AUTHZ_POLICY_ADMIN_PORT": 19090}, 19090},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			docs, out, err := renderPolicyAdminChart(t, tc.overrides)
+			if err != nil {
+				t.Fatalf("helm template failed: %v\n%s", err, out)
+			}
+			var found bool
+			for _, d := range docs {
+				if d.Kind != "Service" {
+					continue
+				}
+				found = true
+				if len(d.Spec.Ports) != 1 {
+					t.Fatalf("Service spec.ports = %+v (len %d), want strictly 1 port", d.Spec.Ports, len(d.Spec.Ports))
+				}
+				p := d.Spec.Ports[0]
+				if p.Name != "web" || p.Port != tc.wantPort || p.TargetPort != tc.wantPort {
+					t.Errorf("Service port = %+v, want {Name:web Port:%d TargetPort:%d}", p, tc.wantPort, tc.wantPort)
+				}
+			}
+			if !found {
+				t.Fatal("rendered chart contains no Service")
+			}
+		})
+	}
 }

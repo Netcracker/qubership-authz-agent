@@ -1,14 +1,16 @@
 {{/*
-The labels every object of a part carries. The selectors keep the single
-label app: <name>, so the Makefile's deploy/<name> and a reader's
-kubectl -l app=<name> address a part by its Service name.
+The labels every object of a part carries. Most parts keep the single
+selector label app: <name>, so the Makefile's deploy/<name> and a reader's
+kubectl -l app=<name> address a part by its Service name. Exception: the
+opt-in policyAdminMetrics Service selects the external authz-policy-admin
+Pods by name: <targetName>, not by app: <name>.
 Takes a dict: root (the chart context), name, component.
 */}}
 {{- define "authz-test-stand.labels" -}}
-app: {{ .name }}
-app.kubernetes.io/name: {{ .name }}
+app: {{ .name | quote }}
+app.kubernetes.io/name: {{ .name | quote }}
 app.kubernetes.io/instance: {{ .root.Release.Name }}
-app.kubernetes.io/component: {{ .component }}
+app.kubernetes.io/component: {{ .component | quote }}
 app.kubernetes.io/part-of: authz-test-stand
 app.kubernetes.io/managed-by: {{ .root.Release.Service }}
 helm.sh/chart: {{ printf "%s-%s" .root.Chart.Name .root.Chart.Version | replace "+" "_" | trunc 63 | trimSuffix "-" }}

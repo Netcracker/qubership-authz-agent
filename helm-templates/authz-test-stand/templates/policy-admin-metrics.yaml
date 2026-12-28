@@ -1,0 +1,54 @@
+{{- $metrics := dict -}}
+{{- if hasKey .Values "policyAdminMetrics" -}}
+  {{- if not (kindIs "invalid" .Values.policyAdminMetrics) -}}
+    {{- if not (kindIs "map" .Values.policyAdminMetrics) -}}
+      {{- fail "policyAdminMetrics must be a map" -}}
+    {{- end -}}
+    {{- $metrics = .Values.policyAdminMetrics -}}
+  {{- end -}}
+{{- end -}}
+{{- $enabled := false -}}
+{{- if and (hasKey $metrics "enabled") (not (kindIs "invalid" $metrics.enabled)) -}}
+  {{- if not (kindIs "bool" $metrics.enabled) -}}
+    {{- fail "policyAdminMetrics.enabled must be a boolean" -}}
+  {{- end -}}
+  {{- $enabled = $metrics.enabled -}}
+{{- end -}}
+{{- if $enabled }}
+{{- $name := "authz-policy-admin-metrics" -}}
+{{- if and (hasKey $metrics "name") (not (kindIs "invalid" $metrics.name)) -}}
+  {{- if or (not (kindIs "string" $metrics.name)) (eq $metrics.name "") -}}
+    {{- fail "policyAdminMetrics.name must be a non-empty string" -}}
+  {{- end -}}
+  {{- if or (gt (len $metrics.name) 63) (not (regexMatch "^[a-z]([-a-z0-9]*[a-z0-9])?$" $metrics.name)) -}}
+    {{- fail "policyAdminMetrics.name must be a valid Kubernetes RFC 1035 DNS label (1-63 lowercase alphanumeric characters or '-', starting with a letter and ending with an alphanumeric character)" -}}
+  {{- end -}}
+  {{- $name = $metrics.name -}}
+{{- end -}}
+{{- $target := "authz-policy-admin" -}}
+{{- if and (hasKey $metrics "targetName") (not (kindIs "invalid" $metrics.targetName)) -}}
+  {{- if or (not (kindIs "string" $metrics.targetName)) (eq $metrics.targetName "") -}}
+    {{- fail "policyAdminMetrics.targetName must be a non-empty string" -}}
+  {{- end -}}
+  {{- if or (gt (len $metrics.targetName) 63) (not (regexMatch "^[A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?$" $metrics.targetName)) -}}
+    {{- fail "policyAdminMetrics.targetName must be a valid Kubernetes label value (1-63 alphanumeric characters or '-', '_', '.', starting and ending with an alphanumeric character)" -}}
+  {{- end -}}
+  {{- $target = $metrics.targetName -}}
+{{- end -}}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name | quote }}
+  labels:
+    {{- include "authz-test-stand.labels" (dict "root" $ "name" $name "component" "policy-admin-metrics") | nindent 4 }}
+spec:
+  type: ClusterIP
+  clusterIP: None
+  selector:
+    name: {{ $target | quote }}
+  ports:
+    - name: internal
+      port: 8181
+      targetPort: internal
+      protocol: TCP
+{{- end }}

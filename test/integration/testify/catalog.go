@@ -55,6 +55,23 @@ var Catalog = []StepEntry{
 	{"setup.policy_upload", userPolicyAdminM2M, "PUT /access/v1/simplifiedPolicies/domainPolicies/{domain}", "-", "-", rolesPolicyAdminM2M},
 	{"setup.wait_for_agent", "admin", epCheckResource, "-", "-", "ROLE_ADMINISTRATOR"},
 
+	// -- policy_admin_access -----------------------------------------------
+	{"policy_admin_access.setup_tokens_and_baseline", "tenant-admin, tenant-admin-no-claim, tenant-user, service-account-test-app-client, service-account-test-m2m-readonly-client, runtime-suite", "POST (Keycloak /token), GET /prometheus", "-", "-", "ROLE_TENANT-ADMIN, ROLE_ADMINISTRATOR, ROLE_M2M, ROLE_POLICY_MANAGER, k8s SA runtime-suite (mapped via ROLE_runtime-suite)"},
+	{"policy_admin_access.missing_token.401", "n/a", "GET /access/v1/technical/defaultTenant", "-", "-", "none"},
+	{"policy_admin_access.bad_scheme.401", "n/a", "GET /access/v1/technical/defaultTenant", "-", "-", "none (Basic scheme)"},
+	{"policy_admin_access.expired_token.401", "admin", "GET /access/v1/technical/defaultTenant", "-", "-", "ROLE_ADMINISTRATOR (expired)"},
+	{"policy_admin_access.k8s_wrong_audience.401", "runtime-suite", "GET /access/v1/technical/defaultTenant", "-", "-", "k8s SA runtime-suite (aud=other, rejected before role check)"},
+	{"policy_admin_access.default_tenant_admin.own_write_and_distribution", "tenant-admin (tenant default), tenant-admin (tenant unregistered), service-account-test-m2m-readonly-client", "PUT/GET /access/v1/simplifiedPolicies/domainPolicies/{domain}, GET all 7 distribution routes", "E2E_ACCESS_DEF_ADMIN", "WRITE_PROBE", "ROLE_TENANT-ADMIN, ROLE_M2M"},
+	{"policy_admin_access.default_tenant_admin.other_tenant_mismatch.403", "tenant-admin (tenant default)", "GET /access/v1/simplifiedPolicies/domainPolicies/{domain}", "E2E_ACCESS", "-", "ROLE_TENANT-ADMIN"},
+	{"policy_admin_access.non_default_tenant_admin.own_write_and_distribution_refused", "tenant-admin (tenant unregistered), tenant-admin (tenant default), service-account-test-m2m-readonly-client", "PUT/GET /access/v1/simplifiedPolicies/domainPolicies/{domain}, GET all 7 distribution routes", "E2E_ACCESS_NONDEF_ADMIN", "WRITE_PROBE", "ROLE_TENANT-ADMIN, ROLE_M2M"},
+	{"policy_admin_access.tenant_admin_without_claim.403", "tenant-admin-no-claim (tenant default)", "GET /access/v1/simplifiedPolicies/domainPolicies/{domain}, GET /access/v3/config/policySets", "-", "-", "ROLE_TENANT-ADMIN (no tenant-id)"},
+	{"policy_admin_access.user_without_tenant_admin_role.403", "tenant-user (tenant default)", "GET /access/v1/simplifiedPolicies/domainPolicies/{domain}, GET /access/v3/config/policySets", "-", "-", "ROLE_ADMINISTRATOR"},
+	{"policy_admin_access.m2m_readonly.reads_allowed_writes_refused", "service-account-test-m2m-readonly-client, tenant-admin (tenant default)", "GET /access/v3/config/policySets, GET/PUT /access/v1/simplifiedPolicies/domainPolicies/{domain}, GET /access/v1/technical/defaultTenant", "E2E_ACCESS_RO_SENTINEL, E2E_ACCESS_RO_DENIED", "WRITE_PROBE", "ROLE_M2M, ROLE_TENANT-ADMIN"},
+	{"policy_admin_access.m2m_policy_manager.default_and_explicit_tenant_writes", userPolicyAdminM2M + ", tenant-admin (tenant default), tenant-admin (tenant unregistered)", "PUT/GET /access/v1/simplifiedPolicies/domainPolicies/{domain}, GET /access/v3/config/policySets", "E2E_ACCESS_M2M_DEF, E2E_ACCESS_M2M_OTHER", "WRITE_PROBE", rolesPolicyAdminM2M + ", ROLE_TENANT-ADMIN"},
+	{"policy_admin_access.k8s_sa_policy_manager.distribution_and_write", "runtime-suite, tenant-admin (tenant default), tenant-admin (tenant unregistered)", "GET /access/v3/config/policySets, PUT/GET /access/v1/simplifiedPolicies/domainPolicies/{domain}", "E2E_ACCESS_K8S_DEF", "WRITE_PROBE", "k8s SA runtime-suite (mapped via ROLE_runtime-suite), ROLE_TENANT-ADMIN"},
+	{"policy_admin_access.api_version_and_head_parity", "n/a, service-account-test-m2m-readonly-client, tenant-admin (tenant unregistered)", "GET/HEAD /api-version, GET/HEAD /access/v3/config/policySets", "-", "-", "none, ROLE_M2M, ROLE_TENANT-ADMIN"},
+	{"policy_admin_access.refusal_metrics_recorded", "n/a", "GET /prometheus (authz-policy-admin-metrics)", "-", "-", "none"},
+
 	// ── policy_admin_subjects ─────────────────────────────────────────────
 	{"policy_admin_subjects.token_acquire", "m2m-e2e, svc-e2e", "POST (Keycloak /token)", "-", "-", "ROLE_M2M, ROLE_svc-e2e"},
 	{"policy_admin_subjects.upload", userPolicyAdminM2M, "PUT /access/v1/simplifiedPolicies/domainPolicies/{domain}", "E2E_Q3", "M2M_ONLY, SERVICE_ACCOUNT_ONLY", rolesPolicyAdminM2M},

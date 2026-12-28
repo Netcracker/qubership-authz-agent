@@ -1568,6 +1568,380 @@ for row in \
   fi
 done
 
+# -- Test-stand policy-admin metrics Service and suite projectedTokens ----
+stub_service_ports="$(helm template t "${STUB_CHART_DIR}" -f "${SIZING}" --show-only templates/service.yaml 2>&1 \
+  | awk '
+    /^  ports:[ \t]*\[/ { print "FLOW_STYLE_UNSUPPORTED"; exit }
+    /^  ports:[ \t]*$/ { in_ports=1; next }
+    in_ports && /^[^ ]/ { in_ports=0 }
+    in_ports && /^  [a-zA-Z]/ { in_ports=0 }
+    in_ports && /^  +- / {
+      if (count > 0) print name "|" port "|" target
+      count++; name=""; port=""; target=""
+      sub(/^  +- /, "")
+      if ($0 ~ /^\{/) { print "FLOW_STYLE_UNSUPPORTED"; exit }
+      idx = index($0, ":")
+      if (idx > 0) {
+        k = substr($0, 1, idx-1); v = substr($0, idx+1)
+        gsub(/^[ \t"'\'']+|[ \t"'\'']+$/, "", v)
+        if (k == "name") name = v
+        else if (k == "port") port = v
+        else if (k == "targetPort") target = v
+      }
+      next
+    }
+    in_ports && /^    +[a-zA-Z]/ {
+      sub(/^ +/, "")
+      idx = index($0, ":")
+      if (idx > 0) {
+        k = substr($0, 1, idx-1); v = substr($0, idx+1)
+        gsub(/^[ \t"'\'']+|[ \t"'\'']+$/, "", v)
+        if (k == "name") name = v
+        else if (k == "port") port = v
+        else if (k == "targetPort") target = v
+      }
+      next
+    }
+    END { if (count > 0) print name "|" port "|" target }
+  ' | paste -sd, - || true)"
+if [[ "${stub_service_ports}" == "web|18090|18090" ]]; then
+  pass "authz-policy-admin production Service exposes only web port 18090 -> targetPort 18090 (never 8181/internal)"
+else
+  fail "authz-policy-admin production Service ports render '${stub_service_ports}', expected 'web|18090|18090'"
+fi
+
+metrics_default="$(helm template t "${TEST_STAND_CHART_DIR}" --set TAG=test 2>&1)"
+if [[ "${metrics_default}" != *"authz-policy-admin-metrics"* ]]; then
+  pass "test-stand policyAdminMetrics renders nothing when disabled by default"
+else
+  fail "test-stand policyAdminMetrics rendered a Service when disabled by default"
+fi
+
+metrics_null="$(helm template t "${TEST_STAND_CHART_DIR}" --set TAG=test --set policyAdminMetrics=null 2>&1)"
+if [[ "${metrics_null}" != *"authz-policy-admin-metrics"* ]]; then
+  pass "test-stand policyAdminMetrics handles reused values with null/absent policyAdminMetrics"
+else
+  fail "test-stand policyAdminMetrics rendered a Service when policyAdminMetrics=null"
+fi
+
+metrics_enabled_null="$(helm template t "${TEST_STAND_CHART_DIR}" --set TAG=test --set policyAdminMetrics.enabled=null 2>&1)"
+if [[ "${metrics_enabled_null}" != *"authz-policy-admin-metrics"* ]]; then
+  pass "test-stand policyAdminMetrics treats null policyAdminMetrics.enabled as disabled"
+else
+  fail "test-stand policyAdminMetrics rendered a Service when policyAdminMetrics.enabled=null"
+fi
+
+for bad_bool in false true; do
+  if err_out="$(helm template t "${TEST_STAND_CHART_DIR}" --set TAG=test --set-string "policyAdminMetrics.enabled=${bad_bool}" 2>&1)"; then
+    fail "test-stand policyAdminMetrics must refuse string '${bad_bool}' for policyAdminMetrics.enabled"
+  elif [[ "${err_out}" == *"policyAdminMetrics.enabled must be a boolean"* ]]; then
+    pass "test-stand policyAdminMetrics refuses non-boolean string '${bad_bool}' for policyAdminMetrics.enabled"
+  else
+    fail "test-stand policyAdminMetrics failed for unexpected reason on '${bad_bool}': ${err_out}"
+  fi
+done
+
+if err_out="$(helm template t "${TEST_STAND_CHART_DIR}" --set TAG=test --set policyAdminMetrics=true 2>&1)"; then
+  fail "test-stand policyAdminMetrics must refuse non-map policyAdminMetrics"
+elif [[ "${err_out}" == *"policyAdminMetrics must be a map"* ]]; then
+  pass "test-stand policyAdminMetrics refuses non-map policyAdminMetrics"
+else
+  fail "test-stand policyAdminMetrics failed for unexpected reason on non-map: ${err_out}"
+fi
+
+extract_metrics_service_fields() {
+  awk '
+    /^kind: / { print "kind=" substr($0, 7); next }
+    /^metadata:/ { sec="metadata"; subsec=""; next }
+    /^spec:/ { sec="spec"; subsec=""; next }
+    /^[^ #]/ { sec=""; subsec=""; next }
+    sec=="metadata" && /^  name: / { print "metadata.name=" substr($0, 9); next }
+    sec=="metadata" && /^  labels:/ { subsec="labels"; next }
+    sec=="metadata" && /^  [^ ]/ { subsec=""; next }
+    sec=="metadata" && subsec=="labels" && /^    app: / { print "metadata.labels.app=" substr($0, 10); next }
+    sec=="metadata" && subsec=="labels" && /^    app\.kubernetes\.io\/name: / { print "metadata.labels.app.kubernetes.io/name=" substr($0, 29); next }
+    sec=="spec" && /^  type: / { print "spec.type=" substr($0, 9); next }
+    sec=="spec" && /^  clusterIP: / { print "spec.clusterIP=" substr($0, 14); next }
+    sec=="spec" && /^  selector:/ { subsec="selector"; next }
+    sec=="spec" && /^  ports:/ { subsec="ports"; next }
+    sec=="spec" && /^  [^ ]/ { subsec=""; next }
+    sec=="spec" && subsec=="selector" && /^    name: / { print "spec.selector.name=" substr($0, 11); next }
+    sec=="spec" && subsec=="ports" && /^      port: / { print "spec.ports.port=" substr($0, 13); next }
+    sec=="spec" && subsec=="ports" && /^      targetPort: / { print "spec.ports.targetPort=" substr($0, 19); next }
+  ' <<<"$1"
+}
+
+assert_metrics_service_fields() {
+  local label="$1"
+  local rendered="$2"
+  shift 2
+  local fields
+  fields="$(extract_metrics_service_fields "${rendered}")"
+  local want
+  for want in "$@"; do
+    if ! grep -Fxq "${want}" <<<"${fields}"; then
+      fail "${label} missing exact field '${want}'; extracted: ${fields}"
+      return
+    fi
+  done
+  pass "${label}"
+}
+
+metrics_enabled="$(helm template t "${TEST_STAND_CHART_DIR}" --set TAG=test --set policyAdminMetrics.enabled=true \
+  --show-only templates/policy-admin-metrics.yaml 2>&1)"
+assert_metrics_service_fields \
+  "test-stand policyAdminMetrics renders headless ClusterIP Service targeting authz-policy-admin internal port 8181" \
+  "${metrics_enabled}" \
+  'kind=Service' \
+  'metadata.name="authz-policy-admin-metrics"' \
+  'metadata.labels.app="authz-policy-admin-metrics"' \
+  'metadata.labels.app.kubernetes.io/name="authz-policy-admin-metrics"' \
+  'spec.type=ClusterIP' \
+  'spec.clusterIP=None' \
+  'spec.selector.name="authz-policy-admin"' \
+  'spec.ports.port=8181' \
+  'spec.ports.targetPort=internal'
+
+metrics_reused_defaults="$(helm template t "${TEST_STAND_CHART_DIR}" --set TAG=test \
+  --set-json 'policyAdminMetrics={"enabled":true,"name":null,"targetName":null}' \
+  --show-only templates/policy-admin-metrics.yaml 2>&1)"
+assert_metrics_service_fields \
+  "test-stand policyAdminMetrics supplies default name and targetName when absent/null under reused values" \
+  "${metrics_reused_defaults}" \
+  'kind=Service' \
+  'metadata.name="authz-policy-admin-metrics"' \
+  'spec.selector.name="authz-policy-admin"'
+
+metrics_custom="$(helm template t "${TEST_STAND_CHART_DIR}" --set TAG=test \
+  --set policyAdminMetrics.enabled=true --set policyAdminMetrics.name=custom-metrics \
+  --set policyAdminMetrics.targetName=custom-pap \
+  --show-only templates/policy-admin-metrics.yaml 2>&1)"
+assert_metrics_service_fields \
+  "test-stand policyAdminMetrics applies custom name and targetName overrides" \
+  "${metrics_custom}" \
+  'metadata.name="custom-metrics"' \
+  'metadata.labels.app="custom-metrics"' \
+  'metadata.labels.app.kubernetes.io/name="custom-metrics"' \
+  'spec.selector.name="custom-pap"'
+
+metrics_bool_name="$(helm template t "${TEST_STAND_CHART_DIR}" --set TAG=test \
+  --set policyAdminMetrics.enabled=true --set-string policyAdminMetrics.name=true \
+  --show-only templates/policy-admin-metrics.yaml 2>&1)"
+assert_metrics_service_fields \
+  "test-stand policyAdminMetrics quotes boolean-like name in Service metadata.name and labels" \
+  "${metrics_bool_name}" \
+  'metadata.name="true"' \
+  'metadata.labels.app="true"' \
+  'metadata.labels.app.kubernetes.io/name="true"'
+
+metrics_name_63="$(printf '%63s' '' | tr ' ' a)"
+metrics_name_64="$(printf '%64s' '' | tr ' ' a)"
+metrics_target_63="A_1.$(printf '%58s' '' | tr ' ' b)z"
+metrics_target_64="A_1.$(printf '%59s' '' | tr ' ' b)z"
+
+metrics_boundary_min="$(helm template t "${TEST_STAND_CHART_DIR}" --set TAG=test \
+  --set policyAdminMetrics.enabled=true --set policyAdminMetrics.name=a \
+  --set-string policyAdminMetrics.targetName=1 \
+  --show-only templates/policy-admin-metrics.yaml 2>&1)"
+assert_metrics_service_fields \
+  "test-stand policyAdminMetrics accepts 1-char RFC 1035 name and 1-char label targetName" \
+  "${metrics_boundary_min}" \
+  'metadata.name="a"' \
+  'spec.selector.name="1"'
+
+metrics_boundary_max="$(helm template t "${TEST_STAND_CHART_DIR}" --set TAG=test \
+  --set policyAdminMetrics.enabled=true --set "policyAdminMetrics.name=${metrics_name_63}" \
+  --set "policyAdminMetrics.targetName=${metrics_target_63}" \
+  --show-only templates/policy-admin-metrics.yaml 2>&1)"
+assert_metrics_service_fields \
+  "test-stand policyAdminMetrics accepts 63-char RFC 1035 name and 63-char mixed-case/underscore/dot targetName" \
+  "${metrics_boundary_max}" \
+  "metadata.name=\"${metrics_name_63}\"" \
+  "spec.selector.name=\"${metrics_target_63}\""
+
+for bad_metrics_field in \
+  'empty name|{"enabled":true,"name":""}|policyAdminMetrics.name must be a non-empty string' \
+  'non-string name|{"enabled":true,"name":123}|policyAdminMetrics.name must be a non-empty string' \
+  'uppercase/underscore name|{"enabled":true,"name":"Bad_Name"}|policyAdminMetrics.name must be a valid Kubernetes RFC 1035 DNS label' \
+  'leading-digit name|{"enabled":true,"name":"1abc"}|policyAdminMetrics.name must be a valid Kubernetes RFC 1035 DNS label' \
+  'trailing-hyphen name|{"enabled":true,"name":"bad-"}|policyAdminMetrics.name must be a valid Kubernetes RFC 1035 DNS label' \
+  "64-char name|{\"enabled\":true,\"name\":\"${metrics_name_64}\"}|policyAdminMetrics.name must be a valid Kubernetes RFC 1035 DNS label" \
+  'newline name|{"enabled":true,"name":"good\n"}|policyAdminMetrics.name must be a valid Kubernetes RFC 1035 DNS label' \
+  'empty targetName|{"enabled":true,"targetName":""}|policyAdminMetrics.targetName must be a non-empty string' \
+  'non-string targetName|{"enabled":true,"targetName":123}|policyAdminMetrics.targetName must be a non-empty string' \
+  'space targetName|{"enabled":true,"targetName":"bad target"}|policyAdminMetrics.targetName must be a valid Kubernetes label value' \
+  'leading-hyphen targetName|{"enabled":true,"targetName":"-bad"}|policyAdminMetrics.targetName must be a valid Kubernetes label value' \
+  'trailing-hyphen targetName|{"enabled":true,"targetName":"bad-"}|policyAdminMetrics.targetName must be a valid Kubernetes label value' \
+  "64-char targetName|{\"enabled\":true,\"targetName\":\"${metrics_target_64}\"}|policyAdminMetrics.targetName must be a valid Kubernetes label value" \
+  'newline targetName|{"enabled":true,"targetName":"good\n"}|policyAdminMetrics.targetName must be a valid Kubernetes label value'; do
+  IFS='|' read -r label payload want_err <<<"${bad_metrics_field}"
+  if err_out="$(helm template t "${TEST_STAND_CHART_DIR}" --set TAG=test --set-json "policyAdminMetrics=${payload}" 2>&1)"; then
+    fail "test-stand policyAdminMetrics must refuse ${label}"
+  elif [[ "${err_out}" == *"${want_err}"* ]]; then
+    pass "test-stand policyAdminMetrics refuses ${label}"
+  else
+    fail "test-stand policyAdminMetrics failed for unexpected reason on ${label}: ${err_out}"
+  fi
+done
+
+suite_no_tokens="$(helm template t "${TEST_STAND_CHART_DIR}" --set TAG=test --set suite.enabled=true \
+  --set suite.serviceAccount=true --show-only templates/suite.yaml 2>&1)"
+if [[ "${suite_no_tokens}" != *"projected-tokens"* ]]; then
+  pass "test-stand suite omits projected-tokens volume when projectedTokens is empty"
+else
+  fail "test-stand suite rendered projected-tokens volume when projectedTokens is empty"
+fi
+
+suite_null_tokens="$(helm template t "${TEST_STAND_CHART_DIR}" --set TAG=test --set suite.enabled=true \
+  --set suite.serviceAccount=null --set suite.projectedTokens=null --show-only templates/suite.yaml 2>&1)"
+if [[ "${suite_null_tokens}" != *"kind: ServiceAccount"* && "${suite_null_tokens}" != *"projected-tokens"* ]]; then
+  pass "test-stand suite treats null serviceAccount and null projectedTokens as disabled/empty"
+else
+  fail "test-stand suite rendered ServiceAccount or projected-tokens for null values"
+fi
+
+if suite_all_null_tokens="$(helm template t "${TEST_STAND_CHART_DIR}" --set TAG=test --set suite.enabled=true \
+  --set suite.serviceAccount=false --set-json 'suite.projectedTokens={"dropped":null}' \
+  --show-only templates/suite.yaml 2>&1)" && \
+  [[ "${suite_all_null_tokens}" != *"kind: ServiceAccount"* && "${suite_all_null_tokens}" != *"serviceAccountName:"* && \
+  "${suite_all_null_tokens}" != *"projected-tokens"* && "${suite_all_null_tokens}" != *"dropped"* ]]; then
+  pass "test-stand suite treats an all-null projectedTokens map as empty when suite.serviceAccount=false"
+else
+  fail "test-stand suite failed or emitted ServiceAccount/projected-tokens for all-null projectedTokens: ${suite_all_null_tokens:-}"
+fi
+
+if suite_layered_all_null="$(helm template t "${TEST_STAND_CHART_DIR}" -f "${ROOT_DIR}/test/k8s/test-stand-values.yaml" \
+  --set idp.enabled=false --set suite.serviceAccount=false \
+  --set-json 'suite.projectedTokens={"netcracker/token":null,"wrong-aud/token":null}' \
+  --show-only templates/suite.yaml 2>&1)" && \
+  [[ "${suite_layered_all_null}" == *"kind: Job"* && "${suite_layered_all_null}" != *"kind: ServiceAccount"* && \
+  "${suite_layered_all_null}" != *"serviceAccountName:"* && "${suite_layered_all_null}" != *"projected-tokens"* ]]; then
+  pass "test-stand suite accepts layered override nulling out all projectedTokens from test-stand-values.yaml with serviceAccount=false"
+else
+  fail "test-stand suite failed on layered all-null projectedTokens override: ${suite_layered_all_null:-}"
+fi
+
+if err_out="$(helm template t "${TEST_STAND_CHART_DIR}" --set TAG=test --set suite.enabled=true --set suite.serviceAccount=false \
+  --set-json 'suite.projectedTokens={"netcracker/token":{"audience":"netcracker","expirationSeconds":1200}}' 2>&1)"; then
+  fail "test-stand suite must fail render when projectedTokens is set without suite.serviceAccount=true"
+elif [[ "${err_out}" == *"suite.projectedTokens requires suite.serviceAccount=true"* ]]; then
+  pass "test-stand suite refuses projectedTokens when suite.serviceAccount=false"
+else
+  fail "test-stand suite failed for unexpected reason on serviceAccount=false: ${err_out}"
+fi
+
+for bad_sa in false true; do
+  if err_out="$(helm template t "${TEST_STAND_CHART_DIR}" --set TAG=test --set suite.enabled=true --set-string "suite.serviceAccount=${bad_sa}" 2>&1)"; then
+    fail "test-stand suite must refuse string '${bad_sa}' for suite.serviceAccount without projectedTokens"
+  elif [[ "${err_out}" == *"suite.serviceAccount must be a boolean"* ]]; then
+    pass "test-stand suite refuses non-boolean string '${bad_sa}' for suite.serviceAccount without projectedTokens"
+  else
+    fail "test-stand suite failed for unexpected reason on suite.serviceAccount='${bad_sa}': ${err_out}"
+  fi
+done
+
+if err_out="$(helm template t "${TEST_STAND_CHART_DIR}" --set TAG=test --set suite.enabled=true --set-string suite.serviceAccount=false \
+  --set-json 'suite.projectedTokens={"netcracker/token":{"audience":"netcracker"}}' 2>&1)"; then
+  fail "test-stand suite must refuse string 'false' for suite.serviceAccount with projectedTokens"
+elif [[ "${err_out}" == *"suite.serviceAccount must be a boolean"* ]]; then
+  pass "test-stand suite refuses non-boolean string 'false' for suite.serviceAccount with projectedTokens"
+else
+  fail "test-stand suite failed for unexpected reason on suite.serviceAccount='false' with projectedTokens: ${err_out}"
+fi
+
+for bad_proj in \
+  'non-map list|[{"audience":"netcracker"}]|must be a map of relative token paths' \
+  'absolute path|{"/netcracker/token":{"audience":"netcracker"}}|must be a safe relative path' \
+  'trailing slash path|{"netcracker/":{"audience":"netcracker"}}|must be a safe relative path' \
+  'disallowed char in path|{"netcracker/bad path":{"audience":"netcracker"}}|must be a safe relative path' \
+  'dot segment|{"./token":{"audience":"netcracker"}}|must not contain empty' \
+  'nested dot segment|{"a/./token":{"audience":"netcracker"}}|must not contain empty' \
+  'parent traversal|{"../token":{"audience":"netcracker"}}|must not contain empty' \
+  'nested traversal|{"a/../token":{"audience":"netcracker"}}|must not contain empty' \
+  'reserved ..data prefix|{"..data/token":{"audience":"netcracker"}}|must not contain empty' \
+  'nested ..-prefixed segment|{"a/..hidden/token":{"audience":"netcracker"}}|must not contain empty' \
+  'file/directory prefix conflict|{"netcracker":{},"netcracker/token":{"audience":"netcracker"}}|conflicts with a nested token path' \
+  'empty segment|{"a//token":{"audience":"netcracker"}}|must not contain empty' \
+  'unknown spec key|{"netcracker/token":{"audience":"netcracker","extra":true}}|has unsupported key' \
+  'scalar projection spec|{"netcracker/token":false}|must be a map with optional audience and expirationSeconds' \
+  'list projection spec|{"netcracker/token":["netcracker"]}|must be a map with optional audience and expirationSeconds' \
+  'non-string audience|{"netcracker/token":{"audience":123}}|audience must be a string' \
+  'string expirationSeconds|{"netcracker/token":{"expirationSeconds":"1200"}}|expirationSeconds must be an integer in [600, 4294967296]' \
+  'fractional expirationSeconds|{"netcracker/token":{"expirationSeconds":1200.5}}|expirationSeconds must be an integer in [600, 4294967296]' \
+  'below-minimum expirationSeconds (599)|{"netcracker/token":{"expirationSeconds":599}}|expirationSeconds must be an integer in [600, 4294967296]' \
+  'above-maximum expirationSeconds (4294967297)|{"netcracker/token":{"expirationSeconds":4294967297}}|expirationSeconds must be an integer in [600, 4294967296]' \
+  '256-byte path|{"'"$(printf '%256s' '' | tr ' ' a)"'":{}}|exceeds maximum path length of 255 bytes' \
+  '17-segment path|{"a/b/c/d/e/f/g/h/i/j/k/l/m/n/o/p/q":{}}|exceeds maximum depth of 16 path segments'; do
+  IFS='|' read -r label payload want_err <<<"${bad_proj}"
+  if err_out="$(helm template t "${TEST_STAND_CHART_DIR}" --set TAG=test --set suite.enabled=true --set suite.serviceAccount=true \
+    --set-json "suite.projectedTokens=${payload}" 2>&1)"; then
+    fail "test-stand suite must refuse projectedTokens with ${label}"
+  elif [[ "${err_out}" == *"${want_err}"* ]]; then
+    pass "test-stand suite refuses projectedTokens with ${label}"
+  else
+    fail "test-stand suite failed for unexpected reason on ${label}: ${err_out}"
+  fi
+done
+
+path_255="$(printf '%255s' '' | tr ' ' a)"
+path_16_segs="a/b/c/d/e/f/g/h/i/j/k/l/m/n/o/p"
+if suite_bounds="$(helm template t "${TEST_STAND_CHART_DIR}" --set TAG=test --set suite.enabled=true --set suite.serviceAccount=true \
+  --set-json "suite.projectedTokens={\"${path_255}\":{\"expirationSeconds\":600},\"${path_16_segs}\":{\"expirationSeconds\":4294967296}}" \
+  --show-only templates/suite.yaml 2>&1)" && \
+  [[ "${suite_bounds}" == *"path: \"${path_255}\""* && "${suite_bounds}" == *"expirationSeconds: 600"* && \
+  "${suite_bounds}" == *"path: \"${path_16_segs}\""* && "${suite_bounds}" == *"expirationSeconds: 4294967296"* ]]; then
+  pass "test-stand suite accepts projectedTokens at 255-byte, 16-segment, and [600, 4294967296] expirationSeconds boundaries"
+else
+  fail "test-stand suite rejected valid projectedTokens boundary values: ${suite_bounds:-}"
+fi
+
+runtime_suite_yaml="$(helm template t "${TEST_STAND_CHART_DIR}" -f "${ROOT_DIR}/test/k8s/test-stand-values.yaml" \
+  --set idp.enabled=false --show-only templates/suite.yaml 2>&1)"
+runtime_suite_env="$(awk '
+  /^            - name: / { n=$3; next }
+  /^              value: / && n != "" { print n "=" $2; n=""; next }
+' <<<"${runtime_suite_yaml}")"
+runtime_env_ok=true
+for want_env in \
+  'AUTHZ_POLICY_ADMIN_METRICS_URL="http://authz-policy-admin-metrics:8181"' \
+  'KC_M2M_READONLY_CLIENT_ID="test-m2m-readonly-client"' \
+  'KC_M2M_READONLY_CLIENT_SECRET="test-m2m-readonly-secret"' \
+  'POLICY_ADMIN_K8S_TOKEN_FILE="/var/run/secrets/tokens/netcracker/token"' \
+  'POLICY_ADMIN_K8S_WRONG_AUD_TOKEN_FILE="/var/run/secrets/tokens/wrong-aud/token"'; do
+  if ! grep -Fxq "${want_env}" <<<"${runtime_suite_env}"; then
+    fail "test/k8s/test-stand-values.yaml suite Job missing expected env ${want_env}"
+    runtime_env_ok=false
+  fi
+done
+runtime_suite_tokens="$(awk '
+  /^              - serviceAccountToken:/ { in_tok=1; path=""; aud=""; ttl="" ; next }
+  in_tok && /^                  path:/ { path=$2; next }
+  in_tok && /^                  audience:/ { aud=$2; next }
+  in_tok && /^                  expirationSeconds:/ { ttl=$2; print path "|" aud "|" ttl; in_tok=0; next }
+' <<<"${runtime_suite_yaml}" | paste -sd, -)"
+if [[ "${runtime_env_ok}" == true && "${runtime_suite_tokens}" == '"netcracker/token"|"netcracker"|1200,"wrong-aud/token"|"other"|1200' ]]; then
+  pass "test/k8s/test-stand-values.yaml wires all 5 policy-admin env vars and both projected tokens on runtime-suite"
+elif [[ "${runtime_env_ok}" == true ]]; then
+  fail "test/k8s/test-stand-values.yaml projected tokens rendered '${runtime_suite_tokens}', expected netcracker/token and wrong-aud/token"
+fi
+
+suite_tokens="$(helm template t "${TEST_STAND_CHART_DIR}" --set TAG=test --set suite.enabled=true --set suite.serviceAccount=true \
+  --set-json 'suite.projectedTokens={"default-aud/token":{},"netcracker/token":{"audience":"netcracker"},"shared/t1":{"audience":"a1"},"shared/t2":{"audience":"a2"},"wrong-aud/token":{"audience":"other","expirationSeconds":900},"dropped":null}' \
+  --show-only templates/suite.yaml 2>&1)"
+projected_triples="$(awk '
+  /^              - serviceAccountToken:/ { in_tok=1; path=""; aud=""; ttl="" ; next }
+  in_tok && /^                  path:/ { path=$2; next }
+  in_tok && /^                  audience:/ { aud=$2; next }
+  in_tok && /^                  expirationSeconds:/ { ttl=$2; print path "|" aud "|" ttl; in_tok=0; next }
+' <<<"${suite_tokens}" | paste -sd, -)"
+if [[ "${suite_tokens}" == *"mountPath: /var/run/secrets/tokens"* && "${suite_tokens}" == *"readOnly: true"* && \
+  "${suite_tokens}" == *"defaultMode: 292"* && "${suite_tokens}" != *"dropped"* && \
+  "${projected_triples}" == '"default-aud/token"||1200,"netcracker/token"|"netcracker"|1200,"shared/t1"|"a1"|1200,"shared/t2"|"a2"|1200,"wrong-aud/token"|"other"|900' ]]; then
+  pass "test-stand suite mounts non-null projectedTokens read-only with omitted audience, sibling files, default 1200, and explicit 900 expirationSeconds"
+else
+  fail "test-stand suite projectedTokens render did not match expected triples (${projected_triples}): ${suite_tokens}"
+fi
+
 echo
 if (( failures > 0 )); then
   echo "chart render checks: ${failures} failure(s)"

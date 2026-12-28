@@ -44,8 +44,13 @@ clientCredentials:
   username: test-app-client
   password: test-app-secret
 
+# Test-stand-only Service exposing authz-policy-admin's internal port (8181) to
+# the runtime suite for scraping refusal and default-tenant metrics.
+policyAdminMetrics:
+  enabled: true
+
 # RUNTIME_SUITE_RUN selects the whole suite: every group works against the
-# chart as installed, and FULL_RUNTIME_SUITE turns on the two coverage checks
+# chart as installed, and FULL_RUNTIME_SUITE turns on the coverage checks
 # that only make sense for a full run.
 suite:
   enabled: true
@@ -62,6 +67,13 @@ suite:
     - -test.run
     - $(RUNTIME_SUITE_RUN)
   serviceAccount: true
+  projectedTokens:
+    netcracker/token:
+      audience: netcracker
+      expirationSeconds: 1200
+    wrong-aud/token:
+      audience: other
+      expirationSeconds: 1200
   env:
     RUNTIME_SUITE_RUN: ^TestRuntimeSuite$
     FULL_RUNTIME_SUITE: "true"
@@ -77,12 +89,17 @@ suite:
     # for the pull interval after each upload.
     AGENT_PULL_URL: http://authz-agent:8181/internal/v1/pull
     AUTHZ_POLICY_ADMIN_URL: http://authz-policy-admin:18090
+    AUTHZ_POLICY_ADMIN_METRICS_URL: http://authz-policy-admin-metrics:8181
     AUTHZ_PAP_CLIENT_PULL_INTERVAL: "2"
     KC_BASE_URL: http://keycloak:8080/auth/realms/authz-test
     KC_CLOUD_COMMON_TOKEN_URL: http://keycloak:8080/auth/realms/cloud-common/protocol/openid-connect/token
     KC_M2M_CLIENT_ID: test-app-client
     KC_M2M_CLIENT_SECRET: test-app-secret
+    KC_M2M_READONLY_CLIENT_ID: test-m2m-readonly-client
+    KC_M2M_READONLY_CLIENT_SECRET: test-m2m-readonly-secret
     EXPECTED_DEFAULT_TENANT: 6f1c2a9e-3b4d-4e8f-9a1b-2c3d4e5f6a7b
+    POLICY_ADMIN_K8S_TOKEN_FILE: /var/run/secrets/tokens/netcracker/token
+    POLICY_ADMIN_K8S_WRONG_AUD_TOKEN_FILE: /var/run/secrets/tokens/wrong-aud/token
     KC_CLIENT_ID: authz-agent
     KC_CLIENT_SECRET: authz-agent-secret
     KC_EXPIRED_CLIENT_ID: authz-agent-expired

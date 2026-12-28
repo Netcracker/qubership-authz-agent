@@ -6,7 +6,7 @@ install them by hand. CI runs the same targets one step at a time.
 
 | File | What it is |
 | --- | --- |
-| `test-stand-values.yaml` | Values of the test-stand chart, [`helm-templates/authz-test-stand`](../../helm-templates/authz-test-stand): Keycloak with the realms of `authn/`, the PIP stub, the entitlements stub, the tenant-manager emulator, the M2M client-credentials Secret, PostgreSQL with the database Secret of authz-policy-admin, and the suite Job |
+| `test-stand-values.yaml` | Values of the test-stand chart, [`helm-templates/authz-test-stand`](../../helm-templates/authz-test-stand): Keycloak with the realms of `authn/`, the PIP stub, the entitlements stub, the tenant-manager emulator, the M2M client-credentials Secret, PostgreSQL with the database Secret of authz-policy-admin, the headless `authz-policy-admin-metrics` Service (port `8181`), and the suite Job |
 | `authn/` | The realm files and their description |
 | `values.yaml` | Chart values that point the agent at the harness Services and at the stub |
 | `policy-admin-values.yaml` | Chart values for the `authz-policy-admin` stub, installed from its own chart |
@@ -55,7 +55,7 @@ Step by step, in the order `make e2e` runs them:
 | --- | --- |
 | `e2e-cluster` | Creates the kind cluster `authz-e2e` unless it exists |
 | `e2e-images` | Builds the authz-policy-admin image, the agent image with the `paritytest` build tag, which adds the `POST /internal/v1/pull` route the suites call after each upload, pip-stub, the tenant-manager emulator, and the suite images, then loads them into the cluster |
-| `e2e-harness` | Generates the realm files (`test-stand-files`), creates the namespace unless it exists, and labels it to enforce the restricted Pod Security Standard (`pod-security.kubernetes.io/enforce=restricted`, with `warn` at the same level), so the API server refuses a Pod of the test stand or of either chart that breaks the standard. Then it installs the test-stand chart with `test-stand-values.yaml` in the namespace: Keycloak, the stubs, the tenant-manager emulator, the client-credentials Secret, and PostgreSQL with the database Secret of authz-policy-admin; waits until they are Ready. When the upgrade replaces the Keycloak Pod of a stand where the agent is installed, it restarts the agent, which otherwise keeps the old realm keys. When it replaces the PostgreSQL Pod, it restarts authz-policy-admin, which creates its tables only when it starts |
+| `e2e-harness` | Generates the realm files (`test-stand-files`), creates the namespace unless it exists, and labels it to enforce the restricted Pod Security Standard (`pod-security.kubernetes.io/enforce=restricted`, with `warn` at the same level), so the API server refuses a Pod of the test stand or of either chart that breaks the standard. Then it installs the test-stand chart with `test-stand-values.yaml` in the namespace: Keycloak, the stubs, the tenant-manager emulator, the client-credentials Secret, PostgreSQL with the database Secret of authz-policy-admin, and the headless `authz-policy-admin-metrics` Service; waits until they are Ready. When the upgrade replaces the Keycloak Pod of a stand where the agent is installed, it restarts the agent, which otherwise keeps the old realm keys. When it replaces the PostgreSQL Pod, it restarts authz-policy-admin, which creates its tables only when it starts |
 | `e2e-install` | `helm upgrade --install` of the stub chart with its dev resource profile and `policy-admin-values.yaml`, then of the agent chart with its dev resource profile and `values.yaml`, each with `--wait` |
 | `e2e-suite` | Runs the suite Job with `helm test`, streams its log, and fails if the Job did not complete |
 | `e2e-policy-admin-storage` | Runs `policy-admin-storage.sh`: stores a domain in authz-policy-admin, restarts its Deployment, then scales it to two replicas, and fails unless each new Pod answers that domain and both v3 routes as the Pod that stored it did; then scales back |
@@ -84,13 +84,15 @@ waits a pull interval after each upload instead of asking the local agent to pul
 
 ## What runs
 
-The suite Job of `test-stand-values.yaml` runs the whole Testify suite, including the two
-coverage checks that need a full run (`FULL_RUNTIME_SUITE=true`).
+The suite Job of `test-stand-values.yaml` runs the whole Testify suite, including the coverage checks that need a full
+run (`FULL_RUNTIME_SUITE=true`).
 
 A suite run in which no step or case ran without skipping fails, with a log line that starts with
 `TestRuntimeSuite checked nothing:` or `TestParitySuite checked nothing:`; see the
 [troubleshooting table](../../docs/local-integration-tests.md#8-troubleshooting).
 
-The Job reaches every target by Service name and asks the API server for
-nothing, so the `runtime-suite` ServiceAccount the chart creates for it
-is granted no rules and its token is not mounted.
+The Job reaches every target by Service name and asks the API server for nothing, so the `runtime-suite`
+ServiceAccount the chart creates for it is granted no rules and does not mount its default Kubernetes API-server
+token (`automountServiceAccountToken: false`). Instead, `test-stand-values.yaml` uses `suite.projectedTokens` to mount
+read-only audience-scoped projected tokens (`netcracker/token` and `wrong-aud/token`) under
+`/var/run/secrets/tokens` for the `authz-policy-admin` access E2E tests.

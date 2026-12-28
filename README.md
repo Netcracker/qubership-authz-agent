@@ -239,9 +239,9 @@ make e2e-logs     # container logs and events into test/artifacts/kind/
 make e2e-down     # delete the cluster
 ```
 
-Expected: every group passes, including the two catalog coverage checks, and so
-does the storage check of authz-policy-admin. See
-[test/k8s/README.md](test/k8s/README.md) for the individual targets and
+Expected: every group passes, including the coverage checks, and so does the
+storage check of authz-policy-admin. See [test/k8s/README.md](test/k8s/README.md)
+for the individual targets and
 [docs/local-integration-tests.md](docs/local-integration-tests.md) for a
 walkthrough from a clean machine.
 
