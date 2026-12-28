@@ -3,12 +3,8 @@
 #
 # Everything the Build workflow (go-build.yaml) does not cover:
 #   rego                 Rego policy tests with the OPA CLI
-#   chart                helm lint of the three charts, the chart-render
-#                        assertions, TestChart_RendersWhatTheAgentReads, and
-#                        kind-vs-Docker stand parity, on Helm 3 and on Helm 4;
-#                        hadolint over the Dockerfiles, kubeconform over the
-#                        rendered charts, and trivy config over the rendered
-#                        product charts
+#   chart                static checks of the charts, on Helm 3 and on Helm 4,
+#                        and of the Dockerfiles; needs no cluster
 #   integration-compile  go vet with -tags integration, so a broken integration
 #                        test file fails here instead of after a cluster boot
 #   jsonpath-jayway      internal/jsonpath against Jayway JsonPath on the JVM,
@@ -24,11 +20,9 @@
 #                        in its own namespace, with the parity replay suite
 #                        (Makefile parity-* targets); not part of ci-gate
 #                        until #205 merges
-#   docker-e2e           the Compose example of deploy/docker with the agent of
-#                        the commit and the stand of test/docker/compose.yaml,
-#                        and the runtime suite run against them under Docker
-#                        (Makefile docker-e2e-* targets). The agent is the one
-#                        make stand-images builds with the paritytest tag.
+#   docker-e2e           the runtime suite under Docker, without Kubernetes,
+#                        against the Compose example of deploy/docker
+#                        (Makefile docker-e2e-* targets)
 #   ci-gate              one status check for branch protection
 #
 # No paths filter on purpose: ci-gate is meant to be a required check, and a
