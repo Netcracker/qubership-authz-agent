@@ -84,8 +84,9 @@ predicate of each rule as its condition on the row, and narrow that set where a 
 
 - **R1** (`translate`). The rows that a `check/filter` answer admits are the rows that `check/resource` would allow for
   the same subject and operation, where the predicate of each rule is its condition on the row. ADR-0099 R3, for a
-  condition that stays unknown, ADR-0099 R5, ADR-0099 R6, ADR-0099 R9, ADR-0099 R12, and ADR-0098 R23 are the
-  exceptions. ADR-0098 R11 gives the rows of a rule whose condition stays unknown through a failed value.
+  condition that stays unknown, ADR-0099 R5, ADR-0099 R6, ADR-0099 R9, ADR-0099 R12, ADR-0099 R16, and ADR-0098 R23 are
+  the exceptions. ADR-0098 R11 gives the rows of a rule whose condition stays unknown through a failed value, and its
+  item 2 names the rows that the filter admits although `check/resource` denies them.
 - **R2** (`translate`). With A the allowed rows and D the denied rows of the children of a node, the node gets these
   sets:
 
@@ -114,10 +115,10 @@ predicate of each rule as its condition on the row, and narrow that set where a 
   stays unknown because of a failed value. A condition that holds a failed value and that ADR-0098 R1 settles without
   it, such as an `OR` with a true operand, gets its row here.
 
-  The result of `subject allowed` or `subject denied` over a decision that depends on an unknown value is itself another
-  unknown value of ADR-0098 (item 4 of its list), also where that decision depends only on attributes of the resource. A
-  condition that is unknown through such a result is therefore never "unknown only through attributes of the resource",
-  in the table and in R9 item 1.
+  The result of `subject allowed` or `subject denied` that item 4 of the unknown values of ADR-0098 makes unknown is
+  itself another unknown value of ADR-0098, also where the decision that it reads depends only on attributes of the
+  resource. A condition that is unknown through such a result is therefore never "unknown only through attributes of the
+  resource", in the table and in R9 item 1.
 - **R9** (`translate`). In `check/filter`, a rule, a policy, or a set whose target is an unknown target gets its rows
   as follows, whatever made the target unknown:
   1. a DENY rule with a predicate keeps it where the condition of the rule is true, or is unknown only through
@@ -138,20 +139,30 @@ predicate of each rule as its condition on the row, and narrow that set where a 
   siblings allow.
 - **R4** (`translate`). At the root, a row on which the tree is not applicable is denied. The answer is `DENY` when the
   allowed rows of the root are no rows, `ALLOW` when they are all rows, and `USE_FILTER_CONDITION` with the predicate
-  text otherwise.
+  text otherwise. R16 states the exception for the operation `ALL`.
+- **R16** (`translate`). `check/filter` for the operation `ALL` answers `DENY`, whatever the policies allow, a
+  simplified policy with the operation `ALL` included. Legacy gives the same answer where the rules name other
+  operations (`filter-without-an-operation`, request `filter-with-the-operation-all`).
 
 #### Narrowing
 
 - **R5** (`translate`). Where a dialect cannot write a set of rows exactly, the answer admits fewer rows in that
   dialect, never more. A set of denied rows that is unknown makes the allowed rows of its parent no rows under
-  `DENY_OVERRIDES` and `PERMIT_UNLESS_DENY`. A subtraction that a dialect cannot write gives that dialect `null`, which
-  stands for no rows, and the answer is `DENY` when no dialect is left.
-- **R6** (`translate`). A placeholder whose value the agent could not read makes the answer `DENY`, with two exceptions.
-  In or below a rule, a policy, or a set whose target is false, the placeholder changes nothing, because that node gives
-  no rows. In or below one whose target is an unknown target, R9 gives that node its rows. A placeholder of a GENERAL or
-  FILTERED PIP that the agent does not call because the request names an anonymous subject is also a placeholder whose
-  value the agent could not read, although ADR-0098 R27 gives a comparison over that PIP a result.
-- **R12** (`translate`). The answer is `DENY` when the filter passes either of two bounds:
+  `DENY_OVERRIDES` and `PERMIT_UNLESS_DENY`. The exception is a child with the algorithm `PERMIT_OVERRIDES`: the rows
+  that the child allows are not among its denied rows (R2), so the parent keeps them where no other child can deny them,
+  also where the other denied rows of the child are unknown. A subtraction that a dialect cannot write gives that
+  dialect `null`, which stands for no rows, and the answer is `DENY` when no dialect is left.
+- **R6** (`translate`). A placeholder whose value the agent could not read makes the answer `DENY`, with three
+  exceptions. In or below a rule, a policy, or a set whose target is false, the placeholder changes nothing, because
+  that node gives no rows. In or below one whose target is an unknown target, R9 gives that node its rows. In or below a
+  node that ADR-0100 R15 reduces to its target, the placeholder changes nothing, because the agent does not evaluate the
+  rule that holds it. Two more placeholders are placeholders whose value the agent could not read. One is that of a
+  GENERAL or FILTERED PIP that the agent does not call because the request names an anonymous subject, although
+  ADR-0098 R27 gives a comparison over that PIP a result. The other is `${subject.id}` for a subject that has no id,
+  such as that of an M2M token without the claim `client_id` (`c72-service-id-filter`, request `filter-as-m2m`). An
+  anonymous subject whose token has a `sub` has an id, and the agent substitutes it.
+- **R12** (`translate`). The answer is `DENY`, with a denial reason that names the bound, when the filter passes either
+  of two bounds:
   1. Depth: the filter evaluates the children of a set deeper than level 8, where a set at the root of the tree is at
      level 1. A set counts when the filter evaluates its children: its target is true, or it is an unknown target that
      R9 evaluates. A set whose target is false does not count. A set with `iterate` counts as any other set. A tree of
@@ -165,7 +176,7 @@ predicate of each rule as its condition on the row, and narrow that set where a 
      gives no rows, where a rule without a predicate allows every row, or where the dialect is `null` in the answer. The
      agent substitutes values (R13) only into a text of the answer, and stops the substitution as soon as the part it
      has written passes the bound. A failed source of a predicate that counts in no text still gives `DENY` under R6,
-     except where R6 exempts the placeholder because of the target of its rule or of a node above it.
+     except where R6 exempts the placeholder.
 
 #### The text of a predicate
 
@@ -244,11 +255,10 @@ describes the part that reads the resource. A condition that a failed value leav
 because a predicate cannot describe the value that failed (R3). An application cannot add an answer whose every
 predicate is `null`, as legacy sometimes writes, to its query, so a tree that allows every row answers `ALLOW` (R4).
 
-The filter must never admit a row that `check/resource` denies, so where a dialect cannot express the exact set, the
-agent gives a smaller one (R5). A DENY rule without a predicate whose condition reads the resource can empty the list
-this way. The owner decided on 2026-12-26 that the answer stays `DENY`, and that a warning at the load tells the policy
-author which rule empties the list (R15). A placeholder without a value would leave a predicate that matches the wrong
-rows (R6).
+The limits of a dialect must not open a row, so where a dialect cannot express the exact set, the agent gives a smaller
+one (R5). A DENY rule without a predicate whose condition reads the resource can empty the list this way. The owner
+decided on 2026-12-26 that the answer stays `DENY`, and that a warning at the load tells the policy author which rule
+empties the list (R15). A placeholder without a value would leave a predicate that matches the wrong rows (R6).
 
 Under R2 the allowed rows and the denied rows of a node both refer to both sets of each child. In nested sets that
 alternate `PERMIT_OVERRIDES` and `DENY_OVERRIDES`, the parts the two sets share grow exponentially with depth, and so
@@ -372,6 +382,10 @@ Negative:
   `segment = 'VIP'`, a row with `segment = 'vip'` appears in the list, and `check/resource` denies it because `==`
   ignores case. A value of another type, such as `5` against `"5"`, and, in mongodb, a document without the attribute
   differ in the same way.
+- A row on which a condition fails only because of the value of an attribute can appear in the list although
+  `check/resource` denies it, as in legacy (ADR-0098 R11). With an ALLOW rule `true` beside the ALLOW rule
+  `resource.tags CONTAINS 'public'`, a row whose `tags` is `null` is such a row. Leaving those rows out would make
+  nearly every filter over a condition with `CONTAINS` answer `DENY`.
 - A predicate is only as safe as the values substituted into it (R13). A value that holds a quote, a separator, or an
   operator of the dialect changes the structure of the predicate, and the predicate can then select rows the policy
   does not allow. In RSQL, a value that holds `*` or `^`, has the form `{{name}}`, or is `EMPTY` keeps the structure of

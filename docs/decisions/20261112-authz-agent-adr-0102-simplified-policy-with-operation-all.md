@@ -72,9 +72,11 @@ type, with its condition and its predicates, and grant nothing to its roles with
   For each operation, its roles and its condition decide whether it allows, as they decide for a simplified policy
   that names that operation.
 - **R2** (`translate`). In `check/filter`, the predicates of a simplified policy whose operation is `ALL` give its rows
-  for every operation on its resource type, as ADR-0099 states for the predicate of any rule.
+  for every operation on its resource type, as ADR-0099 states for the predicate of any rule. The exception is a request
+  for the operation `ALL` itself, which ADR-0099 R16 decides.
 - **R3** (`translate`). A global policy applies to every operation on every resource type, and allows its roles there.
-  ADR-0098 R11 and ADR-0098 R23 still deny a resource that it allows.
+  ADR-0098 R11 and ADR-0098 R23 still deny a resource that it allows, and ADR-0099 R16 decides `check/filter` for the
+  operation `ALL`.
 - **R4** (`translate`). A candidate snapshot that holds a simplified policy with `resourceType: ALL` that is not a
   global policy is rejected, with an error that names the policy. The exception is a policy that only a blank condition
   or target keeps from being a global policy: ADR-0100 R13 decides it.
