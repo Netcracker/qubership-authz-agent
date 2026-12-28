@@ -84,12 +84,12 @@ func patternRefused(text string) string {
 	return ""
 }
 
-// conditionRefused returns why the agent refuses c. When c has no
+// ConditionRefused returns why the agent refuses c. When c has no
 // disjuncts, the reason is that its text is blank. Otherwise it is the reason
 // [patternRefused] gives for the first MATCH or NOT MATCH pattern of c it
 // refuses, or the reason for the first [RefusedSubject] operand; "" when c
 // holds none of these. A nil c holds none.
-func conditionRefused(c *Condition) string {
+func ConditionRefused(c *Condition) string {
 	if c == nil {
 		return ""
 	}
@@ -128,12 +128,12 @@ func trueCondition(place Place) *Condition {
 
 // isolatedTarget is the target at place of a set or a policy the agent does
 // not evaluate, whose own target c is kept: c, or the condition true where c
-// holds a form that [conditionRefused] refuses or [Tree.Unsupported] would
+// holds a form that [ConditionRefused] refuses or [Tree.Unsupported] would
 // list. The node's decision is then an unknown value under every target, so
 // the form rejects no tenant. A form the tree keeps and the generator refuses
 // is the generator's to replace.
 func isolatedTarget(c *Condition, place Place) *Condition {
-	untranslated := conditionRefused(c) != ""
+	untranslated := ConditionRefused(c) != ""
 	if c != nil {
 		eachUnsupported(c, func(Unsupported) { untranslated = true })
 	}

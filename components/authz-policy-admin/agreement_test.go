@@ -32,6 +32,9 @@ var knownConditionDisagreements = map[string]string{
 	`resource.x MATCH a\.b`: "the admin accepts an unquoted pattern with a character access-control refuses there",
 	`resource.x MATCH a\w`:  "the admin accepts an unquoted pattern with a character access-control refuses there",
 	`resource.x MATCH ^a$`:  "the admin accepts an unquoted pattern with a character access-control refuses there",
+	`subject.permissionScope IS NOT EMPTY`: "the admin stores a condition that access-control stores too, " +
+		"which the agent leaves out at load",
+	`resource.x IN subject.permissionScope FILTERED 'READ'`: "the admin stores a condition that the agent leaves out at load",
 }
 
 // The admin refuses a simplified condition exactly where access-control 6.1.6
@@ -81,6 +84,10 @@ func TestTheAdminRefusesAConditionWhereAccessControlOrTheAgentDoes(t *testing.T)
 		{`resource.x MATCH 'a\h'`, true},
 		{`subject.roles[0] == 'admin'`, false},
 		{`resource.y == 'v' AND subject.roles[0] == 'admin'`, false},
+		{`subject.permissionScope IS NOT EMPTY`, false},
+		{`resource.x IN subject.permissionScope FILTERED 'READ'`, false},
+		{`subject.permissionScope IS NOT EMPTY AND subject.roles[0] == 'admin'`, false},
+		{`subject.permissionScope IS NOT EMPTY AND resource.x MATCH a)`, false},
 	} {
 		t.Run(tc.condition, func(t *testing.T) {
 			agentLeavesOut := agentLeavesOut(tc.condition)

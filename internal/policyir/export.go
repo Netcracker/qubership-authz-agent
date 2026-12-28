@@ -650,7 +650,7 @@ const ruleTypeFrontend = "APPLICABLE_FOR_FRONTEND"
 
 // condition parses text at place, and turns text the parser refuses into a
 // condition of one [Unsupported] atom of [FormSyntax]. [blankText] gives a
-// condition with no disjuncts, which [conditionRefused] refuses and [NewTree]
+// condition with no disjuncts, which [ConditionRefused] refuses and [NewTree]
 // rejects: the legacy service fails to parse such text, so it is never the
 // condition true.
 func condition(text *string, place Place, iterVar string) *Condition {
@@ -841,12 +841,12 @@ func groupBlank(s *exportSet) string {
 }
 
 // groupRefused returns the reason the set of g is isolated for the first
-// condition of its policies that [conditionRefused] refuses, after the rule
+// condition of its policies that [ConditionRefused] refuses, after the rule
 // that holds it, or "" when it refuses none.
 func groupRefused(g *SimplifiedGroup) string {
 	rules := labels(g.Policies, func(p *SimplifiedPolicy) string { return "rule " + quoted(p.ID) })
 	for i, p := range g.Policies {
-		if why := conditionRefused(p.Condition); why != "" {
+		if why := ConditionRefused(p.Condition); why != "" {
 			return rules[i].String() + ": " + why
 		}
 	}
@@ -950,7 +950,7 @@ func (b setBuilder) set(s *exportSet, iterVar string) (*PolicySet, error) {
 		ID: s.PolicySetID, Name: s.Name, Domain: s.Domain, ExternalID: s.ExternalID, Algorithm: alg,
 		Target: condition(s.Target, PlaceSetTarget, iterVar),
 	}
-	why := conditionRefused(ps.Target)
+	why := ConditionRefused(ps.Target)
 	if why != "" {
 		ps.Target = trueCondition(PlaceSetTarget)
 	} else {
@@ -1077,7 +1077,7 @@ func (b setBuilder) policy(at *node, p *exportPolicy, iterVar string) (*Policy, 
 			Predicates: preds,
 		})
 	}
-	why := conditionRefused(out.Target)
+	why := ConditionRefused(out.Target)
 	target := out.Target
 	if why != "" {
 		target = trueCondition(PlacePolicyTarget)
@@ -1086,9 +1086,9 @@ func (b setBuilder) policy(at *node, p *exportPolicy, iterVar string) (*Policy, 
 	}
 	rules := labels(out.Rules, ruleLabel)
 	for i := 0; why == "" && i < len(out.Rules); i++ {
-		w := conditionRefused(out.Rules[i].Target)
+		w := ConditionRefused(out.Rules[i].Target)
 		if w == "" {
-			w = conditionRefused(out.Rules[i].Condition)
+			w = ConditionRefused(out.Rules[i].Condition)
 		}
 		if w == "" {
 			w = blankOf(&p.Rules[i])

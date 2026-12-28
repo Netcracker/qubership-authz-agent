@@ -1053,9 +1053,6 @@ func TestADenialOnAnUnreadSourceNamesIt(t *testing.T) {
 			set("a", "subject.entitledResources.of('doc').as('owner') CONTAINS resource.a"),
 			ReasonUnknown + ": subject.entitledResources"},
 		{"a permission scope without a PERMISSION_SCOPE PIP", ``, scopeSet("a"), ReasonUnknown + ": subject.permissionScope"},
-		{"a PERMISSION_SCOPE PIP read by its name",
-			`{"tenantId": "a", "name": "subject.permissionScope", "pipType": "PERMISSION_SCOPE", "url": "http://scope"}`,
-			set("a", "subject.permissionScope IS EMPTY"), ReasonUnknown + ": subject.permissionScope"},
 		{"a PERMISSION_SCOPE PIP read by another name",
 			`{"tenantId": "a", "name": "subject.grants", "pipType": "PERMISSION_SCOPE", "url": "http://scope"}`,
 			set("a", "subject.grants IS EMPTY"), ReasonUnknown + ": subject.grants"},
@@ -1068,6 +1065,43 @@ func TestADenialOnAnUnreadSourceNamesIt(t *testing.T) {
 
 			if want := (Result{Reason: tc.want}); got[0] != want {
 				t.Errorf("Decide = %+v, want %+v", got[0], want)
+			}
+		})
+	}
+}
+
+// The policy that reads subject.permissionScope without a key allows nothing,
+// calls no source, and leaves the decision to the other policies. A DENY_OVERRIDES
+// set that holds it denies with it.
+func TestAPolicyThatReadsThePermissionScopeWithoutAKeyIsIsolated(t *testing.T) {
+	const condition = `"condition": "subject.permissionScope IS NULL OR resource.a == 'y'"`
+	bare := `{"policyId": "bare", "combiningAlgorithm": "DENY_UNLESS_PERMIT",
+		"rules": [{"ruleId": "r", "effect": "ALLOW", ` + condition + `}]}`
+	const other = `{"policyId": "other", "combiningAlgorithm": "DENY_UNLESS_PERMIT", "rules": [{"ruleId": "r2", "effect": "ALLOW"}]}`
+	unknown := Result{Reason: ReasonUnknown + ": policy bare"}
+	for _, tc := range []struct {
+		name, algorithm, policies string
+		want                      Result
+		filter                    string
+	}{
+		{"alone", "PERMIT_OVERRIDES", bare, unknown, deny},
+		{"beside a policy that allows", "PERMIT_OVERRIDES", bare + ", " + other, Result{Allowed: true}, allow},
+		{"beside a policy that allows, under DENY_OVERRIDES", "DENY_OVERRIDES", bare + ", " + other, unknown, deny},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, calls := pipServer(t, http.StatusOK, `[]`)
+			r := pipRegistry(t)
+			loadUnchecked(t, r, `{"tenantId": "a", "name": "subject.permissionScope", "pipType": "PERMISSION_SCOPE", "url": "`+srv.URL+`"}`,
+				`{"tenantId": "a", "policySetId": "s-a", "combiningAlgorithm": "`+tc.algorithm+`", "policies": [`+tc.policies+`]}`)
+			one := readDoc(t, "a", "y", 1)
+			if got := decide(t, r, one); got[0] != tc.want {
+				t.Errorf("check = %+v, want %+v", got[0], tc.want)
+			}
+			if got := filterOfClaims(t, r, one.Claims, "a", "read"); got != tc.filter {
+				t.Errorf("filter = %s, want %s", got, tc.filter)
+			}
+			if n := calls.Load(); n != 0 {
+				t.Errorf("calls to the source of the permission scope = %d, want 0", n)
 			}
 		})
 	}

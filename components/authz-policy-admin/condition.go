@@ -64,8 +64,10 @@ func conditionRefusal(condition any, declared map[string]bool) string {
 // checks after the parse refuse the operands an operator may not take, true
 // or false beside a connective, a boolean in a list, and the subject
 // attributes a simplified policy may not read. It also refuses what
-// [exportRefusal] refuses, such as the operand subject.roles[0] or the MATCH
-// pattern a), which access-control stores and the agent leaves out at load.
+// [policyir.ConditionRefused] refuses, such as the operand subject.roles[0] or
+// the MATCH pattern a), which access-control stores and the agent leaves out at
+// load. The one exception is subject.permissionScope without a key
+// ([bindScopeName]).
 func conditionTextRefusal(text string, declared map[string]bool) string {
 	switch strings.ToLower(text) {
 	case "true", "false":
@@ -80,7 +82,8 @@ func conditionTextRefusal(text string, declared map[string]bool) string {
 	if why := splitTokenRefusal(text); why != "" {
 		return why
 	}
-	if why := exportRefusal(probePolicy(func(p *simplifiedPolicy) { p.Condition = text })); why != "" {
+	bindScopeName(c)
+	if why := policyir.ConditionRefused(c); why != "" {
 		return why
 	}
 	var atoms []policyir.Atom
@@ -116,6 +119,35 @@ func conditionTextRefusal(text string, declared map[string]bool) string {
 		}
 	}
 	return ""
+}
+
+// bindScopeName turns each operand subject.permissionScope of c without a key
+// into the reference to the PIP of that name that access-control stores
+// (golden t69-scope-bare-outside). The agent refuses the operand and leaves
+// the policy out at load.
+func bindScopeName(c *policyir.Condition) {
+	bind := func(o policyir.Operand) policyir.Operand {
+		r, ok := o.(policyir.RefusedSubject)
+		if !ok {
+			return o
+		}
+		switch name, _, filtered := strings.Cut(r.Text, " "); {
+		case name != "subject.permissionScope":
+			return o
+		case filtered:
+			return policyir.PIPRef{Name: name + ".filtered"}
+		default:
+			return policyir.PIPRef{Name: name}
+		}
+	}
+	for _, d := range c.Disjuncts {
+		for i, a := range d {
+			if cmp, ok := a.(policyir.Compare); ok {
+				cmp.Left, cmp.Right = bind(cmp.Left), bind(cmp.Right)
+				d[i] = cmp
+			}
+		}
+	}
 }
 
 // probeTenant is the tenant of the exports [targetRefusal] and
@@ -194,11 +226,13 @@ func targetRefusal(p simplifiedPolicy) string {
 	return ""
 }
 
-// exportRefusal returns why the agent leaves out the simplified policy p as
-// [toV3PolicySets] exports it, or "": the reason [policyir.FromRegular] gives
+// exportRefusal returns why the agent leaves out the simplified policy p,
+// without its condition, as [toV3PolicySets] exports it, or "":
+// [conditionTextRefusal] checks the condition. It is the reason [policyir.FromRegular] gives
 // for failing the tenant of p or for leaving a part of it out, as
 // [agentReason] words it for the uploader.
 func exportRefusal(p simplifiedPolicy) string {
+	p.Condition = nil
 	exp, err := readExport(toV3PolicySets([]simplifiedPolicy{p}))
 	if err != nil {
 		return err.Error()

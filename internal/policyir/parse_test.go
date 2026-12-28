@@ -90,7 +90,6 @@ func TestParseCondition(t *testing.T) {
 		{"subject allowed 'EDIT' on resource OR subject.isM2M", `subject allowed "EDIT" on resource OR subject.isM2M`},
 		{"TRUE AND resource.a == 1", `TRUE AND resource.a EQ 1`},
 		{"subject.region.code == 'x'", `pip("subject.region.code") EQ "x"`},
-		{"subject.permissionScope == 'x'", `pip("subject.permissionScope") EQ "x"`},
 		{"subject.permissionScope.a.b == 'x'", `subject.permissionScope["a.b"] EQ "x"`},
 		{"subject.permissionScopes == 'x'", `pip("subject.permissionScopes") EQ "x"`},
 		{"subject.permissionScopeFoo.a == 'x'", `pip("subject.permissionScopeFoo.a") EQ "x"`},
@@ -317,30 +316,16 @@ func TestParseConditionReadsThePassInsideAnIterate(t *testing.T) {
 	}
 }
 
-// subject.permissionScope without a key, and a name that only starts with
-// permissionScope, are PIP names inside an iterate too. The bare name used to
-// read the whole pass.
 func TestParseConditionReadsAPIPNamedLikeThePassInsideAnIterate(t *testing.T) {
 	t.Parallel()
 
-	cases := []struct {
-		text string
-		want string
-	}{
-		{"subject.permissionScopes CONTAINS resource.region", `pip("subject.permissionScopes") CONTAINS resource.region`},
-		{"subject.permissionScope IS NULL", `pip("subject.permissionScope") IS_NULL`},
+	const text = "subject.permissionScopes CONTAINS resource.region"
+	c, err := ParseCondition(text, PlaceRuleCondition, "iterate1")
+	if err != nil {
+		t.Fatalf("ParseCondition(%q): %v", text, err)
 	}
-	for _, tc := range cases {
-		t.Run(tc.text, func(t *testing.T) {
-			t.Parallel()
-			c, err := ParseCondition(tc.text, PlaceRuleCondition, "iterate1")
-			if err != nil {
-				t.Fatalf("ParseCondition(%q): %v", tc.text, err)
-			}
-			if got := FormatCondition(c); got != tc.want {
-				t.Errorf("ParseCondition(%q) = %s, want %s", tc.text, got, tc.want)
-			}
-		})
+	if got, want := FormatCondition(c), `pip("subject.permissionScopes") CONTAINS resource.region`; got != want {
+		t.Errorf("ParseCondition(%q) = %s, want %s", text, got, want)
 	}
 }
 

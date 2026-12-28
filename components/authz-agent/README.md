@@ -587,6 +587,12 @@ attribute, subject.permissionScope.<key>, or PIP`. To read the resource, write `
 a role, write `subject.roles CONTAINS 'admin'`. The admin refuses an invalid operand on upload. A `MATCH` pattern
 written `subject.x-y` is the text of the pattern.
 
+`subject.permissionScope` without a key is such an operand too, even where the tenant declares a PIP of that name, and
+even inside a set with `iterate`. Its reason reads `operand subject.permissionScope names nothing of the subject without
+a key; write subject.permissionScope.<key>, such as subject.permissionScope.region CONTAINS resource.region`. The admin
+accepts the operand on upload, as the PAP of legacy does. Legacy then answers 400 to every check of the tenant, where
+the agent lets the other policies decide.
+
 A comparison with `subject.isM2M`, such as `subject.isM2M == true`, is never true. The condition `subject.isM2M` alone
 tests whether the token is M2M. The internal `/health` lists each such comparison under the tenant's `warnings`. The
 load that finds it logs it once, and a later load logs it again only where a policy or a rule with no ID is inserted

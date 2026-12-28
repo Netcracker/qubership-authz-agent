@@ -954,6 +954,51 @@ func TestFromRegularIsolatesAPolicyWithASubjectOperandThatNamesNoSubjectAttribut
 	}
 }
 
+// subject.permissionScope names nothing of the subject without a key, in every
+// place a condition stands and inside an iterate too, whether or not the tenant
+// declares a PIP of that name (ADR-0100 R16).
+func TestFromRegularIsolatesTheNodeThatReadsThePermissionScopeWithoutAKey(t *testing.T) {
+	t.Parallel()
+
+	const why = "operand subject.permissionScope names nothing of the subject without a key; " +
+		"write subject.permissionScope.<key>, such as subject.permissionScope.region CONTAINS resource.region"
+	for _, tc := range []struct{ name, set, dropped string }{
+		{"the condition of a rule", `{"tenantId": "t", "policySetId": "s", "policies": [{"policyId": "p",
+			"rules": [{"ruleId": "r", "effect": "ALLOW", "condition": "subject.permissionScope IS EMPTY"}]}]}`,
+			`policy set 0 "s": policy "p": isolated: rule "r": ` + why},
+		{"the right operand", `{"tenantId": "t", "policySetId": "s", "policies": [{"policyId": "p",
+			"rules": [{"ruleId": "r", "effect": "ALLOW", "condition": "resource.a IN subject.permissionScope"}]}]}`,
+			`policy set 0 "s": policy "p": isolated: rule "r": ` + why},
+		{"the target of a policy", `{"tenantId": "t", "policySetId": "s", "policies": [{"policyId": "p",
+			"target": "subject.permissionScope IS NOT NULL", "rules": [{"ruleId": "r", "effect": "ALLOW"}]}]}`,
+			`policy set 0 "s": policy "p": isolated: ` + why},
+		{"the target of a set", `{"tenantId": "t", "policySetId": "s", "target": "subject.permissionScope IS NOT NULL"}`,
+			`policy set 0 "s": isolated: ` + why},
+		{"a condition inside an iterate", `{"tenantId": "t", "policySetId": "s",
+			"iterate": {"foreach": "subject.permissionScope", "combiningAlgorithm": "DENY_OVERRIDES"}, "policies": [{"policyId": "p",
+			"rules": [{"ruleId": "r", "effect": "ALLOW", "condition": "subject.permissionScope IS NULL"}]}]}`,
+			`policy set 0 "s": policy "p": isolated: rule "r": ` + why},
+		{"the condition of a simplified policy", simplifiedSet("t", "R", `[{"combiningAlgorithm": "DENY_UNLESS_PERMIT",
+			"target": "true", "rules": [{"ruleId": "r", "effect": "ALLOW", "target": "subject.roles CONTAINS ANY 'A'",
+			"condition": "subject.permissionScope == 'x'"}]}]`), `policy set 0 "s": isolated: rule "r": ` + why},
+		{"an operand with FILTERED", `{"tenantId": "t", "policySetId": "s", "policies": [{"policyId": "p",
+			"rules": [{"ruleId": "r", "effect": "ALLOW", "condition": "resource.a IN subject.permissionScope FILTERED 'READ'"}]}]}`,
+			`policy set 0 "s": policy "p": isolated: rule "r": ` +
+				strings.Replace(why, "subject.permissionScope", "subject.permissionScope FILTERED 'READ'", 1)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			e := fromRegular(t, "["+tc.set+"]", `[{"tenantId": "t", "name": "subject.permissionScope",
+				"pipType": "PERMISSION_SCOPE", "url": "http://scope"}]`)
+
+			tr := tree(t, e, "t")
+			if got := droppedOf(e, "t"); !slices.Equal(got, []string{tc.dropped}) {
+				t.Errorf("Dropped[t] = %q, want [%q]; dump:\n%s", got, tc.dropped, tr.Dump())
+			}
+		})
+	}
+}
+
 // A pattern that package regexp does not compile isolates a set whose target
 // holds it, top-level or nested, with the target true, and a set of
 // simplified policies whose condition holds it. The tenant keeps its other
