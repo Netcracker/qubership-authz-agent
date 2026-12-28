@@ -165,7 +165,8 @@ func (e *ElementError) Unwrap() error { return e.Err }
 // the shape and isolates the set. A SIMPLIFIED set of any other shape is
 // read as a regular set, except that a set with the target true, which holds
 // simplified policies of resourceType ALL, fails its tenant when one of them
-// is not a global policy. A rule keeps its querydsl template in the field
+// is not a global policy, and is isolated whole for blank text in a policy or a
+// rule where the rest of it has the shape above. A rule keeps its querydsl template in the field
 // predicate; the export has no field querydslPredicate. A PIP without a
 // pipType is GENERAL. A dropped set is listed in [Export.Dropped].
 func FromRegular(policySets, pips []byte) (*Export, error) {
@@ -1166,8 +1167,9 @@ func notGlobal(s *exportSet) string {
 }
 
 // onlyRoles reports whether the target text is absent, blank, true, or
-// compares subject.roles with literals alone. A blank target isolates its
-// policy when the set is read, so it does not fail the tenant here.
+// compares subject.roles with literals alone. A blank target isolates its set,
+// or only its policy in a set of another shape than the PAP writes, when the
+// set is read, so it does not fail the tenant here.
 func onlyRoles(text *string) bool {
 	if text == nil || *text == "" || *text == "true" {
 		return true

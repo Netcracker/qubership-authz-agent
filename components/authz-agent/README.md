@@ -246,7 +246,8 @@ that the agent cannot read, the agent makes no call and the PIP fails, instead o
 - a jsonPath selection over the claims or the resource that stops at the [work limit](#limits);
 - a `defaultValue` of a HEADER or TOKEN PIP over a [value limit](#the-limits-on-the-size-of-a-value), on a request that
   needs the default;
-- a PIP with two declarations that differ, which `/health` lists as `isolated: declared 2 times`;
+- a PIP with two declarations that differ, which `/health` lists as `isolated: declared 2 times`, unless it has the name
+  of a built-in attribute of the subject, such as `subject.id`;
 - `${subject.permissions}` where a key of a mapping table reads such a value, where the permissions the tables grant are
   over a value limit, or where the tenant has no usable MAPPING PIP
   ([Parts the agent cannot evaluate](#parts-the-agent-cannot-evaluate)).
@@ -402,9 +403,10 @@ evaluates. The rest of the tenant is served, and the part decides a check reques
 - `subject.permissions` is such a failed value where the tenant declares no MAPPING PIP, and where two declarations of
   one PIP name differ and one of them is a MAPPING PIP, even beside another MAPPING PIP that is usable. The entry under
   `failures` reads `the tenant declares no MAPPING PIP to give the permissions` or `isolated: declared 2 times`. The
-  permission scope of an iterate fails the same way where the first PERMISSION_SCOPE PIP of the export is so declared.
-  A PIP whose `requestAttributes` read such a `subject.permissions`, or any PIP with two declarations that differ, fails
-  too, without a call.
+  permission scope of an iterate fails the same way where such a name, with a PERMISSION_SCOPE PIP among its
+  declarations, stands in the export before every usable PERMISSION_SCOPE PIP. The first declaration of the name, of
+  whatever type, gives its place. A PIP fails too, without a call, where its `requestAttributes` read a value that the
+  agent cannot read ([The url of a PIP](#the-url-of-a-pip)).
 - A set or a policy under `failures` has an unknown decision wherever its target lets it apply: a resource whose answer
   depends on it is denied, and one that the other parts decide whatever it gives is decided by them.
 

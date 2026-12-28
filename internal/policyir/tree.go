@@ -337,7 +337,8 @@ func (t *Tree) PIP(name string) (*PIP, bool) {
 //     [PolicySet.Nested], whose sets are non-nil and checked for nothing else;
 //   - a policy with [Policy.Isolated] has no rules;
 //   - PIP names start with "subject." and are unique, and a declaration with
-//     [PIP.Isolated] has no other field set;
+//     [PIP.Isolated] has [PIP.IsolatedTypes] and no other field set but its
+//     name;
 //   - every field that holds JSON as written holds one compacted JSON value.
 func NewTree(simplified []*SimplifiedGroup, sets []*PolicySet, pips []*PIP) (*Tree, error) {
 	t := &Tree{Simplified: simplified, Sets: sets, PIPs: pips}

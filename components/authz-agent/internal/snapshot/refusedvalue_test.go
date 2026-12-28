@@ -127,11 +127,16 @@ func TestACallThatReadsAnIsolatedSourceIsNotMade(t *testing.T) {
 		noGrants  = `{"tenantId": "a", "name": "subject.permissions", "pipType": "MAPPING", "customMapping": {}}`
 		undefined = "the tenant declares no MAPPING PIP to give the permissions"
 	)
-	big, err := json.Marshal(refusalcases.Numbered(10001))
-	if err != nil {
-		t.Fatal(err)
+	numbered := func(n int) string {
+		list, err := json.Marshal(refusalcases.Numbered(n))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(list)
 	}
-	manyGrants := `{"tenantId": "a", "name": "subject.permissions", "pipType": "MAPPING", "customMapping": {"subject.x": {"u1": ` + string(big) + `}}}`
+	grantsOf := func(list string) string {
+		return `{"tenantId": "a", "name": "subject.permissions", "pipType": "MAPPING", "customMapping": {"subject.x": {"u1": ` + list + `}}}`
+	}
 	for _, tc := range []struct {
 		name, attribute string
 		pips            []string
@@ -155,8 +160,10 @@ func TestACallThatReadsAnIsolatedSourceIsNotMade(t *testing.T) {
 			pips:   []string{grants, x, otherX},
 			reason: "PIP resolution failed: subject.g, subject.permissions",
 			listed: "PIP subject.permissions: the key subject.x of its table: isolated: declared 2 times"},
-		{name: "permissions over a value limit", attribute: `"${subject.permissions}"`, pips: []string{manyGrants, x},
+		{name: "permissions over a value limit", attribute: `"${subject.permissions}"`, pips: []string{grantsOf(numbered(10001)), x},
 			reason: "PIP resolution failed: subject.g"},
+		{name: "as many permissions as the value limit allows", attribute: `"${subject.permissions}"`,
+			pips: []string{grantsOf(numbered(10000)), x}, body: `{"requestAttributes":{"p":` + numbered(10000) + `}}`},
 		{name: "a PIP declared once", attribute: `"${subject.x}"`, pips: []string{x}, body: `{"requestAttributes":{"p":"u1"}}`},
 		{name: "a claim the token lacks", attribute: `"${subject.x}"`, pips: []string{otherX}, body: `{"requestAttributes":{"p":null}}`},
 		{name: "a PIP the tenant does not declare", attribute: `"${subject.x}"`, body: `{"requestAttributes":{"p":null}}`},

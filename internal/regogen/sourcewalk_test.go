@@ -501,6 +501,7 @@ func TestAnIterateWhoseScopeCannotBeReadIsNamedAtLoad(t *testing.T) {
 	const iterate = `"iterate": {"foreach": "subject.permissionScope", "combiningAlgorithm": "DENY_UNLESS_PERMIT"}, `
 	const rule = `"condition": "subject.permissionScope.k CONTAINS 'x'"`
 	const other = `{"name": "subject.other", "pipType": "PERMISSION_SCOPE", "url": "http://other"}`
+	const token = `{"name": "subject.scope", "pipType": "TOKEN", "claim": "a"}`
 	scope := func(url string) string {
 		return `{"name": "subject.scope", "pipType": "PERMISSION_SCOPE"` + url + `}`
 	}
@@ -520,6 +521,10 @@ func TestAnIterateWhoseScopeCannotBeReadIsNamedAtLoad(t *testing.T) {
 		{"a TOKEN PIP declared twice differently before a PERMISSION_SCOPE PIP",
 			`{"name": "subject.t", "pipType": "TOKEN", "claim": "a"}, {"name": "subject.t", "pipType": "TOKEN", "claim": "b"}, ` +
 				other, clean},
+		{"a name declared as TOKEN before a usable PERMISSION_SCOPE PIP and as PERMISSION_SCOPE after it",
+			token + `, ` + other + `, ` + scope(`, "url": "http://one"`), failed(ScopePIP)},
+		{"a name declared as TOKEN and as PERMISSION_SCOPE after a usable PERMISSION_SCOPE PIP",
+			other + `, ` + token + `, ` + scope(`, "url": "http://one"`), clean},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := loadGives(t, sourceSets("", iterate, rule), rule, tc.pips, tc.want); got != "" {

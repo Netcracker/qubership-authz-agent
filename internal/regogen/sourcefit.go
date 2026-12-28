@@ -506,8 +506,8 @@ type mappingFault struct {
 	limited, inBody bool
 }
 
-// mappingListing is the faults of the keys that the places of one kind have
-// listed: their indices in failures, and the set they are listed under.
+// mappingListing is the faults of the tenant's MAPPING PIPs that the places of
+// one kind have listed: their indices in failures, and the set they are listed under.
 type mappingListing struct {
 	detail []int
 	set    string

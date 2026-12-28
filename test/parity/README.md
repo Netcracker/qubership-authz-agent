@@ -86,14 +86,27 @@ the management endpoints too, which is why the probes hit `/auth/health/ready`.
 The 129 committed goldens represent the legacy service's answers. The
 authz-agent is expected to match all of them; cases where it intentionally
 differs are listed in
-[`suite/accepted_divergences.go`](suite/accepted_divergences.go) with a
-recorded rationale (decision ID + reason string).
+[`suite/accepted_divergences.go`](suite/accepted_divergences.go). An entry
+gives:
+
+- `Reason`: why the answer differs;
+- `Decision`: the ADR rule that allows it, such as `ADR-0097 R5`;
+- `AllowsMore`: `yes` if the agent allows a resource or a row that the golden
+  denies, otherwise `no`.
+
+The answer of the agent goes into `suite/testdata/accepted-divergences/`, under
+the path that the golden has in `suite/testdata/golden/`. Where the test stand
+differs rather than the agent, the entry gives the URL of the issue in
+`StandGap` instead of `Decision` and `AllowsMore`. `TestEveryAcceptedDivergenceIsValid`
+checks the entries and the recorded answers.
 
 When authz-agent behaviour changes in a way that affects a previously-green
 case:
 
-- If the new behaviour is correct (i.e. the legacy answer was a bug): add an
-  entry to `accepted_divergences.go` with the rationale.
+- If an ADR rule asks for the new behaviour: add an entry to
+  `accepted_divergences.go` and the recorded answer.
+- If the agent gives the golden answer again: delete the entry and the recorded
+  answer. The case fails until both are gone.
 - If the new behaviour is a regression: fix the regression.
 - The golden files themselves should not be edited — they are the record of
   what the legacy service did, not a living test spec.

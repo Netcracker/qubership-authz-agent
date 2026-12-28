@@ -277,7 +277,8 @@ func scopeFault(decl *policyir.PIP) (why string, urlErr error) {
 
 // scopePIPOf returns the first PIP of pips that is or may be a
 // PERMISSION_SCOPE PIP ([policyir.PIP.MayBe]), whose url [Module.ReadScope]
-// calls; nil for none.
+// calls; nil for none. An isolated PIP stands where the export first declares
+// its name, with whatever type.
 func scopePIPOf(pips []*policyir.PIP) *policyir.PIP {
 	for _, p := range pips {
 		if p.MayBe(policyir.PIPPermissionScope) {

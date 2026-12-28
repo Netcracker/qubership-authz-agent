@@ -371,7 +371,7 @@ type gen struct {
 	// failureAt indexes failures by the Failure with Filter unset.
 	failureAt map[Failure]int
 	// pipFits holds what fitPIP found in each declaration, and mapFit what
-	// fitMappings found in the mapping tables, nil until a place reads them.
+	// fitMappings found in the MAPPING PIPs, nil until a place reads them.
 	pipFits map[pipFitKey]pipFit
 	mapFit  *pipFit
 	// plans holds the plan of each declaration's call ([gen.plan]).
@@ -381,7 +381,7 @@ type gen struct {
 	// resolves as it does those of the PIPs a condition reads.
 	filterPIPs     []*policyir.PIP
 	predicateCalls map[predicateID][]*policyir.PIP
-	// mapListed and mapListedByBody hold the faults of mapFit's keys once a
+	// mapListed and mapListedByBody hold the faults of mapFit once a
 	// place lists them, the second for places that read requestAttributes
 	// ([gen.readMappings]).
 	mapListed, mapListedByBody mappingListing
