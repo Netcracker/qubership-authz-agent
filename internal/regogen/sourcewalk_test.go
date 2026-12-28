@@ -124,9 +124,9 @@ func loadGives(t *testing.T, sets, rule, pips string, want loadOutcome) string {
 // and a rule, a condition and a predicate of a simplified policy, a
 // placeholder of a filter predicate, a parameter of a customPredicate, a placeholder of the
 // requestAttributes of a PIP read by a condition or a predicate, the key of a
-// MAPPING PIP's table read by a
-// condition, by a predicate, and by the requestAttributes of a PIP, and the
-// permission scope of an iterate. A place names the fault of the source it
+// MAPPING PIP's table read by a condition and by a predicate,
+// ${subject.permissions} in the requestAttributes of a PIP, and the permission
+// scope of an iterate. A place names the fault of the source it
 // reads, which can differ from the source it names:
 //
 //   - requestAttributes read the value of a TOKEN or a HEADER PIP. A value a
@@ -140,11 +140,9 @@ func loadGives(t *testing.T, sets, rule, pips string, want loadOutcome) string {
 //     (mapping_key_error=ERR), which a GENERAL or FILTERED PIP, a
 //     PERMISSION_SCOPE PIP, an isolated PIP, and a blank claim give whatever
 //     the request holds, and grants nothing where the tenant declares no PIP
-//     under it (mapping_key_nonvalue=EMPTY). Read by requestAttributes, the
-//     error of a blank claim and of a PERMISSION_SCOPE PIP goes in as null,
-//     and for any other the call is not made, so only that one is named there,
-//     as a claim outside the subset is, for a condition's PIP and a filter
-//     predicate's alike;
+//     under it (mapping_key_nonvalue=EMPTY). requestAttributes
+//     read no permissions (ADR-0098 R20), so there the PIP of the call fails
+//     whatever the table holds;
 //   - an iterate reads the scope service through the url of the tenant's
 //     PERMISSION_SCOPE PIP, and fails its scope where there is none, it has
 //     no url, or the url built from it is refused whatever the subject's id.

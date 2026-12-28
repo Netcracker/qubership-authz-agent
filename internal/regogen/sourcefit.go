@@ -56,8 +56,8 @@ type sourceFit struct {
 	// why says why state holds on every request.
 	why policyir.Text
 	// refused is set where a call whose requestAttributes read the source is
-	// not made. A source that gives no value for another reason goes into the
-	// call as null.
+	// not made: for an isolated PIP, and for a placeholder that [bodySource]
+	// refuses.
 	refused bool
 	// decl is the declaration of the PIP the name reads, nil for none.
 	decl *policyir.PIP

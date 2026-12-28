@@ -127,7 +127,9 @@ refused, the tenant has no published policies, a target, a condition, or a predi
 not know, the filter [cannot be written in a dialect](#a-deny-rule-that-empties-a-list) of an `ALLOW` rule, or the
 filter is [over its size limit](#the-size-of-a-filter). For a target or a condition, the reason is that of a check, such
 as `PIP resolution failed: subject.g`. It also names a PIP that check/filter does not call because the call would
-[send the resource](#a-pip-that-depends-on-the-resource). Any other `DENY` carries `result` alone. For a refused caller,
+[send the resource](#a-pip-that-depends-on-the-resource). The reason can name a failed source that the filter read but
+that did not change the answer, such as one in the target of a policy whose rules allow nothing. Any other `DENY`
+carries `result` alone. For a refused caller,
 the line carries the `status` of the answer. The tenant is the value of the `tenant_id` parameter or of the `Tenant`
 header, or the default tenant. The line holds no claim, no other header, and no value of the resource.
 
@@ -464,9 +466,10 @@ evaluate ([Parts the agent cannot evaluate](#parts-the-agent-cannot-evaluate)), 
 [#406](https://github.com/Netcracker/qubership-authz-agent/issues/406) asks for goldens of legacy's answer.
 
 An isolated node, and a set the legacy service never evaluates, such as one with an `iterate` over anything but
-`subject.permissionScope`, keeps only its target. Nothing else in it rejects the candidate of the tenant: not an unknown
+`subject.permissionScope`, keeps only its target. Its other text rejects no candidate of the tenant: not an unknown
 `effect` or `combiningAlgorithm`, a condition the agent cannot parse, or an `iterate` inside an `iterate`. In a node the
-agent evaluates, each of these rejects the candidate. The exception is
+agent evaluates, each of these rejects the candidate. A field with a JSON value of the wrong type, such as a number in
+`effect`, rejects it in any node. The exception is
 [the depth of policy sets](#the-depth-of-policy-sets), which counts the sets inside such a node too.
 
 A set of simplified policies for `resourceType: ALL` may hold only global policies: `component` and `operation` are
@@ -538,14 +541,15 @@ the tenant come first: a request that they refuse gets the same answer as withou
 ## The `resourceType` query parameter of `check/filter`
 
 `check/filter` needs the `resourceType` query parameter. A request without it is answered 400, and no policy of the
-tenant is evaluated and no source is called for it. Only a refused token in `Authorization` comes first. The `message`
-reads:
+tenant is evaluated and no source is called for it. Only the 413 for a body over its limit and the
+refusal of the token in `Authorization` come first. The `message` reads:
 
 ```text
 The resourceType query parameter is missing. Send the type of the resources to filter, as in ?resourceType=ORDER.
 ```
 
-An empty value, `?resourceType=`, is not refused: the policies decide the request for the empty string as its resource type.
+An empty value, `?resourceType=`, is not refused: the policies decide the request for the empty string as its resource
+type.
 
 ## Which policies apply to a request
 

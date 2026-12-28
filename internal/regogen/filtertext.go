@@ -718,17 +718,19 @@ type FilterAnswer struct {
 	Unknown Unknown
 }
 
-// Unknown says whether a target or a condition that a filter read was unknown
-// for another reason than an attribute of the resource, which no filter has.
+// Unknown says whether a filter met an unknown value other than an attribute of
+// the resource, which no filter has: in a target, in a condition, or as the
+// decision of a node that the agent cannot evaluate.
 type Unknown int
 
 const (
-	// UnknownNone: none was.
+	// UnknownNone means that it met no such value.
 	UnknownNone Unknown = iota
-	// UnknownWithSource: a target over both the resource and a source was
-	// unknown, for the source only where that failed or was not called.
+	// UnknownWithSource means that a target over both the resource and a
+	// source was unknown. The source is the reason only where it failed or was
+	// not called.
 	UnknownWithSource
-	// UnknownCertain: one was.
+	// UnknownCertain means that it met one.
 	UnknownCertain
 )
 

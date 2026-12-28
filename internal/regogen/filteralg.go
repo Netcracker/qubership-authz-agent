@@ -305,7 +305,8 @@ func (e *filterEval) cond(s status, pass int) tri {
 	return c
 }
 
-// condRows is cond without the note.
+// condRows returns the status of the condition s, with the rows where it is
+// unknown. It does not change e.unknown.
 func (e *filterEval) condRows(s status, pass int) tri {
 	c := e.status(s, pass)
 	if c.v != -1 {
@@ -781,7 +782,7 @@ func (e *filterEval) rule(r *fnode, pass int, prefix string, acc *ruleRows) erro
 		return nil
 	}
 	c := e.cond(r.cond, pass)
-	if c.v == 0 {
+	if c.v == 0 && c.unknown == rowsFalse {
 		// the rule gives nothing, whatever its target is
 		e.unknown = known
 	}

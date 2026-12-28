@@ -718,6 +718,9 @@ components:
 
         Values can come from the JSON body, token claims and headers.
         The agent checks values that a policy target or condition compares.
+        It also checks a value that the call of a source sends, or that a key
+        of a mapping table names, where a target or condition reads that
+        source.
         It also checks token roles when a simplified policy names a role.
         It skips policies it can rule out for the type and operation.
         Each value may contain at most 10000 list elements and object members
@@ -760,6 +763,9 @@ components:
 
         Values can come from the JSON body, token claims and headers.
         The agent checks values that a policy target or condition compares.
+        It also checks a value that the call of a source sends, or that a key
+        of a mapping table names, where a target or condition reads that
+        source.
         It also checks token roles when a simplified policy names a role.
         It skips policies it can rule out for the type and operation.
         Each value may contain at most 10000 list elements and object members
@@ -805,6 +811,9 @@ components:
 
         Values can come from the JSON body, token claims and headers.
         The agent checks values that a policy target or condition compares.
+        It also checks a value that the call of a source sends, or that a key
+        of a mapping table names, where a target or condition reads that
+        source.
         It also checks token roles when a simplified policy names a role.
         It skips policies it can rule out for the type and operation.
         Each value may contain at most 10000 list elements and object members
@@ -844,6 +853,9 @@ components:
         Filter requests supply `resourceType` and `operation` in the query.
         Values can also come from token claims and headers.
         The agent checks values that a policy target or condition compares.
+        It also checks a value that the call of a source sends, or that a key
+        of a mapping table names, where a target or condition reads that
+        source.
         It also checks token roles when a simplified policy names a role.
         It skips policies it can rule out for the type and operation.
         Each value may contain at most 10000 list elements and object members
@@ -882,6 +894,9 @@ components:
 
         Values can come from the JSON body, token claims and headers.
         The agent checks values that a policy target or condition compares.
+        It also checks a value that the call of a source sends, or that a key
+        of a mapping table names, where a target or condition reads that
+        source.
         It also checks token roles when a simplified policy names a role.
         It skips policies it can rule out for the type and operation.
         Each value may contain at most 10000 list elements and object members
