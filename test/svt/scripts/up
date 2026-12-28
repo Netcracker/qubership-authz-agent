@@ -16,8 +16,8 @@ SVT_CADVISOR_PORT="${SVT_CADVISOR_PORT:-28888}"
 SVT_PROMETHEUS_PORT="${SVT_PROMETHEUS_PORT:-29090}"
 SVT_GRAFANA_PORT="${SVT_GRAFANA_PORT:-23000}"
 SVT_AUTHZ_POLICY_ADMIN_PORT="${SVT_AUTHZ_POLICY_ADMIN_PORT:-28093}"
-# Domain the seed data is filed under in the stub. The stub serves
-# access-control's own per-domain paths (authz-agent-ADR-0073) and its v3
+# Domain the seed data is filed under in the stub. The stub keeps the seed
+# data per domain, and its v3
 # export is the union of every domain, so any single name works — it just
 # has to match what the re-seed helpers in common/scripts/lib/svt-lib.sh use.
 SVT_AUTHZ_POLICY_ADMIN_DOMAIN="${SVT_AUTHZ_POLICY_ADMIN_DOMAIN:-SVT}"

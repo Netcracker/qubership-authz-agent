@@ -350,6 +350,145 @@ func TestBootstrap_ResolvesTheRealmDisplayName(t *testing.T) {
 	}
 }
 
+// TestNewRealmResolver_LooksUpOnlyWithAnAddress: an empty or blank address
+// gives no resolver, and any other address gives one.
+func TestNewRealmResolver_LooksUpOnlyWithAnAddress(t *testing.T) {
+	for _, tt := range []struct {
+		name, address string
+		want          bool
+	}{
+		{"empty", "", false},
+		{"blank", "  ", false},
+		{"an address", "http://tm:8080", true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := newRealmResolver(tt.address, http.DefaultClient, quiet{}) != nil; got != tt.want {
+				t.Errorf("newRealmResolver(%q) returned a resolver: %t, want %t", tt.address, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestIssuerRealm(t *testing.T) {
+	for _, tt := range []struct {
+		name, issuer, prefix, segment string
+		ok                            bool
+	}{
+		{"a realm path", "https://kc.example.com/auth/realms/default", "https://kc.example.com/auth/realms", "default", true},
+		{"a realm path with a trailing slash", "https://kc.example.com/auth/realms/default/", "https://kc.example.com/auth/realms", "default", true},
+		{"a bare host", "https://login.example.com", "", "", false},
+		{"a bare host with a trailing slash", "https://login.example.com/", "", "", false},
+		{"a path of one segment", "https://kc.example.com/default", "https://kc.example.com", "default", true},
+		{"no slash", "idp", "", "", false},
+		{"a URL that does not parse", "http://[::1/realms/default", "", "", false},
+		{"a query", "https://kc.example.com/realms/a?next=/b", "", "", false},
+		{"an empty query", "https://kc.example.com/realms/a?", "", "", false},
+		{"a fragment", "https://kc.example.com/realms/a#/b", "", "", false},
+		{"a last segment that is no realm name", "https://kc.example.com/realms/de fault", "", "", false},
+		{"a last segment with a dot among letters", "https://login.microsoftonline.com/tid/v2.0", "https://login.microsoftonline.com/tid", "v2.0", true},
+		{"a last segment of dots and a hyphen", "https://kc.example.com/realms/.-.", "https://kc.example.com/realms", ".-.", true},
+		{"a last segment of dots and an underscore", "https://kc.example.com/realms/._.", "https://kc.example.com/realms", "._.", true},
+		{"a last segment of one dot", "https://kc.example.com/realms/.", "", "", false},
+		{"a last segment of two dots", "https://kc.example.com/realms/..", "", "", false},
+		{"a last segment of three dots", "https://kc.example.com/realms/...", "", "", false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			prefix, segment, ok := issuerRealm(tt.issuer)
+			if prefix != tt.prefix || segment != tt.segment || ok != tt.ok {
+				t.Errorf("issuerRealm(%q) = %q, %q, %t, want %q, %q, %t", tt.issuer, prefix, segment, ok, tt.prefix, tt.segment, tt.ok)
+			}
+		})
+	}
+}
+
+// TestResolveIssuer_LooksUpOnlyAPathSegment: an issuer with no path is
+// returned as configured and tenant-manager is not asked about its host.
+func TestResolveIssuer_LooksUpOnlyAPathSegment(t *testing.T) {
+	for _, tt := range []struct {
+		name, issuer, want string
+		resolved           bool
+		asked              []string
+	}{
+		{"a bare host", "https://login.example.com", "https://login.example.com", false, nil},
+		{"a realm path", "https://kc.example.com/realms/default", "https://kc.example.com/realms/a", true, []string{"default"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var asked []string
+			tenantManager := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				asked = append(asked, r.URL.Query().Get("dns"))
+				_, _ = w.Write([]byte("a\n"))
+			}))
+			defer tenantManager.Close()
+			got, resolved := newRealmResolver(tenantManager.URL, &http.Client{Timeout: 2 * time.Second}, quiet{}).resolveIssuer(tt.issuer)
+			if got != tt.want || resolved != tt.resolved {
+				t.Errorf("resolveIssuer(%q) = %q, %t, want %q, %t", tt.issuer, got, resolved, tt.want, tt.resolved)
+			}
+			if !reflect.DeepEqual(asked, tt.asked) {
+				t.Errorf("resolveIssuer(%q) asked tenant-manager for %q, want %q", tt.issuer, asked, tt.asked)
+			}
+		})
+	}
+}
+
+// TestResolveIssuer_RefusesAnAnswerOfOnlyDots: an answer of . or .. from
+// tenant-manager leaves the issuer as configured.
+func TestResolveIssuer_RefusesAnAnswerOfOnlyDots(t *testing.T) {
+	for _, tt := range []struct {
+		name, answer, want string
+		resolved           bool
+	}{
+		{"two dots", "..", "https://kc.example.com/realms/default", false},
+		{"one dot", ".", "https://kc.example.com/realms/default", false},
+		{"a realm name with a dot", "a.b", "https://kc.example.com/realms/a.b", true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			tenantManager := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = w.Write([]byte(tt.answer + "\n"))
+			}))
+			defer tenantManager.Close()
+			got, resolved := newRealmResolver(tenantManager.URL, &http.Client{Timeout: 2 * time.Second}, quiet{}).resolveIssuer("https://kc.example.com/realms/default")
+			if got != tt.want || resolved != tt.resolved {
+				t.Errorf("resolveIssuer() with the answer %q = %q, %t, want %q, %t", tt.answer, got, resolved, tt.want, tt.resolved)
+			}
+		})
+	}
+}
+
+// TestBootstrap_NamesTheEmptyTenantManagerURLInTheDiscoveryFailure: with
+// no address of tenant-manager, a discovery failure for an issuer whose last
+// path segment has the shape of a realm name ends with what to set if the
+// segment is a tenant display name; with an address, or with no such segment,
+// the failure says nothing of it.
+func TestBootstrap_NamesTheEmptyTenantManagerURLInTheDiscoveryFailure(t *testing.T) {
+	srv := idp(t)
+	tenantManager := httptest.NewServer(http.NotFoundHandler())
+	defer tenantManager.Close()
+	for _, tt := range []struct {
+		name, issuer, address, want string
+	}{
+		{"no address", srv.URL + "/realms/default", "",
+			"unable to fetch OIDC discovery document for provider 'p' from " + srv.URL + "/realms/default/.well-known/openid-configuration" +
+				"; if 'default' is a tenant display name, set AUTHZ_TENANT_MANAGER_URL to the address of tenant-manager so that the agent can look up its realm name"},
+		{"an address", srv.URL + "/realms/default", tenantManager.URL,
+			"unable to fetch OIDC discovery document for provider 'p' from " + srv.URL + "/realms/default/.well-known/openid-configuration"},
+		{"no address and a last segment that is no realm name", srv.URL + "/realms/de fault", "",
+			"unable to fetch OIDC discovery document for provider 'p' from " + srv.URL + "/realms/de fault/.well-known/openid-configuration"},
+		{"no address and an issuer with no slash", "idp", "",
+			"unable to fetch OIDC discovery document for provider 'p' from idp/.well-known/openid-configuration"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			m, _ := newManager(t, providersFile(t, fmt.Sprintf(`{"providers":[{"id":"p","issuer":%q}]}`, tt.issuer)), false, tt.address)
+			status := m.Bootstrap(context.Background())
+			if len(status.Providers) != 1 {
+				t.Fatalf("Bootstrap() providers = %+v, want one", status.Providers)
+			}
+			if got := status.Providers[0].FailureReason; got != tt.want {
+				t.Errorf("failureReason for the issuer %q and the address %q = %q, want %q", tt.issuer, tt.address, got, tt.want)
+			}
+		})
+	}
+}
+
 // TestReload: an unchanged file publishes nothing; a change that meets the
 // threshold is published and recorded; a change that does not meet it, or
 // leaves a required provider out, is refused and leaves the previous keys

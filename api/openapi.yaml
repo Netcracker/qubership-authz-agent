@@ -7,7 +7,7 @@ info:
 
     This contract covers the public listener, port 8080
     (`AUTHZ_PUBLIC_ADDR`). It carries the public authorization surface
-    (the access-control check API: v1, v2, and preview), `/api-version`
+    (the check API: v1, v2, and preview), `/api-version`
     and `/health`.
 
     A second listener, port 8181 (`AUTHZ_HTTP_ADDR`), serves the probes

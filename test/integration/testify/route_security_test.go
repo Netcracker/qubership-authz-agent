@@ -27,7 +27,7 @@ func (s *RuntimeSuite) TestRouteSecurity() {
 		s.Assert().Equal("not found", jsonObj(b)["message"])
 	})
 
-	// The agent serves the access-control check API and no decision route
+	// The agent serves the check API and no decision route
 	// of its own, so /access/v1/authorize is a path it does not know.
 	s.Step("route_security.access_authorize_absent.404", func() {
 		token := "Bearer " + s.validAdminToken

@@ -80,6 +80,42 @@ yq_providers() {
 # it instead of ending the script.
 hpa_of() { helm template t "${CHART_DIR}" -f "${SIZING}" "$@" --show-only templates/horizontalpodautoscaler.yaml 2>&1 || true; }
 deployment_of() { helm template t "${CHART_DIR}" -f "${SIZING}" "$@" --show-only templates/deployment.yaml 2>&1 || true; }
+# Decodes a chart's rendered Deployment through Helm's YAML parser and prints
+# its JSON object on stdout, or returns non-zero with the error on stderr.
+decoded_deployment() {
+  local chart="$1"
+  shift
+  local d out doc s=0
+  d="$(mktemp -d)"
+  mkdir "${d}/templates"
+  helm template t "${chart}" -f "${SIZING}" "$@" --show-only templates/deployment.yaml >"${d}/render.yaml" 2>"${d}/err" || s=$?
+  if [[ "${s}" -ne 0 ]]; then
+    cat "${d}/err" >&2
+    rm -rf "${d}"
+    return "${s}"
+  fi
+  printf 'apiVersion: v2\nname: decoder\nversion: 0.0.0\n' >"${d}/Chart.yaml"
+  cat >"${d}/templates/decoded.yaml" <<'EOF'
+{{- $docs := list }}
+{{- range regexSplit "(?m)^---$" (.Files.Get "render.yaml") -1 }}
+{{- if trim . }}{{ $docs = append $docs (fromYaml .) }}{{ end }}
+{{- end }}
+{{- toJson (dict "docs" $docs) }}
+EOF
+  out="$(helm template d "${d}" 2>"${d}/err")" || s=$?
+  if [[ "${s}" -ne 0 ]]; then
+    cat "${d}/err" >&2
+    rm -rf "${d}"
+    return "${s}"
+  fi
+  rm -rf "${d}"
+  doc="$(printf '%s\n' "${out##*$'\n'}" | jq -c '.docs[0]')"
+  if jq -e 'type != "object" or has("Error")' >/dev/null <<<"${doc}"; then
+    printf 'YAML decode failed: %s\n' "${doc}" >&2
+    return 1
+  fi
+  printf '%s\n' "${doc}"
+}
 field() {
   local document="$1"
   local key="$2"
@@ -242,16 +278,30 @@ done
 # whole block is compared, so a rollingUpdate left under Recreate would show.
 strategy_of() { deployment_of "$@" | sed -n '/^  strategy:/,/^  selector:/p' | sed '$d'; }
 
-# Renders a chart and returns the value of one environment variable, "" when
-# the chart renders none. The empty string is what the absent case has to
-# produce: an unguarded grep ends the whole run under `set -e`, and a suite
-# that stops says less than one that names the check that failed.
+# Renders a chart and returns the value of one environment variable without
+# the single or double quotes around it, "" when the chart renders none. The
+# empty string is what the absent case has to produce: an unguarded grep ends
+# the whole run under `set -e`, and a suite that stops says less than one that
+# names the check that failed. A render that fails returns the first lines of
+# Helm's error instead, so the check that compares the value reports why.
 env_value_of() {
-  local chart="$1" name="$2"
+  local chart="$1" name="$2" render
   shift 2
-  helm template t "${chart}" -f "${SIZING}" "$@" 2>&1 \
-    | grep -A1 "name: ${name}$" \
-    | awk -F"'" '/value:/ && !seen {print $2; seen=1}' || true
+  if ! render="$(helm template t "${chart}" -f "${SIZING}" "$@" 2>&1)"; then
+    echo "helm template failed: $(head -3 <<<"${render}" | paste -sd ' ' -)"
+    return
+  fi
+  grep -A1 "name: ${name}$" <<<"${render}" \
+    | awk -v q="'" '/value:/ && !seen {
+        v = $0
+        sub(/^[[:space:]]*value:[[:space:]]*/, "", v)
+        first = substr(v, 1, 1)
+        if ((first == q || first == "\"") && substr(v, length(v), 1) == first) {
+          v = substr(v, 2, length(v) - 2)
+        }
+        print v
+        seen = 1
+      }' || true
 }
 
 env_value() {
@@ -456,29 +506,30 @@ done
 
 # The M2M identity, which a platform install takes through a projected
 # service-account token. The default above does not render it.
-k8s_m2m="$(helm template t "${CHART_DIR}" -f "${SIZING}" --set KUBERNETES_M2M_ENABLED=true)"
+k8s_m2m="$(helm template t "${CHART_DIR}" -f "${SIZING}" --set M2M_AUTH_MODE=k8s)"
 if [[ "${k8s_m2m}" == *"serviceAccountToken"* && "${k8s_m2m}" != *"client-credentials"* ]]; then
-  pass "the agent Pod takes the projected token under KUBERNETES_M2M_ENABLED"
+  pass "the agent Pod takes the projected token in M2M_AUTH_MODE k8s"
 else
-  fail "the agent Pod does not take the projected token under KUBERNETES_M2M_ENABLED"
+  fail "the agent Pod does not take the projected token in M2M_AUTH_MODE k8s"
 fi
-if [[ "${k8s_m2m}" != *"AUTHZ_M2M_TOKEN_URL"* ]]; then
-  pass "the agent Pod asks no identity provider for a token under KUBERNETES_M2M_ENABLED"
+if [[ "${k8s_m2m}" != *"AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL"* ]]; then
+  pass "the agent Pod asks no identity provider for a token in M2M_AUTH_MODE k8s"
 else
-  fail "the agent Pod still sets AUTHZ_M2M_TOKEN_URL under KUBERNETES_M2M_ENABLED"
+  fail "the agent Pod still sets AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL in M2M_AUTH_MODE k8s"
 fi
-# The token lands where the platform's charts put the netcracker-audience
-# token, and the service is pointed at that file.
-token_summary="path=$(field "${k8s_m2m}" path:) audience=$(field "${k8s_m2m}" audience:) mount=$(field "$(grep -A1 'name: projected-tokens' <<<"${k8s_m2m}" | tail -1)" mountPath:) file=$(env_value AUTHZ_PAP_CLIENT_TOKEN_FILE --set KUBERNETES_M2M_ENABLED=true)"
-if [[ "${token_summary}" == "path=netcracker/token audience=netcracker mount=/var/run/secrets/tokens file=/var/run/secrets/tokens/netcracker/token" ]]; then
-  pass "the projected token is mounted at the platform's path and the agent reads it from there"
+# The token lands at /var/run/secrets/tokens/netcracker/token, where the
+# platform's charts put the netcracker-audience token and the agent reads its
+# own token from.
+token_summary="path=$(field "${k8s_m2m}" path:) audience=$(field "${k8s_m2m}" audience:) mount=$(field "$(grep -A1 'name: projected-tokens' <<<"${k8s_m2m}" | tail -1)" mountPath:)"
+if [[ "${token_summary}" == "path=netcracker/token audience=netcracker mount=/var/run/secrets/tokens" ]]; then
+  pass "the projected token is mounted at the platform's path, where the agent reads it"
 else
-  fail "the projected token renders ${token_summary}, expected path=netcracker/token audience=netcracker mount=/var/run/secrets/tokens file=/var/run/secrets/tokens/netcracker/token"
+  fail "the projected token renders ${token_summary}, expected path=netcracker/token audience=netcracker mount=/var/run/secrets/tokens"
 fi
 if [[ "${all_manifests}" == *"client-credentials"* && "${all_manifests}" != *"serviceAccountToken"* ]]; then
-  pass "the agent Pod takes the client-credentials Secret without KUBERNETES_M2M_ENABLED"
+  pass "the agent Pod takes the client-credentials Secret in M2M_AUTH_MODE legacy"
 else
-  fail "the agent Pod does not take the client-credentials Secret without KUBERNETES_M2M_ENABLED"
+  fail "the agent Pod does not take the client-credentials Secret in M2M_AUTH_MODE legacy"
 fi
 
 # Every setting the service reads has to reach it, and the objects it reads
@@ -501,6 +552,111 @@ for volume in "authz-agent-trusted-providers" "authz-agent-client-credentials"; 
   fi
 done
 
+# ADR-0106 R4, R5, R7: with SSL_SECRET set, the agent Pod mounts that Secret
+# read-only and non-optional at /tmp/cert with mode 0444, sets
+# CERTIFICATE_BUNDLE_<SSL_SECRET>_MD5SUM to CERTIFICATE_BUNDLE_MD5SUM, and sets
+# neither SSL_CERT_FILE nor SSL_CERT_DIR. With SSL_SECRET empty, the agent Pod
+# mounts a read-only emptyDir at /tmp/cert and sets no CERTIFICATE_BUNDLE_*
+# variable.
+if ca_doc="$(decoded_deployment "${CHART_DIR}" --set SSL_SECRET=corporate-ca --set CERTIFICATE_BUNDLE_MD5SUM=0123456789abcdef0123456789abcdef 2>&1)"; then
+  ca_mount="$(jq -r '
+    .spec.template.spec as $pod
+    | ([$pod.containers[] | select(.name == "authz-agent")] | first) as $c
+    | ($c.volumeMounts // [] | map(select(.mountPath == "/tmp/cert"))) as $ms
+    | ($ms | first) as $m
+    | ($pod.volumes // [] | map(select(.name == ($m.name // ""))) | first) as $v
+    | "count=\($ms | length) name=\($m.name // "none") type=\(if $v.secret != null then "secret" elif $v.emptyDir != null then "emptyDir" elif $v != null then "other" else "none" end) secret=\($v.secret.secretName // "none") readOnly=\($m.readOnly // false) optional=\($v.secret.optional // false) mode=\($v.secret.defaultMode // 0)"
+  ' <<<"${ca_doc}")"
+  if [[ "${ca_mount}" == "count=1 name=ssl-secret type=secret secret=corporate-ca readOnly=true optional=false mode=292" ]]; then
+    pass "SSL_SECRET mounts the named Secret read-only, non-optional, and mode 0444 at /tmp/cert"
+  else
+    fail "with SSL_SECRET=corporate-ca, /tmp/cert renders '${ca_mount}', expected 'count=1 name=ssl-secret type=secret secret=corporate-ca readOnly=true optional=false mode=292'"
+  fi
+  ca_md5="$(jq -r '
+    ([.spec.template.spec.containers[] | select(.name == "authz-agent")] | first | .env // [] | map(select(.name == "CERTIFICATE_BUNDLE_corporate-ca_MD5SUM")) | first).value // "none"
+  ' <<<"${ca_doc}")"
+  if [[ "${ca_md5}" == "0123456789abcdef0123456789abcdef" ]]; then
+    pass "SSL_SECRET sets CERTIFICATE_BUNDLE_<SSL_SECRET>_MD5SUM to CERTIFICATE_BUNDLE_MD5SUM"
+  else
+    fail "with SSL_SECRET=corporate-ca, CERTIFICATE_BUNDLE_corporate-ca_MD5SUM is '${ca_md5}', expected '0123456789abcdef0123456789abcdef'"
+  fi
+  ca_ssl_env="$(jq -r '
+    [.spec.template.spec.containers[] | .env // [] | .[] | select(.name == "SSL_CERT_FILE" or .name == "SSL_CERT_DIR") | .name] | sort | join(",")
+  ' <<<"${ca_doc}")"
+  if [[ -z "${ca_ssl_env}" ]]; then
+    pass "with SSL_SECRET set, authz-agent sets neither SSL_CERT_FILE nor SSL_CERT_DIR"
+  else
+    fail "with SSL_SECRET set, authz-agent sets '${ca_ssl_env}', expected neither SSL_CERT_FILE nor SSL_CERT_DIR"
+  fi
+else
+  fail "decoding authz-agent Deployment with SSL_SECRET set failed: ${ca_doc}"
+fi
+
+# YAML-special characters in SSL_SECRET and CERTIFICATE_BUNDLE_MD5SUM render
+# intact without breaking YAML parsing, and a null CERTIFICATE_BUNDLE_MD5SUM
+# renders as the empty string rather than YAML null.
+special_scalar='a'\''b"c\d: #e'
+if special_ca_doc="$(decoded_deployment "${CHART_DIR}" --set-json 'SSL_SECRET="a'\''b\"c\\d: #e"' --set-json 'CERTIFICATE_BUNDLE_MD5SUM="a'\''b\"c\\d: #e"' 2>&1)"; then
+  if jq -e --arg want "${special_scalar}" '
+    .spec.template.spec as $pod
+    | ([$pod.containers[] | select(.name == "authz-agent")] | first) as $c
+    | ($pod.volumes // [] | map(select(.name == "ssl-secret")) | first).secret.secretName == $want
+      and (($c.env // [] | map(select(.name == ("CERTIFICATE_BUNDLE_" + $want + "_MD5SUM"))) | first).value == $want)
+  ' >/dev/null <<<"${special_ca_doc}"; then
+    pass "SSL_SECRET and CERTIFICATE_BUNDLE_MD5SUM survive YAML-special characters intact"
+  else
+    got_special="$(jq -c '
+      .spec.template.spec as $pod
+      | ([$pod.containers[] | select(.name == "authz-agent")] | first) as $c
+      | {secretName: ($pod.volumes // [] | map(select(.name == "ssl-secret")) | first).secret.secretName,
+         env: ($c.env // [] | map(select(.name | startswith("CERTIFICATE_BUNDLE_"))))}
+    ' <<<"${special_ca_doc}")"
+    fail "SSL_SECRET and CERTIFICATE_BUNDLE_MD5SUM with YAML-special characters rendered ${got_special}, expected '${special_scalar}'"
+  fi
+else
+  fail "decoding authz-agent Deployment with YAML-special SSL_SECRET/CERTIFICATE_BUNDLE_MD5SUM failed: ${special_ca_doc}"
+fi
+
+if null_md5_doc="$(decoded_deployment "${CHART_DIR}" --set SSL_SECRET=corporate-ca --set CERTIFICATE_BUNDLE_MD5SUM=null 2>&1)"; then
+  null_md5_got="$(jq -r '
+    ([.spec.template.spec.containers[] | select(.name == "authz-agent")] | first | .env // [] | map(select(.name == "CERTIFICATE_BUNDLE_corporate-ca_MD5SUM")) | first) as $e
+    | "\($e.value | type)=\($e.value)"
+  ' <<<"${null_md5_doc}")"
+  if [[ "${null_md5_got}" == "string=" ]]; then
+    pass "with CERTIFICATE_BUNDLE_MD5SUM=null, CERTIFICATE_BUNDLE_<SSL_SECRET>_MD5SUM renders as empty string"
+  else
+    fail "with CERTIFICATE_BUNDLE_MD5SUM=null, CERTIFICATE_BUNDLE_corporate-ca_MD5SUM rendered '${null_md5_got}', expected 'string='"
+  fi
+else
+  fail "decoding authz-agent Deployment with CERTIFICATE_BUNDLE_MD5SUM=null failed: ${null_md5_doc}"
+fi
+
+if default_ca_doc="$(decoded_deployment "${CHART_DIR}" 2>&1)"; then
+  default_ca_mount="$(jq -r '
+    .spec.template.spec as $pod
+    | ([$pod.containers[] | select(.name == "authz-agent")] | first) as $c
+    | ($c.volumeMounts // [] | map(select(.mountPath == "/tmp/cert"))) as $ms
+    | ($ms | first) as $m
+    | ($pod.volumes // [] | map(select(.name == ($m.name // ""))) | first) as $v
+    | "count=\($ms | length) type=\(if $v.emptyDir != null then "emptyDir" elif $v.secret != null then "secret" elif $v != null then "other" else "none" end) readOnly=\($m.readOnly // false)"
+  ' <<<"${default_ca_doc}")"
+  if [[ "${default_ca_mount}" == "count=1 type=emptyDir readOnly=true" ]]; then
+    pass "with SSL_SECRET empty, authz-agent mounts a read-only emptyDir at /tmp/cert"
+  else
+    fail "with SSL_SECRET empty, /tmp/cert renders '${default_ca_mount}', expected 'count=1 type=emptyDir readOnly=true'"
+  fi
+  default_md5_vars="$(jq -r '
+    [.spec.template.spec.containers[] | .env // [] | .[] | select(.name | test("^CERTIFICATE_BUNDLE_")) | .name] | sort | join(",")
+  ' <<<"${default_ca_doc}")"
+  if [[ -z "${default_md5_vars}" ]]; then
+    pass "with SSL_SECRET empty, authz-agent sets no CERTIFICATE_BUNDLE_*_MD5SUM variable"
+  else
+    fail "with SSL_SECRET empty, authz-agent sets '${default_md5_vars}', expected no CERTIFICATE_BUNDLE_* variable"
+  fi
+else
+  fail "decoding default authz-agent Deployment failed: ${default_ca_doc}"
+fi
+
 # Every gateway route ends on the public port and reaches it under the path the
 # caller sent: a gateway publishes nothing on the internal port.
 mesh="$(helm template t "${CHART_DIR}" -f "${SIZING}" --set MESH_ROUTES_ENABLED=true --show-only templates/mesh-routes.yaml 2>&1 || true)"
@@ -510,7 +666,7 @@ if [[ "${mesh_endpoints}" == "endpoint: 'http://authz-agent:8080'" && "${mesh}" 
 else
   fail "the mesh routes render the endpoints ${mesh_endpoints}$([[ "${mesh}" == *"prefixRewrite"* ]] && echo ' and a prefixRewrite'), expected endpoint: 'http://authz-agent:8080' alone and no prefixRewrite"
 fi
-# The agent serves the access-control check API and no decision route of its
+# The agent serves the check API and no decision route of its
 # own, so no gateway registers /access/v1/authorize.
 if [[ "${mesh}" != *"/access/v1/authorize"* ]]; then
   pass "no gateway registers /access/v1/authorize"
@@ -822,6 +978,67 @@ for chart in "${CHART_DIR}" "${STUB_CHART_DIR}"; do
   else
     fail "${name}: readOnlyRootFilesystem renders ${ro_summary}, expected k8s=true openshift=false off=false"
   fi
+
+  # ADR-0106 R5 and R8: on both KUBERNETES (read-only and writable root) and
+  # OPENSHIFT, both charts mount writable emptyDir volumes at every path the
+  # qubership-core-base usage guide lists plus /usr/local/share/ca-certificates,
+  # mount an empty read-only emptyDir at /tmp/cert by default so /tmp/cert
+  # exists inside the /tmp emptyDir when the base entrypoint scans it, and set
+  # neither SSL_CERT_FILE nor SSL_CERT_DIR.
+  for root in read-only-on-kubernetes writable-when-turned-off writable-on-openshift; do
+    case "${root}" in
+      read-only-on-kubernetes) root_args=(--set PAAS_PLATFORM=KUBERNETES --set READONLY_CONTAINER_FILE_SYSTEM_ENABLED=true) ;;
+      writable-when-turned-off) root_args=(--set PAAS_PLATFORM=KUBERNETES --set READONLY_CONTAINER_FILE_SYSTEM_ENABLED=false) ;;
+      writable-on-openshift) root_args=(--set PAAS_PLATFORM=OPENSHIFT) ;;
+      *)
+        fail "${name}: the root file system ${root} has no render arguments in this case statement"
+        continue
+        ;;
+    esac
+    if ! root_doc="$(decoded_deployment "${chart}" "${root_args[@]}" 2>&1)"; then
+      fail "${name}: decoding Deployment for ${root} failed: ${root_doc}"
+      continue
+    fi
+    writable_mismatches="$(jq -r --arg cname "${name}" '
+      .spec.template.spec as $pod
+      | ([$pod.containers[] | select(.name == $cname)] | first) as $c
+      | ["/tmp", "/etc/env", "/app/nss", "/app/ncdiag", "/etc/ssl/certs", "/usr/local/share/ca-certificates"]
+      | map(. as $p
+          | ($c.volumeMounts // [] | map(select(.mountPath == $p))) as $ms
+          | ($ms | first) as $m
+          | ($pod.volumes // [] | map(select(.name == ($m.name // ""))) | first) as $v
+          | (if $v.emptyDir != null then "emptyDir" elif $v.secret != null then "secret" elif $v != null then "other" else "none" end) as $t
+          | ($m.readOnly // false) as $ro
+          | if (($ms | length) == 1 and $t == "emptyDir" and ($ro == false)) then empty else "\($p)=\($t)(count=\($ms | length),readOnly=\($ro))" end)
+      | join(", ")
+    ' <<<"${root_doc}")"
+    if [[ -z "${writable_mismatches}" ]]; then
+      pass "${name}: under ${root}, every R8 writable path is mounted as a writable emptyDir"
+    else
+      fail "${name}: under ${root}, R8 writable path mounts differ: ${writable_mismatches} (expected one writable emptyDir at each)"
+    fi
+    cert_mount="$(jq -r --arg cname "${name}" '
+      .spec.template.spec as $pod
+      | ([$pod.containers[] | select(.name == $cname)] | first) as $c
+      | ($c.volumeMounts // [] | map(select(.mountPath == "/tmp/cert"))) as $ms
+      | ($ms | first) as $m
+      | ($pod.volumes // [] | map(select(.name == ($m.name // ""))) | first) as $v
+      | "count=\($ms | length) type=\(if $v.emptyDir != null then "emptyDir" elif $v.secret != null then "secret" elif $v != null then "other" else "none" end) readOnly=\($m.readOnly // false)"
+    ' <<<"${root_doc}")"
+    if [[ "${cert_mount}" == "count=1 type=emptyDir readOnly=true" ]]; then
+      pass "${name}: under ${root}, /tmp/cert is mounted as a read-only emptyDir by default"
+    else
+      fail "${name}: under ${root}, /tmp/cert renders '${cert_mount}', expected 'count=1 type=emptyDir readOnly=true'"
+    fi
+    ssl_cert_env="$(jq -r '
+      [.spec.template.spec.containers[] | .env // [] | .[] | select(.name == "SSL_CERT_FILE" or .name == "SSL_CERT_DIR") | .name] | sort | join(",")
+    ' <<<"${root_doc}")"
+    if [[ -z "${ssl_cert_env}" ]]; then
+      pass "${name}: under ${root}, no container sets SSL_CERT_FILE or SSL_CERT_DIR"
+    else
+      fail "${name}: under ${root}, a container sets '${ssl_cert_env}', expected neither SSL_CERT_FILE nor SSL_CERT_DIR"
+    fi
+  done
 done
 
 # A DEPLOYMENT_RESOURCE_NAME the deployer still passes renames no object of
@@ -945,38 +1162,75 @@ fi
 
 # ── Log level ────────────────────────────────────────────────────────────
 #
-# Both services log through the platform logger, which resolves its root level
-# from logging.level.root, and LOGGING_LEVEL_ROOT is the variable that sets
-# that property. Without this env entry the level could only be changed by
-# editing the Deployment, so what the charts have to render is the variable,
-# under the name the logger reads, on both services.
+# Both services log through the platform logger, which reads the root level
+# from LOGGING_LEVEL_ROOT or, where that is unset or empty, from LOG_LEVEL.
+# Without this env entry the level could only be changed by editing the
+# Deployment. The agent's chart renders the level as LOG_LEVEL, the name the
+# agent checks (ADR-0107 R5); the stub's chart renders LOGGING_LEVEL_ROOT.
 for chart in "${CHART_DIR}" "${STUB_CHART_DIR}"; do
   name="$(basename "${chart}")"
-  rendered="$(env_value_of "${chart}" LOGGING_LEVEL_ROOT)"
+  variable=LOGGING_LEVEL_ROOT
+  if [[ "${chart}" == "${CHART_DIR}" ]]; then
+    variable=LOG_LEVEL
+  fi
+  rendered="$(env_value_of "${chart}" "${variable}")"
   if [[ "${rendered}" == "info" ]]; then
-    pass "${name} renders LOGGING_LEVEL_ROOT info by default"
+    pass "${name} renders ${variable} info by default"
   else
-    fail "${name} renders LOGGING_LEVEL_ROOT '${rendered}', expected info"
+    fail "${name} renders ${variable} '${rendered}', expected info"
   fi
 
-  raised="$(env_value_of "${chart}" LOGGING_LEVEL_ROOT --set LOG_LEVEL=debug)"
+  raised="$(env_value_of "${chart}" "${variable}" --set LOG_LEVEL=debug)"
   if [[ "${raised}" == "debug" ]]; then
-    pass "${name} renders LOGGING_LEVEL_ROOT from LOG_LEVEL"
+    pass "${name} renders ${variable} from LOG_LEVEL"
   else
-    fail "${name} renders LOGGING_LEVEL_ROOT '${raised}' for LOG_LEVEL=debug, expected debug"
+    fail "${name} renders ${variable} '${raised}' for LOG_LEVEL=debug, expected debug"
   fi
 
   # A level the logger does not parse leaves it at info, which reads in
   # production as a level that was set and did nothing; the schema refuses it
-  # at install time instead.
-  for bad_level in verbose ""; do
+  # at install time instead. The agent reads a level without regard to case,
+  # and an empty one as info, so its chart accepts both (ADR-0107 R1); the
+  # stub's chart refuses the empty level.
+  bad_levels=(verbose)
+  good_levels=(INFO "")
+  if [[ "${chart}" == "${STUB_CHART_DIR}" ]]; then
+    bad_levels=(verbose "")
+    good_levels=()
+  fi
+  for bad_level in "${bad_levels[@]}"; do
     if helm template t "${chart}" -f "${SIZING}" --set "LOG_LEVEL=${bad_level}" >/dev/null 2>&1; then
       fail "${name} accepted LOG_LEVEL '${bad_level}', which the logger does not parse"
     else
       pass "${name} refuses LOG_LEVEL '${bad_level}'"
     fi
   done
+  for good_level in ${good_levels[@]+"${good_levels[@]}"}; do
+    if helm template t "${chart}" -f "${SIZING}" --set "LOG_LEVEL=${good_level}" >/dev/null 2>&1; then
+      pass "${name} accepts LOG_LEVEL '${good_level}'"
+    else
+      fail "${name} refused LOG_LEVEL '${good_level}', which the agent reads"
+    fi
+  done
 done
+
+# The agent's chart sets no variable the platform logger reads other than
+# LOG_LEVEL (ADR-0107 R5). The logger reads a variable whose name, lower-cased
+# with each underscore read as a dot, is log.level or begins with log.level.
+# or logging.level., such as LOGGING_LEVEL_ROOT.
+logger_variables="$(helm template t "${CHART_DIR}" -f "${SIZING}" \
+  | awk '$1 == "-" && $2 == "name:" {
+      name = $3
+      gsub(/["\047]/, "", name)
+      folded = tolower(name)
+      gsub(/_/, ".", folded)
+      if (folded == "log.level" || folded ~ /^log\.level\./ || folded ~ /^logging\.level\./) print name
+    }' | sort -u | paste -sd ' ' -)"
+if [[ "${logger_variables}" == "LOG_LEVEL" ]]; then
+  pass "authz-agent sets LOG_LEVEL and no other variable the logger reads"
+else
+  fail "authz-agent sets the logger variables '${logger_variables}', expected LOG_LEVEL alone"
+fi
 
 # ── Test-stand pip-stub resources ────────────────────────────────────────
 #

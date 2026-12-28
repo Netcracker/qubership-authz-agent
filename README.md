@@ -17,15 +17,21 @@ because it is not a container of the agent Pod.
 
 ## Maturity
 
-**Pre-1.0.**  The component has no stable API commitment.  The
-access-control-compatible API surface — the legacy check endpoints the agent
-translates — is deliberately partly unimplemented:
-only the paths that the test suites exercise are wired.  The Helm chart assumes
-a Kubernetes cluster running the Netcracker platform (Keycloak realm structure,
-M2M credential provisioning, optional service-mesh route registration), and the
-Compose example assumes its Keycloak realm structure.  A team deploying this
-without the platform will need to supply their own identity provider and adjust
-the Helm values or the files of the Compose example accordingly.
+**Not in a platform release.**  The agent has shipped in no release of the
+Netcracker platform, so the agent's releases, v0.1.0 included, carry no stable API or
+configuration commitment.  The check API, the legacy check endpoints the agent
+translates, is deliberately partly unimplemented:
+only the paths that the test suites exercise are wired.  The Helm chart deploys
+the agent into a Kubernetes cluster running the Netcracker platform (Keycloak
+realm structure, M2M credential provisioning, optional service-mesh route
+registration), and the Compose example assumes its Keycloak realm structure.
+The end-to-end suite runs the chart in a cluster without
+the platform; [`test/k8s/README.md`](test/k8s/README.md) lists what it sets
+and supplies there.  A deployment without the chart, in
+Kubernetes or without it, configures the agent as the
+[Configuration section](components/authz-agent/README.md#configuration) of its
+README describes.
+A deployment outside the platform also supplies its own identity provider.
 
 ## Policy source
 
@@ -111,6 +117,9 @@ cd test/integration/pipstub && go test -count=1 ./...
 
 # Tenant-manager emulator module
 cd test/integration/tenantmanager && go test -count=1 ./...
+
+# Module of the check both suites run, which fails a run that checked nothing
+cd test/suitecheck && go test -count=1 ./...
 
 # Report module of make mutation-diff
 cd tools/mutationreport && go test -count=1 ./...
@@ -211,6 +220,17 @@ opa test policies/
 
 ```sh
 bash test/scripts/test-chart-render.sh
+# The agent against its chart, with the helm on PATH
+go test -count=1 -tags charttest -run TestChart ./components/authz-agent/
+```
+
+### Private CA in the agent image
+
+Runs the agent image the way the chart runs it and checks that a CA under `/tmp/cert` is trusted alongside the
+image's public roots. Needs Docker, `openssl`, `python3`, and the image `make e2e-images` builds.
+
+```sh
+bash test/scripts/test-image-ca.sh local/authz-agent:ci
 ```
 
 ### Integration test suite
