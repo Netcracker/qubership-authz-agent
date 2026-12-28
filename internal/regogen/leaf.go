@@ -15,7 +15,6 @@
 package regogen
 
 import (
-	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -24,8 +23,6 @@ import (
 	"authz-agent/internal/policyir"
 	"authz-agent/internal/regogen/spectables"
 )
-
-var errUndeclared = errors.New("the PIP is not declared")
 
 // leafRails are the two rails of a leaf: the clauses where it is true and the
 // clauses where it is false. A request on neither rail leaves the leaf
@@ -38,11 +35,11 @@ type leafRails struct {
 	subjectOnly bool
 	// failed holds where the leaf is unknown because a value it reads
 	// failed on the request: a point of a side at the failure of its source
-	// whose outcome depends on the source's value, a PIP that is not
-	// declared, or a value on which the specification's cell is ERR, such
-	// as IS EMPTY over a null PIP body or CONTAINS over a list with a null
-	// element, where legacy fails the decision though the source answered.
-	// It is false for a leaf that reads no such value.
+	// whose outcome depends on the source's value, or a value on which the
+	// specification's cell is ERR, such as IS EMPTY over a null PIP body or
+	// CONTAINS over a list with a null element, where legacy fails the
+	// decision though the source answered. It is false for a leaf that reads
+	// no such value.
 	failed dnf
 	// row is set on a leaf over the resource in check/filter whose outcome
 	// may differ from row to row: its rails hold what it is on every row, and
@@ -112,13 +109,28 @@ func (s *side) points() []point {
 	case s.fixed != "":
 		return []point{{s.fixed, ""}}
 	}
+	return domainPoints(s.ref.domain)
+}
+
+// sourcePoints lists the points of the side's source: more than [side.points]
+// for a source that fails on every request ([side.domain]), whose values
+// decide the outcome of its failure, and the same points otherwise.
+func (s *side) sourcePoints() []point {
+	if len(s.domain.States) > 0 {
+		return domainPoints(s.domain)
+	}
+	return s.points()
+}
+
+// domainPoints lists the (state, class) pairs of d.
+func domainPoints(d spectables.Domain) []point {
 	var out []point
-	for _, st := range s.ref.domain.States {
+	for _, st := range d.States {
 		if st != spectables.StateValue {
 			out = append(out, point{st, ""})
 			continue
 		}
-		for _, cl := range s.ref.domain.Classes {
+		for _, cl := range d.Classes {
 			out = append(out, point{st, cl})
 		}
 	}
@@ -221,16 +233,7 @@ func (s *side) at(p point) clause {
 // the other operand holds (ADR-0098 R21).
 func (g *gen) compare(c policyir.Compare, ctx spectables.Context) (leafRails, error) {
 	L, R, err := g.sides(c)
-	scopeInTarget := targetPlaces[ctx.Place] && (readsScope(c.Left) || readsScope(c.Right))
-	rows := g.filter && (readsResource(c.Left) || readsResource(c.Right))
-	switch {
-	case errors.Is(err, errUndeclared):
-		g.reportLeaf(leafText(c), nil)
-		if scopeInTarget {
-			return leafRails{f: dnfTrue}, nil
-		}
-		return leafRails{threeValued: true, failed: dnfTrue, row: rows}, nil
-	case err != nil:
+	if err != nil {
 		return leafRails{}, err
 	}
 	cells, err := g.cellsOf(spectables.Operator(c.Op), L, R, ctx)
@@ -238,10 +241,10 @@ func (g *gen) compare(c policyir.Compare, ctx spectables.Context) (leafRails, er
 		return leafRails{}, err
 	}
 	switch {
-	case scopeInTarget:
+	case targetPlaces[ctx.Place] && (readsScope(c.Left) || readsScope(c.Right)):
 		g.reportLeaf(leafText(c), nil)
 		return leafRails{f: dnfTrue}, nil
-	case rows:
+	case g.filter && (readsResource(c.Left) || readsResource(c.Right)):
 		// check/filter has no resource: what a comparison over it gives
 		// row by row is the predicate's part of the answer
 		g.reportLeaf(leafText(c), nil)
@@ -291,17 +294,23 @@ func (g *gen) sides(c policyir.Compare) (L, R *side, err error) {
 
 // rightPoints are the points of the right side, one empty point for a unary
 // operator.
-func rightPoints(R *side) []point {
+func rightPoints(R *side) []point { return rightOf(R, (*side).points) }
+
+// rightOf returns what points gives for the right side, one empty point for a
+// unary operator.
+func rightOf(R *side, points func(*side) []point) []point {
 	if R == nil {
 		return []point{{}}
 	}
-	return R.points()
+	return points(R)
 }
 
-// cellsOf returns the specification's cell for each pair of points of the
-// sides. A cell that is unsupported or a bad request is a generation error.
+// cellsOf returns the cell for each pair of points of the sides: the
+// specification's, except that a point where a source failed has the outcome
+// [failedCells] gives. A cell of the specification that is unsupported or a
+// bad request is a generation error.
 func (g *gen) cellsOf(op spectables.Operator, L, R *side, ctx spectables.Context) ([][]spectables.Cell, error) {
-	lps, rps := L.points(), rightPoints(R)
+	lps, rps := L.sourcePoints(), rightOf(R, (*side).sourcePoints)
 	cells := make([][]spectables.Cell, len(lps))
 	for i, lp := range lps {
 		cells[i] = make([]spectables.Cell, len(rps))
@@ -323,7 +332,24 @@ func (g *gen) cellsOf(op spectables.Operator, L, R *side, ctx spectables.Context
 		}
 	}
 	g.stats.Lookups += len(lps) * len(rps)
-	return cells, nil
+	failedCells(cells, L, lps, R, rps)
+	return keepPoints(cells, lps, L.points(), rps, rightPoints(R)), nil
+}
+
+// keepPoints returns the cells of the points l and r out of cells, which holds
+// one for each pair of lps and rps.
+func keepPoints(cells [][]spectables.Cell, lps, l, rps, r []point) [][]spectables.Cell {
+	if len(l) == len(lps) && len(r) == len(rps) {
+		return cells
+	}
+	out := make([][]spectables.Cell, len(l))
+	for i, lp := range l {
+		row := cells[slices.Index(lps, lp)]
+		for _, rp := range r {
+			out[i] = append(out[i], row[slices.Index(rps, rp)])
+		}
+	}
+	return out
 }
 
 // compareRows is the leaf of check/filter for a comparison over the resource.
@@ -491,9 +517,8 @@ func allOf(ds []dnf) dnf {
 	return orTrue(out)
 }
 
-// rails builds the rails of a comparison from the specification's cells, which
-// it changes: the cells where a source failed get the outcomes [failedCells]
-// gives them. A constant cell becomes a clause of the operands' states, and a
+// rails builds the rails of a comparison from the cells [gen.cellsOf] gives. A
+// constant cell becomes a clause of the operands' states, and a
 // cell whose outcome depends on the values becomes the template of the
 // operator; without a template it is a generation error. cause is the part of
 // the failed rail whose clauses name what fails: a side whose source failed, or
@@ -502,7 +527,7 @@ func allOf(ds []dnf) dnf {
 func (g *gen) rails(op spectables.Operator, L, R *side, cells [][]spectables.Cell) (rails leafRails, cause dnf,
 	templates map[[2]int]string, err error) {
 	lps, rps := L.points(), rightPoints(R)
-	failedL, failedR := failedCells(cells, L, lps, R, rps)
+	failedL, failedR := failedPoints(L, lps), failedPoints(R, rps)
 
 	// unknownAll reports whether the leaf is unknown at the point i of the
 	// left side whatever the right side holds
@@ -637,17 +662,8 @@ func (g *gen) maybeNoValue(l leafRails) bool {
 // source, although the table gives the failure itself T or F. A point that the
 // table gives U stays U, though every value of the source may give F, as MATCH
 // does over a list (ADR-0083 R15). A point where both sides failed is U.
-// failedCells returns, for each point of each side, whether the side's source
-// failed there.
-func failedCells(cells [][]spectables.Cell, L *side, lps []point, R *side, rps []point) (failedL, failedR []bool) {
-	failedL = make([]bool, len(lps))
-	for i, p := range lps {
-		failedL[i] = L.failed(p)
-	}
-	failedR = make([]bool, len(rps))
-	for j, p := range rps {
-		failedR[j] = R != nil && R.failed(p)
-	}
+func failedCells(cells [][]spectables.Cell, L *side, lps []point, R *side, rps []point) {
+	failedL, failedR := failedPoints(L, lps), failedPoints(R, rps)
 	unknown := spectables.Cell{Outcome: spectables.OutcomeU}
 	// valueOutcome is the one constant outcome of the cells at, or U
 	valueOutcome := func(at [][2]int) spectables.Cell {
@@ -696,14 +712,23 @@ func failedCells(cells [][]spectables.Cell, L *side, lps []point, R *side, rps [
 	for i := range cells {
 		copy(cells[i], out[i])
 	}
-	return failedL, failedR
+}
+
+// failedPoints returns, for each of ps, whether the source of s failed there,
+// and false for each where s is the right side of a unary operator.
+func failedPoints(s *side, ps []point) []bool {
+	out := make([]bool, len(ps))
+	for i, p := range ps {
+		out[i] = s != nil && s.failed(p)
+	}
+	return out
 }
 
 // failed reports whether the side at p has no value because its source failed:
 // it is in state ERROR. A path that ends in a dot is in that state by the knob
 // trailing_dot_path, with no source that failed.
 func (s *side) failed(p point) bool {
-	return s.ref != nil && p.st == spectables.StateError && s.ref.dotState == ""
+	return p.st == spectables.StateError && (s.ref == nil || s.ref.dotState == "")
 }
 
 // joinClasses replaces each set of clauses of d that are equal except for the

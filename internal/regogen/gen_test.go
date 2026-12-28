@@ -3247,8 +3247,10 @@ func TestTheReportPlacesEachComparison(t *testing.T) {
 		}
 	}
 	undeclared := where{"s1", "p1", "r3", spectables.PlaceRuleCondition, "", 0, `pip("subject.nope") == "x"`}
-	if r, ok := entries[undeclared]; !ok || len(r.Cells) != 0 {
-		t.Errorf("entry %+v = %+v, present %v; want one without cells", undeclared, r, ok)
+	if r := entries[undeclared]; len(r.Cells) == 0 || slices.ContainsFunc(r.Cells, func(c CellReport) bool {
+		return c.Left.State != spectables.StateError
+	}) {
+		t.Errorf("entry %+v = %+v, want cells of the state ERROR alone", undeclared, r)
 	}
 	template := func(w where, left spectables.State) string {
 		for _, c := range entries[w].Cells {
@@ -3675,6 +3677,34 @@ func TestAnIsolatedOrUndeclaredPIPFails(t *testing.T) {
 				t.Errorf("allow(subject.x = v) = %v, want %v", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestAComparisonWithAnAbsentAttributeIsFalseBesideAPIPWithoutAUsableDeclaration(t *testing.T) {
+	const twice = `{"name": "subject.x", "pipType": "TOKEN", "claim": "c"}, {"name": "subject.x", "pipType": "TOKEN", "claim": "d"}`
+	for _, pip := range []struct{ name, decls string }{{"an isolated PIP", twice}, {"an undeclared PIP", ""}} {
+		for _, tc := range []struct {
+			condition string
+			want      bool
+		}{
+			{"subject.x != resource.none", true},
+			{"resource.none NOT IN subject.x", true},
+			{"subject.x != resource.a", false},
+		} {
+			t.Run(pip.name+"/"+tc.condition, func(t *testing.T) {
+				tree := tenantWithSetAndPIPs(t, "PERMIT_UNLESS_DENY", "DENY", tc.condition, pip.decls)
+				m, err := Generate(tree, table(t), DefaultOptions())
+				if err != nil {
+					t.Fatalf("Generate: %v", err)
+				}
+				doc := mustDecode(t, `{"a": "v"}`)
+				req := Request{Body: Body{Operation: "read", ResourceType: "doc", Resource: doc, HasResource: true}, Values: map[string]Resolved{}}
+				m.Resolve(req.Body, req.Values)
+				if got := evalModule(t, m, req); got != tc.want {
+					t.Errorf("allow beside a DENY rule on %s = %v, want %v", tc.condition, got, tc.want)
+				}
+			})
+		}
 	}
 }
 

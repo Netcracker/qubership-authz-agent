@@ -400,8 +400,10 @@ tenant does not declare, a PIP whose url gets no value, an isolated set or polic
 evaluates. The rest of the tenant is served, and the part decides a check request as its kind does:
 
 - A missing or unusable PIP gives a failed value, as a PIP whose call failed does. A rule whose condition depends
-  on that failure denies the resource. If only the `defaultValue` of a HEADER or TOKEN PIP exceeds a
-  [value limit](#the-limits-on-the-size-of-a-value), the failure applies only when the request needs the default.
+  on that failure denies the resource. A comparison with a second operand that decides it alone, such as an attribute
+  the resource does not have, does not depend on the failure. If only the `defaultValue` of a HEADER or TOKEN PIP
+  exceeds a [value limit](#the-limits-on-the-size-of-a-value), the failure applies only when the request needs the
+  default.
 - `subject.permissions` is such a failed value where the tenant declares no MAPPING PIP, and where two declarations of
   one PIP name differ and one of them is a MAPPING PIP, even beside another MAPPING PIP that is usable. The entry under
   `failures` reads `the tenant declares no MAPPING PIP to give the permissions` or `isolated: declared 2 times`. The

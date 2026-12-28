@@ -109,7 +109,7 @@ func settled(c comparison, inTarget bool) string {
 		return "U"
 	case c.left.literal || c.right.literal:
 		switch {
-		case c.left.text == failedPIP || c.right.text == failedPIP:
+		case slices.Contains(failedPIPs, c.left.text) || slices.Contains(failedPIPs, c.right.text):
 			return "U"
 		case c.op == "IS NULL":
 			return "T"
@@ -120,8 +120,9 @@ func settled(c comparison, inTarget bool) string {
 	return ""
 }
 
-// failedPIP is the PIP whose source answers 500.
-const failedPIP = "subject.failed"
+// failedPIPs are the PIPs without a readable value: one whose source answers
+// 500, and one that the tenant does not declare.
+var failedPIPs = []string{"subject.failed", "subject.nosuch"}
 
 // operandBodies are the answers of the PIPs, by the path of their url. The
 // PIP failed answers 500.
@@ -289,6 +290,8 @@ func TestDecideAndFilterApplyTheRuleOfAnOperand(t *testing.T) {
 		{"an answer that repeats a string", user, "subject.onestring == 'x'", "T", "T", "T or U", 1},
 		{"an answer that spells one number in two ways", user, "subject.onefraction == 0.3", "T", "T", "T or U", 1},
 		{"an answer that repeats null", user, "subject.oddnulls IS NULL", "U", "U", "T or U", 1},
+		{"a source that the tenant does not declare, before an absent attribute", user, "subject.nosuch == resource.none", "F", "F", "T or U", 0},
+		{"a source that the tenant does not declare, after several values", user, "subject.token != subject.nosuch", "F", "F", "F", 0},
 		{"an answer that repeats a list", user, "subject.onelist == '[x, y]'", "T", "T", "T or U", 1},
 		{"the literal null", user, "resource.null != null", "F", "F", "T or U", 0},
 		{"the literal null before a failed source", user, "null NOT IN subject.failed", "U", "U", "T or U", 1},
@@ -328,7 +331,10 @@ func TestAnOperandSettlesItsComparisonByRule(t *testing.T) {
 		{text: "resource.empty"}}
 	absent := []operand{{text: "resource.none", missing: true}, {text: "resource.list[9]", missing: true}}
 	scope := operand{text: "subject.permissionScope.k", scope: true}
-	answering := []operand{{text: "subject.wholefive"}, {text: failedPIP}}
+	answering := []operand{{text: "subject.wholefive"}}
+	for _, name := range failedPIPs {
+		answering = append(answering, operand{text: name})
+	}
 	literal := operand{text: "null", literal: true}
 	withoutNull := strings.Replace(operandRow(), `"null": null,`, "", 1)
 	emptyNull := strings.Replace(operandRow(), `"null": null,`, `"null": [],`, 1)
@@ -352,7 +358,7 @@ func TestAnOperandSettlesItsComparisonByRule(t *testing.T) {
 		{"an anonymous subject", Subject{Tenant: "a", Anonymous: true, Headers: map[string]string{}}, operandRow(),
 			[]operand{{text: "subject.string", missing: true}, {text: "subject.pathfive", missing: true},
 				{text: "subject.filteredfive", missing: true}},
-			slices.Concat(attributes, absent, []operand{scope})},
+			slices.Concat(attributes, absent, []operand{scope}, answering[1:])},
 	} {
 		var cs []comparison
 		for _, o := range tc.settling {
