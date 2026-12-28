@@ -18,6 +18,7 @@ vlsi
 
 - [authz-agent-ADR-0082: Evaluate jsonPath with our own Go package instead of a third-party library](20261023-authz-agent-adr-0082-own-jsonpath-evaluator.md)
 - [authz-agent-ADR-0083: Compare operands as the Java values legacy reads, and a number by value](20261024-authz-agent-adr-0083-operands-as-java-values.md)
+- [authz-agent-ADR-0090: Read the legacy configuration export through one strict reader](20261025-authz-agent-adr-0090-one-strict-reader-for-the-legacy-export.md)
 - [authz-agent-ADR-0093: Take the tenant of a decision from the verified user token, then from the request](20261029-authz-agent-adr-0093-tenant-of-a-decision.md)
 - [authz-agent-ADR-0095: Refuse a check request before policy evaluation](20261029-authz-agent-adr-0095-refuse-before-policy-evaluation.md)
 - [authz-agent-ADR-0098: Treat a value the agent could not read as unknown, and read each value once per request](20261107-authz-agent-adr-0098-unknown-values-and-source-calls.md)
@@ -42,6 +43,8 @@ meaning and only toward less access, and record every other departure in an ADR 
 
 - **Legacy answer**: the HTTP status and the body that the PDP of access-control 6.1.6 returns for a request, as the
   goldens of the parity suite record it.
+- **Denies**: legacy, or a golden, denies each resource and each row that the legacy answer does not allow, also where
+  the status of that answer is not 200.
 - **Departure**: a request for which the agent's status or body differs from the legacy answer.
 - **Defect of meaning**: a legacy answer that, for policy data the legacy PAP accepts, has one of these properties:
   1. it changes when the operands of an `AND` or an `OR` are swapped;
@@ -59,8 +62,9 @@ meaning and only toward less access, and record every other departure in an ADR 
 
 #### The default
 
-- **R1** (`translate`). The agent gives the legacy answer to every request, except where R2 allows the departure or a
-  rule of an ADR names it. A legacy behavior that allows access is kept until such a rule names it.
+- **R1** (`translate`, `snapshot`, `client`, `handler`, `verify`). The agent gives the legacy answer to every request,
+  except where R2 allows the departure or a rule of an ADR names it. A legacy behavior that allows access is kept until
+  such a rule names it.
 
 #### Departures without a separate decision
 
@@ -74,19 +78,19 @@ meaning and only toward less access, and record every other departure in an ADR 
 
 #### Departures that need a decision
 
-- **R4** (`translate`). A departure that is not a narrowing departure, or that has a cause other than a defect of
-  meaning, exists only where a rule of an ADR names it. Code that departs from the legacy answer without such a rule
-  violates R1. A rule of an ADR, here and in R1, R5, R6, R8, and R9, is a numbered rule; a Context, a Consequence, or a
-  record without numbered rules does not name a departure.
-- **R5** (`translate`). A departure that allows a resource or a row that legacy denies is named in a rule of an ADR as
-  allowing more, whatever its cause.
-- **R6** (`translate`). A behavior legacy does not have, such as an input it does not read, a placeholder it does not
-  substitute, or a check it does not make, is added only by a rule of an ADR.
+- **R4** (`translate`, `snapshot`, `client`, `handler`, `verify`). A departure that is not a narrowing departure, or
+  that has a cause other than a defect of meaning, exists only where a rule of an ADR names it. Code that departs from
+  the legacy answer without such a rule violates R1. A rule of an ADR, here and in R1, R5, R6, R8, and R9, is a numbered
+  rule; a Context, a Consequence, or a record without numbered rules does not name a departure.
+- **R5** (`translate`, `snapshot`, `client`, `handler`, `verify`). A departure that allows a resource or a row that
+  legacy denies is named in a rule of an ADR as allowing more, whatever its cause.
+- **R6** (`translate`, `snapshot`, `client`, `handler`, `verify`). A behavior legacy does not have, such as an input it
+  does not read, a placeholder it does not substitute, or a check it does not make, is added only by a rule of an ADR.
 
 #### The text of an answer
 
-- **R7** (`translate`). The body of an answer matches the legacy answer byte for byte, including the escaping, the
-  quotation marks, the URL encoding, and a mongodb predicate that is not valid JSON. The JSON of a
+- **R7** (`translate`, `handler`). The body of an answer matches the legacy answer byte for byte, including the
+  escaping, the quotation marks, the URL encoding, and a mongodb predicate that is not valid JSON. The JSON of a
   `check/filter` answer writes `<`, `>`, and `&` as they are, not as `\u003c`, `\u003e`, and `\u0026`. ADR-0099 R13
   states how a value from the policy data or the request is substituted into a predicate. A departure under R2 or R4
   changes the bytes that its change of meaning needs and no others. Where legacy writes the elements of a list or the
@@ -125,8 +129,8 @@ meaning and only toward less access, and record every other departure in an ADR 
 
   Under the same conditions, such a change may add an entry with the new answer for a case that had none. Where item 1
   cannot be established, as can happen with two predicates of `check/filter`, the recorded answer stays until a change
-  removes the case from the list. An agent answer that allows a resource or a row that the golden denies fails the suite
-  whatever the list holds, also after a change that fixes only some of the defects.
+  removes the case from the list. An agent answer that allows a resource or a row that the golden denies, and that no
+  rule under R5 names, fails the suite whatever the list holds, also after a change that fixes only some of the defects.
 
 #### The size of a request
 
@@ -269,9 +273,13 @@ Follow-ups:
   departure is the one that ADR-0083 R12 names, so R8 requires the entries to cite that rule.
 - The substitution of `${subject.isM2M}` in `requestAttributes`, which legacy does not perform, is a decision of the
   owner without a record. It needs an ADR rule under R6.
-- Three records depart from legacy without a numbered rule that names the departure, so their parity entries have no
-  rule to cite under R8: ADR-0082, whose first Negative table lists the bugs of Jayway 2.9.0 that the agent does not
-  repeat, some of which allow more, such as `=~` over a missing member in the condition of a DENY rule; ADR-0093, whose
-  first Negative bullet turns `tenant-claim/tc7-claim-in-the-end-user-token` from `false` to `true`; and ADR-0083, which
-  compares a number with a string by value and a list with its text in document order. Each needs a numbered rule that
-  names the departure, as ADR-0083 R12 does for a number or a boolean that a GENERAL or FILTERED PIP returned.
+- Four records depart from legacy without a numbered rule that names the departure, so their parity entries have no rule
+  to cite under R8: ADR-0082, whose first Negative table lists the bugs of Jayway 2.9.0 that the agent does not repeat,
+  some of which allow more, such as `=~` over a missing member in the condition of a DENY rule; ADR-0093, whose first
+  Negative bullet turns `tenant-claim/tc7-claim-in-the-end-user-token` from `false` to `true`; ADR-0083, which compares
+  a number with a string by value and a list with its text in document order, and makes an order comparison with the
+  whole `resource` false, such as `resource > 5 OR resource.a == 'y'`, where legacy ends the rule
+  (`ok-whole-resource-greater-than-or`), which allows more; and ADR-0090, whose rule 3 reads a condition such as `tRUE`,
+  or `true` with a space before it, as a constant, which can allow more, because only an older PAP stored either text:
+  the PAP of 6.1.6 refuses `tRUE` and trims the space. Each needs a numbered rule that names the departure, as
+  ADR-0083 R12 does for a number or a boolean that a GENERAL or FILTERED PIP returned.
