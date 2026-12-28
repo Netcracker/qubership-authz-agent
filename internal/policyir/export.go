@@ -166,7 +166,8 @@ func (e *ElementError) Unwrap() error { return e.Err }
 // read as a regular set, except that a set with the target true, which holds
 // simplified policies of resourceType ALL, fails its tenant when one of them
 // is not a global policy, and is isolated whole for blank text in a policy or a
-// rule where the rest of it has the shape above. A rule keeps its querydsl
+// rule where the rest of it has the shape above. A set that is isolated fails
+// no tenant this way, whatever its policies hold. A rule keeps its querydsl
 // template in the field predicate; the export has no field querydslPredicate. A
 // PIP with an absent, empty, or null pipType reads as GENERAL. Absent or null
 // optional string fields, headers, defaultValue, productMapping, customMapping,
@@ -308,12 +309,16 @@ func FromRegular(policySets, pips []byte) (*Export, error) {
 			id := *head.TenantID
 			out.Dropped[id] = append(out.Dropped[id], setElement(i, head, "unknown key "+key))
 		}
-		if why := notGlobal(&s); why != "" {
-			t.err = elementError("policy set", i, head.ID, errors.New(why))
-			continue
-		}
-		if g, ok := simplifiedGroup(&s); ok {
-			if why := groupRefused(g, &s); why != "" {
+		g, ok := simplifiedGroup(&s)
+		// global holds for the set of the simplified policies of resourceType
+		// ALL, which is read as the regular set it is written as.
+		global := ok && *s.Target == SimplifiedSetTarget("ALL")
+		if ok {
+			why := groupBlank(&s)
+			if why == "" && !global {
+				why = groupRefused(g)
+			}
+			if why != "" {
 				id := *head.TenantID
 				out.Dropped[id] = append(out.Dropped[id], setElement(i, head, "isolated: "+why))
 				t.sets = append(t.sets, &PolicySet{
@@ -322,9 +327,7 @@ func FromRegular(policySets, pips []byte) (*Export, error) {
 				})
 				continue
 			}
-			// The simplified policies of resourceType ALL, all global here,
-			// are read as the regular set they are written as.
-			if *s.Target != SimplifiedSetTarget("ALL") {
+			if !global {
 				t.simplified = append(t.simplified, g)
 				continue
 			}
@@ -334,6 +337,10 @@ func FromRegular(policySets, pips []byte) (*Export, error) {
 		ps, err := b.set(&s, "")
 		if err != nil {
 			t.err = elementError("policy set", i, head.ID, err)
+			continue
+		}
+		if why := notGlobal(&s, ps, global); why != "" {
+			t.err = elementError("policy set", i, head.ID, errors.New(why))
 			continue
 		}
 		for _, n := range notes {
@@ -806,32 +813,40 @@ func (b setBuilder) isolate(n *node, why string) {
 	*b.notes = append(*b.notes, where+"isolated: "+why)
 }
 
-// groupRefused returns the reason the set s, read as the group g, is
-// isolated for, or "" when there is none: a blank field of s, or else of the
-// first policy of s that has one, after that policy, or else the reason
-// [conditionRefused] gives for the first condition of g that it refuses or a
-// blank field of the rule that holds it, after that rule.
-func groupRefused(g *SimplifiedGroup, s *exportSet) string {
+// groupBlank returns the reason the set s of simplified policies is isolated
+// for a blank field, or "" when it has none: a field of s, or else of its first
+// policy that has one, or else of its first rule that has one, after the policy
+// or the rule that holds it.
+func groupBlank(s *exportSet) string {
 	if why := blankOf(s); why != "" {
 		return why
 	}
-	var held []*exportRule
+	var rules []*exportRule
 	policies := labels(s.Policies, func(p exportPolicy) string { return "policy " + quoted(p.PolicyID) })
 	for i := range s.Policies {
 		if why := blankOf(&s.Policies[i]); why != "" {
 			return policies[i].String() + ": " + why
 		}
 		for j := range s.Policies[i].Rules {
-			held = append(held, &s.Policies[i].Rules[j])
+			rules = append(rules, &s.Policies[i].Rules[j])
 		}
 	}
+	names := labels(rules, func(r *exportRule) string { return "rule " + quoted(r.RuleID) })
+	for i, r := range rules {
+		if why := blankOf(r); why != "" {
+			return names[i].String() + ": " + why
+		}
+	}
+	return ""
+}
+
+// groupRefused returns the reason the set of g is isolated for the first
+// condition of its policies that [conditionRefused] refuses, after the rule
+// that holds it, or "" when it refuses none.
+func groupRefused(g *SimplifiedGroup) string {
 	rules := labels(g.Policies, func(p *SimplifiedPolicy) string { return "rule " + quoted(p.ID) })
 	for i, p := range g.Policies {
-		why := conditionRefused(p.Condition)
-		if why == "" {
-			why = blankOf(held[i])
-		}
-		if why != "" {
+		if why := conditionRefused(p.Condition); why != "" {
 			return rules[i].String() + ": " + why
 		}
 	}
@@ -1136,13 +1151,20 @@ func compact(raw json.RawMessage) string {
 // set of type SIMPLIFIED with the target true holds the simplified policies
 // of resourceType ALL, one per rule. Such a policy is global when the set's
 // component is ALL, the targets of its policy and its rule read nothing but
-// the roles, so its operation is ALL, and the rule has no condition and no
-// predicate in any dialect.
-func notGlobal(s *exportSet) string {
-	if textOf(s.Type) != "SIMPLIFIED" || s.Target == nil || *s.Target != "true" {
+// the roles, so its operation is ALL, and the rule has no predicate in any
+// dialect and no condition but true. ps is s as [setBuilder.set] builds it.
+// Where ps, or a policy of it, is not evaluated, notGlobal names nothing in
+// it, unless group reports that s has the shape the PAP writes: the text that
+// isolates a policy there keeps its simplified policy from being global.
+func notGlobal(s *exportSet, ps *PolicySet, group bool) string {
+	if textOf(s.Type) != "SIMPLIFIED" || s.Target == nil || *s.Target != "true" ||
+		ps.Isolated != "" || ps.AlwaysFails != "" {
 		return ""
 	}
 	for i := range s.Policies {
+		if !group && ps.Policies[i].Isolated != "" {
+			continue
+		}
 		p := &s.Policies[i]
 		policyRoles := onlyRoles(p.Target)
 		for j := range p.Rules {
@@ -1154,7 +1176,7 @@ func notGlobal(s *exportSet) string {
 				why = "its component is not ALL"
 			case !policyRoles || !onlyRoles(r.Target):
 				why = "a target of its policy or its rule reads more than the roles"
-			case r.Condition != nil && *r.Condition != "":
+			case !isTrue(condition(r.Condition, PlaceRuleCondition, "")):
 				why = "it has a condition"
 			case len(pr.Text) > 0 || pr.Custom != nil:
 				why = "it has a predicate"
@@ -1171,12 +1193,16 @@ func notGlobal(s *exportSet) string {
 	return ""
 }
 
-// onlyRoles reports whether the target text is absent, blank, true, or
-// compares subject.roles with literals alone. A blank target isolates its set,
-// or only its policy in a set of another shape than the PAP writes, when the
-// set is read, so it does not fail the tenant here.
+// isTrue reports whether c, the parsed condition of a rule, is absent or the
+// constant true alone.
+func isTrue(c *Condition) bool {
+	return c == nil || len(c.Disjuncts) == 1 && len(c.Disjuncts[0]) == 1 && c.Disjuncts[0][0] == Atom(Const{Value: true})
+}
+
+// onlyRoles reports whether the target text is absent, true, or compares
+// subject.roles with literals alone.
 func onlyRoles(text *string) bool {
-	if text == nil || *text == "" || *text == "true" {
+	if text == nil || *text == "true" {
 		return true
 	}
 	c, err := ParseCondition(*text, PlaceRuleTarget, "")

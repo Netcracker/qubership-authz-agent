@@ -237,9 +237,16 @@ func resourceTypeAllSet(component, policies string) string {
 		"target": "true", "policySets": [], "policies": ` + policies + `}`
 }
 
+// globalPolicyWith is the set of a policy of component, resourceType, and
+// operation ALL whose rule also has the JSON members fields.
+func globalPolicyWith(fields string) string {
+	return resourceTypeAllSet("ALL", `[{"policyId": "p", "combiningAlgorithm": "DENY_UNLESS_PERMIT", "target": "true",
+		"rules": [{"ruleId": "r1", "effect": "ALLOW", "target": "subject.roles CONTAINS ANY 'A'", `+fields+`}]}]`)
+}
+
 // A global policy, of component, resourceType, and operation ALL with no
-// condition and no predicate, is read as the regular set it is written as,
-// and so is a set of type DEFAULT.
+// predicate and a condition that is absent or true, is read as the regular
+// set it is written as, and so is a set of type DEFAULT.
 func TestFromRegularReadsAGlobalPolicyAsARegularSet(t *testing.T) {
 	t.Parallel()
 
@@ -248,6 +255,9 @@ func TestFromRegularReadsAGlobalPolicyAsARegularSet(t *testing.T) {
 			"target": "true", "rules": [{"ruleId": "r1", "effect": "ALLOW", "target": "subject.roles CONTAINS ANY 'A'"}]}]`)},
 		{"a global policy with no policy target", resourceTypeAllSet("ALL", `[{"combiningAlgorithm": "DENY_UNLESS_PERMIT",
 			"rules": [{"ruleId": "r1", "effect": "ALLOW", "target": "subject.roles CONTAINS ANY 'A'"}]}]`)},
+		{"a global policy with the condition true", globalPolicyWith(`"condition": "true"`)},
+		{"a global policy with the condition true in upper case and spaces", globalPolicyWith(`"condition": " TRUE "`)},
+		{"a global policy with the condition null", globalPolicyWith(`"condition": null`)},
 		{"a set of type DEFAULT with the target true", strings.Replace(resourceTypeAllSet("C", `[{"combiningAlgorithm": "DENY_UNLESS_PERMIT",
 			"target": "operation == 'READ'", "rules": [{"ruleId": "r1", "effect": "ALLOW", "condition": "resource.a == 'y'"}]}]`),
 			`"type": "SIMPLIFIED"`, `"type": "DEFAULT"`, 1)},
@@ -290,6 +300,21 @@ func TestFromRegularIsolatesTheSetOfSimplifiedPoliciesForBlankText(t *testing.T)
 		{"a global policy with a blank rule effect", resourceTypeAllSet("ALL", `[{"policyId": "p", "combiningAlgorithm": "DENY_UNLESS_PERMIT",
 			"target": "true", "rules": [{"ruleId": "r1", "effect": " ", "target": "subject.roles CONTAINS ANY 'A'"}]}]`),
 			`policy set 0 "s": isolated: rule "r1": the effect is blank`},
+		{"a policy of resourceType ALL with a condition in a set with a blank status", strings.Replace(
+			globalPolicyWith(`"condition": "resource.a == 'y'"`), `"status": "ACTIVE"`, `"status": " "`, 1),
+			`policy set 0 "s": isolated: the status is blank`},
+		{"a policy of resourceType ALL and another component with a blank rule target", resourceTypeAllSet("C", `[{"policyId": "p",
+			"combiningAlgorithm": "DENY_UNLESS_PERMIT", "target": "true", "rules": [{"ruleId": "r1", "effect": "ALLOW", "target": " "}]}]`),
+			`policy set 0 "s": isolated: rule "r1": the target is blank`},
+		{"a policy of resourceType ALL with a pattern that does not compile before a blank rule target", resourceTypeAllSet("ALL", `[
+			{"policyId": "p", "combiningAlgorithm": "DENY_UNLESS_PERMIT", "target": "true", "rules": [
+				{"ruleId": "r1", "effect": "ALLOW", "target": "subject.roles CONTAINS ANY 'A'", "condition": "resource.a MATCH a)|(b"},
+				{"ruleId": "r2", "effect": "ALLOW", "target": " "}]}]`),
+			`policy set 0 "s": isolated: rule "r2": the target is blank`},
+		{"a set of another shape, with the target true, an iterate, a condition, and a blank status", strings.Replace(
+			globalPolicyWith(`"condition": "resource.a == 'y'"`), `"status": "ACTIVE"`,
+			`"status": " ", "iterate": {"foreach": "subject.permissionScope", "combiningAlgorithm": "DENY_OVERRIDES"}`, 1),
+			`policy set 0 "s": isolated: the status is blank`},
 		{"the second of two policies of one resource type", simplifiedSet("t", "R", `[
 			{"policyId": "p1", "combiningAlgorithm": "DENY_UNLESS_PERMIT", "target": "operation == 'READ'",
 				"rules": [{"ruleId": "r1", "effect": "ALLOW", "target": "subject.roles CONTAINS ANY 'A'"}]},
@@ -356,13 +381,19 @@ func TestFromRegularRejectsAPolicyOfResourceTypeAllThatIsNotGlobal(t *testing.T)
 		{"a condition", resourceTypeAllSet("ALL", `[{"combiningAlgorithm": "DENY_UNLESS_PERMIT", "target": "true",
 			"rules": [{"ruleId": "r1", "effect": "ALLOW", "target": "subject.roles CONTAINS ANY 'A'",
 			"condition": "resource.a == 'y'"}]}]`), "it has a condition"},
+		{"the condition false", globalPolicyWith(`"condition": "false"`), "it has a condition"},
+		{"true beside a comparison", globalPolicyWith(`"condition": "true AND resource.a == 'y'"`), "it has a condition"},
+		{"a condition that does not parse", globalPolicyWith(`"condition": "resource.a=='y'"`), "it has a condition"},
+		{"a condition with a pattern that does not compile", globalPolicyWith(`"condition": "resource.a MATCH a)|(b"`), "it has a condition"},
+		{"a condition in a set of another shape", strings.Replace(globalPolicyWith(`"condition": "resource.a == 'y'"`),
+			"subject.roles CONTAINS ANY 'A'", "subject.isM2M", 1), "a target of its policy or its rule reads more than the roles"},
 		{"an rsql predicate", resourceTypeAllSet("ALL", `[{"combiningAlgorithm": "DENY_UNLESS_PERMIT", "target": "true",
 			"rules": [{"ruleId": "r1", "effect": "ALLOW", "target": "subject.roles CONTAINS ANY 'A'",
 			"rsqlPredicate": "a==1"}]}]`), "it has a predicate"},
 		{"a custom predicate", resourceTypeAllSet("ALL", `[{"combiningAlgorithm": "DENY_UNLESS_PERMIT", "target": "true",
 			"rules": [{"ruleId": "r1", "effect": "ALLOW", "target": "subject.roles CONTAINS ANY 'A'",
 			"customPredicate": {"predicate": "p", "params": {}}}]}]`), "it has a predicate"},
-		{"another component and an algorithm the reader does not know", resourceTypeAllSet("C", `[{"combiningAlgorithm": "FIRST",
+		{"another component and another algorithm", resourceTypeAllSet("C", `[{"combiningAlgorithm": "DENY_OVERRIDES",
 			"target": "true", "rules": [{"ruleId": "r1", "effect": "ALLOW", "target": "subject.roles CONTAINS ANY 'A'"}]}]`),
 			"its component is not ALL"},
 		{"no component", strings.Replace(resourceTypeAllSet("ALL", `[{"combiningAlgorithm": "DENY_UNLESS_PERMIT",

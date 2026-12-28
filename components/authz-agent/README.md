@@ -464,6 +464,11 @@ evaluate ([Parts the agent cannot evaluate](#parts-the-agent-cannot-evaluate)), 
 `isolated: policy "p1": the target is blank`. Leave the field out instead to get its default. Issue
 [#406](https://github.com/Netcracker/qubership-authz-agent/issues/406) asks for goldens of legacy's answer.
 
+A set of simplified policies for `resourceType: ALL` may hold only global policies: `component` and `operation` are
+`ALL`, and a policy has no predicate and no condition other than `true`. Any other policy in it rejects the candidate of
+the tenant with the reason `simplified policy "r1" has resourceType ALL and is not a global policy: it has a condition`,
+or another part of the global form in place of the condition. An isolated set does not reject the candidate.
+
 A warning of the tree and a form of a rejected candidate in `/health` name the node by its path from the top-level set
 down, as in `set "a" > set "b" > set "c" > set "d" > policy "p" > rule "r"`. A form of a comparison the agent cannot
 translate, or of a PIP that a condition reads, names only the innermost set, the policy, and the rule, as in `set "d" >

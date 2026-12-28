@@ -507,6 +507,34 @@ func TestAPolicyOfResourceTypeAllThatIsNotGlobalKeepsThePreviousSnapshot(t *test
 	}
 }
 
+// The user of readDoc holds the role R.
+func TestAGlobalPolicyWithTheConditionTrueAllowsItsRolesAlone(t *testing.T) {
+	for _, tc := range []struct {
+		role   string
+		want   Result
+		filter string
+	}{
+		{"R", Result{Allowed: true}, allow},
+		{"S", Result{Reason: ReasonDenied}, deny},
+	} {
+		t.Run("role "+tc.role, func(t *testing.T) {
+			r := pipRegistry(t)
+			load(t, r, ``, `{"type": "SIMPLIFIED", "tenantId": "a", "component": "ALL", "status": "ACTIVE",
+				"combiningAlgorithm": "DENY_UNLESS_PERMIT", "policySetId": "s-all", "target": "true",
+				"policies": [{"combiningAlgorithm": "DENY_UNLESS_PERMIT", "target": "true",
+					"rules": [{"ruleId": "r-all", "effect": "ALLOW", "condition": "true",
+						"target": "subject.roles CONTAINS ANY '`+tc.role+`'"}]}]}`)
+			one := readDoc(t, "a", "y", 1)
+			if got := decide(t, r, one); got[0] != tc.want {
+				t.Errorf("check = %+v, want %+v", got[0], tc.want)
+			}
+			if got := filterOfClaims(t, r, one.Claims, "a", "read"); got != tc.filter {
+				t.Errorf("filter = %s, want %s", got, tc.filter)
+			}
+		})
+	}
+}
+
 // A policy whose MATCH pattern package regexp does not compile is a failure
 // the health check lists with its set and its policy, and the candidate is
 // generated: the policy denies with a reason that names it, the tenant
