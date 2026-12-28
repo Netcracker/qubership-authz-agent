@@ -897,6 +897,11 @@ func placeholderValue(expr string, req *Request, ph bodyFit) (jsonvalue.Value, r
 		if err != nil {
 			return noHeader, readRefusal{}
 		}
+		// ph.local holds the default split into items, each of which may be
+		// within the limit that the whole string is over
+		if over := overLimits(d, recordLimits); over != withinLimits {
+			return nil, readRefusal{kind: refusedDefault, words: limitWords[over]}
+		}
 		return d, readRefusal{}
 	}
 	// the claim, whether or not a condition reads the PIP; a claim path

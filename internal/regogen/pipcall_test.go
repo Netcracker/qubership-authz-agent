@@ -1201,6 +1201,23 @@ func TestAPIPWithARefusedRequestAttributeMakesNoCall(t *testing.T) {
 	}
 }
 
+// Each item of the default is within the limit, but requestAttributes take the
+// default as one string.
+func TestAPIPWhoseRequestAttributesReadALongDefaultHeaderMakesNoCall(t *testing.T) {
+	half := strings.Repeat("x", maxTextBytes/2)
+	header := &policyir.PIP{Name: "subject.h", Type: policyir.PIPHeader, Header: "X-H", DefaultValue: `"` + half + "," + half + `"`}
+	pips := func(name string) (*policyir.PIP, bool) { return header, name == "subject.h" }
+	decl := &policyir.PIP{Name: "subject.g", Type: policyir.PIPGeneral, URL: "http://g",
+		RequestAttributes: map[string]string{"a": `"${subject.h}"`}}
+	p := readPIPRequest(&Ref{pip: decl, plan: planCall(decl, pips)}, &Request{Values: subjectValues(t, `"u1"`)})
+
+	if _, err := p.tooBig(); err != nil {
+		t.Errorf("tooBig() = %v, want nil: the request does not carry the default", err)
+	}
+	checkRefusedCall(t, p.term(&Request{}), refusedDefault, "${subject.h} in requestAttributes: "+
+		"its defaultValue holds a string, a member key, or a number of more than 65536 bytes")
+}
+
 // An isolated PIP is refused under a kind of its own, so that the warning of a
 // default over a limit does not keep it out of the log.
 func TestAPIPWhoseRequestAttributesReadAnIsolatedPIPMakesNoCall(t *testing.T) {
