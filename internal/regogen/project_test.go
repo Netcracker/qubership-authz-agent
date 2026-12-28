@@ -492,24 +492,6 @@ func TestAGeneralListOfOneValueIsComparedOnTheRightOfEqAndContains(t *testing.T)
 	}
 }
 
-// A GENERAL answer that repeats null, such as [null, null], is null in state
-// VALUE, apart from a null body (PIP_NULL). The outcomes are the
-// specification's.
-func TestAGeneralAnswerOfRepeatedNullIsANullValue(t *testing.T) {
-	const g = `["subj","g"]`
-	for _, tc := range []struct{ condition, want string }{
-		{"subject.g IS NOT NULL", "T"},
-		{"'x' IN subject.g", "F"},
-	} {
-		t.Run(tc.condition, func(t *testing.T) {
-			values := map[string]Resolved{g: resolved(t, "VALUE", `null`), keyA: resolved(t, "VALUE", `""`)}
-			if got := leafOutcomeWithPIPs(t, tc.condition, generalPIPs, DefaultOptions(), values); got != tc.want {
-				t.Errorf("%s with subject.g = null in state VALUE is %s, want %s", tc.condition, got, tc.want)
-			}
-		})
-	}
-}
-
 // CONTAINS ANY between two GENERAL answers of several values compares the
 // values where both hold a null element, and ends where only the left one
 // does. The outcomes are the specification's.

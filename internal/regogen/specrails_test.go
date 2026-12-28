@@ -159,7 +159,8 @@ var specStringLists = []string{`["abc"]`, `["ABC"]`, `["abc", "x"]`, `["5"]`, `[
 
 // specGeneral are the bodies of a GENERAL or FILTERED PIP by the state and
 // the class they give, each with the value it gives. A body that repeats one
-// value, a list included, gives that value.
+// value, a list included, gives that value, except that one that repeats null
+// is the list [null]. So no body gives null in state VALUE.
 var specGeneral = map[string][][2]string{
 	"VALUE string": {{`["abc"]`, `"abc"`}, {`["ABC"]`, `"ABC"`}, {`["5"]`, `"5"`}, {`["5.0"]`, `"5.0"`}, {`["x"]`, `"x"`},
 		{`["true"]`, `"true"`}, {`["/a/b"]`, `"/a/b"`}, {`["[abc]"]`, `"[abc]"`}, {`["[abc, x]"]`, `"[abc, x]"`},
@@ -176,11 +177,10 @@ var specGeneral = map[string][][2]string{
 	"VALUE list_with_null": {{`[[null], [null]]`, `[null]`}},
 	"VALUE nested_list":    {{`[[["abc"]], [["abc"]]]`, `[["abc"]]`}, {`[[{"k": "v"}], [{"k": "v"}]]`, `[{"k": "v"}]`}},
 	"VALUE object":         {{`[{"k": "v"}, {"k": "v"}]`, `{"k": "v"}`}, {`[{}, {}]`, `{}`}},
-	"VALUE null":           {{`[null, null]`, `null`}},
 	"PIP_EMPTY":            {{`[]`, ``}},
 	"PIP_NULL":             {{`null`, ``}},
 	"ERROR":                {{``, ``}},
-	"SINGLE_ODD":           {{`[null]`, `[null]`}, {`[true]`, `[true]`}, {`[{"k": "v"}]`, `[{"k": "v"}]`}, {`[5]`, `[5]`}},
+	"SINGLE_ODD":           {{`[null]`, `[null]`}, {`[null, null]`, `[null]`}, {`[true]`, `[true]`}, {`[{"k": "v"}]`, `[{"k": "v"}]`}, {`[5]`, `[5]`}},
 }
 
 // specLiterals are the texts of the literal kinds and the value of each.
@@ -265,6 +265,10 @@ func specOperands(t *testing.T, kind spectables.Kind, side string) []specOperand
 			before := len(out)
 			switch kind {
 			case spectables.KindPIPGeneral, spectables.KindPIPFiltered:
+				if c == spectables.ClassNull {
+					// no body gives it ([specGeneral])
+					continue
+				}
 				host := strings.TrimPrefix(name, "subject.")
 				if s == spectables.StateAbsent {
 					// only the request of an anonymous subject makes no call

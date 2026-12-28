@@ -566,17 +566,18 @@ applies where `resource.a` is `x`. In a condition it fails, as a comparison with
 
 A `null` in a list that a PIP returns fails `IN` and `NOT IN` with that list on the right, and `CONTAINS` and `NOT
 CONTAINS` with it on the left. It fails `CONTAINS ANY` and `NOT CONTAINS ANY` with it on the left, unless the list on
-the right holds a `null` too. The list `[null]` that a GENERAL or FILTERED PIP returns fails `CONTAINS ANY` on the left
-whatever the right holds. A longer list of `null` alone, and one of any length in a claim, is read as the value `null`
-and not as a list. A rule whose condition depends on such a comparison denies the resource, and check/filter answers
-DENY. Return the list without the `null`. The two paragraphs below name the operands that make the comparison false
-whatever the other list holds: a PIP with several values that is read as one value, and the word `null`.
+the right holds a `null` too. A list of `null` alone that a GENERAL or FILTERED PIP returns, such as `[null]` or
+`[null, null]`, fails `CONTAINS ANY` on the left whatever the right holds. Such a list in a claim is read as the value
+`null` and not as a list. A rule whose condition depends on such a comparison denies the resource, and check/filter
+answers DENY. Return the list without the `null`. The two paragraphs below name the operands that make the comparison
+false whatever the other list holds: a PIP with several values that is read as one value, and the word `null`.
 
 A PIP that returns several different values, such as the header `v,w`, equals no single value. `==`, `!=`, `<`, `<=`,
 `>`, `>=`, `IS NULL`, and `IS NOT NULL` over it are false. So are `IN`, `NOT IN`, `MATCH`, and `NOT MATCH` with it on
 the left, and `CONTAINS` and `NOT CONTAINS` with it on the right. The rest of the condition or of the target keeps its
 value, also when the other operand failed. To test such a PIP, use an operator that reads a list, such as
-`subject.p CONTAINS 'v'`. A value that the PIP repeats, as in `v,v`, is that one value.
+`subject.p CONTAINS 'v'`. A value that the PIP repeats, as in `v,v`, is that one value. Two numbers are one value where
+`==` between them holds, such as `5` and `5.0`.
 
 The word `null` in a comparison reads the attribute of the resource named `null`. Where the resource has no such
 attribute, or it is `null` or `[]`, `resource.x == null` and `resource.x != null` are both false. To test for a missing

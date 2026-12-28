@@ -1102,23 +1102,22 @@ func selectPIPValue(bctx rego.BuiltinContext, resp *ast.Term, path *jsonpath.Pat
 // readPIPValue reads v, the value that the answer of a PIP gives, and keeps at
 // most stop distinct elements of a list. One past the limit is enough for
 // sourceRecord to refuse the value. A filter passes zero to read all distinct
-// elements. An answer that repeats one value, a list included, gives that value.
+// elements. An answer that repeats one value, a list included, gives that value,
+// except that one that repeats null reads as [null].
 func readPIPValue(v jsonvalue.Value, stop int) Resolved {
 	switch x := v.(type) {
 	case []jsonvalue.Value:
-		if len(x) == 1 {
-			switch x[0].(type) {
-			case nil, bool, *jsonvalue.Object, jsonvalue.Number, []jsonvalue.Value:
-				// [null], [true], [{"k": "v"}], [5], [[1]]: a collection operator
-				// reads the list, any other operator a failed PIP
-				return Resolved{State: spectables.StateSingleOdd, Value: x}
-			}
-		}
 		l := dedupeUntil(x, stop)
 		switch len(l) {
 		case 0:
 			return Resolved{State: spectables.StatePIPEmpty}
 		case 1:
+			if _, text := l[0].(string); l[0] == nil || len(x) == 1 && !text {
+				// [null], [null, null], [true], [{"k": "v"}], [5], [[1]]: a
+				// collection operator reads the list, any other operator a failed
+				// PIP
+				return Resolved{State: spectables.StateSingleOdd, Value: l}
+			}
 			return Resolved{State: spectables.StateValue, Value: l[0]}
 		}
 		return Resolved{State: spectables.StateValue, Value: l, PIPList: true}
@@ -1126,15 +1125,16 @@ func readPIPValue(v jsonvalue.Value, stop int) Resolved {
 	return Resolved{State: spectables.StateValue, Value: v}
 }
 
-// dedupe returns l without the repeats of an element, the first of each
-// kept: a number is one element by its value, so 5 and 5.0 are one, and any
-// other element is one by [typedKey]. Legacy keys every element, a number
-// included, by its JSON type and text, so for it a GENERAL answer [5, 5.0]
-// is two values, where for the agent it is the one value 5. The value kept
-// is the first spelling as written, not a normalized number. A number longer
-// than maxTextBytes is one element by its text, so it is not dropped as the
-// repeat of a shorter spelling and its record is refused ([record]) whichever
-// comes first.
+// dedupe returns l without the repeats of an element, the first of each kept:
+// a number is one element by the value that == compares ([inputNumberValue]),
+// so 5 and 5.0 are one, as two fractions of one double are, and any other
+// element is one by [typedKey]. Legacy keys every element, a number included,
+// by its JSON type and text, so for it a GENERAL answer [5, 5.0] is two
+// values, where for the agent it is the one value 5. The value kept is the
+// first spelling as written, not a normalized number. A number longer than
+// maxTextBytes is one element by its text, so it is not dropped as the repeat
+// of a shorter spelling and its record is refused ([record]) whichever comes
+// first.
 func dedupe(l []jsonvalue.Value) []jsonvalue.Value {
 	return dedupeUntil(l, 0)
 }
@@ -1152,11 +1152,9 @@ func dedupeUntil(l []jsonvalue.Value, stop int) []jsonvalue.Value {
 			if seen["m"+string(n)] {
 				continue
 			}
-			if d, ok := jsonvalue.ParseDecimal(string(n)); ok {
-				k = "n" + d.String()
-				if !seen[k] {
-					seen["m"+string(n)] = true
-				}
+			k = "n" + inputNumberValue(n)
+			if !seen[k] {
+				seen["m"+string(n)] = true
 			}
 		}
 		if k == "" {

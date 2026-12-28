@@ -1044,7 +1044,7 @@ func valueSubjects(t *testing.T) []diffSubject {
 		spectables.StateError:     {""},
 		spectables.StatePIPNull:   {""},
 		spectables.StatePIPEmpty:  {""},
-		spectables.StateValue:     {`"y"`, `["y","z"]`, `[null,"y"]`, `null`, `3`},
+		spectables.StateValue:     {`"y"`, `["y","z"]`, `[null,"y"]`, `3`},
 		spectables.StateSingleOdd: {`[null]`, `[true]`},
 	}
 	dom, ok := table(t).Domain(spectables.KindPIPGeneral)

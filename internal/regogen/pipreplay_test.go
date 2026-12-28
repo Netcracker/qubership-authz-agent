@@ -163,9 +163,6 @@ func pipAnswer(v Resolved, jp string) (int, string, error) {
 			if jp == "" {
 				body = []jsonvalue.Value{x}
 			}
-		case nil:
-			// a body that repeats null gives null in state VALUE
-			body = []jsonvalue.Value{nil, nil}
 		case []jsonvalue.Value:
 			body = x
 			if !v.PIPList {

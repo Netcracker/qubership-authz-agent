@@ -129,6 +129,7 @@ var operandBodies = map[string]string{
 	"/string": `["x"]`, "/strings": `["x", "5"]`, "/odd5": `[5]`, "/oddtrue": `[true]`, "/oddnull": `[null]`,
 	"/oddobject": `[{"k": "v"}]`, "/ent": `{"entitlements": []}`,
 	"/onestring": `["x", "x"]`, "/onelist": `[["x", "y"], ["x", "y"]]`,
+	"/onefraction": `[0.300000000000000010, 0.3]`, "/oddnulls": `[null, null]`,
 }
 
 // scalarTexts are the numbers and booleans that a PIP returns, by the name of
@@ -286,6 +287,8 @@ func TestDecideAndFilterApplyTheRuleOfAnOperand(t *testing.T) {
 		{"several values before a failed source", user, "subject.filteredstrings NOT IN subject.failed", "F", "F", "F", 2},
 		{"several values read as a list", user, "subject.token NOT CONTAINS '7'", "T", "T", "T or U", 0},
 		{"an answer that repeats a string", user, "subject.onestring == 'x'", "T", "T", "T or U", 1},
+		{"an answer that spells one number in two ways", user, "subject.onefraction == 0.3", "T", "T", "T or U", 1},
+		{"an answer that repeats null", user, "subject.oddnulls IS NULL", "U", "U", "T or U", 1},
 		{"an answer that repeats a list", user, "subject.onelist == '[x, y]'", "T", "T", "T or U", 1},
 		{"the literal null", user, "resource.null != null", "F", "F", "T or U", 0},
 		{"the literal null before a failed source", user, "null NOT IN subject.failed", "U", "U", "T or U", 1},
@@ -329,7 +332,8 @@ func TestAnOperandSettlesItsComparisonByRule(t *testing.T) {
 	literal := operand{text: "null", literal: true}
 	withoutNull := strings.Replace(operandRow(), `"null": null,`, "", 1)
 	emptyNull := strings.Replace(operandRow(), `"null": null,`, `"null": [],`, 1)
-	odd := []operand{{text: "subject.odd5", odd: "[5]"}, {text: "subject.oddnull", odd: "[null]"}, {text: "subject.oddobject", odd: "[object]"}}
+	odd := []operand{{text: "subject.odd5", odd: "[5]"}, {text: "subject.oddnull", odd: "[null]"},
+		{text: "subject.oddnulls", odd: "[null]"}, {text: "subject.oddobject", odd: "[object]"}}
 	for _, tc := range []struct {
 		name    string
 		subject Subject
