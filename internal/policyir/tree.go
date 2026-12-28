@@ -89,6 +89,12 @@ func (d Dialect) Field() string {
 }
 
 // Predicates are the filter predicates of a rule or a simplified policy.
+//
+// The author of the policy keeps the condition, the target, and the predicates
+// consistent with one another, and the predicates of different dialects too.
+// The agent neither checks nor corrects a difference between them (ADR-0099
+// R11). How the agent negates, combines, and fills in the predicates is its own
+// responsibility.
 type Predicates struct {
 	// Text maps a dialect to its template. A dialect without one is not a key.
 	Text map[Dialect]PredicateTemplate
