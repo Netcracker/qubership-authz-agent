@@ -479,3 +479,18 @@ func checkUncalledPair(t *testing.T, kind spectables.Kind, side string) {
 		}
 	}
 }
+
+// The target of the rule for write leaves its decision unknown, not failed, and
+// the decision of read that depends on it is as unknown.
+func TestADecisionOverAPIPTheFilterDoesNotCallIsUnknownToTheRuleThatReadsIt(t *testing.T) {
+	t.Parallel()
+	set := func(id, target, rule string) string {
+		return inappSet(id, "true", inappDO, inappPolicy("p"+id, target, inappDO, rule))
+	}
+	sets := set("read", "operation == 'read'", inappRule("r1", "true", "subject denied 'write' on resource", "ALLOW")) +
+		"," + set("write", "operation == 'write'", inappRule("r2", "subject.p == 'x'", "true", "ALLOW"))
+	fa, _, _ := filterCallsOf(t, sets, uncalledPIPs, uncalledRequest(t), uncalledAnswers)
+	if fa.Result != FilterDeny {
+		t.Errorf("check/filter of read = %s, want %s", fa.Result, FilterDeny)
+	}
+}
