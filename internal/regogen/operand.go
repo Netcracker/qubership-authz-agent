@@ -165,7 +165,9 @@ type side struct {
 	// failure ([failedCells]), and one that check/filter does not call
 	// ([side.uncalled]). It is empty for any other side.
 	domain spectables.Domain
-	// row is set on a side over the resource in check/filter ([gen.rowSide]).
+	// row is set on a side of check/filter whose value differs from row to row:
+	// an operand over the resource ([gen.rowSide]), and the answers of a PIP
+	// that check/filter does not call ([side.readings]).
 	row bool
 }
 

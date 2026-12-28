@@ -168,6 +168,14 @@ func TestResolveSubject_ComputesPermissionsFromTheMappingTables(t *testing.T) {
 				mapping(`{"subject.permissions.remote": {"x": ["p-x"]}, "subject.roles": {"r": ["p1"]}}`, `null`),
 			roles(`["r"]`), nil, Resolved{State: "ERROR", refusedBy: readRefusal{kind: refusedDeclaration,
 				words: "a key of a mapping table reads no GENERAL PIP", key: "subject.permissions.remote"}}},
+		{"a key naming a TOKEN PIP below subject.permissions matches its value",
+			`{"name": "subject.permissions.dept", "pipType": "TOKEN", "claim": "dept"}, ` +
+				mapping(`{"subject.permissions.dept": {"hr": ["p-hr"]}}`, `null`),
+			`{"dept": "hr"}`, nil, resolved(t, "VALUE", `["p-hr"]`)},
+		{"a key naming a HEADER PIP below subject.permissions matches its value",
+			`{"name": "subject.permissions.dept", "pipType": "HEADER", "header": "X-Dept"}, ` +
+				mapping(`{"subject.permissions.dept": {"hr": ["p-hr"]}}`, `null`),
+			`{}`, map[string]string{"x-dept": "hr"}, resolved(t, "VALUE", `["p-hr"]`)},
 		{"a key naming a MAPPING PIP below subject.permissions grants nothing",
 			`{"name": "subject.permissions.other", "pipType": "MAPPING"}, ` +
 				mapping(`{"subject.permissions.other": {"p1": ["p-x"]}, "subject.roles": {"r": ["p1"]}}`, `null`),

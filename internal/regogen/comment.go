@@ -348,9 +348,9 @@ const legend = `# Generated from the policies of one tenant; the comments name t
 # source as false.
 # <node>_onFailedRail_<suffix> holds where failed holds at or below the node,
 # and <node>_dependsOnUnknown_<suffix> where the value of the node, a permit
-# or a denial, may depend on a set or a policy the agent never executes, or
-# on subject allowed or denied over a decision that may be unknown, under
-# targets that are not false; mayPermit of the node reads it only where the
+# or a denial, may depend on a set or a policy the agent never executes, on
+# subject allowed or denied over a decision that may be unknown, or on a PIP
+# that check/filter does not call, under targets that are not false; mayPermit of the node reads it only where the
 # node may permit;
 # <node>_in_<flag>_<suffix> when its children combine to the flag, and
 # <node>_any_<flag> when some child of the node has the flag; for an

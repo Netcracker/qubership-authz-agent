@@ -123,7 +123,8 @@ decision path=authorize tenant=default decisions=3 denied=1 reason="PIP resoluti
 ```
 
 For check/filter it carries `result` in place of the numbers, and `reason` where the subject's token or its roles were
-refused, the tenant has no published policies, a predicate reads a source that failed, the filter
+refused, the tenant has no published policies, a predicate reads a source that failed or a
+[PIP that depends on the resource](#a-pip-that-depends-on-the-resource), the filter
 [cannot be written in a dialect](#a-deny-rule-that-empties-a-list) of an `ALLOW` rule, or the filter is
 [over its size limit](#the-size-of-a-filter). Any other `DENY` carries `result` alone, including one where a condition
 reads a source that failed; `authz_agent_pip_calls_total` counts such a failed call. For a refused caller, the line
@@ -254,8 +255,8 @@ that the agent cannot read, the agent makes no call and the PIP fails, instead o
 - a GENERAL, FILTERED, MAPPING, or PERMISSION_SCOPE PIP whose placeholder is a whole value, such as
   `{"a": "${subject.inner}"}`. `/health` lists the PIP that has the `requestAttributes`, with a reason such as
   `${subject.inner} in requestAttributes: it names a GENERAL PIP, and a call carries only the value of a HEADER or TOKEN
-  PIP`. A placeholder inside a longer text goes in as written, and `${subject.permissions}` reads the permissions,
-  unless a HEADER PIP has that name;
+  PIP`. A placeholder inside a longer text or a list goes in as written, and `${subject.permissions}` reads the
+  permissions, unless a HEADER PIP has that name;
 - `${subject.permissions}` where a key of a mapping table reads such a value or a GENERAL or FILTERED PIP, where the
   permissions the tables grant are over a value limit, or where the tenant has no usable MAPPING PIP
   ([Parts the agent cannot evaluate](#parts-the-agent-cannot-evaluate)).
@@ -277,11 +278,13 @@ which is not a failure: the agent writes no warning, and `authz_agent_pip_calls_
 - An `ALLOW` rule whose target or condition depends on the PIP adds no rows, also with a predicate.
 - A `DENY` rule whose condition depends on the PIP denies every row, also with a predicate.
 - A predicate that holds the PIP as a placeholder, such as `x==${subject.p}`, makes the whole answer `DENY` where its
-  rule applies.
+  rule applies. The `debug` line of the decision then carries the reason `${subject.p} reads a PIP that depends on the
+  resource, which check/filter does not have`.
 
 To filter by such a value, write the comparison with the resource into the condition and the predicate of the rule, or
-declare a PIP that sends only attributes of the subject. `${resourceType}` is not an attribute of the resource, and a PIP
-with the `httpMethod` `GET` sends no `requestAttributes`, so `check/filter` calls such a PIP. The other checks have the
+declare a PIP that sends only attributes of the subject. `check/filter` calls a PIP whose call carries no attribute of
+the resource: `${resourceType}` is not one, a placeholder inside a longer text or a list, such as `["${resource.id}"]`,
+goes in as written, and a PIP with the `httpMethod` `GET` sends no `requestAttributes`. The other checks have the
 resource and call every one of these PIPs.
 
 ### Status codes and redirects of a PIP
@@ -616,8 +619,9 @@ inserted before it.
 
 ### A DENY rule that empties a list
 
-A `DENY` rule can make `check/filter` answer `DENY`, so that the application shows an empty list, in two cases. The load
-that finds such a rule writes a warning.
+A `DENY` rule can make `check/filter` answer `DENY`, so that the application shows an empty list. The load warns of a
+`DENY` rule in the two cases below. Other filters can be `DENY` without a warning, such as one whose `DENY` predicate has
+an operator that the agent cannot negate; the `debug` line of the decision gives the reason of such an answer.
 
 The rule has no predicate, such as `rsqlPredicate`, and its target or its condition reads an attribute of the resource or
 a [PIP that depends on the resource](#a-pip-that-depends-on-the-resource), or holds `subject allowed` or `subject

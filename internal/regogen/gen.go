@@ -217,9 +217,9 @@ type node struct {
 	// or [failsWithTheScope], nil for a node whose decision its children give.
 	own *ownFailure
 	// underFailed is set where the target of the node or of a node above it
-	// may read a failed source. There [gen.unknownBelow] counts subject
-	// allowed or denied that the node's target or condition reads, and
-	// dependsOnUnknown carries that unknown value up.
+	// may read a failed source. There [gen.unknownBelow] counts the node
+	// where its target or condition [readsUndecided], and dependsOnUnknown
+	// carries that unknown value up.
 	underFailed bool
 	// failing is the [Failure.Part] of an isolated set or policy, empty for
 	// any other node.
@@ -1425,9 +1425,8 @@ func (g *gen) fails(n *node) bool {
 
 // unknownBelow reports whether n or a node below it has a decision unknown by
 // itself and not failed, or, under a target that may read a failed source
-// ([node.underFailed]), a target or a rule condition that reads subject
-// allowed or denied over a decision that may be unknown, so that
-// dependsOnUnknown of n can hold. Where no such target is at or above a
+// ([node.underFailed]), a target or a rule condition that [readsUndecided],
+// so that dependsOnUnknown of n can hold. Where no such target is at or above a
 // node, its mayPermit already reads that target or condition as not false.
 func (g *gen) unknownBelow(n *node) bool {
 	if u, ok := g.unknownMemo[n]; ok {
@@ -2372,11 +2371,10 @@ var sequentialFactors = 16
 //
 // dependsOnUnknown holds where the value of n may depend on an unknown value
 // that did not fail, under targets down to it that are not false. Such a
-// value is the decision of a set or a policy unknown by itself, or subject
-// allowed or denied over a decision that may be unknown, where a target or a
-// rule condition reads it under a target over a failed source. The value
-// depends on it in either direction: a denial that may not hold makes it as
-// uncertain as a permit that may not hold, so a child that may only deny
+// value is the decision of a set or a policy unknown by itself, or a target or
+// a rule condition that [readsUndecided] under a target over a failed source.
+// The value depends on it in either direction: a denial that may not hold makes
+// it as uncertain as a permit that may not hold, so a child that may only deny
 // passes the flag to a parent that permits beside it. mayPermit of an ALLOW
 // rule includes dependsOnUnknown; that of a set, a policy, or an iterate
 // includes it where the node may permit under its own target
@@ -2544,7 +2542,7 @@ func (g *gen) flagBody(n *node, f nodeFlag) (dnf, error) {
 		q = g.product(n.tgt.notF(), q)
 		if n.underFailed && readsUndecided(n.tgt) {
 			// the node's permit or denial under a target that is unknown
-			// through subject allowed or denied
+			// without a failure
 			canPermit, err := g.flagIn(n, mayPermit)
 			if err != nil {
 				return nil, err

@@ -363,12 +363,12 @@ func keepPoints(cells [][]spectables.Cell, lps, l, rps, r []point) [][]spectable
 	return out
 }
 
-// compareRows is the leaf of check/filter for a comparison over the resource.
-// Its rails hold what the comparison gives on every row: true or false where
-// it is so at every point of the row, and failed where fails gives it. Where no
-// rail holds, the outcome differs from row to row and is the predicate's to
-// decide. A comparison that one rail decides for every request is an ordinary
-// leaf.
+// compareRows is the leaf of check/filter for a comparison with a side whose
+// value differs from row to row ([side].row). Its rails hold what the
+// comparison gives on every row: true or false where it is so at every point of
+// the row, and failed where fails gives it. Where no rail holds, the outcome
+// differs from row to row and is the predicate's to decide. A comparison that
+// one rail decides for every request is an ordinary leaf.
 func (g *gen) compareRows(op spectables.Operator, L, R *side, cells [][]spectables.Cell, fails failsOver) (leafRails, error) {
 	// the rails of a comparison read fields that the clauses holding on every
 	// row do not, so they are built over copies of the sides, and the request
@@ -574,8 +574,9 @@ func (s *side) valuePoints() []point {
 }
 
 // soundPoints are the points of s at a value that fails no comparison by
-// itself: neither null, nor a list that holds null, nor a list of one element
-// that is no string (ADR-0083 R11, item 8 of the unknown values of ADR-0098).
+// itself: neither null, nor an empty list, nor a list that holds null, nor a
+// list of one element that is no string (ADR-0083 R11, item 8 of the unknown
+// values of ADR-0098).
 func (s *side) soundPoints() []point {
 	return slices.DeleteFunc(s.valuePoints(), func(p point) bool { return p.cl == spectables.ClassNullElement })
 }
@@ -645,9 +646,8 @@ func allOf(ds []dnf) dnf {
 }
 
 // rails builds the rails of a comparison from the cells [gen.cellsOf] gives. A
-// constant cell becomes a clause of the operands' states, and a
-// cell whose outcome depends on the values becomes the template of the
-// operator; without a template it is a generation error. cause is the part of
+// constant cell becomes a clause of the operands' states, and a cell whose
+// outcome depends on the values becomes the template of the operator; without a template it is a generation error. cause is the part of
 // the failed rail whose clauses name what fails: a side whose source failed, or
 // the value that ends the comparison, such as a null element. templates names
 // the template of each by_value cell for the report.
