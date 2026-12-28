@@ -2,8 +2,10 @@
 
 The test stand of the authz-agent suites, as a Helm chart: Keycloak with the test realms, instances of the pip-stub
 image for the PIP, entitlements, and other stubs, the tenant-manager emulator, the M2M client-credentials Secret,
-PostgreSQL with the database Secret of authz-policy-admin, and a suite Job that `helm test` runs. It is a test fixture,
-not a production chart. Every part is off by default; the [values file](values.yaml) describes each one.
+PostgreSQL with the database Secret of authz-policy-admin, an optional headless metrics Service targeting
+authz-policy-admin's internal port (8181), and a suite Job (with optional projected ServiceAccount tokens) that
+`helm test` runs. It is a test fixture, not a production chart. Every part is off by default; the
+[values file](values.yaml) describes each one.
 
 Every Pod runs as a non-root user, with the runtime's default seccomp profile, no privilege escalation, and every
 capability dropped, so the stand starts in a namespace that enforces the `restricted` Pod Security Standard. The user is

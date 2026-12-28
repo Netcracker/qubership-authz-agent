@@ -1,5 +1,83 @@
 {{- if .Values.suite.enabled }}
-{{- if .Values.suite.serviceAccount }}
+{{- $serviceAccount := false -}}
+{{- if and (hasKey .Values.suite "serviceAccount") (not (kindIs "invalid" .Values.suite.serviceAccount)) -}}
+  {{- if not (kindIs "bool" .Values.suite.serviceAccount) -}}
+    {{- fail "suite.serviceAccount must be a boolean" -}}
+  {{- end -}}
+  {{- $serviceAccount = .Values.suite.serviceAccount -}}
+{{- end -}}
+{{- $projectedTokens := dict -}}
+{{- $dirs := dict -}}
+{{- if and (hasKey .Values.suite "projectedTokens") (not (kindIs "invalid" .Values.suite.projectedTokens)) -}}
+  {{- if not (kindIs "map" .Values.suite.projectedTokens) -}}
+    {{- fail "suite.projectedTokens must be a map of relative token paths to projection specs" -}}
+  {{- end -}}
+  {{- range $path, $spec := .Values.suite.projectedTokens -}}
+    {{- if not (kindIs "invalid" $spec) -}}
+      {{- if or (eq $path "") (hasPrefix "/" $path) (hasSuffix "/" $path) (not (regexMatch "^[A-Za-z0-9._/-]+$" $path)) -}}
+        {{- fail (printf "suite.projectedTokens[%v] must be a safe relative path" $path) -}}
+      {{- end -}}
+      {{- if gt (len $path) 255 -}}
+        {{- fail (printf "suite.projectedTokens[%v] exceeds maximum path length of 255 bytes" $path) -}}
+      {{- end -}}
+      {{- $segs := splitList "/" $path -}}
+      {{- if gt (len $segs) 16 -}}
+        {{- fail (printf "suite.projectedTokens[%v] exceeds maximum depth of 16 path segments" $path) -}}
+      {{- end -}}
+      {{- $prefix := "" -}}
+      {{- $lastIdx := sub (len $segs) 1 -}}
+      {{- range $idx, $seg := $segs -}}
+        {{- if or (eq $seg "") (eq $seg ".") (hasPrefix ".." $seg) -}}
+          {{- fail (printf "suite.projectedTokens[%v] must not contain empty, '.', or '..'-prefixed path segments" $path) -}}
+        {{- end -}}
+        {{- if lt $idx $lastIdx -}}
+          {{- if eq $prefix "" -}}
+            {{- $prefix = $seg -}}
+          {{- else -}}
+            {{- $prefix = printf "%v/%v" $prefix $seg -}}
+          {{- end -}}
+          {{- $_ := set $dirs $prefix true -}}
+        {{- end -}}
+      {{- end -}}
+      {{- if not (kindIs "map" $spec) -}}
+        {{- fail (printf "suite.projectedTokens[%v] must be a map with optional audience and expirationSeconds" $path) -}}
+      {{- end -}}
+      {{- range $k, $_ := $spec -}}
+        {{- if and (ne $k "audience") (ne $k "expirationSeconds") -}}
+          {{- fail (printf "suite.projectedTokens[%v] has unsupported key %v (supported: audience, expirationSeconds)" $path $k) -}}
+        {{- end -}}
+      {{- end -}}
+      {{- $aud := "" -}}
+      {{- if and (hasKey $spec "audience") (not (kindIs "invalid" $spec.audience)) -}}
+        {{- if not (kindIs "string" $spec.audience) -}}
+          {{- fail (printf "suite.projectedTokens[%v].audience must be a string" $path) -}}
+        {{- end -}}
+        {{- $aud = $spec.audience -}}
+      {{- end -}}
+      {{- $exp := 1200 -}}
+      {{- if and (hasKey $spec "expirationSeconds") (not (kindIs "invalid" $spec.expirationSeconds)) -}}
+        {{- if not (or (kindIs "int" $spec.expirationSeconds) (kindIs "int64" $spec.expirationSeconds) (kindIs "float64" $spec.expirationSeconds)) -}}
+          {{- fail (printf "suite.projectedTokens[%v].expirationSeconds must be an integer in [600, 4294967296]" $path) -}}
+        {{- end -}}
+        {{- $expInt := int64 $spec.expirationSeconds -}}
+        {{- if or (ne (float64 $expInt) (float64 $spec.expirationSeconds)) (lt $expInt 600) (gt $expInt 4294967296) -}}
+          {{- fail (printf "suite.projectedTokens[%v].expirationSeconds must be an integer in [600, 4294967296]" $path) -}}
+        {{- end -}}
+        {{- $exp = $expInt -}}
+      {{- end -}}
+      {{- $_ := set $projectedTokens $path (dict "audience" $aud "expirationSeconds" $exp) -}}
+    {{- end -}}
+  {{- end -}}
+  {{- range $filePath, $_ := $projectedTokens -}}
+    {{- if hasKey $dirs $filePath -}}
+      {{- fail (printf "suite.projectedTokens[%v] conflicts with a nested token path under the same directory" $filePath) -}}
+    {{- end -}}
+  {{- end -}}
+{{- end -}}
+{{- if and (gt (len $projectedTokens) 0) (not $serviceAccount) -}}
+  {{- fail "suite.projectedTokens requires suite.serviceAccount=true so the suite Job runs with its own ServiceAccount" -}}
+{{- end -}}
+{{- if $serviceAccount }}
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -29,7 +107,7 @@ spec:
         {{- include "authz-test-stand.labels" (dict "root" $ "name" .Values.suite.name "component" "suite") | nindent 8 }}
     spec:
       restartPolicy: Never
-      {{- if .Values.suite.serviceAccount }}
+      {{- if $serviceAccount }}
       serviceAccountName: {{ .Values.suite.name }}
       {{- end }}
       automountServiceAccountToken: false
@@ -62,8 +140,27 @@ spec:
           volumeMounts:
             - name: tmp
               mountPath: /tmp
+            {{- if gt (len $projectedTokens) 0 }}
+            - name: projected-tokens
+              mountPath: /var/run/secrets/tokens
+              readOnly: true
+            {{- end }}
       volumes:
         - name: tmp
           emptyDir:
             sizeLimit: {{ .Values.suite.resources.limits | default dict | dig "ephemeral-storage" "256Mi" }}
+        {{- if gt (len $projectedTokens) 0 }}
+        - name: projected-tokens
+          projected:
+            defaultMode: 292
+            sources:
+              {{- range $path, $entry := $projectedTokens }}
+              - serviceAccountToken:
+                  path: {{ $path | quote }}
+                  {{- if $entry.audience }}
+                  audience: {{ $entry.audience | quote }}
+                  {{- end }}
+                  expirationSeconds: {{ $entry.expirationSeconds | int64 }}
+              {{- end }}
+        {{- end }}
 {{- end }}

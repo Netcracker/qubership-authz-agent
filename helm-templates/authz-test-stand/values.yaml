@@ -140,8 +140,16 @@ suite:
   # Variables read from a Secret key, by name: {secret: <name>, key: <key>}.
   secretEnv: {}
   # A ServiceAccount of the Job's name, granted no rules. The Job does not
-  # mount its token either way.
+  # mount its default token either way (automountServiceAccountToken: false).
   serviceAccount: false
+  # Projected ServiceAccount tokens mounted read-only under
+  # /var/run/secrets/tokens when non-empty. Each key is a relative path under
+  # that directory (for example, netcracker/token) mapped to
+  # {audience: <string>, expirationSeconds: <int>} (or null to drop an entry
+  # from an earlier values file). Omitting audience uses the cluster default
+  # audience; expirationSeconds defaults to 1200 and must be an integer in
+  # [600, 4294967296]. Requires suite.serviceAccount: true.
+  projectedTokens: {}
   resources:
     requests:
       cpu: 100m
@@ -150,3 +158,16 @@ suite:
     limits:
       memory: 256Mi
       ephemeral-storage: 256Mi
+
+# Test-stand-only headless ClusterIP Service (clusterIP: None) exposing
+# authz-policy-admin's fixed internal metrics port (8181, container port
+# internal) to the in-cluster runtime suite so all replicas can be scraped
+# without adding port 8181 to the production authz-policy-admin Service.
+policyAdminMetrics:
+  enabled: false
+  name: authz-policy-admin-metrics
+  # Pod label `name` selector matching authz-policy-admin's SERVICE_NAME.
+  # Override when authz-policy-admin is installed with a custom SERVICE_NAME;
+  # a valid label that does not match SERVICE_NAME renders and installs with
+  # zero endpoints, causing in-cluster metrics DNS resolution to fail.
+  targetName: authz-policy-admin

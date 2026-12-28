@@ -267,8 +267,9 @@ endef
 # of test/k8s/authn/, the two stubs, the tenant-manager emulator, the M2M
 # client-credentials Secret the chart expects the platform to provision,
 # PostgreSQL with the database Secret of authz-policy-admin, which the DBaaS
-# Operator provides on a real stand, and the runtime suite Job, which
-# e2e-suite runs.
+# Operator provides on a real stand, the headless authz-policy-admin-metrics
+# Service exposing internal port 8181 to the suite, and the runtime suite Job,
+# which e2e-suite runs.
 e2e-harness: test-stand-files
 	$(call restricted-namespace,$(E2E_NAMESPACE))
 	$(call upgrade-test-stand,$(E2E_KUBECTL),$(E2E_HELM),keycloak,--install -f test/k8s/test-stand-values.yaml --set suite.env.BASE_URL=$(E2E_BASE_URL) $(E2E_PULL_URL_ARGS) $(TEST_STAND_HELM_ARGS))
