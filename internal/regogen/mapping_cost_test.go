@@ -42,7 +42,7 @@ func TestSubjectPermissionsAllocatesNoKeyForARepeatedGrant(t *testing.T) {
 		}
 		pip := &policyir.PIP{Name: "subject.map", Type: policyir.PIPMapping,
 			CustomMapping: `{"subject.name": {` + strings.Join(rows, ",") + `}}`}
-		m := &Module{mappings: []*policyir.PIP{pip}, mapIx: newMappingIndex([]*policyir.PIP{pip})}
+		m := &Module{mapIx: newMappingIndex([]*policyir.PIP{pip})}
 		req := &Request{Values: map[string]Resolved{
 			specKey("subj", "name"): {State: spectables.StateValue, Value: roles}}}
 		return func() {

@@ -131,16 +131,11 @@ var placeholderProducers = map[string]placeholderProducer{
 	"subj.scopes": subjectAttribute("scopes", `["x", "q"]`),
 	"subj.permissions": func(t *testing.T, state spectables.State) (placeholderSetup, bool) {
 		claims := map[spectables.State]string{spectables.StateValue: roles(`["admin"]`),
-			spectables.StateEmptyColl: roles(`["other"]`), spectables.StateError: roles(`"admin"`),
-			spectables.StateAbsent: roles(`["admin"]`)}[state]
+			spectables.StateEmptyColl: roles(`["other"]`), spectables.StateError: roles(`"admin"`)}[state]
 		if claims == "" {
 			return placeholderSetup{}, false
 		}
-		// no MAPPING PIP gives ABSENT
-		pips := ""
-		if state != spectables.StateAbsent {
-			pips = mapping(`{"subject.roles": {"admin": ["x", "q"]}}`, `null`)
-		}
+		pips := mapping(`{"subject.roles": {"admin": ["x", "q"]}}`, `null`)
 		if got := permissionsOf(t, pips, claims, nil).State; got != state {
 			t.Fatalf("subject.permissions for claims %s is %s, want %s", claims, got, state)
 		}
@@ -336,6 +331,11 @@ func TestAPlaceholderDeniesExactlyWhereNoValueFailsItsSource(t *testing.T) {
 		}
 		for _, state := range dom.States {
 			if _, unasked := placeholderUnasked[state]; unasked {
+				continue
+			}
+			if src == "subj.permissions" && state == spectables.StateAbsent {
+				// the table has the state, and no declaration of the tenant
+				// gives it: without a MAPPING PIP the state is ERROR
 				continue
 			}
 			want := FilterCondition

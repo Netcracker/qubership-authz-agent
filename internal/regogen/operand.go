@@ -523,7 +523,7 @@ func (g *gen) side(o policyir.Operand) (*side, error) {
 	case policyir.Subject:
 		if o.Attr == policyir.SubjectPermissionScope {
 			name := "subject.permissionScope." + o.Key
-			fit, _ := placeholderSource(name, false, false, nil)
+			fit, _ := placeholderSource(name, false, nil)
 			if !targetPlaces[g.where.place] {
 				g.failAt(g.conditionSite(), name, fit.why)
 			}

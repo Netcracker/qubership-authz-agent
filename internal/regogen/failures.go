@@ -97,7 +97,8 @@ func (e *RejectedError) Error() string {
 // unknown, and one whose answer does not is decided by the other parts.
 //
 // A PIP a condition reads that the tenant does not declare, an isolated PIP
-// declaration ([policyir.PIP.Isolated]), or a PERMISSION_SCOPE PIP a condition
+// declaration ([policyir.PIP.Isolated]), subject.permissions where the tenant
+// declares no MAPPING PIP or an isolated one, or a PERMISSION_SCOPE PIP a condition
 // reads by its name rather than by a key is a failed value, as a PIP whose
 // call failed is: a rule whose condition depends on it denies the resource,
 // whatever the other parts give.

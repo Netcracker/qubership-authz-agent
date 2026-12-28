@@ -483,13 +483,14 @@ func TestAProductMappingKeyIsCheckedOnlyWhereNoCustomMappingIsRead(t *testing.T)
 }
 
 // An iterate fails its scope on every request where the tenant declares no
-// PERMISSION_SCOPE PIP, the PIP has no url, or the url the agent builds from
+// PERMISSION_SCOPE PIP, the first such PIP is isolated or has no url, or the url the agent builds from
 // it is refused whatever the subject's id; the load names
 // subject.permissionScope under the set of the iterate. A url that a call can
 // reach loads clean.
 func TestAnIterateWhoseScopeCannotBeReadIsNamedAtLoad(t *testing.T) {
 	const iterate = `"iterate": {"foreach": "subject.permissionScope", "combiningAlgorithm": "DENY_UNLESS_PERMIT"}, `
 	const rule = `"condition": "subject.permissionScope.k CONTAINS 'x'"`
+	const other = `{"name": "subject.other", "pipType": "PERMISSION_SCOPE", "url": "http://other"}`
 	scope := func(url string) string {
 		return `{"name": "subject.scope", "pipType": "PERMISSION_SCOPE"` + url + `}`
 	}
@@ -502,6 +503,13 @@ func TestAnIterateWhoseScopeCannotBeReadIsNamedAtLoad(t *testing.T) {
 		{"a PERMISSION_SCOPE PIP whose url has the scheme ftp", scope(`, "url": "ftp://scope"`), failed(ScopePIP)},
 		{"a PERMISSION_SCOPE PIP whose url names no host", scope(`, "url": "http:///x"`), failed(ScopePIP)},
 		{"a PERMISSION_SCOPE PIP whose url a call reaches", scope(`, "url": "http://scope"`), clean},
+		{"a PERMISSION_SCOPE PIP declared twice differently before another", scope(`, "url": "http://one"`) + `, ` +
+			scope(`, "url": "http://two"`) + `, ` + other, failed(ScopePIP)},
+		{"a PERMISSION_SCOPE PIP declared twice differently after another", other + `, ` + scope(`, "url": "http://one"`) +
+			`, ` + scope(`, "url": "http://two"`), clean},
+		{"a TOKEN PIP declared twice differently before a PERMISSION_SCOPE PIP",
+			`{"name": "subject.t", "pipType": "TOKEN", "claim": "a"}, {"name": "subject.t", "pipType": "TOKEN", "claim": "b"}, ` +
+				other, clean},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := loadGives(t, sourceSets("", iterate, rule), rule, tc.pips, tc.want); got != "" {
@@ -739,8 +747,8 @@ func TestAMappingKeyTwoTablesShareNamesBothOfThem(t *testing.T) {
 		named     []string
 		summary   string
 	}{
-		{"subject.g", []string{"subject.m1", "subject.m2"}, `2 faults of keys of its mapping tables, listed under set "s0"`},
-		{"subject.roles", []string{"subject.m1"}, `1 fault of keys of its mapping tables, listed under set "s0"`},
+		{"subject.g", []string{"subject.m1", "subject.m2"}, `2 faults of its MAPPING PIPs, listed under set "s0"`},
+		{"subject.roles", []string{"subject.m1"}, `1 fault of its MAPPING PIPs, listed under set "s0"`},
 	} {
 		t.Run(tc.secondKey, func(t *testing.T) {
 			exp, err := policyir.FromRegular([]byte(sets(2)), []byte(`{"pips": [

@@ -50,8 +50,8 @@ var noValueLegacy = []struct {
 	{nvToken, inFilter, []spectables.State{spectables.StateError}, formFail, "", "ADR-0099 R6"},
 	{nvPermissions, inFilter, []spectables.State{spectables.StateNull, spectables.StateEmptyColl,
 		spectables.StatePIPEmpty, spectables.StatePIPNull}, formEmpty, "", "ADR-0099 R13"},
-	// no MAPPING PIP
-	{nvPermissions, inFilter, []spectables.State{spectables.StateAbsent}, formFail, "", "ADR-0099 R6"},
+	// no MAPPING PIP, or an isolated one
+	{nvPermissions, inFilter, []spectables.State{spectables.StateError}, formFail, "", "ADR-0099 R6"},
 	{nvScopeKey, inFilter, []spectables.State{spectables.StateEmptyColl}, formEmpty, "", "ADR-0099 R13"},
 	{nvScopeKey, inFilter, []spectables.State{spectables.StateAbsent, spectables.StateError,
 		spectables.StateScopeOutside}, formFail, "", "ADR-0099 R6"},

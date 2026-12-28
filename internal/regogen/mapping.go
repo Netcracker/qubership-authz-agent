@@ -36,7 +36,8 @@ import (
 // the same [pyKey]. productMapping counts only when no MAPPING PIP has a
 // customMapping that is an object, empty or not, or any other value Python
 // counts true; such a value grants nothing itself. A tenant without a MAPPING
-// PIP gives ABSENT, and one whose tables grant nothing EMPTY_COLL. A key whose
+// PIP, or with an isolated one, gives ERROR ([mappingDeclFaults]), and one
+// whose tables grant nothing EMPTY_COLL. A key whose
 // attribute is ERROR, or a list or a scalar the PIP's type does not give, makes
 // the whole value ERROR, and so does a key subject.permissionScope.<key>, which
 // has no value outside an iterate (SCOPE_OUTSIDE). Any other key without a
@@ -46,7 +47,7 @@ import (
 // The knobs of the agent profile this follows: assigned_grants=mapping (the
 // export lists assigned permissions as MAPPING), mapping_names=any,
 // mapping_key_kinds=any, mapping_self_key=EMPTY, mapping_key_error=ERR,
-// mapping_key_nonvalue=EMPTY, permissions_without_mapping=ABSENT,
+// mapping_key_nonvalue=EMPTY, permissions_without_mapping=ERROR,
 // product_mapping_only_without_custom=true, custom_mapping_empty_counts=true,
 // roles_empty=EMPTY_COLL, scope_outside_iterate=SCOPE_OUTSIDE.
 //
@@ -55,8 +56,8 @@ import (
 // linearly with the values of the subject's attributes and the number of
 // permissions granted.
 func (m *Module) permissions(req *Request) Resolved {
-	if len(m.mappings) == 0 {
-		return Resolved{State: spectables.StateAbsent}
+	if m.permissionsFail {
+		return Resolved{State: spectables.StateError}
 	}
 	failed := false
 	var refused readRefusal
@@ -276,8 +277,31 @@ func (m *Module) mappingKeyValues(key string, req *Request) ([]jsonvalue.Value, 
 	return nil, mappingErrorStates[v.State], v.refusedBy
 }
 
+// mappingDeclFaults returns the failures of subject.permissions that the
+// declarations pips cause on every request: one of each isolated declaration
+// that may be a MAPPING PIP, since the permissions it grants are unknown, and
+// one of subject.permissions where the tenant declares no MAPPING PIP.
+func mappingDeclFaults(pips []*policyir.PIP) []Failure {
+	declared := false
+	var out []Failure
+	for _, p := range pips {
+		if !p.MayBe(policyir.PIPMapping) {
+			continue
+		}
+		declared = true
+		if p.Isolated != "" {
+			out = append(out, Failure{PIP: policyir.Clip(p.Name), Reason: policyir.Excerpt("isolated: " + p.Isolated)})
+		}
+	}
+	if !declared {
+		out = append(out, Failure{PIP: policyir.Clip(pipNamePermissions),
+			Reason: policyir.Textf("the tenant declares no MAPPING PIP to give the permissions")})
+	}
+	return out
+}
+
 // mappingPIPs returns the MAPPING PIPs of pips that are not isolated, in the
-// order of the export, which [Module.permissions] reads.
+// order of the export, whose tables [Module.permissions] reads.
 func mappingPIPs(pips []*policyir.PIP) []*policyir.PIP {
 	var out []*policyir.PIP
 	for _, p := range pips {

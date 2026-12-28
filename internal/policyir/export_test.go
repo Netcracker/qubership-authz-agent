@@ -445,7 +445,7 @@ func TestFromRegularIsolatesAPIPNameDeclaredMoreThanOnce(t *testing.T) {
 		{"name": "subject.x", "pipType": "HEADER", "header": "second", "domain": "D2", "tenantId": "t"},
 		{"name": "subject.x", "pipType": "HEADER", "header": "second", "domain": "D2", "tenantId": "t"}]`)
 
-	want := `pip "subject.x" isolated="declared 3 times"` + "\n" + `pip "subject.y" type=TOKEN claim="c"` + "\n"
+	want := `pip "subject.x" isolated="declared 3 times" types=[TOKEN HEADER]` + "\n" + `pip "subject.y" type=TOKEN claim="c"` + "\n"
 	if got := tree(t, e, "t").Dump(); got != want {
 		t.Errorf("Dump() =\n%s\nwant\n%s", got, want)
 	}

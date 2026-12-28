@@ -179,7 +179,11 @@ func TestResolveSubject_ComputesPermissionsFromTheMappingTables(t *testing.T) {
 		{"a key under subject.permissions grants nothing and fails nothing",
 			mapping(`{"subject.permissions.x": {"p1": ["p-self"]}, "subject.roles": {"r": ["p1"]}}`, `null`),
 			roles(`["r"]`), nil, resolved(t, "VALUE", `["p1"]`)},
-		{"no MAPPING PIP", ``, roles(`["admin"]`), nil, Resolved{State: "ABSENT"}},
+		{"no MAPPING PIP", ``, roles(`["admin"]`), nil, Resolved{State: "ERROR"}},
+		{"a MAPPING PIP declared twice differently beside another",
+			mapping(`{"subject.roles": {"r": ["p1"]}}`, `null`) + `, ` + mapping(`{"subject.roles": {"r": ["p2"]}}`, `null`) +
+				`, {"name": "subject.grants", "pipType": "MAPPING", "customMapping": {"subject.roles": {"r": ["p3"]}}}`,
+			roles(`["r"]`), nil, Resolved{State: "ERROR"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := permissionsOf(t, tc.pips, tc.claims, tc.headers); !reflect.DeepEqual(got, tc.want) {
@@ -242,7 +246,7 @@ func TestTheIndexOfAMappingTableMatchesByText(t *testing.T) {
 // A PIP request that reads ${subject.permissions} carries the permissions
 // the mapping tables grant whether or not a condition of the tenant reads
 // subject.permissions: in requestAttributes and inside a nested object.
-// Without a MAPPING PIP the placeholder is null.
+// Without a MAPPING PIP, or with an isolated one, the placeholder is null.
 func TestAPIPRequestCarriesThePermissionsWhetherOrNotAConditionReadsThem(t *testing.T) {
 	const grants = `{"name": "subject.permissions", "pipType": "MAPPING",
 		"customMapping": {"subject.roles": {"admin": ["p1"]}}, "productMapping": null}`
@@ -258,6 +262,8 @@ func TestAPIPRequestCarriesThePermissionsWhetherOrNotAConditionReadsThem(t *test
 			`"body": {"requestAttributes": {"o": {"p": ["p1"]}}}`},
 		{"no MAPPING PIP", general(`", "requestAttributes": {"p": "${subject.permissions}"}`),
 			`"body": {"requestAttributes": {"p": null}}`},
+		{"a MAPPING PIP declared twice differently", general(`", "requestAttributes": {"p": "${subject.permissions}"}`) + ", " +
+			grants + ", " + strings.Replace(grants, "p1", "p2", 1), `"body": {"requestAttributes": {"p": null}}`},
 	} {
 		for _, cond := range []string{"subject.g == 'x'", "subject.g == 'x' OR subject.permissions CONTAINS 'zz'"} {
 			t.Run(tc.name+"/"+cond, func(t *testing.T) {

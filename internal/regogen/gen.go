@@ -143,12 +143,13 @@ type Module struct {
 	// subject's operands those requests put into them.
 	pips         func(string) (*policyir.PIP, bool)
 	placeholders []string
-	// mappings holds the tenant's MAPPING PIPs in the order of the export,
-	// which subject.permissions reads, and scopePIP the first PERMISSION_SCOPE
-	// PIP, whose url [Module.ReadScope] calls; nil for none.
-	mappings []*policyir.PIP
-	scopePIP *policyir.PIP
-	// mapIx indexes the tables of mappings, nil where no request of the
+	// permissionsFail is set where the declarations of the tenant's MAPPING
+	// PIPs fail subject.permissions on every request ([mappingDeclFaults]),
+	// and scopePIP is the first PERMISSION_SCOPE PIP, whose url
+	// [Module.ReadScope] calls; nil for none.
+	permissionsFail bool
+	scopePIP        *policyir.PIP
+	// mapIx indexes the tenant's mapping tables, nil where no request of the
 	// module reads subject.permissions, and ix the subject groups; both are
 	// built with the module, so a request only reads them.
 	mapIx *mappingIndex
@@ -386,8 +387,6 @@ type gen struct {
 	mapListed, mapListedByBody mappingListing
 	// mapIx indexes the tenant's mapping tables ([gen.mappingIndex]).
 	mapIx *mappingIndex
-	// hasMapping caches [gen.mapped].
-	hasMapping *bool
 
 	uncertainMemo    map[*node]bool
 	failsMemo        map[*node]bool
@@ -693,7 +692,7 @@ func (g *gen) newModule() *Module {
 	}
 	lookup := func(name string) (*policyir.PIP, bool) { p, ok := declarations[name]; return p, ok }
 	m := &Module{locals: g.locals, network: map[string]*Ref{}, Iterates: g.stats.Iterates > 0, Groups: g.groups, Report: g.report,
-		Failures: g.failures, pips: lookup, mappings: mappingPIPs(tree.PIPs), scopePIP: scopePIPOf(tree.PIPs),
+		Failures: g.failures, pips: lookup, permissionsFail: len(mappingDeclFaults(tree.PIPs)) > 0, scopePIP: scopePIPOf(tree.PIPs),
 		ix: newGroupIndex(g.groups), readsRoles: g.readsRoles}
 	if m.ix != nil {
 		m.groupSets = []*groupSet{m.ix.whole()}

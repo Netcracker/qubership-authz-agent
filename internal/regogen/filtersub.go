@@ -344,7 +344,7 @@ func (s *substituter) source(expr string, pass int) (sourceValue, error) {
 // decide about the source of expr is [placeholderSource]'s; a source they
 // leave to the request is read from it.
 func (s *substituter) resolve(expr string, pass int) (sourceValue, error) {
-	fit, kind := placeholderSource(expr, pass >= 0, len(s.m.mappings) > 0, s.m.pips)
+	fit, kind := placeholderSource(expr, pass >= 0, s.m.pips)
 	if fit.state != "" {
 		return filterValue(fit.src, Resolved{State: fit.state}, kind, expr)
 	}

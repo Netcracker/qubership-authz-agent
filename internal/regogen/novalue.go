@@ -98,7 +98,7 @@ var noValueTable = func() map[nvKey]nvForm {
 	// No roles, no scopes, no header, and no claim are the empty form of a
 	// list in every dialect.
 	set(inFilter, formEmpty, none, nvSubjectRoles, nvSubjectScopes, nvHeader, nvToken)
-	// Without a MAPPING PIP the source is ABSENT, which the tenant lacks, and
+	// Without a MAPPING PIP, or with an isolated one, the source is ERROR and
 	// fails the filter; a mapping that gives no permission is the empty form.
 	set(inFilter, formEmpty, []spectables.State{spectables.StateNull, spectables.StateEmptyColl,
 		spectables.StatePIPEmpty, spectables.StatePIPNull}, nvPermissions)

@@ -1754,8 +1754,8 @@ func TestTheMappingTablesGrantPermissions(t *testing.T) {
 	if got := decide(t, r, readDoc(t, "a", "y", 1)); !got[0].Allowed {
 		t.Errorf("Decide with the role R mapped to p1 = %+v, want allowed", got[0])
 	}
-	if got := decide(t, r, readDoc(t, "b", "y", 1)); got[0] != (Result{Reason: ReasonDenied}) {
-		t.Errorf("Decide in a tenant without the mapping = %+v, want %+v", got[0], Result{Reason: ReasonDenied})
+	if got := decide(t, r, readDoc(t, "b", "y", 1)); got[0] != (Result{Reason: ReasonUnknown + ": subject.permissions"}) {
+		t.Errorf("Decide in a tenant without the mapping = %+v, want a denial that names subject.permissions", got[0])
 	}
 }
 

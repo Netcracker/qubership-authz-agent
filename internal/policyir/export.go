@@ -359,7 +359,11 @@ func FromRegular(policySets, pips []byte) (*Export, error) {
 		// the tenant's own declaration is then one of them, whichever it is.
 		identical := map[string]bool{}
 		firstPIP := map[string]*PIP{}
+		types := map[string][]PIPType{}
 		for _, p := range t.pips {
+			if !slices.Contains(types[p.Name], p.Type) {
+				types[p.Name] = append(types[p.Name], p.Type)
+			}
 			if f, ok := firstPIP[p.Name]; !ok {
 				firstPIP[p.Name], identical[p.Name] = p, true
 			} else if !samePIP(f, p) {
@@ -379,7 +383,7 @@ func FromRegular(policySets, pips []byte) (*Export, error) {
 			case n > 1:
 				reason := fmt.Sprintf("declared %d times", n)
 				out.Dropped[id] = append(out.Dropped[id], Element{Kind: "pip", Index: -1, ID: p.Name, Reason: "isolated: " + reason})
-				pips = append(pips, &PIP{Name: p.Name, Isolated: reason})
+				pips = append(pips, &PIP{Name: p.Name, Isolated: reason, IsolatedTypes: types[p.Name]})
 				t.pipCount[p.Name] = 0
 			}
 		}

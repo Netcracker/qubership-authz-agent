@@ -100,13 +100,11 @@ func declSource(name string, pips func(string) (*policyir.PIP, bool)) sourceFit 
 // placeholderSource is the declaration half of [substituter.resolve]: what the
 // declarations decide about the source that the placeholder expr of a filter
 // predicate reads, and the kind its value renders as. iterate is set inside
-// an iterate, and mapped where the tenant declares a MAPPING PIP that is not
-// isolated. A placeholder that reads neither the subject nor resourceType is
-// ABSENT, subject.permissions is ABSENT without a MAPPING PIP, and a
-// permission scope key is SCOPE_OUTSIDE outside an iterate; any other name of
+// an iterate. A placeholder that reads neither the subject nor resourceType is
+// ABSENT, and a permission scope key is SCOPE_OUTSIDE outside an iterate; any other name of
 // the subject that is not one of its own attributes reads the PIP
 // [declSource] finds.
-func placeholderSource(expr string, iterate, mapped bool, pips func(string) (*policyir.PIP, bool)) (sourceFit, valueKind) {
+func placeholderSource(expr string, iterate bool, pips func(string) (*policyir.PIP, bool)) (sourceFit, valueKind) {
 	if expr == "resourceType" {
 		return sourceFit{src: nvResourceType}, valScalar
 	}
@@ -121,9 +119,6 @@ func placeholderSource(expr string, iterate, mapped bool, pips func(string) (*po
 		return sourceFit{src: nvSubjectRoles}, valList
 	case name == "scopes":
 		return sourceFit{src: nvSubjectScopes}, valList
-	case name == "permissions" && !mapped:
-		return sourceFit{src: nvPermissions, state: spectables.StateAbsent,
-			why: policyir.Textf("the tenant declares no MAPPING PIP to give the permissions")}, valUUID
 	case name == "permissions":
 		return sourceFit{src: nvPermissions}, valUUID
 	case strings.HasPrefix(name, "permissionScope.") && !iterate:
@@ -375,23 +370,14 @@ func anyURLValue(expr string) jsonvalue.Value {
 	return urlID(req)
 }
 
-// mapped reports whether the tenant declares a MAPPING PIP that is not
-// isolated, which [Module.permissions] reads.
-func (g *gen) mapped() bool {
-	if g.hasMapping == nil {
-		has := len(mappingPIPs(g.tree.PIPs)) > 0
-		g.hasMapping = &has
-	}
-	return *g.hasMapping
-}
-
-// readMappings checks the keys of the tenant's mapping tables for a place s
-// that reads subject.permissions, as [mappingKeySource] and [claimPath] decide:
-// a key whose state makes subject.permissions fail on every request
+// readMappings checks the tenant's MAPPING PIPs for a place s that reads
+// subject.permissions: the declarations, whose failures are those of
+// [mappingDeclFaults], and the keys of their tables, as [mappingKeySource] and
+// [claimPath] decide. A key whose state makes subject.permissions fail on every request
 // ([mappingErrorStates]) is a failure of the MAPPING PIP whose table holds
 // it. A refused default is a fault of the same key, though a request can
 // still supply its value. A place that reads requestAttributes lists only the
-// faults a limit makes, since a key without a value goes into the body as
+// faults a limit makes, since permissions without a value go into the body as
 // null. A TOKEN claim outside the subset is a rejection
 // that names that PIP. The tables are checked once, whatever the
 // number of places.
@@ -425,7 +411,7 @@ func (g *gen) readMappings(s readSite) []Rejection {
 				unit = "fault"
 			}
 			g.fail(Failure{Set: policyir.Clip(s.set), PIP: policyir.Clip(pipNamePermissions),
-				Reason: policyir.Textf("%d %s of keys of its mapping tables, listed under set %s",
+				Reason: policyir.Textf("%d %s of its MAPPING PIPs, listed under set %s",
 					len(fails), unit, policyir.Quote(listed.set)),
 				Filter:  s.filter,
 				Default: !slices.ContainsFunc(fails, func(f Failure) bool { return !f.Default })})
@@ -443,8 +429,7 @@ func (g *gen) readMappings(s readSite) []Rejection {
 	return []Rejection{{Where: s.where, Form: policyir.FormJSONPath, Text: g.mapFit.refused}}
 }
 
-// fitMappings checks the keys of the tenant's mapping tables for
-// [gen.readMappings].
+// fitMappings checks the tenant's MAPPING PIPs for [gen.readMappings].
 func (g *gen) fitMappings() *pipFit {
 	out := &pipFit{}
 	var refused []policyir.Text
@@ -480,7 +465,7 @@ func (g *gen) fitMappings() *pipFit {
 			fail(src.fault(), true)
 		}
 	}
-	out.fails = mappingFailures(faults)
+	out.fails = append(mappingDeclFaults(g.tree.PIPs), mappingFailures(faults)...)
 	for _, f := range out.fails {
 		if f.Default {
 			out.limited = append(out.limited, f)
@@ -627,7 +612,7 @@ func (g *gen) predicateSources() []Rejection {
 // ([gen.readMappings]), and a TOKEN, GENERAL, or FILTERED PIP goes through
 // [gen.pipSourceOf].
 func (g *gen) readPlaceholder(name string, s readSite, iterate bool) []Rejection {
-	fit, _ := placeholderSource(name, iterate, g.mapped(), g.tree.PIP)
+	fit, _ := placeholderSource(name, iterate, g.tree.PIP)
 	g.checkDefault(s, fit.decl)
 	switch {
 	case fit.state != "":

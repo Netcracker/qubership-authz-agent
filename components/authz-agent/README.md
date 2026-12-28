@@ -392,6 +392,10 @@ evaluates. The rest of the tenant is served, and the part decides a check reques
 - A missing or unusable PIP gives a failed value, as a PIP whose call failed does. A rule whose condition depends
   on that failure denies the resource. If only the `defaultValue` of a HEADER or TOKEN PIP exceeds a
   [value limit](#the-limits-on-the-size-of-a-value), the failure applies only when the request needs the default.
+- `subject.permissions` is such a failed value where the tenant declares no MAPPING PIP, and where two declarations of
+  one PIP name differ and one of them is a MAPPING PIP, even beside another MAPPING PIP that is usable. The entry under
+  `failures` reads `the tenant declares no MAPPING PIP to give the permissions` or `isolated: declared 2 times`. The
+  permission scope of an iterate fails the same way where the first PERMISSION_SCOPE PIP of the export is so declared.
 - A set or a policy under `failures` has an unknown decision wherever its target lets it apply: a resource whose answer
   depends on it is denied, and one that the other parts decide whatever it gives is decided by them.
 

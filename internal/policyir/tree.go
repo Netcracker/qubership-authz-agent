@@ -293,9 +293,19 @@ type PIP struct {
 	// Isolated is the reason the tenant has no usable declaration of Name,
 	// such as two declarations of it in the export, of which the agent cannot
 	// tell the tenant's own; empty for a usable declaration. An isolated
-	// declaration has no other field set, Type included, and a condition that
-	// reads it reads a failed PIP.
+	// declaration has no field set but Name and IsolatedTypes, and a condition
+	// that reads it reads a failed PIP.
 	Isolated string
+	// IsolatedTypes lists the type of each declaration behind an isolated
+	// one, each type once; nil for a usable declaration.
+	IsolatedTypes []PIPType
+}
+
+// MayBe reports whether p is of type t or, for an isolated declaration,
+// whether one of the declarations behind it is. A reader that finds its PIPs
+// by their type must find an isolated one too, and fail.
+func (p *PIP) MayBe(t PIPType) bool {
+	return p.Type == t || slices.Contains(p.IsolatedTypes, t)
 }
 
 // PIP returns the declaration named name, and false when the tree declares
@@ -396,10 +406,16 @@ func (t *Tree) validate() error {
 		}
 		names[p.Name] = true
 		if p.Isolated != "" {
-			if !reflect.DeepEqual(*p, PIP{Name: p.Name, Isolated: p.Isolated}) {
+			if !reflect.DeepEqual(*p, PIP{Name: p.Name, Isolated: p.Isolated, IsolatedTypes: p.IsolatedTypes}) {
 				return fmt.Errorf("pip %s: an isolated declaration has other fields", Quote(p.Name))
 			}
+			if len(p.IsolatedTypes) == 0 {
+				return fmt.Errorf("pip %s: an isolated declaration names no type", Quote(p.Name))
+			}
 			continue
+		}
+		if p.IsolatedTypes != nil {
+			return fmt.Errorf("pip %s: a usable declaration has isolated types", Quote(p.Name))
 		}
 		if !slices.Contains(pipTypes, p.Type) {
 			return fmt.Errorf("pip %s: pipType %s unknown", Quote(p.Name), Quote(string(p.Type)))

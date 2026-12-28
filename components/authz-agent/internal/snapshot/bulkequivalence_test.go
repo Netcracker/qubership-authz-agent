@@ -225,7 +225,8 @@ const bulkPIPs = `{"tenantId": "a", "name": "subject.g", "pipType": "GENERAL", "
 		"httpMethod": "POST", "requestAttributes": {"a": "${resource.a}"}},
 	{"tenantId": "a", "name": "subject.header", "pipType": "HEADER", "header": "X-H"},
 	{"tenantId": "a", "name": "subject.token", "pipType": "TOKEN", "claim": "preferred_username"},
-	{"tenantId": "a", "name": "subject.permissionScope", "pipType": "PERMISSION_SCOPE", "url": "http://pip/scope"}`
+	{"tenantId": "a", "name": "subject.permissionScope", "pipType": "PERMISSION_SCOPE", "url": "http://pip/scope"},
+	{"tenantId": "a", "name": "subject.permissions", "pipType": "MAPPING", "customMapping": {"subject.roles": {"none": ["p"]}}}`
 
 // itemOperands writes, for each operand kind whose value an item decides, one
 // operand of that kind.
