@@ -20,6 +20,7 @@ kichasov
 - [authz-agent-ADR-0080: Replace Envoy, the Lua filters, and the OPA container with one Go service that embeds OPA](20260907-authz-agent-adr-0080-single-go-service-with-embedded-opa.md):
   ADR-0095 R6 replaces, for a 401 and a 403, its statement in **Decision** that "the check family keeps its legacy error
   bodies".
+- [authz-agent-ADR-0083: Compare operands as the Java values legacy reads, and a number by value](20261024-authz-agent-adr-0083-operands-as-java-values.md)
 - [authz-agent-ADR-0091: Verify tokens before policy evaluation against the keys of trusted issuers](20261029-authz-agent-adr-0091-verify-tokens-before-policy-evaluation.md)
 - [authz-agent-ADR-0092: Accept any verified token in Authorization and limit a caller that is not M2M to its tenant](20261029-authz-agent-adr-0092-tokens-in-authorization.md)
 - [authz-agent-ADR-0093: Take the tenant of a decision from the verified user token, then from the request](20261029-authz-agent-adr-0093-tenant-of-a-decision.md)
@@ -72,8 +73,8 @@ cannot accept gets a 400 with a message instead.
 ### Terms
 
 - **Refusal**: the end of a check request before policy evaluation, with a status and a reason code of R16. A token can
-  be refused without a refusal of the request, as R3 states. The 400 of a body that ADR-0097 R12, ADR-0097 R13, or
-  ADR-0097 R14 refuses has a message and no reason code, so it is not a refusal in this sense.
+  be refused without a refusal of the request, as R3 states. The 400 of a body that R22 refuses has a message and no
+  reason code, so it is not a refusal in this sense.
 
 ### Rules
 
@@ -86,13 +87,16 @@ cannot accept gets a 400 with a message instead.
      ADR-0095 R21.
   3. Take the tenant of the decision (ADR-0093 R1) and log a mismatch (ADR-0093 R8).
   4. Compare a caller that is not M2M with that tenant (ADR-0092 R4, ADR-0092 R5).
-  5. Refuse a request that ADR-0093 R22 item 2 names, and evaluate the policies of that tenant for every other one.
+  5. Refuse a request that ADR-0093 R22 item 2 names, and evaluate the policies of that tenant for every other one,
+     except where R5, R18, or R20 gives a denial instead.
 - **R2** (`handler`). A refusal in step 1 is a 401, or a 503 for `TOKEN_KEYS_UNAVAILABLE`.
 - **R22** (`handler`). The agent parses the body of the request after step 1 of R1 and before step 2. A request that
-  step 1 refuses gets the refusal of R2 whatever its body holds, also a body that ADR-0097 R12, ADR-0097 R13, or
-  ADR-0097 R14 refuses. A request that passes step 1 and whose body one of these three rules refuses gets the 400 of
-  that rule, and no later step runs, whatever that step would answer, such as a 503, a 403, or the denial of every
-  resource. A body that the HTTP server refuses for its size is refused before step 1.
+  step 1 refuses gets the refusal of R2 whatever its body holds. The agent refuses a body with 400 under ADR-0097 R12,
+  ADR-0097 R13, or ADR-0097 R14, and where legacy answers 400 to it whatever the policies hold, such as a body of a
+  route other than `check/filter` with no value in `type`, `operation`, or `operations` (`rp44-088`, `g75-types-bulk`),
+  or a bulk body with two items of one `id`. A request that passes step 1 and whose body the agent refuses in one of
+  these ways gets that 400, and no later step runs, whatever that step would answer, such as a 503, a 403, or the denial
+  of every resource. A body that the HTTP server refuses for its size is refused before step 1.
 - **R3** (`handler`). A failure in step 2 does not end the request: R18 gives its answer in step 5. The exception is
   `TOKEN_KEYS_UNAVAILABLE`, which ends the request with a 503, because the tenant of step 3 cannot be known.
 - **R18** (`handler`). In step 5, a request that is not refused and whose `Incoming-Token` failed in step 2 with a
@@ -179,8 +183,9 @@ Terms define it, so the translator still needs a branch for it.
 ### Justification
 
 The owner decided on 2026-12-26 that the token in `Authorization` comes before the body, so the agent parses no body of
-a caller whose token it did not verify, and that the body comes before every other step, so a body that the agent
-refuses gets the same 400 whatever the user token and the tenant are (R22).
+a caller whose token it did not verify, and that the body comes before every other step, so a body that R22 refuses gets
+the same 400 whatever the user token and the tenant are. The 400 of ADR-0098 R25 and ADR-0083 R13 depends on a condition
+that reads the value, so it belongs to step 5 (R22).
 
 The reason of a refusal stays where an operator looks, under the `X-Request-Id` (R9, R10). The `WWW-Authenticate` of a
 401 reveals nothing beyond the status (R8). The rate limit keeps a stream of invented tokens from writing one event per

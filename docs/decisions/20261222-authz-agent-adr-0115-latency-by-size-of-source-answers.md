@@ -65,7 +65,7 @@ answer of more than 1200 entries or for a long list in the resource.
   120 ms for a bulk request.
 - **R3** (`translate`, `handler`). A request that is neither regular nor large has no latency target.
 - **R4** (`translate`, `handler`). A miss of R2 does not block the merge of a change. A miss of R1 blocks it, except for
-  a form of policy or request that `AGENTS.md` names as a known limit.
+  a form of policy or request that a Negative of this record or `AGENTS.md` names as a known limit.
 
 ### Justification
 
