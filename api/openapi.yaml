@@ -316,8 +316,8 @@ paths:
           allowEmptyValue: true
           description: >-
             A request without it is refused with 400. With an empty value, the
-            policies decide the request for an empty resource type: the answer
-            is `DENY` unless a policy set applies to every resource type.
+            policies decide the request for the empty string as its resource
+            type.
           schema:
             type: string
         - name: operation
@@ -564,8 +564,8 @@ paths:
           allowEmptyValue: true
           description: >-
             A request without it is refused with 400. With an empty value, the
-            policies decide the request for an empty resource type: the answer
-            is `DENY` unless a policy set applies to every resource type.
+            policies decide the request for the empty string as its resource
+            type.
           schema:
             type: string
         - name: operation

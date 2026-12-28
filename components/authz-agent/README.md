@@ -545,8 +545,7 @@ reads:
 The resourceType query parameter is missing. Send the type of the resources to filter, as in ?resourceType=ORDER.
 ```
 
-An empty value, `?resourceType=`, is not refused: the policies decide the request for an empty resource type, so the
-answer is `DENY` unless a policy set applies to every resource type.
+An empty value, `?resourceType=`, is not refused: the policies decide the request for the empty string as its resource type.
 
 ## Which policies apply to a request
 
