@@ -355,9 +355,10 @@ func TestPIPFunction_SendsTheRequestOfTheDeclaration(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			req := Request{Values: map[string]Resolved{`["subj","roles"]`: resolved(t, tt.state, "")}}
 			checkPIPCases(t, `{"name": "subject.g", "pipType": "GENERAL", "url": "http://g", "requestAttributes":
-				{"r": "${subject.roles}"}}`, req, []pipCase{{name: tt.state,
+				{"r": "${subject.roles}", "in_text": "roles: ${subject.roles}"}}`, req, []pipCase{{name: tt.state,
 				want: `{"method": "POST", "url": "http://g", "headers": {}, "raise_error": false, "pip": "subject.g",
-					"body": {"requestAttributes": {"r": ` + tt.sent + `}}}`, response: answer, state: "VALUE"}})
+					"body": {"requestAttributes": {"r": ` + tt.sent + `, "in_text": "roles: ${subject.roles}"}}}`,
+				response: answer, state: "VALUE"}})
 		})
 	}
 	t.Run("a HEADER PIP in requestAttributes", func(t *testing.T) {
