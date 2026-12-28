@@ -53,6 +53,10 @@ predicate of each rule as its condition on the row, and narrow that set where a 
 ### Terms
 
 - **Row**: one resource that the application's query can return.
+- **Dialect**: one of the five forms in which a rule declares its predicate and the answer returns it: RSQL
+  (`rsqlPredicate`, returned in `rsqlFilterCondition`), SQL (`sqlPredicate`, in `sqlFilterCondition`), mongodb
+  (`mongodbPredicate`, in `mongodbFilterCondition`), QueryDSL (`predicate`, in `filterCondition`), and the custom
+  predicate (`customPredicate`, in `customFilterCondition`).
 - **Predicate of a rule**: the condition on a row that the rule's template in a dialect states.
 - **Allowed rows and denied rows of a node**: the rows for which a node of the policy tree, evaluated on that row,
   gives ALLOW and DENY. A node that gives neither on a row is not applicable to it.
@@ -153,10 +157,14 @@ predicate of each rule as its condition on the row, and narrow that set where a 
   `DENY_OVERRIDES` and `PERMIT_UNLESS_DENY`. The exception is a child with the algorithm `PERMIT_OVERRIDES`: the rows
   that the child allows are not among its denied rows (R2), so the parent keeps them where no other child can deny them,
   also where the other denied rows of the child are unknown. A subtraction that a dialect cannot write gives that
-  dialect `null`, which stands for no rows. The whole answer is `DENY` where it would otherwise hold `null` for a
-  dialect in which some ALLOW rule declares a predicate, whatever the other dialects hold. An ALLOW rule counts where R3
-  gives it rows and no node above it has a target that is false or an unknown target. A dialect in which no such rule
-  declares a predicate stays `null` beside `USE_FILTER_CONDITION`. The answer is `DENY` too when no dialect is left.
+  dialect `null`. Beside `USE_FILTER_CONDITION`, `null` stands for no rows, so an application that reads that dialect
+  must list nothing. The whole answer is `DENY` where it would be `USE_FILTER_CONDITION` with `null` for a dialect in
+  which some ALLOW rule declares a predicate, whatever the other dialects hold. An ALLOW rule counts where R3 gives it
+  rows and no node above it has a target that is false or an unknown target. A dialect in which no such rule declares a
+  predicate stays `null` beside `USE_FILTER_CONDITION`. The answer is `DENY` too when no dialect is left. In both cases
+  the `DENY` has a denial reason that names each dialect that could not be written, and for each of them a DENY rule
+  that has no predicate in it, where such a rule is the cause. An answer of `ALLOW` or `DENY` holds `null` in every
+  dialect.
 - **R6** (`translate`). A placeholder whose value the agent could not read makes the answer `DENY`, with three
   exceptions. In or below a rule, a policy, or a set whose target is false, the placeholder changes nothing, because
   that node gives no rows. In or below one whose target is an unknown target, R9 gives that node its rows. In or below a
@@ -177,15 +185,15 @@ predicate of each rule as its condition on the row, and narrow that set where a 
      R9 evaluates. A set whose target is false does not count. A set with `iterate` counts as any other set. A tree of
      8 nested sets gets its text; a tree of 9 gets `DENY`. The load refuses a tenant with a set deeper than level 8
      (ADR-0100 R14), so this bound fires on no loaded tree; it stays in force where the load bound is removed or raised.
-  2. Size: the text of any dialect of the answer, or the compact JSON of `customFilterCondition`, is longer than the
-     limit of the agent. Each text is measured on its own and in bytes of UTF-8, so a text in Cyrillic can pass the
-     bound with fewer characters than one in Latin letters, and one dialect, such as mongodb, can pass it alone. Compact
-     JSON has no space after `,` or `:`, and `<`, `>`, and `&` count as one byte each, as ADR-0097 R7 writes them. A
-     predicate counts only in the texts of the answer that contain it. A predicate counts in none of them where its rule
-     gives no rows, where a rule without a predicate allows every row, or where the dialect is `null` in the answer. The
-     agent substitutes values (R13) only into a text of the answer, and stops the substitution as soon as the part it
-     has written passes the bound. A failed source of a predicate that counts in no text still gives `DENY` under R6,
-     except where R6 exempts the placeholder.
+  2. Size: the text of any dialect of the answer is longer than the limit of the agent. The text of
+     `customFilterCondition` is its compact JSON. Each text is measured on its own and in bytes of UTF-8, so a text in
+     Cyrillic can pass the bound with fewer characters than one in Latin letters, and one dialect, such as mongodb, can
+     pass it alone. Compact JSON has no space after `,` or `:`, and `<`, `>`, and `&` count as one byte each, as
+     ADR-0097 R7 writes them. A predicate counts only in the texts of the answer that contain it. A predicate counts in
+     none of them where its rule gives no rows, where a rule without a predicate allows every row, or where the dialect
+     is `null` in the answer. The agent substitutes values (R13) only into a text of the answer, and stops the
+     substitution as soon as the part it has written passes the bound. A failed source of a predicate that counts in no
+     text still gives `DENY` under R6, except where R6 exempts the placeholder.
 
 #### The text of a predicate
 
@@ -220,10 +228,12 @@ predicate of each rule as its condition on the row, and narrow that set where a 
   the target of a policy or a set above it. Where the rows that ADR-0098 R11 item 2 denies depend on a comparison of
   such a condition or target with an attribute of the resource, every dialect gets `null` for that subtraction, and the
   answer follows R5.
-- **R15** (`snapshot`). When a load first brings a DENY rule that can empty the list, the agent writes one `WARN` line
-  for the rule, which names the tenant, the policy set, the policy, and the rule, and says that the rule has no
-  predicate and that `check/filter` can answer `DENY` because of it. The line changes neither the candidate snapshot nor
-  an answer. A DENY rule can empty the list when all of these hold:
+- **R15** (`snapshot`). When a load brings a DENY rule that can empty the list, and the previous snapshot of the tenant
+  did not hold the rule or the rule could not empty the list there, the agent writes one `WARN` line for the rule. The
+  line names the tenant, the policy set, the policy, and the rule, and says that `check/filter` can answer `DENY`
+  because of it, whatever dialect the client reads. It also says that the rule has no predicate, or names the dialects
+  that the rule lacks and one ALLOW rule that declares such a dialect. The line changes neither the candidate snapshot
+  nor an answer. A DENY rule without a predicate can empty the list when all of these hold:
   1. the rule has no predicate in any dialect;
   2. its condition or its own target reads an attribute of the resource, such as `resource.x`, or a value of item 11 of
      the unknown values of ADR-0098, or holds `subject allowed` or `subject denied`, whose decision can depend on an
@@ -234,11 +244,22 @@ predicate of each rule as its condition on the row, and narrow that set where a 
      reads an attribute of the resource or a value of item 11 of the unknown values of ADR-0098, or lies below another
      node between them that has such a target.
 
+  A DENY rule with a predicate can empty the list when all of these hold for some dialect in which it has none:
+
+  - an ALLOW rule that is a node that can list rows declares a predicate in that dialect;
+  - some policy or set with the algorithm `DENY_OVERRIDES` or `PERMIT_UNLESS_DENY` holds the two rules in two different
+    children, where a child can be the rule itself;
+  - every node between the DENY rule and that policy or set has a target that can hold without the resource;
+  - every node between them with the algorithm `DENY_UNLESS_PERMIT` has below it a policy or a set that holds the DENY
+    rule and has the algorithm `PERMIT_UNLESS_DENY`, or has `DENY_OVERRIDES` and an ALLOW rule in or as another child.
+
   The `combiningAlgorithm` of an `iterate` counts as the algorithm of one more node, with the target of the set that
-  holds the `iterate`, between that set and its parent. The check evaluates no condition and no target, so a rule that
-  it names can leave the answer as it is for some subjects, or for all of them, for example where the targets of the
-  DENY rule and of the node that can list rows never hold together. The line covers no other cause of `DENY`, such as a
-  target of a policy or a set that reads the resource (R9).
+  holds the `iterate`, between that set and its parent, and each pass counts as another child of that node. The check
+  evaluates no condition and no target, so a rule that it names can leave the answer as it is for some subjects, or for
+  all of them, for example where the targets of the DENY rule and of the node that can list rows never hold together.
+  The line covers no other cause of `DENY`, such as a target of a policy or a set that reads the resource (R9), an ALLOW
+  rule below a `DENY_UNLESS_PERMIT` node that lacks a dialect which another ALLOW rule declares, or a DENY rule that
+  lacks a dialect declared only by ALLOW rules from whose rows it subtracts nothing.
 
 #### Departures that allow more
 
@@ -274,10 +295,13 @@ predicate is `null`, as legacy sometimes writes, to its query, so a tree that al
 The limits of a dialect must not open a row, so where a dialect cannot express the exact set, the agent gives a smaller
 one. The client libraries do not interpret a `null` dialect beside `USE_FILTER_CONDITION`, so an application could read
 it as no condition and list every row. The owner decided on 2026-12-28 that the answer is `DENY` where an ALLOW rule
-declares that dialect (R5). A DENY rule without a predicate whose condition reads the resource can empty the list this
-way. The owner decided on 2026-12-26 that the answer stays `DENY`, and that a warning at the load tells the policy
-author which rule empties the list (R15). A placeholder without a value would leave a predicate that matches the wrong
-rows (R6).
+declares that dialect (R5), and that the custom predicate is a dialect as the other four are. The price is that a new
+dialect of one rule can stop the clients of another: a `customPredicate` added to a working ALLOW rule with an SQL
+predicate empties the list of the SQL clients where a DENY rule beside it has no `customPredicate`. Nothing in the
+answer shows this, so the load and the denial reason name the DENY rule (R5, R15). A DENY rule without a predicate whose
+condition reads the resource can empty the list this way. The owner decided on 2026-12-26 that the answer stays `DENY`,
+and that a warning at the load tells the policy author which rule empties the list (R15). A placeholder without a value
+would leave a predicate that matches the wrong rows (R6).
 
 Under R2 the allowed rows and the denied rows of a node both refer to both sets of each child. In nested sets that
 alternate `PERMIT_OVERRIDES` and `DENY_OVERRIDES`, the parts the two sets share grow exponentially with depth, and so
@@ -387,7 +411,7 @@ Negative:
 - Where a DENY subtraction cannot be written in a dialect that an ALLOW rule declares, the answer is `DENY`, where
   legacy answers with a predicate that admits more rows. An application that reads only a dialect in which the
   subtraction can be written gets an empty list too, until the DENY rule declares its predicate in each dialect that the
-  ALLOW rules declare (R5).
+  ALLOW rules declare (R5). The load names the DENY rule in the cases of R15.
 - A DENY rule without a predicate next to a condition on the resource, under `DENY_OVERRIDES` or `PERMIT_UNLESS_DENY`,
   makes the answer `DENY`, where legacy returns the ALLOW predicate (R5). An application that lists rows of such a
   resource type gets an empty list until the author gives the rule a predicate, and the load names the rule (R15).

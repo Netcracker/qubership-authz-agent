@@ -90,7 +90,7 @@ it, answer 200, and read each value from its source at most once per request and
   1. the value of a source whose call ended in a source failure, or of a PIP that the agent does not call for a
      subject of the type `SERVICE` (R28);
   2. a value of a PIP that the tenant's policy data does not declare, or `subject.permissions` where it declares no
-     MAPPING PIP;
+     MAPPING PIP or where a key of a mapping table names a GENERAL or FILTERED PIP of the tenant;
   3. an attribute of the resource during `check/filter`;
   4. the result of `subject allowed` or `subject denied` over a decision that depends on an unknown value, or that R11
      or R23 denies;
@@ -118,8 +118,7 @@ it, answer 200, and read each value from its source at most once per request and
      or TOKEN PIP gives;
   10. the selection of a jsonPath over the resource or over the claims of a token that stops at the work limit of the
       agent (R26);
-  11. during `check/filter`, the value of a PIP that R31 leaves uncalled, and a value that depends on one, such as
-      `subject.permissions` where a key of a mapping table reads the PIP.
+  11. during `check/filter`, the value of a PIP that R31 leaves uncalled.
 - **Failed value**: an unknown value of item 1, 2, 6, 8, 9, or 10 in the definition of **Unknown value**. Items 4, 5, 7,
   and 11 are unknown values that are not failed values: R2 alone decides a resource or a row that depends on them.
 - **Subject of the type `SERVICE`**: a subject that R30 gives this type.
@@ -198,9 +197,9 @@ it, answer 200, and read each value from its source at most once per request and
   2. a request that legacy answers with 400, 404, or 500 because the User Management lookup failed or its URL does not
      parse (R24), or with 500 because the permission scope service failed, because the request reaches an `iterate` over
      the permission scope and the policy data declares no PIP for it (`r28reach-scope-no-pip-permit-unless-deny`) or its
-     read fails in legacy too under a repeated PIP name (ADR-0090 rule 2), or because the request reaches a policy set
-     that legacy never evaluates, gets 200, and each resource that does not depend on the failed source, the scope, or
-     the set gets its decision (R3);
+     read fails in legacy too under a PIP name that ADR-0090 rule 2 isolates, or because the request reaches a policy
+     set that legacy never evaluates, gets 200, and each resource that does not depend on the failed source, the scope,
+     or the set gets its decision (R3);
   3. a PIP value read afresh for each request can allow where legacy denies from a value it kept from an earlier
      request (R10);
   4. a request that legacy refuses with 400 because a loaded policy set reads a PIP that the domain does not declare,
@@ -241,13 +240,13 @@ it, answer 200, and read each value from its source at most once per request and
 - **R14** (`client`, `translate`). The agent counts the calls to sources by the tenant, the source, and the outcome,
   where the outcome is success or the kind of failure, one outcome per call. A call that the agent does not make because
   its URL, or a value put into it, does not meet R16 counts too, with a kind of failure of its own, and so does a call
-  that R20 keeps the agent from making because of a value that its `requestAttributes` read. The exceptions are the
-  calls that R18 keeps the agent from making because `subject.id` is `null` or absent, or because no URL of the
-  entitlements service is set. A second counter counts, by the tenant, the source, and the reason, the values that the
-  agent read from a successful call, or that the tenant's MAPPING tables grant under the source `subject.permissions`,
-  and then refused: a record over the limit of R19 item 2, a value over a limit of R20, or a list that ADR-0083 R13
-  refuses. The rate of failed calls of a source is computable from the first counter, and the share of its successful
-  calls whose value was refused from the two together. Together they answer how often a source fails.
+  that R20 keeps the agent from making because of its `requestAttributes`. The exceptions are the calls that R18 keeps
+  the agent from making because `subject.id` is `null` or absent, or because no URL of the entitlements service is set.
+  A second counter counts, by the tenant, the source, and the reason, the values that the agent read from a successful
+  call, or that the tenant's MAPPING tables grant under the source `subject.permissions`, and then refused: a record
+  over the limit of R19 item 2, a value over a limit of R20, or a list that ADR-0083 R13 refuses. The rate of failed
+  calls of a source is computable from the first counter, and the share of its successful calls whose value was refused
+  from the two together. Together they answer how often a source fails.
 
 #### Reading a source
 
@@ -340,14 +339,15 @@ it, answer 200, and read each value from its source at most once per request and
   account that has the type `USER` under R30. No golden counts the calls of a PIP for such an account, but the answers
   of legacy to `check/filter` for one (`r78c-rcell-bare-name-eq-bare`, `r78c-rcell-bare-name-eq-or`) fit only a PIP
   whose value legacy read.
-- **R31** (`client`, `translate`). During `check/filter` the agent does not call a GENERAL or FILTERED PIP whose
-  `requestAttributes` read an attribute of the resource, such as `${resource.id}`, or a value of item 11 of the unknown
-  values, and the value of the PIP is of that item too. `resourceType` is not an attribute of the resource. The rule
-  covers only a call that the agent would otherwise make: R16, R20, R27, and R28 still decide a PIP for which one of
-  them rules the call out. This is not a source failure, so R13 writes no line for it and R14 counts no call. Legacy
-  calls the PIP with `null` in place of the attribute and decides by the answer. Where the call succeeds and legacy
-  fails at no comparison over the answer, the answer is one of the values that the unknown value could take, so this is
-  a narrowing departure. R12 item 10 names the cases in which the agent allows more.
+- **R31** (`client`, `translate`). During `check/filter` the agent does not call a GENERAL or FILTERED PIP where the
+  `requestAttributes` that the call would send read an attribute of the resource, such as `${resource.id}`, and the
+  value of the PIP is unknown (item 11 of the unknown values). `resourceType` is not an attribute of the resource. A
+  call with the `httpMethod` `GET` sends no `requestAttributes`, as in legacy (`r29fields-pip-method-get`), so the agent
+  makes it. The rule covers only a call that the agent would otherwise make: R16, R20, R27, and R28 still decide a PIP
+  for which one of them rules the call out. This is not a source failure, so R13 writes no line for it and R14 counts no
+  call. Legacy calls the PIP with `null` in place of the attribute and decides by the answer. Where the call succeeds
+  and legacy fails at no comparison over the answer, the answer is one of the values that the unknown value could take,
+  so this is a narrowing departure. R12 item 10 names the cases in which the agent allows more.
 - **R30** (`translate`). A subject has the type `SERVICE` when the token that gives the subject is an M2M token under
   ADR-0092 R6, ADR-0092 R7, or ADR-0092 R21, or an identity-provider token whose claim `level` has the value `external`,
   compared without regard to case. The exception is a request with `Authorization-Type: anonymous` and without
@@ -403,13 +403,21 @@ it, answer 200, and read each value from its source at most once per request and
   A PIP whose `requestAttributes` read, directly or through a mapping key of `${subject.permissions}`, a value that the
   agent could not read has a source failure: the agent makes no call, and sends no `null` in place of the value. Such a
   value is one of item 1, 6, 9, or 10 of the unknown values, such as `subject.id` where the User Management lookup
-  failed or a `defaultValue` over one of these limits, or `subject.permissions` in a tenant that declares no MAPPING PIP
-  (item 2). Where the User Management lookup fails, legacy answers the whole request with an error (`r63ob-failures`),
-  so no decision reads the PIP. A value the agent does not have, such as a claim that the token lacks, goes in as
-  `null`. The exception is an attribute of the resource during `check/filter`, which R31 decides. A placeholder that
-  names a PIP the policy data does not declare does not fail the call under this rule: ADR-0097 R1 decides it. Inside a
-  longer text, legacy sends it as written (`r36gaps-ra-undeclared-inside-a-text`). This paragraph does not apply to a
-  PIP that R27 or R28 leaves uncalled for the subject.
+  failed or a `defaultValue` over one of these limits, or `subject.permissions` where it is a value of item 2. Where the
+  User Management lookup fails, legacy answers the whole request with an error (`r63ob-failures`), so no decision reads
+  the PIP. A value the agent does not have, such as a claim that the token lacks, goes in as `null`. The exception is an
+  attribute of the resource during `check/filter`, which R31 decides. A placeholder that names a PIP the policy data
+  does not declare does not fail the call under this rule: ADR-0097 R1 decides it. Inside a longer text, legacy sends it
+  as written (`r36gaps-ra-undeclared-inside-a-text`). A PIP also has a source failure, without a call, where the whole
+  value of one of its `requestAttributes` is a placeholder that names a GENERAL, FILTERED, MAPPING, or PERMISSION_SCOPE
+  PIP of the tenant, such as `{"a": "${subject.inner}"}` over a GENERAL PIP `subject.inner`, whether or not the value of
+  the named PIP can be read. The tenant still loads, and the internal `/health` names the PIP and the reason among the
+  failures of the load. Legacy refuses the upload of such a PIP with 400 (`r29pipfield-ra-general`,
+  `r29pipfield-ra-mapping`, `r30open-ra-filtered`). `${subject.permissions}` is not such a placeholder, also where a
+  MAPPING PIP has that name, and neither is a placeholder inside a longer text.
+
+  Both causes of a source failure through `requestAttributes` cover only a call that sends them, which a call with the
+  `httpMethod` `GET` does not, and not a PIP that R27 or R28 leaves uncalled for the subject.
 - **R25** (`translate`, `handler`). A request to a check route, `check/filter` included, in v1 and in v2, is refused
   with 400 when a condition or a target reads a value that the request carries, in its body, a token, or a header, and
   that value is over one of the limits of R20. The roles of a token are such a value, and the roles that User Management
@@ -540,6 +548,11 @@ because `ts72-service` shows that legacy reads a service account without them as
 A PIP that takes an attribute of the resource answers about one row, and `check/filter` has no row to name. An answer
 for `null` says nothing about the rows of the list, so the owner decided on 2026-12-28 that the agent does not ask for
 it (R31).
+
+Legacy and the PAP refuse the upload of a PIP that takes the value of another remote PIP, so an export rarely holds one.
+With `null` in place of that value, the PIP would answer another question than the policy asks, and its answer could
+allow too much. Refusing the whole tenant for one PIP would also hold back the access that the other policies of the
+same export revoke. So the owner decided on 2026-12-28 that only the PIP fails (R20).
 
 A redirect to another host or port would send the call, and the agent token with it, where the configuration did not
 point, and one from `http` to `https` changes the server that answers; limiting the number of redirects ends a loop. The

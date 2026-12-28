@@ -93,16 +93,19 @@ follows five rules.
    and is reported in `Export.Orphans`. A nested element without `tenantId` takes the tenant of its top-level set. Where
    the export breaks the tenant properties above, the reader isolates the damaged element, and the tenant keeps the rest
    of its tree. A top-level set that holds an element of another tenant, or whose `policySetId` the tenant has more than
-   once, becomes an isolated set, which holds nothing but the target that ADR-0100 R15 gives it, and whose decision is
-   an unknown value of ADR-0098. A PIP name the tenant declares more than once becomes an isolated declaration, which a
-   condition reads as a failed PIP. Where a MAPPING PIP is isolated, `subject.permissions` is a failed value of
-   ADR-0098, where legacy joins the grants of the declarations: this is a narrowing departure. Where the tenant declares
-   a PIP name more than once and one of the declarations is a PERMISSION_SCOPE PIP, the read of the permission scope
-   fails under ADR-0098 R23, whatever the order of the declarations in the export, and also where the tenant has a
-   PERMISSION_SCOPE PIP under another name that it declares once. This is a narrowing departure too, except in the case
-   of ADR-0098 R12 item 2. A repeated name with no PERMISSION_SCOPE PIP among its declarations does not affect the
-   permission scope. Each isolation is listed in `Export.Dropped`. An element the reader cannot read, such as a policy
-   or a set with an unknown combining algorithm that is not blank, or a rule whose effect is not blank and is none of
+   once with top-level sets that differ in any field, becomes an isolated set, which holds nothing but the target that
+   ADR-0100 R15 gives it, and whose decision is an unknown value of ADR-0098. A PIP name that the tenant declares more
+   than once, with declarations that differ in any field, becomes an isolated declaration, which a condition reads as a
+   failed PIP. Where all the declarations of a PIP name of any type, or all the top-level sets with one `policySetId`,
+   are identical in every field, the reader keeps one of them and does not isolate it for the repeat. Where a MAPPING
+   PIP is isolated, `subject.permissions` is a failed value of ADR-0098, where legacy joins the grants of the
+   declarations: this is a narrowing departure. Where one of the declarations of an isolated PIP name is a
+   PERMISSION_SCOPE PIP, the read of the permission scope fails under ADR-0098 R23, whatever the order of the
+   declarations in the export, and also where the tenant has a PERMISSION_SCOPE PIP under another name that it declares
+   once. This is a narrowing departure too, except in the case of ADR-0098 R12 item 2. An isolated name with no
+   PERMISSION_SCOPE PIP among its declarations does not affect the permission scope. Each isolation, and each repeat of
+   which the reader keeps one, is listed in `Export.Dropped`. An element the reader cannot read, such as a policy or a
+   set with an unknown combining algorithm that is not blank, or a rule whose effect is not blank and is none of
    `ALLOW`, `DENY`, `NOT_APPLICABLE`, and `USE_FILTER_CONDITION`, fails the tenant's candidate snapshot
    (`Export.Failed`) and keeps the previous snapshot. So does a `type` of a set, a `status` of a nested set, or a
    `ruleType` of a rule that is not blank and that legacy does not know: legacy, by its source code, then answers every
@@ -130,6 +133,8 @@ follows five rules.
 The PAP's storage keeps the invariants of rule 2, and the export breaks them only where a tenant has a customization.
 Isolating the damaged element confines that defect to the requests the element can affect. Without the checks, each
 consumer of the tree needs its own answer for a duplicate name or a foreign tenant, and those answers drift apart.
+Identical copies leave nothing to choose: whichever is the tenant's own decides alike, so keeping one gives no access
+that the tenant's own element does not give. The owner decided on 2026-12-28 that the reader does not isolate them.
 
 We considered four alternatives:
 
@@ -150,11 +155,11 @@ We considered four alternatives:
   the production rules that carry one. The reader of simplified policies, the policy admin stub, and the parity
   fixtures stop using `querydslPredicate`.
 - `internal/policyir` drops the field `querydslPredicate` and the unsupported finding for it. It isolates a repeated PIP
-  name and a damaged top-level set as rule 2 says, instead of dropping the second declaration or failing the tenant.
-  It keeps reporting a top-level set or a PIP
-  declaration without a usable tenant in `Export.Orphans`; legacy never exports one, so only a hand-made input reaches
-  that path. It lists every unknown key it drops in `Export.Dropped`, maps `externalId`, `cacheable`, and
-  `cachePeriod` as written, and trims a constant condition as rule 3 says.
+  name and a damaged top-level set as rule 2 says, instead of dropping the second declaration or failing the tenant, and
+  keeps one of identical copies. It keeps reporting a top-level set or a PIP declaration without a usable tenant in
+  `Export.Orphans`; legacy never exports one, so only a hand-made input reaches that path. It lists every unknown key it
+  drops in `Export.Dropped`, maps `externalId`, `cacheable`, and `cachePeriod` as written, and trims a constant
+  condition as rule 3 says.
 - New questions about legacy input go to rule 1 or rule 2 first.
 - The runtime reader `internal/acconfig` is replaced by `internal/policyir` once the Rego generator reads the tree.
   Until then, the runtime reader follows rule 1 for predicate fields.
