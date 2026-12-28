@@ -90,13 +90,16 @@ cannot accept gets a 400 with a message instead.
   5. Refuse a request that ADR-0093 R22 item 2 names, and evaluate the policies of that tenant for every other one,
      except where R5, R18, or R20 gives a denial instead.
 - **R2** (`handler`). A refusal in step 1 is a 401, or a 503 for `TOKEN_KEYS_UNAVAILABLE`.
-- **R22** (`handler`). The agent parses the body of the request after step 1 of R1 and before step 2. A request that
-  step 1 refuses gets the refusal of R2 whatever its body holds. The agent refuses a body with 400 under ADR-0097 R12,
-  ADR-0097 R13, or ADR-0097 R14, and where legacy answers 400 to it whatever the policies hold, such as a body of a
-  route other than `check/filter` with no value in `type`, `operation`, or `operations` (`rp44-088`, `g75-types-bulk`),
-  or a bulk body with two items of one `id`. A request that passes step 1 and whose body the agent refuses in one of
-  these ways gets that 400, and no later step runs, whatever that step would answer, such as a 503, a 403, or the denial
-  of every resource. A body that the HTTP server refuses for its size is refused before step 1.
+- **R22** (`handler`). The agent decompresses the body of the request, where `Content-Encoding` names a coding such as
+  `gzip`, and parses it after step 1 of R1 and before step 2. A request that step 1 refuses gets the refusal of R2
+  whatever its body holds. The agent refuses a body with 400 under ADR-0097 R12, ADR-0097 R13, or ADR-0097 R14, and
+  where legacy answers 400 to it whatever the policies hold, such as a body of a route other than `check/filter` with no
+  value in `type`, `operation`, or `operations` (`rp44-088`, `g75-types-bulk`), or a bulk body with two items of one
+  `id`. A request that passes step 1 and whose body the agent refuses in one of these ways gets that 400, and no later
+  step runs, whatever that step would answer, such as a 503, a 403, or the denial of every resource. No later step runs
+  either where the agent refuses the body because it cannot decompress it or because the decompressed body is over a
+  limit; this rule does not state the status of that refusal. A body that the HTTP server refuses for the size in which
+  it arrives is refused before step 1.
 - **R3** (`handler`). A failure in step 2 does not end the request: R18 gives its answer in step 5. The exception is
   `TOKEN_KEYS_UNAVAILABLE`, which ends the request with a 503, because the tenant of step 3 cannot be known.
 - **R18** (`handler`). In step 5, a request that is not refused and whose `Incoming-Token` failed in step 2 with a

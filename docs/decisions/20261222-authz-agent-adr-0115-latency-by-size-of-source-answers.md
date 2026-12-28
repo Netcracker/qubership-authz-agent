@@ -40,23 +40,25 @@ subject each.
 ## Decision
 
 We will set the latency target of a decision request by the number of entries its sources return, and set none for an
-answer of more than 1200 entries or for a long list in the resource.
+answer of more than 1200 entries, for an entry of more than nine values, or for a long list in the resource.
 
 ### Terms
 
 - **Source**: as ADR-0098 defines it.
 - **Entry**: one element of the list that a PIP or the entitlements service returns, one permission that the tenant's
   MAPPING tables grant to the subject, or one policy in the answer of the permission scope service.
+- **Values of an entry**: the IDs that a policy of the permission scope service lists, or the strings, numbers,
+  booleans, and `null`s that any other entry holds at every level of nesting.
 - **Decision time**: the median, over repeated runs of a request on two CPUs, of the time from the moment the agent has
   read the body of the request to the moment it starts to write the answer, without the time in which the request only
   waits for the answers of sources.
 - **Bulk request**: a request to `check/resource/bulk` or `check/resource/bulk/operations`. Every other decision request
   is a **single request**.
 - **Regular request**: a request with at most 50 items, counted as ADR-0097 R12 counts them, where each condition reads
-  at most two PIPs, each source gives at most 50 entries, and no resource holds a list of more than 50 elements. In a
-  single request, a MAPPING PIP may give up to 1200 entries.
-- **Large request**: a request with at most 50 items, where each source gives at most 1200 entries and no resource holds
-  a list of more than 50 elements, and that is not a regular request.
+  at most two PIPs, each source gives at most 50 entries, no entry has more than nine values, and no resource holds a
+  list of more than 50 elements. In a single request, a MAPPING PIP may give up to 1200 entries.
+- **Large request**: a request with at most 50 items, where each source gives at most 1200 entries, no entry has more
+  than nine values, and no resource holds a list of more than 50 elements, and that is not a regular request.
 
 ### Rules
 
@@ -79,7 +81,9 @@ CPUs repeats a median without a load-test stand (R1, R2).
 
 The targets follow the entries that sources return. The caller sends a list in the resource, and a condition that
 compares it with a source answer reads both, so a request with a long one gets no target (R3) instead of a size class of
-its own. A list counts as long above the 50 elements that a source may give in a regular request.
+its own. A list counts as long above the 50 elements that a source may give in a regular request. The time grows with
+the values of an entry too, and the largest entry in the table of the Context holds nine IDs, so the owner decided on
+2026-12-28 that a request with a larger entry gets no target (R3).
 
 The owner does not want to hold a merge, or to spend much work, on rare cases (R4). A simple fix is still worth making
 at once.
@@ -100,7 +104,8 @@ the memory of an answer over 1200 entries, which has no latency target (R3).
 Negative:
 
 - A check over a source answer of 1200 entries can take ten times as long as a regular one, and a bulk request 24 times.
-- A request over more than 1200 entries can take any time that the limits on its input allow.
+- A request over more than 1200 entries, or over an entry of more than nine values, can take any time that the limits on
+  its input allow (R3). A request that reads a permission scope of 50 policies with 100 IDs each is one.
 - A bulk request whose `iterate` compares the permission scope with the resource of the item takes 16 ms for 50 items
   and 32 policies, over R1 (#421).
 - A request with a list of more than 50 elements in a resource can take longer than R2 gives a large request (R3). A

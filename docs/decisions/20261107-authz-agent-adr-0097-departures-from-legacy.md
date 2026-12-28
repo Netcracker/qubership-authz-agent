@@ -95,7 +95,9 @@ meaning and only toward less access, and record every other departure in an ADR 
   states how a value from the policy data or the request is substituted into a predicate. A departure under R2 or R4
   changes the bytes that its change of meaning needs and no others. Where legacy writes the elements of a list or the
   terms of a predicate in an order that changes from one run of legacy to the next, that order is not part of the legacy
-  answer, and any order matches it.
+  answer, and any order matches it. Neither is the text of an error in an answer whose status is not 200, such as the
+  message of a 400, so any text matches it. The status of that answer is part of the legacy answer. A rule of an ADR can
+  still state the text that the agent writes, as R12 and R13 do.
 
 #### The record of departures
 
@@ -103,8 +105,9 @@ meaning and only toward less access, and record every other departure in an ADR 
   `test/parity/suite/accepted_divergences.go`, and the `Decision` of the entry names the ADR and the rule that allow the
   departure, as `ADR-0097 R3`. An entry without such a rule fails the suite. The entry records the answer of the agent,
   and any other answer, that of the golden included, fails the suite. A normalization in the comparison of the suite
-  that removes only an order that R7 excludes from the legacy answer is not a departure and needs no entry; any other
-  normalization that hides a difference needs one. R11 states the exception for a known defect of the agent.
+  that removes only an order or the text of an error that R7 excludes from the legacy answer is not a departure and
+  needs no entry; any other normalization that hides a difference needs one. R11 states the exception for a known defect
+  of the agent.
 - **R9** (`parity`). An entry whose agent answer allows a resource or a row that the golden denies is marked as allowing
   more (`AllowsMore`), and its `Decision` names a rule under R5.
 - **R10** (`parity`). A golden stays as it was recorded when the agent departs from it. The agent's answer goes into
@@ -201,7 +204,9 @@ find and argue with (R4). A departure that allows more is the one that can open 
 is recorded, including when it follows from a rule about unknown values (R5, R9). New behavior is a departure too: a
 policy that works only on the agent cannot move back to legacy (R6).
 
-Escaping a value or adding brackets would change what the query of an application matches, so the bytes stay (R7).
+Escaping a value or adding brackets would change what the query of an application matches, so the bytes stay. The text
+of an error is written for a person, and a client reacts to the status, so the owner decided on 2026-12-28 that the text
+is not part of the contract (R7).
 
 The goldens are the evidence of what legacy did, so they are never edited to match the agent (R10).
 
