@@ -132,7 +132,9 @@ func (e *ElementError) Unwrap() error { return e.Err }
 // status, ruleType, target, condition, combiningAlgorithm, or effect) that is
 // empty, or that holds only characters up to U+0020, isolates its node the same
 // way: such a field of a rule or a policy isolates the policy, and one of a set
-// isolates the set. Legacy fails to parse a blank target or condition and
+// isolates the set. In a set of simplified policies, a field of a rule or a
+// policy isolates the set too, whether the target of the set names a resource
+// type or is true. Legacy fails to parse a blank target or condition and
 // answers 400 to every check of the tenant, where the agent isolates the node
 // and the tenant's other nodes decide. The same field left out of the export is
 // not blank: an absent algorithm or effect is read as [AlgorithmAbsent] or
@@ -159,7 +161,8 @@ func (e *ElementError) Unwrap() error { return e.Err }
 // subject.roles CONTAINS ANY 'r1','r2', its condition, and its predicates,
 // with no customPredicate and no predicate field. Each target is
 // the exact text the PAP writes, so a policy target operation == 'ALL' or
-// operation EQUALS 'O' is another shape. A SIMPLIFIED set of any other shape is
+// operation EQUALS 'O' is another shape; blank text in a policy or a rule keeps
+// the shape and isolates the set. A SIMPLIFIED set of any other shape is
 // read as a regular set, except that a set with the target true, which holds
 // simplified policies of resourceType ALL, fails its tenant when one of them
 // is not a global policy. A rule keeps its querydsl template in the field
@@ -313,8 +316,12 @@ func FromRegular(policySets, pips []byte) (*Export, error) {
 				})
 				continue
 			}
-			t.simplified = append(t.simplified, g)
-			continue
+			// The simplified policies of resourceType ALL, all global here,
+			// are read as the regular set they are written as.
+			if *s.Target != SimplifiedSetTarget("ALL") {
+				t.simplified = append(t.simplified, g)
+				continue
+			}
 		}
 		var notes []string
 		b := setBuilder{vars: &t.vars, notes: &notes}
@@ -794,15 +801,20 @@ func (b setBuilder) isolate(n *node, why string) {
 }
 
 // groupRefused returns the reason the set s, read as the group g, is
-// isolated for, or "" when there is none: a blank field of s, or else the
-// reason [conditionRefused] gives for the first condition of g that it
-// refuses or a blank field of the rule that holds it, after that rule.
+// isolated for, or "" when there is none: a blank field of s, or else of the
+// first policy of s that has one, after that policy, or else the reason
+// [conditionRefused] gives for the first condition of g that it refuses or a
+// blank field of the rule that holds it, after that rule.
 func groupRefused(g *SimplifiedGroup, s *exportSet) string {
 	if why := blankOf(s); why != "" {
 		return why
 	}
 	var held []*exportRule
+	policies := labels(s.Policies, func(p exportPolicy) string { return "policy " + quoted(p.PolicyID) })
 	for i := range s.Policies {
+		if why := blankOf(&s.Policies[i]); why != "" {
+			return policies[i].String() + ": " + why
+		}
 		for j := range s.Policies[i].Rules {
 			held = append(held, &s.Policies[i].Rules[j])
 		}
@@ -1181,15 +1193,21 @@ func onlyRoles(text *string) bool {
 }
 
 // simplifiedGroup returns the simplified policies s holds, and false when s is
-// not a set of type SIMPLIFIED in the shape the PAP writes for them.
+// not a set of type SIMPLIFIED in the shape the PAP writes for them. A blank
+// field of a policy or a rule passes for the text the PAP writes there, so
+// that [groupRefused] isolates the whole set for it. The target true gives the
+// ResourceType ALL, as the target resourceType == 'ALL' does.
 func simplifiedGroup(s *exportSet) (*SimplifiedGroup, bool) {
 	if textOf(s.Type) != "SIMPLIFIED" || s.Iterate != nil || len(s.PolicySets) > 0 || s.Target == nil ||
 		textOf(s.CombiningAlgorithm) != string(AlgorithmDenyUnlessPermit) {
 		return nil, false
 	}
-	rt, ok := onlyEquality(*s.Target, ResourceType{})
-	if !ok || *s.Target != resourceTypeTarget(rt) {
-		return nil, false
+	rt := "ALL"
+	if *s.Target != SimplifiedSetTarget(rt) {
+		var ok bool
+		if rt, ok = onlyEquality(*s.Target, ResourceType{}); !ok || *s.Target != resourceTypeTarget(rt) {
+			return nil, false
+		}
 	}
 	g := &SimplifiedGroup{
 		ID: s.PolicySetID, Name: s.Name, ExternalID: s.ExternalID, Domain: s.Domain, ResourceType: rt,
@@ -1198,24 +1216,28 @@ func simplifiedGroup(s *exportSet) (*SimplifiedGroup, bool) {
 		g.Component = *s.Component
 	}
 	for _, p := range s.Policies {
-		if p.Target == nil || textOf(p.CombiningAlgorithm) != string(AlgorithmDenyUnlessPermit) {
+		if p.Target == nil || !blankText(p.CombiningAlgorithm) && textOf(p.CombiningAlgorithm) != string(AlgorithmDenyUnlessPermit) {
 			return nil, false
 		}
 		op := "ALL"
-		if *p.Target != "true" {
+		if !blankText(p.Target) && *p.Target != "true" {
+			var ok bool
 			if op, ok = onlyEquality(*p.Target, Operation{}); !ok || *p.Target != operationTarget(op) {
 				return nil, false
 			}
 		}
 		for i := range p.Rules {
 			r := &p.Rules[i]
-			if textOf(r.Effect) != string(EffectAllow) || r.Predicate != "" || r.CustomPredicate != nil ||
-				r.Target == nil {
+			if !blankText(r.Effect) && textOf(r.Effect) != string(EffectAllow) || r.Predicate != "" ||
+				r.CustomPredicate != nil || r.Target == nil {
 				return nil, false
 			}
-			roles, ok := rolesOf(*r.Target)
-			if !ok || *r.Target != SimplifiedRuleTarget(roles) {
-				return nil, false
+			var roles []string
+			if !blankText(r.Target) {
+				var ok bool
+				if roles, ok = rolesOf(*r.Target); !ok || *r.Target != SimplifiedRuleTarget(roles) {
+					return nil, false
+				}
 			}
 			preds := predicates(r)
 			g.Policies = append(g.Policies, &SimplifiedPolicy{

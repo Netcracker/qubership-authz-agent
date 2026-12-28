@@ -416,11 +416,13 @@ one whose condition is unknown, and the combining algorithms combine it with its
 
 A `target`, `condition`, `combiningAlgorithm`, `effect`, `status`, `type`, or `ruleType` that is empty or holds only
 characters up to U+0020 isolates its node: a field of a rule or a policy isolates the policy, and a field of a set
-isolates the set. The node is a part the agent cannot evaluate ([Parts the agent cannot
-evaluate](#parts-the-agent-cannot-evaluate)), and `/health` lists it with the reason `the <field> is blank`, after the
-rule that holds it where a rule does, as in `isolated: rule "r1": the condition is blank`. Leave the field out instead
-to get its default. Issue [#406](https://github.com/Netcracker/qubership-authz-agent/issues/406) asks for goldens of
-legacy's answer.
+isolates the set. In a set of simplified policies, one of `type` `SIMPLIFIED` as the PAP writes it for one resource type
+or for `resourceType: ALL`, a field of a rule or a policy isolates the whole set. The node is a part the agent cannot
+evaluate ([Parts the agent cannot evaluate](#parts-the-agent-cannot-evaluate)), and `/health` lists it with the reason
+`the <field> is blank`, after the rule that holds it where a rule does, as in
+`isolated: rule "r1": the condition is blank`, and after the policy that holds it where the set is isolated for it, as in
+`isolated: policy "p1": the target is blank`. Leave the field out instead to get its default. Issue
+[#406](https://github.com/Netcracker/qubership-authz-agent/issues/406) asks for goldens of legacy's answer.
 
 A warning of the tree and a form of a rejected candidate in `/health` name the node by its path from the top-level set
 down, as in `set "a" > set "b" > set "c" > set "d" > policy "p" > rule "r"`. A form of a comparison the agent cannot
