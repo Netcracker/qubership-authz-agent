@@ -19,6 +19,7 @@ vlsi
 
 - [authz-agent-ADR-0093: Take the tenant of a decision from the verified user token, then from the request](20261029-authz-agent-adr-0093-tenant-of-a-decision.md)
 - [authz-agent-ADR-0097: Answer as legacy access-control, and depart from it only to narrow access or by a recorded decision](20261107-authz-agent-adr-0097-departures-from-legacy.md)
+- [authz-agent-ADR-0098: Treat a value the agent could not read as unknown, and read each value once per request](20261107-authz-agent-adr-0098-unknown-values-and-source-calls.md)
 - [authz-agent-ADR-0099: Answer check/filter with exactly the rows that a check of each row would allow](20261107-authz-agent-adr-0099-filter-as-a-check-of-each-row.md)
 - [authz-agent-ADR-0100: Reject a tenant's candidate snapshot whole when it holds a form the agent cannot evaluate](20261107-authz-agent-adr-0100-forms-the-agent-cannot-evaluate.md)
 - [authz-agent-ADR-0103: Deny every request of a tenant without a published snapshot, and keep readiness on /ready](20261112-authz-agent-adr-0103-tenant-without-a-snapshot.md)
@@ -72,9 +73,11 @@ type, with its condition and its predicates, and grant nothing to its roles with
   that names that operation.
 - **R2** (`translate`). In `check/filter`, the predicates of a simplified policy whose operation is `ALL` give its rows
   for every operation on its resource type, as ADR-0099 states for the predicate of any rule.
-- **R3** (`translate`). A global policy allows its roles every operation on every resource type.
+- **R3** (`translate`). A global policy applies to every operation on every resource type, and allows its roles there.
+  ADR-0098 R11 and ADR-0098 R23 still deny a resource that it allows.
 - **R4** (`translate`). A candidate snapshot that holds a simplified policy with `resourceType: ALL` that is not a
-  global policy is rejected, with an error that names the policy.
+  global policy is rejected, with an error that names the policy. The exception is a policy that only a blank condition
+  or target keeps from being a global policy: ADR-0100 R13 decides it.
 
 ### Justification
 

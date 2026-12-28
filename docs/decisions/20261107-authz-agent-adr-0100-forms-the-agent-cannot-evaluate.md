@@ -56,7 +56,8 @@ a tenant whose policy sets nest deeper than 8 levels.
 - **Policy set that legacy never evaluates**: a policy set for which legacy answers 500 to every request that reaches
   it, whatever its sources answer. These are the sets whose `iterate` has one of these forms:
   1. a `foreach` other than `subject.permissionScope`, as in the parity case `r28reach-foreach-roles`;
-  2. no `combiningAlgorithm`, as in the parity case `d2r46-8e8b10b0bb`;
+  2. no `combiningAlgorithm`, as in the parity case
+     `scope-set-algorithm/one-grant-r1/deny-unless-permit-set-node-without-algorithm`;
   3. a `combiningAlgorithm` that legacy does not know. The PAP of 6.1.6 rejects such data with 400 (the parity case
      `rp46-head-iterate-algorithm-other`), so no golden records the PDP answer, the 500 is inferred, and the form
      reaches the agent only from data that an older PAP stored.
@@ -67,13 +68,15 @@ a tenant whose policy sets nest deeper than 8 levels.
 
   A set that ADR-0090 rule 2 isolates is a fault of the export, not of this kind, and ADR-0098 gives its decision an
   unknown value as well.
+- **Set of simplified policies**: an exported set of the type `SIMPLIFIED` in the shape that the PAP writes for the
+  simplified policies of one resource type.
 - **Pattern that does not compile**: a `MATCH` or `NOT MATCH` pattern whose expression fails either compilation of R9,
   such as `a)|(b` or `(a)\1`.
 
 ### Rules
 
 - **R1** (`snapshot`). A candidate snapshot that holds a form the agent cannot evaluate is rejected whole, and no part
-  of it is published. The candidates of the other tenants are published as usual.
+  of it is published. R15 states the exception for a target. The candidates of the other tenants are published as usual.
 - **R2** (`snapshot`). A rejected candidate snapshot is reported by a `WARN` line and in the `/health` of the internal
   listener, each naming the tenant, the policy set, and the reason.
 - **R3** (`translate`). A form the agent cannot evaluate fails the translation of the candidate snapshot with an error
@@ -84,10 +87,10 @@ a tenant whose policy sets nest deeper than 8 levels.
 - **R5** (`docs`). The documentation of each release lists the forms the agent cannot evaluate.
 - **R6** (`handler`). The `/health` of the public listener returns the status and counts only. It names no tenant, no
   policy set, no reason, and no form.
-- **R7** (`snapshot`). A tenant that keeps its previous snapshot under ADR-0093 R21 because a candidate was rejected,
-  under ADR-0100 R1, under ADR-0090 rule 2, under ADR-0102 R4, or for any other reason, keeps the grants that the
-  rejected candidate revokes. This is a departure that allows more under ADR-0097 R5: legacy evaluates the new policy
-  data and denies where the agent allows.
+- **R7** (`snapshot`). A tenant that keeps its previous snapshot because a pull failed, or under ADR-0093 R21 because a
+  candidate was rejected, under ADR-0100 R1, under ADR-0090 rule 2, under ADR-0102 R4, or for any other reason, keeps
+  the grants that the newer policy data revokes. This is a departure that allows more under ADR-0097 R5: legacy
+  evaluates the new policy data and denies where the agent allows.
 - **R8** (`snapshot`). For each tenant, the agent exports the time it last accepted a snapshot, whether its latest
   candidate was rejected, and the time the first of the current run of rejections arrived. The measurements answer how
   long a tenant has served a snapshot that its policy data has moved past.
@@ -98,8 +101,8 @@ a tenant whose policy sets nest deeper than 8 levels.
   quotes the rest of the pattern, as in Java, and does not fail either compilation.
 - **R10** (`translate`, `snapshot`). A pattern that does not compile isolates one node of the tenant's policy data and
   does not reject the candidate snapshot under R1. The isolated node is:
-  1. the policy, where the pattern is in the target of the policy or in the target or the condition of one of its
-     rules;
+  1. the policy, outside a set of simplified policies, where the pattern is in the target of the policy or in the target
+     or the condition of one of its rules;
   2. the policy set, where the pattern is in the target of the set;
   3. the set of simplified policies, where the pattern is in the condition of one of its policies.
 
@@ -108,7 +111,8 @@ a tenant whose policy sets nest deeper than 8 levels.
   policies are evaluated as usual.
 - **R11** (`snapshot`). A node isolated under R10 is reported by a `WARN` line when a load first brings it and under
   `failures` in the `/health` of the internal listener, each naming the tenant, the policy set, the policy where R10
-  isolates a policy, the pattern, and the error of the compilation. A tenant whose only fault is such a node has its
+  isolates a policy, the pattern, and the error of the compilation. A policy set or a PIP that ADR-0090 rule 2 isolates
+  is reported in the same two places, with its name and the reason. A tenant whose only fault is such a node has its
   candidate snapshot published, and it counts toward readiness under ADR-0093 R19 as any published snapshot does.
 - **R12** (`translate`). The RE2 syntax of R9 gives these departures from legacy. Items 2 and 3 can allow a resource or
   a row that legacy denies, and they are departures that allow more under ADR-0097 R5:
@@ -123,7 +127,8 @@ a tenant whose policy sets nest deeper than 8 levels.
   condition, a `combiningAlgorithm`, an `effect`, a `type`, a `status`, or a `ruleType` isolates one node of the
   tenant's policy data, as R10 does for a pattern that does not compile, and does not reject the candidate snapshot. The
   isolated node is:
-  1. the policy, where the text is one of these fields of the policy or of one of its rules;
+  1. the policy, outside a set of simplified policies, where the text is one of these fields of the policy or of one of
+     its rules;
   2. the policy set, where the text is one of these fields of the set;
   3. the set of simplified policies, where the text is one of these fields of the set or of one of its policies.
 
@@ -147,8 +152,9 @@ a tenant whose policy sets nest deeper than 8 levels.
   ADR-0100 R13, or ADR-0090 rule 2 for a reason other than blank text in its own target, keep their target, except that
   a target that does not parse, or that holds a form the agent refuses or lists as unsupported, becomes `true` and
   matches every request that reaches the node. Such a target does not reject the candidate snapshot under R1. Where
-  legacy answers 400 to every check of the tenant because it cannot parse the target, the agent lets the other nodes
-  decide, and this departure allows more under ADR-0097 R5, as R12 item 2 does.
+  legacy answers 400 to every check of the tenant because it cannot parse the target, or a condition in such a node,
+  which ADR-0090 rule 2 does not reject either, the agent lets the other nodes decide, and this departure allows more
+  under ADR-0097 R5, as R12 item 2 does.
 
 ### Justification
 

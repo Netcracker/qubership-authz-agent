@@ -50,7 +50,8 @@ status of `/health`.
 - **Tenant without a snapshot**: a tenant of the decision for which the agent has no published snapshot, whatever the
   reason. Examples are a tenant that the policy data does not name, a tenant whose every candidate snapshot since the
   start was rejected, and any tenant while no pull since the start has succeeded, because the first is still running or
-  each one failed. It does not matter which pull was the first to name the tenant. A tenant that keeps an earlier
+  each one failed. It does not matter which pull was the first to name the tenant. A tenant that the last successful
+  pull does not name has no published snapshot, also where an earlier pull named it. A tenant that keeps an earlier
   snapshot after a rejected candidate (ADR-0093 R21) has a snapshot. While ADR-0093 R22 answers the requests that need
   the default tenant, that tenant is not a tenant without a snapshot, because the agent cannot yet tell which snapshot
   is its own.
@@ -61,9 +62,9 @@ status of `/health`.
 
 #### The answer
 
-- **R1** (`handler`). A request that passes the checks of ADR-0095, with a body that no rule named in ADR-0095 R22
-  refuses, and whose tenant of the decision is a tenant without a snapshot gets status 200 and a denial of every
-  resource, without waiting for a snapshot:
+- **R1** (`handler`). A request that passes the checks of ADR-0095, with a body that ADR-0095 R22 does not refuse, and
+  whose tenant of the decision is a tenant without a snapshot gets status 200 and a denial of every resource, without
+  waiting for a snapshot:
   1. `check/resource` answers `false`;
   2. `check/resource/bulk` answers an empty list, because it lists the ids of the items it allows;
   3. bulk operations answer empty lists;
@@ -83,7 +84,8 @@ status of `/health`.
 - **R6** (`snapshot`). The `/health` of the internal listener lists each tenant that the policy source names, with
   whether it has a published snapshot. ADR-0100 R2 adds the reason of a rejected candidate.
 - **R7** (`snapshot`). The agent exports the number of tenants that the policy source names and that have no published
-  snapshot. The measurement answers whether some tenant is denied everything at this moment.
+  snapshot. Once a pull has succeeded, the measurement answers whether some tenant that the policy source names is
+  denied everything at this moment; before that, the 503 of R5 does.
 
 ### Justification
 
@@ -124,6 +126,7 @@ Follow-ups:
 
 - When this record is accepted, ADR-0093 gains a line under Related ADRs that names ADR-0093 R16 and ADR-0093 R18 as
   replaced, and ADR-0093 R19 and ADR-0093 R20 name their tenant, a tenant without a snapshot that the policy source
-  names, instead of pointing at ADR-0093 R18.
+  names, instead of pointing at ADR-0093 R18. ADR-0093 R19 also gains its limit: it applies until the agent first
+  becomes ready.
 - The release notes of #205 state that the default `AUTHZ_TENANT_MANAGER_URL` keeps an installation without
   tenant-manager not ready until the variable is set empty.

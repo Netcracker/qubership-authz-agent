@@ -86,19 +86,20 @@ follows five rules.
    (today the PIP request and response extension); that ADR lists them, and they are never inferred. Changing either
    list takes a change to this record. The reader drops an unknown key, as the PAP does, and lists it in
    `Export.Dropped`.
-2. **Legacy invariants are checked once, when the export is read.** A top-level set or a PIP declaration without a
-   usable `tenantId` belongs to no tree and is reported in `Export.Orphans`. A nested element without `tenantId` takes
-   the tenant of its top-level set. Where the export breaks the tenant properties above, the reader isolates the damaged
-   element, and the tenant keeps the rest of its tree. A top-level set that holds an element of another tenant, or whose
-   `policySetId` the tenant has more than once, becomes an isolated set, which holds nothing but the target that
-   ADR-0100 R15 gives it, and whose decision is an unknown value of ADR-0098. A PIP name the tenant declares more than
-   once becomes an isolated declaration, which a condition reads as a failed PIP. Each isolation is listed in
-   `Export.Dropped`. An element the reader cannot read, such as a policy or a set with an unknown combining algorithm
-   that is not blank, fails the tenant's candidate snapshot (`Export.Failed`) and keeps the previous snapshot. A
-   condition or a target that is not blank and does not parse, such as `resource.a ==`, is read into the tree as an
-   unsupported form, which rejects the candidate and keeps the previous snapshot too. Such text does not reject the
-   candidate in an isolated node or in a set that legacy never evaluates, whose targets ADR-0100 R15 decides, or in a
-   top-level set that ADR-0100 R14 drops. An `iterate` whose `foreach` or combining algorithm legacy cannot evaluate is
+2. **Legacy invariants are checked once, when the export is read.** A top-level set that ADR-0100 R14 drops is left out
+   before every check of this rule. A top-level set or a PIP declaration without a usable `tenantId` belongs to no tree
+   and is reported in `Export.Orphans`. A nested element without `tenantId` takes the tenant of its top-level set. Where
+   the export breaks the tenant properties above, the reader isolates the damaged element, and the tenant keeps the rest
+   of its tree. A top-level set that holds an element of another tenant, or whose `policySetId` the tenant has more than
+   once, becomes an isolated set, which holds nothing but the target that ADR-0100 R15 gives it, and whose decision is
+   an unknown value of ADR-0098. A PIP name the tenant declares more than once becomes an isolated declaration, which a
+   condition reads as a failed PIP. Each isolation is listed in `Export.Dropped`. An element the reader cannot read,
+   such as a policy or a set with an unknown combining algorithm that is not blank, or a rule whose effect is not blank
+   and is none of `ALLOW`, `DENY`, `NOT_APPLICABLE`, and `USE_FILTER_CONDITION`, fails the tenant's candidate snapshot
+   (`Export.Failed`) and keeps the previous snapshot. A condition or a target that is not blank and does not parse, such
+   as `resource.a ==`, is read into the tree as an unsupported form, which rejects the candidate and keeps the previous
+   snapshot too. Such text does not reject the candidate in an isolated node or in a set that legacy never evaluates,
+   whose targets ADR-0100 R15 decides. An `iterate` whose `foreach` or combining algorithm legacy cannot evaluate is
    read, and makes its set one that legacy never evaluates, as ADR-0100 defines it. The Rego generator and the evaluator
    rely on these invariants and carry no fallback rule such as "the first declaration wins".
 3. **Text is normalized once, in the reader.** A whole condition equal to `true` or `false`, ignoring ASCII case and
@@ -109,7 +110,7 @@ follows five rules.
    PAP stored it as written.
 4. **The reader carries no semantics.** It keeps values, paths, and absent fields as written. What they mean belongs to
    ADR-0082 for jsonPath, ADR-0083 for values, and the Rego generator for everything else, such as an absent combining
-   algorithm or an effect other than `ALLOW` and `DENY`.
+   algorithm, an absent effect, or the effects `NOT_APPLICABLE` and `USE_FILTER_CONDITION`.
 5. **Every difference from legacy at this boundary is documented.** Where the reader is stricter or narrower than
    legacy, the doc comment of `FromRegular`, or of the tree node the difference produces, states what the reader does
    and what legacy does, and a test pins what the reader does.
