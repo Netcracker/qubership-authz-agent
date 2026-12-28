@@ -249,8 +249,8 @@ func NewPIPLog(log Logger) *PIPLog {
 			Name: "authz_agent_pip_calls_total",
 			Help: "Calls of a PIP, the entitlements service, or the permission scope service, by tenant, PIP, and " +
 				"outcome, to find a source that stopped answering: ok (status 200 with an empty body or one JSON " +
-				"value), status (any other status), body (status 200 with a body that is not JSON, or a permission " +
-				"scope of a shape the agent cannot read), timeout, transport (no connection or a broken response), " +
+				"value), status (any other status), body (status 200 with a body that is not JSON in UTF-8, or a " +
+				"permission scope of a shape the agent cannot read), timeout, transport (no connection or a broken response), " +
 				"too_big (a body over its size limit, an answer over the memory budget of the decision request, " +
 				"or a permission scope with too many policies), redirect (a redirect not followed), " +
 				"no_token (the agent has no token to present), url (no call made, for a url or a value in it the " +
@@ -520,14 +520,14 @@ func (r *PIPLog) status(src source, code int, at httpclient.At) {
 }
 
 // body records a call of src answered by at with status 200
-// and a body that is not one JSON value ([PIPLog.failed]).
+// and a body that is not one JSON value in valid UTF-8 ([PIPLog.failed]).
 func (r *PIPLog) body(src source, at httpclient.At) {
 	if r == nil {
 		return
 	}
 	r.failed(src, outcomeBody, "body "+httpclient.Origin(at.URL), func() string {
-		return src.String() + ": " + at.RequestText(httpclient.ShownURL) + " answered 200 with a body that is not JSON, so the PIP " +
-			"fails; make the service answer JSON, or " + src.serveElsewhere()
+		return src.String() + ": " + at.RequestText(httpclient.ShownURL) + " answered 200 with a body that is not JSON in UTF-8, so " +
+			"the PIP fails; make the service answer JSON in UTF-8, or " + src.serveElsewhere()
 	})
 }
 

@@ -116,9 +116,9 @@ var (
 //
 // The functions depart from the profile seven times:
 //
-//   - A body that is not empty and is not one JSON value, such as an HTML
-//     page or truncated JSON, fails the PIP, where the profile and the
-//     recorded answers read it as a JSON string body, and so a null source.
+//   - A body that is not empty and is not one JSON value in valid UTF-8, such
+//     as an HTML page or truncated JSON, fails the PIP, where the profile and
+//     the recorded answers read it as a JSON string body, and so a null source.
 //   - A url gets a value for ${subject.id} alone, and only a value of the
 //     characters of [urlValueError] ([callURL]); any other placeholder or
 //     value fails the PIP without a call, where the profile calls the url as

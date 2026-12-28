@@ -322,10 +322,10 @@ connection failure, and gives the status of an answer without its body, since a 
 `authz_agent_pip_calls_total` on `/prometheus` counts the calls of a PIP, the entitlements service, and the permission
 scope by `tenant`, `pip`, and `outcome`. Equal calls of one decision request count once, and a call whose decision
 request ended first, cancelled or past its deadline, is not counted. The outcomes are `ok` (status 200 with an empty
-body or one JSON value), `status` (any other status), `body` (status 200 with a body that is not JSON, or a permission
-scope of a shape the agent cannot read), `timeout`, `transport`, `too_big` (a body over the limit of a PIP response, one
-whose estimated memory would exceed the budget of the decision request, or a permission scope with too many
-policies, see [Limits](#limits)), `redirect` (a redirect not followed), `no_token`,
+body or one JSON value), `status` (any other status), `body` (status 200 with a body that is not one JSON value in valid
+UTF-8, or a permission scope of a shape the agent cannot read), `timeout`, `transport`, `too_big` (a body over the limit
+of a PIP response, one whose estimated memory would exceed the budget of the decision request, or a permission scope
+with too many policies, see [Limits](#limits)), `redirect` (a redirect not followed), `no_token`,
 `url` (no call made, see [The url of a PIP](#the-url-of-a-pip)), or `request_attributes` (no call made, because
 `requestAttributes` read a value the agent cannot read, see [The url of a PIP](#the-url-of-a-pip)). Every outcome but
 `ok` fails the source, and the warning for a permission scope names what is at fault.
