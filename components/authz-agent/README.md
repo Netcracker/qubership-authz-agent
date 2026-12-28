@@ -464,6 +464,12 @@ evaluate ([Parts the agent cannot evaluate](#parts-the-agent-cannot-evaluate)), 
 `isolated: policy "p1": the target is blank`. Leave the field out instead to get its default. Issue
 [#406](https://github.com/Netcracker/qubership-authz-agent/issues/406) asks for goldens of legacy's answer.
 
+An isolated node, and a set the legacy service never evaluates, such as one with an `iterate` over anything but
+`subject.permissionScope`, keeps only its target. Nothing else in it rejects the candidate of the tenant: not an unknown
+`effect` or `combiningAlgorithm`, a condition the agent cannot parse, or an `iterate` inside an `iterate`. In a node the
+agent evaluates, each of these rejects the candidate. The exception is
+[the depth of policy sets](#the-depth-of-policy-sets), which counts the sets inside such a node too.
+
 A set of simplified policies for `resourceType: ALL` may hold only global policies: `component` and `operation` are
 `ALL`, and a policy has no predicate and no condition other than `true`. Any other policy in it rejects the candidate of
 the tenant with the reason `simplified policy "r1" has resourceType ALL and is not a global policy: it has a condition`,

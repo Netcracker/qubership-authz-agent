@@ -53,8 +53,8 @@ var forms = []Form{FormJSONPath, FormSyntax, FormNestedIterate, FormNestedSets, 
 // MaxSetDepth is the deepest a set may nest, a top-level set being at depth 1.
 // A tenant with a deeper set is refused whole, for check/resource and
 // check/filter alike (ADR-0100 R14), though the legacy service executes a set
-// at any depth; every set the reader builds counts, a set it does not evaluate
-// and the sets under it included. [FromRegular] reads nothing below a
+// at any depth; a set the agent does not evaluate counts, and so do the sets
+// under it. [FromRegular] reads nothing below a
 // top-level set whose status does not apply or that is isolated for its
 // policySetId or its tenant, so the sets under such a set do not count. The
 // text of a check/filter answer doubles with every two levels whose algorithms
@@ -115,8 +115,8 @@ func (t *Tree) Unsupported() []Finding {
 			out = append(out, Finding{Where: where.text(true), Form: FormNestedSets,
 				Text: Textf("a set at depth %d, deeper than %d", depth, MaxSetDepth)})
 		}
-		if v, ok := s.iterates(); ok && iterating {
-			out = append(out, Finding{Where: where.text(true), Form: FormNestedIterate, Text: Textf("iterate var %s", v)})
+		if s.Iterate != nil && iterating {
+			out = append(out, Finding{Where: where.text(true), Form: FormNestedIterate, Text: Textf("iterate var %s", s.Iterate.Var)})
 		}
 	}, nil)
 	return out
@@ -246,7 +246,7 @@ func (t *Tree) Warnings() []Warning {
 // calls set alone and visits nothing inside it, so no path it passes holds
 // more than MaxSetDepth+1 sets. Under a set with [PolicySet.Isolated] or
 // [PolicySet.AlwaysFails], walk calls set for each set of [PolicySet.Nested]
-// and of the sets in it, and visits no condition or rule.
+// and for the sets in it, which hold no condition or rule.
 func (t *Tree) walk(cond func(where *node, c *Condition), set func(where *node, s *PolicySet, depth int, iterating bool),
 	rule func(where *node, r *Rule)) {
 	visit := func(where *node, c *Condition) {
@@ -262,48 +262,38 @@ func (t *Tree) walk(cond func(where *node, c *Condition), set func(where *node, 
 			visit(group.at(policies[j]).child("condition"), p.Condition)
 		}
 	}
-	// hidden marks a set under an isolated or always-failing one.
-	var visitSet func(here *node, s *PolicySet, depth int, iterating, hidden bool)
-	visitSet = func(here *node, s *PolicySet, depth int, iterating, hidden bool) {
+	var visitSet func(here *node, s *PolicySet, depth int, iterating bool)
+	visitSet = func(here *node, s *PolicySet, depth int, iterating bool) {
 		if set != nil {
 			set(here, s, depth, iterating)
 		}
 		if depth > MaxSetDepth {
 			return
 		}
-		if !hidden {
-			visit(here.child("target"), s.Target)
-			policies := labels(s.Policies, policyLabel)
-			for i, p := range s.Policies {
-				pp := here.at(policies[i])
-				visit(pp.child("target"), p.Target)
-				rules := labels(p.Rules, ruleLabel)
-				for j, r := range p.Rules {
-					rp := pp.at(rules[j])
-					visit(rp.child("target"), r.Target)
-					visit(rp.child("condition"), r.Condition)
-					if rule != nil {
-						rule(rp, r)
-					}
+		visit(here.child("target"), s.Target)
+		policies := labels(s.Policies, policyLabel)
+		for i, p := range s.Policies {
+			pp := here.at(policies[i])
+			visit(pp.child("target"), p.Target)
+			rules := labels(p.Rules, ruleLabel)
+			for j, r := range p.Rules {
+				rp := pp.at(rules[j])
+				visit(rp.child("target"), r.Target)
+				visit(rp.child("condition"), r.Condition)
+				if rule != nil {
+					rule(rp, r)
 				}
 			}
 		}
-		sets := s.Sets
-		if len(s.Nested) > 0 {
-			sets, hidden = s.Nested, true
-		}
-		if hidden && set == nil {
-			return
-		}
-		_, iterates := s.iterates()
+		sets := slices.Concat(s.Sets, s.Nested)
 		children := labels(sets, setLabel)
 		for i, c := range sets {
-			visitSet(here.at(children[i]), c, depth+1, iterating || iterates, hidden)
+			visitSet(here.at(children[i]), c, depth+1, iterating || s.Iterate != nil)
 		}
 	}
 	top := labels(t.Sets, setLabel)
 	for i, s := range t.Sets {
-		visitSet((*node)(nil).at(top[i]), s, 1, false, false)
+		visitSet((*node)(nil).at(top[i]), s, 1, false)
 	}
 }
 

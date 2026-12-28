@@ -1107,6 +1107,33 @@ func TestAPolicyThatReadsThePermissionScopeWithoutAKeyIsIsolated(t *testing.T) {
 	}
 }
 
+// A part of the export that would reject the candidate in an evaluated node
+// leaves the policy other to decide when it stands in a node the agent does
+// not evaluate.
+func TestWhatANodeTheAgentDoesNotEvaluateHoldsLeavesTheTenantServed(t *testing.T) {
+	const other = `{"policyId": "other", "combiningAlgorithm": "DENY_UNLESS_PERMIT", "rules": [{"ruleId": "r", "effect": "ALLOW"}]}`
+	for _, tc := range []struct{ name, members string }{
+		{"an unknown effect in a policy with a blank condition", `"policies": [` + other + `, {"policyId": "p",
+			"rules": [{"ruleId": "r1", "effect": "PERMIT"}, {"ruleId": "r2", "effect": "ALLOW", "condition": ""}]}]`},
+		{"an unknown combiningAlgorithm in a set with a blank target", `"policies": [` + other + `],
+			"policySets": [{"policySetId": "n", "target": "", "policies": [{"policyId": "p", "combiningAlgorithm": "FOO"}]}]`},
+		{"an unknown combiningAlgorithm in a set with an iterate over subject.x", `"policies": [` + other + `],
+			"policySets": [{"policySetId": "n", "iterate": {"foreach": "subject.x"}, "combiningAlgorithm": "FOO"}]`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := pipRegistry(t)
+			loadUnchecked(t, r, "", `{"tenantId": "a", "policySetId": "s-a", "combiningAlgorithm": "PERMIT_OVERRIDES", `+tc.members+`}`)
+			one := readDoc(t, "a", "y", 1)
+			if got, want := decide(t, r, one)[0], (Result{Allowed: true}); got != want {
+				t.Errorf("check = %+v, want %+v", got, want)
+			}
+			if got := filterOfClaims(t, r, one.Claims, "a", "read"); got != allow {
+				t.Errorf("filter = %s, want %s", got, allow)
+			}
+		})
+	}
+}
+
 // Every item of a bulk request that is denied on a failed PIP gives the same
 // reason, which names each PIP whose call failed anywhere in the request,
 // whatever the number of workers and the order they run the items in.

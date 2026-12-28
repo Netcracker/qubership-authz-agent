@@ -181,25 +181,10 @@ type PolicySet struct {
 	Sets     []*PolicySet
 	// Nested holds, for a set with AlwaysFails or Isolated other than a
 	// top-level set isolated for its policySetId or its tenant, the sets the
-	// export nests in it, read as any nested set is and never evaluated, so
-	// that [Tree.Unsupported] counts their depth and their iterates as it does
-	// under a set the agent evaluates. A set in Nested holds no policies.
-	// Empty for any other set.
+	// export nests in it, so that [Tree.Unsupported] counts their depth. A set
+	// in Nested has no field set but its ID and its Sets, which hold the sets
+	// nested in it the same way. Empty for any other set.
 	Nested []*PolicySet
-	// IsolatedIterate is, for an isolated set whose export gives it an
-	// iterate the agent would evaluate, the var that iterate binds, so that
-	// [Tree.Unsupported] reads the set and the sets in Nested as iterating
-	// (see [PolicySet.iterates]). Empty for any other set.
-	IsolatedIterate string
-}
-
-// iterates returns the var of the iterate of s, or of the iterate an
-// isolated s would evaluate, with ok true; ok is false for a set without one.
-func (s *PolicySet) iterates() (v string, ok bool) {
-	if s.Iterate != nil {
-		return s.Iterate.Var, true
-	}
-	return s.IsolatedIterate, s.IsolatedIterate != ""
 }
 
 // Iterate is the iterate of a set: the set is evaluated once per assignment of
@@ -494,8 +479,8 @@ func (c *checker) sets(parent *node, sets []*PolicySet) error {
 	return nil
 }
 
-// nonNilSets returns an error that names the first nil set in sets, in their
-// [PolicySet.Sets], or in their [PolicySet.Nested], under here.
+// nonNilSets returns an error that names the first nil set in sets, or in
+// their [PolicySet.Sets], under here.
 func nonNilSets(here *node, sets []*PolicySet) error {
 	for i, l := range labels(sets, func(s *PolicySet) string {
 		if s == nil {
@@ -507,9 +492,6 @@ func nonNilSets(here *node, sets []*PolicySet) error {
 			return fmt.Errorf("%s: set %d: nil", here.child("nested"), i)
 		}
 		if err := nonNilSets(here.at(l), sets[i].Sets); err != nil {
-			return err
-		}
-		if err := nonNilSets(here.at(l), sets[i].Nested); err != nil {
 			return err
 		}
 	}
@@ -525,9 +507,6 @@ func (c *checker) set(here *node, s *PolicySet) error {
 	}
 	if s.Isolated != "" && (s.AlwaysFails != "" || s.Iterate != nil || len(s.Policies) > 0 || len(s.Sets) > 0) {
 		return fmt.Errorf("%s: an isolated set always fails, has children, or has an iterate", here)
-	}
-	if s.IsolatedIterate != "" && s.Isolated == "" {
-		return fmt.Errorf("%s: a set the agent evaluates has the iterate of an isolated set", here)
 	}
 	if len(s.Nested) > 0 && s.AlwaysFails == "" && s.Isolated == "" {
 		return fmt.Errorf("%s: a set the agent evaluates has nested sets it does not read", here)

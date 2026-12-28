@@ -886,7 +886,7 @@ func TestFromRegularIsolatesAPolicyWithAPatternRegexpRefuses(t *testing.T) {
 				"    target[policy_target]: resourceType EQ \"R\"\n", ruleNote},
 		{"the policy target", `{"policyId": "p1", "name": "N1", "combiningAlgorithm": "PERMIT_UNLESS_DENY",
 			"target": "resource.uri MATCH a)|(b", "rules": [{"ruleId": "r1", "effect": "ALLOW"}]}`,
-			"  policy \"p1\" name=\"N1\" algorithm=PERMIT_UNLESS_DENY\n" + policyIsolated +
+			"  policy \"p1\" name=\"N1\" algorithm=absent\n" + policyIsolated +
 				"    target[policy_target]: TRUE\n", refusedPattern},
 	}
 	for _, tc := range cases {
@@ -1634,68 +1634,6 @@ func TestFromRegularListsQuerydslPredicateAsAnUnknownKey(t *testing.T) {
 	}
 }
 
-// A set the agent does not evaluate for its blank or refused text keeps the
-// iterate it would evaluate: a set with iterate inside a set with iterate is
-// a nested iterate whichever of the two is isolated, or both, as with both
-// evaluated, and a set without iterate under an isolated iterating set is
-// none.
-func TestFromRegularReadsTheIterateOfAnIsolatedSetForANestedIterate(t *testing.T) {
-	t.Parallel()
-
-	const (
-		iterate   = `, "iterate": {"foreach": "subject.permissionScope", "combiningAlgorithm": "DENY_OVERRIDES"}`
-		evaluated = `"combiningAlgorithm": "DENY_OVERRIDES", "target": "resourceType == 'doc'"`
-	)
-	// nested returns the forms and places of the unsupported findings of
-	// tenant t1, whose set s1 with outer and an iterate holds a set s2 with
-	// inner and innerIterate.
-	nested := func(outer, inner, innerIterate string) string {
-		e := fromRegular(t, `[{"policySetId": "s1", "tenantId": "t1", `+outer+iterate+`, "policySets": [
-			{"policySetId": "s2", `+inner+innerIterate+`}]}]`, `[]`)
-		if err, ok := e.Failed["t1"]; ok {
-			t.Fatalf("load of s1 with %s and s2 with %s failed: %v", outer, inner, err)
-		}
-		var out []string
-		for _, f := range tree(t, e, "t1").Unsupported() {
-			out = append(out, f.Where.String()+" "+string(f.Form))
-		}
-		return strings.Join(out, "; ")
-	}
-	want := nested(evaluated, evaluated, iterate)
-	if want != `set "s1" > set "s2" `+string(FormNestedIterate) {
-		t.Fatalf("Unsupported() of the evaluated sets = %s, want a %s at s2", want, FormNestedIterate)
-	}
-	reasons := []struct{ name, fields string }{
-		{"a blank combiningAlgorithm", `"combiningAlgorithm": " ", "target": "resourceType == 'doc'"`},
-		{"a blank target", `"combiningAlgorithm": "DENY_OVERRIDES", "target": " "`},
-		{"a target a pattern regexp refuses", `"combiningAlgorithm": "DENY_OVERRIDES", "target": "resource.uri MATCH a)|(b"`},
-		{"a target with an operand that names no subject attribute",
-			`"combiningAlgorithm": "DENY_OVERRIDES", "target": "subject.x-y == 'v'"`},
-		{"a blank status", evaluated + `, "status": " "`},
-		{"a blank type", evaluated + `, "type": ""`},
-	}
-	for _, reason := range reasons {
-		for _, level := range []struct{ name, outer, inner string }{
-			{"s1", reason.fields, evaluated},
-			{"s2", evaluated, reason.fields},
-			{"s1 and s2", reason.fields, reason.fields},
-		} {
-			t.Run(level.name+" isolated for "+reason.name, func(t *testing.T) {
-				t.Parallel()
-				if got := nested(level.outer, level.inner, iterate); got != want {
-					t.Errorf("Unsupported() = %s\nwant %s, as with both sets evaluated", got, want)
-				}
-			})
-		}
-		t.Run("s2 without iterate under s1 isolated for "+reason.name, func(t *testing.T) {
-			t.Parallel()
-			if got := nested(reason.fields, evaluated, ""); got != "" {
-				t.Errorf("Unsupported() = %s, want none", got)
-			}
-		})
-	}
-}
-
 // The target of an iterating set is read outside its pass, and its policies
 // and nested sets inside it.
 func TestFromRegularBindsThePassInsideTheIteratingSet(t *testing.T) {
@@ -2219,68 +2157,153 @@ func TestFromRegularNotesNothingInsideASetItDoesNotEvaluate(t *testing.T) {
 	}
 }
 
-// A set the agent does not evaluate, for its blank or refused text or for an
-// iterate the legacy service never runs, has its nested policies and sets
-// read as under a set it evaluates: the load of a chain of sets with an
-// invalid node or a set at depth 9 at its bottom answers the same whichever
-// set above is so isolated, top-level or nested.
-func TestFromRegularReadsTheChildrenOfASetItDoesNotEvaluate(t *testing.T) {
+// unevaluatedSets are fields of a set for which the agent does not evaluate
+// it, and evaluatedSet fields for which it does.
+var unevaluatedSets = []struct{ name, fields string }{
+	{"a blank combiningAlgorithm", `"combiningAlgorithm": " ", "target": "resourceType == 'doc'"`},
+	{"a blank target", `"combiningAlgorithm": "DENY_OVERRIDES", "target": " "`},
+	{"a target a pattern regexp refuses", `"combiningAlgorithm": "DENY_OVERRIDES", "target": "resource.uri MATCH a)|(b"`},
+	{"a target with an operand that names no subject attribute",
+		`"combiningAlgorithm": "DENY_OVERRIDES", "target": "subject.x-y == 'v'"`},
+	{"an iterate over subject.x", evaluatedSet + `, "iterate": {"foreach": "subject.x", "combiningAlgorithm": "DENY_OVERRIDES"}`},
+	{"an iterate without a combiningAlgorithm", evaluatedSet + `, "iterate": {"foreach": "subject.permissionScope"}`},
+	{"an iterate whose combiningAlgorithm is FOO",
+		evaluatedSet + `, "iterate": {"foreach": "subject.permissionScope", "combiningAlgorithm": "FOO"}`},
+}
+
+const evaluatedSet = `"combiningAlgorithm": "DENY_OVERRIDES", "target": "resourceType == 'doc'"`
+
+// loadOutcome is why e refuses tenant t1, or "loads".
+func loadOutcome(t *testing.T, e *Export) string {
+	t.Helper()
+	if err, ok := e.Failed["t1"]; ok {
+		return "failed: " + err.Error()
+	}
+	if found := tree(t, e, "t1").Unsupported(); len(found) > 0 {
+		return fmt.Sprintf("unsupported: %v", found)
+	}
+	return "loads"
+}
+
+func TestFromRegularRefusesNothingForWhatASetItDoesNotEvaluateHolds(t *testing.T) {
 	t.Parallel()
 
-	const evaluated = `"combiningAlgorithm": "DENY_OVERRIDES", "target": "resourceType == 'doc'"`
-	reasons := []struct{ name, fields string }{
-		{"a blank combiningAlgorithm", `"combiningAlgorithm": " ", "target": "resourceType == 'doc'"`},
-		{"a blank target", `"combiningAlgorithm": "DENY_OVERRIDES", "target": " "`},
-		{"a target a pattern regexp refuses", `"combiningAlgorithm": "DENY_OVERRIDES", "target": "resource.uri MATCH a)|(b"`},
-		{"a target with an operand that names no subject attribute",
-			`"combiningAlgorithm": "DENY_OVERRIDES", "target": "subject.x-y == 'v'"`},
-		{"an iterate over subject.x", evaluated + `, "iterate": {"foreach": "subject.x", "combiningAlgorithm": "DENY_OVERRIDES"}`},
-		{"an iterate without a combiningAlgorithm", evaluated + `, "iterate": {"foreach": "subject.permissionScope"}`},
+	const iterate = `"iterate": {"foreach": "subject.permissionScope", "combiningAlgorithm": "DENY_OVERRIDES"}`
+	contents := []struct{ name, members string }{
+		{"a policy whose combiningAlgorithm is FOO", `"policies": [{"policyId": "p", "combiningAlgorithm": "FOO"}]`},
+		{"a rule whose effect is PERMIT", `"policies": [{"policyId": "p", "rules": [{"ruleId": "r", "effect": "PERMIT"}]}]`},
+		{"a condition that does not parse",
+			`"policies": [{"policyId": "p", "rules": [{"ruleId": "r", "effect": "ALLOW", "condition": "resource.a =="}]}]`},
+		{"a nested set whose combiningAlgorithm is FOO", `"policySets": [{"policySetId": "n", "combiningAlgorithm": "FOO"}]`},
+		{"an iterate inside an iterate",
+			`"policySets": [{"policySetId": "n", ` + iterate + `, "policySets": [{"policySetId": "m", ` + iterate + `}]}]`},
 	}
-	bottoms := []struct {
-		name  string
-		depth int
-		// policies are the policies of the set at depth.
-		policies string
-	}{
-		{"a policy whose combiningAlgorithm is FOO", 3, `{"policyId": "p", "combiningAlgorithm": "FOO"}`},
-		{"a rule whose effect is PERMIT", 3, `{"policyId": "p", "rules": [{"ruleId": "r", "effect": "PERMIT"}]}`},
-		{"a set at depth 9", MaxSetDepth + 1, `{"policyId": "p", "rules": [{"ruleId": "r", "effect": "ALLOW"}]}`},
+	for _, c := range contents {
+		// load reads a top-level set with fields that holds c, or an evaluated
+		// one that nests such a set.
+		load := func(fields string, nested bool) string {
+			set := `{"policySetId": "s", "tenantId": "t1", ` + fields + `, ` + c.members + `}`
+			if nested {
+				set = `{"policySetId": "outer", "tenantId": "t1", ` + evaluatedSet + `, "policySets": [` + set + `]}`
+			}
+			return loadOutcome(t, fromRegular(t, `[`+set+`]`, `[]`))
+		}
+		for _, nested := range []bool{false, true} {
+			if got := load(evaluatedSet, nested); got == "loads" {
+				t.Errorf("%s in an evaluated set, nested %t: the tenant loads, want it refused", c.name, nested)
+			}
+			for _, u := range unevaluatedSets {
+				t.Run(fmt.Sprintf("%s under %s, nested %t", c.name, u.name, nested), func(t *testing.T) {
+					t.Parallel()
+					if got := load(u.fields, nested); got != "loads" {
+						t.Errorf("tenant %s, want it to load", got)
+					}
+				})
+			}
+		}
 	}
+}
+
+func TestFromRegularKeepsNothingButTheTargetOfANodeItDoesNotEvaluate(t *testing.T) {
+	t.Parallel()
+
+	const iterate = `"iterate": {"foreach": "subject.permissionScope", "combiningAlgorithm": "DENY_OVERRIDES"}`
+	cases := []struct{ name, set, wantDump string }{
+		{"a set with an unknown combiningAlgorithm and a blank status",
+			`"combiningAlgorithm": "FOO", "target": "resourceType == 'doc'", "policySets": [], "status": " "`,
+			`set "s" name="" domain="" algorithm=absent
+  isolated: "the status is blank"
+  target[set_target]: resourceType EQ "doc"
+`},
+		{"a set with an unknown combiningAlgorithm and an iterate over subject.x",
+			`"combiningAlgorithm": "FOO", "target": "resourceType == 'doc'", "iterate": {"foreach": "subject.x"}`,
+			`set "s" name="" domain="" algorithm=absent
+  always fails: "iterate foreach \"subject.x\""
+  target[set_target]: resourceType EQ "doc"
+`},
+		{"an iterating set with a blank status inside an iterating set",
+			iterate + `, "policySets": [{"policySetId": "n", "status": "", ` + iterate + `}, {"policySetId": "m"}]`,
+			`set "s" name="" domain="" algorithm=absent
+  iterate var="iterate1" algorithm=DENY_OVERRIDES
+  set "n" name="" domain="" algorithm=absent
+    isolated: "the status is blank"
+  set "m" name="" domain="" algorithm=absent
+`},
+		{"a policy with an unknown combiningAlgorithm and a blank target",
+			`"policies": [{"policyId": "p", "combiningAlgorithm": "FOO", "target": ""}]`,
+			`set "s" name="" domain="" algorithm=absent
+  policy "p" name="" algorithm=absent
+    isolated: "the target is blank"
+    target[policy_target]: TRUE
+`},
+		{"a policy with an unknown effect in the rule before the one with a blank condition",
+			`"policies": [{"policyId": "p", "target": "resourceType == 'doc'", "rules": [
+				{"ruleId": "r1", "effect": "PERMIT"}, {"ruleId": "r2", "effect": "ALLOW", "condition": " "}]}]`,
+			`set "s" name="" domain="" algorithm=absent
+  policy "p" name="" algorithm=absent
+    isolated: "rule \"r2\": the condition is blank"
+    target[policy_target]: resourceType EQ "doc"
+`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			e := fromRegular(t, `[{"policySetId": "s", "tenantId": "t1", `+tc.set+`}]`, `[]`)
+			if got := loadOutcome(t, e); got != "loads" {
+				t.Fatalf("tenant %s, want it to load", got)
+			}
+			if got := tree(t, e, "t1").Dump(); got != tc.wantDump {
+				t.Errorf("Dump() =\n%s\nwant\n%s", got, tc.wantDump)
+			}
+		})
+	}
+}
+
+func TestFromRegularCountsTheDepthOfTheSetsUnderASetItDoesNotEvaluate(t *testing.T) {
+	t.Parallel()
+
 	// chain returns the sets s1 to s<depth> of tenant t1, each nested in the
-	// one before, with the members fields in the set at level and policies in
-	// the last.
-	chain := func(depth, level int, fields, policies string) string {
+	// one before, with the members fields in the set at level.
+	chain := func(depth, level int, fields string) string {
 		var b strings.Builder
 		for i := 1; i <= depth; i++ {
-			f := evaluated
+			f := evaluatedSet
 			if i == level {
 				f = fields
 			}
 			fmt.Fprintf(&b, `{"policySetId": "s%d", "tenantId": "t1", %s, "policySets": [`, i, f)
 		}
-		b.WriteString(`], "policies": [` + policies + `]}`)
-		b.WriteString(strings.Repeat(`]}`, depth-1))
-		return `[` + b.String() + `]`
+		return `[` + b.String() + strings.Repeat(`]}`, depth) + `]`
 	}
-	// outcome is the failure of tenant t1, or its unsupported forms.
-	outcome := func(e *Export) string {
-		if err, ok := e.Failed["t1"]; ok {
-			return "failed: " + err.Error()
-		}
-		return fmt.Sprintf("unsupported: %v", tree(t, e, "t1").Unsupported())
-	}
-	for _, bottom := range bottoms {
+	const deep = `unsupported: [{set "s1" > set "s2" > set "s3" > set "s4" > set "s5" > set "s6" > set "s7" > set "s8" > set "s9" ` +
+		`nested-sets a set at depth 9, deeper than 8}]`
+	for _, u := range unevaluatedSets {
 		for level := 1; level <= 2; level++ {
-			want := outcome(fromRegular(t, chain(bottom.depth, level, evaluated, bottom.policies), `[]`))
-			if want == "unsupported: []" {
-				t.Fatalf("%s: the load with no set isolated accepts the tenant", bottom.name)
-			}
-			for _, reason := range reasons {
-				t.Run(fmt.Sprintf("%s under %s at depth %d", bottom.name, reason.name, level), func(t *testing.T) {
+			for depth, want := range map[int]string{MaxSetDepth: "loads", MaxSetDepth + 1: deep} {
+				t.Run(fmt.Sprintf("%d sets, %s at depth %d", depth, u.name, level), func(t *testing.T) {
 					t.Parallel()
-					if got := outcome(fromRegular(t, chain(bottom.depth, level, reason.fields, bottom.policies), `[]`)); got != want {
-						t.Errorf("load = %s\nwant %s, as with no set isolated", got, want)
+					if got := loadOutcome(t, fromRegular(t, chain(depth, level, u.fields), `[]`)); got != want {
+						t.Errorf("tenant %s\nwant %s", got, want)
 					}
 				})
 			}

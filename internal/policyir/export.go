@@ -139,13 +139,15 @@ func (e *ElementError) Unwrap() error { return e.Err }
 // and the tenant's other nodes decide. The same field left out of the export is
 // not blank: an absent algorithm or effect is read as [AlgorithmAbsent] or
 // [EffectAbsent], an absent type or ruleType as neither SIMPLIFIED nor
-// APPLICABLE_FOR_FRONTEND, and an absent status applies. A node isolated by its
-// own target gets the target true. So does a set or a policy the agent does not
-// evaluate for another reason, isolated or with [PolicySet.AlwaysFails], whose
-// target holds a form [Tree.Unsupported] would list or a condition form the
-// reader refuses. The tree keeps any other target of such a node, and the
-// generator makes the target true where it does not translate it. Each
-// isolation is listed in [Export.Dropped].
+// APPLICABLE_FOR_FRONTEND, and an absent status applies. A set or a policy the
+// agent does not evaluate, isolated or with [PolicySet.AlwaysFails], keeps
+// nothing but its names and its target, so an unknown algorithm or effect or a
+// form [Tree.Unsupported] would list fails no tenant in it; only the depth of
+// the sets nested in it still counts. Its target becomes true where it is
+// blank, holds such a form, or holds a condition form the reader refuses. The
+// tree keeps any other target of such a node, and the generator makes the
+// target true where it does not translate it. Each isolation is listed in
+// [Export.Dropped].
 //
 // Every top-level set applies except one whose status is INACTIVE, DRAFT, or
 // ARCHIVED, whatever its type; a nested set applies in any status. A
@@ -793,17 +795,14 @@ type setBuilder struct {
 	// nested counts the sets above the set being built, 0 for a top-level
 	// set.
 	nested int
-	// quiet marks a set under an isolated or always-failing one, which the
-	// builder reads for its errors and its depth and notes nothing of.
-	quiet bool
 }
 
 // isolate records that the builder isolates the node at n, nil for the
-// top-level set, for the reason why. Nothing is recorded under an isolated or
-// always-failing set, or inside a set deeper than [MaxSetDepth], which
-// refuses its tenant whole; a note so names at most MaxSetDepth sets.
+// top-level set, for the reason why. Nothing is recorded inside a set deeper
+// than [MaxSetDepth], which refuses its tenant whole; a note so names at most
+// MaxSetDepth sets.
 func (b setBuilder) isolate(n *node, why string) {
-	if b.quiet || b.nested >= MaxSetDepth {
+	if b.nested >= MaxSetDepth {
 		return
 	}
 	where := n.join(true, ": ")
@@ -937,54 +936,43 @@ func isolatedSet(raw json.RawMessage, reason string) (*PolicySet, error) {
 }
 
 // set builds s. iterVar is the var of the innermost iterate around s, which
-// its own target reads; its children read the var of its own iterate. A set
-// that is isolated or always fails has its policies and nested sets read all
-// the same, so an error in them fails the load as it does under any other
-// set, and keeps its nested sets in [PolicySet.Nested].
+// its own target reads; its children read the var of its own iterate. Of a set
+// that is isolated or always fails, set reads nothing but its names, its
+// target, and the sets nested in it, which count toward [MaxSetDepth], so
+// nothing else in it is an error (ADR-0100 R15).
 func (b setBuilder) set(s *exportSet, iterVar string) (*PolicySet, error) {
+	ps := &PolicySet{
+		ID: s.PolicySetID, Name: s.Name, Domain: s.Domain, ExternalID: s.ExternalID,
+		Target: condition(s.Target, PlaceSetTarget, iterVar),
+	}
+	ps.Isolated = ConditionRefused(ps.Target)
+	if ps.Isolated == "" {
+		ps.Isolated = blankOf(s)
+	}
+	if ps.Isolated != "" {
+		b.isolate(b.at, ps.Isolated)
+	} else {
+		ps.AlwaysFails = iterateFails(s.Iterate)
+	}
+	if ps.Isolated != "" || ps.AlwaysFails != "" {
+		ps.Target = isolatedTarget(ps.Target, PlaceSetTarget)
+		ps.Nested = nestedSets(s.PolicySets)
+		return ps, nil
+	}
 	alg, err := algorithmOf(textOf(s.CombiningAlgorithm))
 	if err != nil {
 		return nil, err
 	}
-	ps := &PolicySet{
-		ID: s.PolicySetID, Name: s.Name, Domain: s.Domain, ExternalID: s.ExternalID, Algorithm: alg,
-		Target: condition(s.Target, PlaceSetTarget, iterVar),
-	}
-	why := ConditionRefused(ps.Target)
-	if why != "" {
-		ps.Target = trueCondition(PlaceSetTarget)
-	} else {
-		why = blankOf(s)
-	}
-	// cb builds the children of s. Under a set the agent does not evaluate,
-	// it counts the iterates apart, so the vars of the evaluated iterates
-	// after s are numbered as if s held none.
-	cb := b
-	if why != "" {
-		cb.quiet, cb.vars = true, new(int)
-	}
+	ps.Algorithm = alg
 	inner := iterVar
-	if it := s.Iterate; it != nil {
-		ia, err := algorithmOf(it.CombiningAlgorithm)
-		switch {
-		case it.Foreach != "subject.permissionScope":
-			ps.AlwaysFails = fmt.Sprintf("iterate foreach %s", quoted(it.Foreach))
-		case it.CombiningAlgorithm == "":
-			ps.AlwaysFails = "iterate without a combiningAlgorithm"
-		case err != nil:
-			ps.AlwaysFails = "iterate " + middle(err.Error(), maxExcerpt)
-		default:
-			*cb.vars++
-			inner = fmt.Sprintf("iterate%d", *cb.vars)
-			ps.Iterate = &Iterate{Var: inner, Algorithm: ia}
-		}
-		if ps.AlwaysFails != "" {
-			cb.quiet, cb.vars = true, new(int)
-		}
+	if s.Iterate != nil {
+		*b.vars++
+		inner = fmt.Sprintf("iterate%d", *b.vars)
+		ps.Iterate = &Iterate{Var: inner, Algorithm: Algorithm(s.Iterate.CombiningAlgorithm)}
 	}
 	policies := labels(s.Policies, func(p exportPolicy) string { return "policy " + quoted(p.PolicyID) })
 	for i := range s.Policies {
-		p, err := cb.policy(cb.at.at(policies[i]), &s.Policies[i], inner)
+		p, err := b.policy(b.at.at(policies[i]), &s.Policies[i], inner)
 		if err != nil {
 			return nil, within("policy "+quoted(s.Policies[i].PolicyID), err)
 		}
@@ -992,31 +980,42 @@ func (b setBuilder) set(s *exportSet, iterVar string) (*PolicySet, error) {
 	}
 	sets := labels(s.PolicySets, func(k exportSet) string { return "policy set " + quoted(k.PolicySetID) })
 	for i := range s.PolicySets {
-		kb := cb
-		kb.at, kb.nested = cb.at.at(sets[i]), cb.nested+1
+		kb := b
+		kb.at, kb.nested = b.at.at(sets[i]), b.nested+1
 		k, err := kb.set(&s.PolicySets[i], inner)
 		if err != nil {
 			return nil, within("policy set "+quoted(s.PolicySets[i].PolicySetID), err)
 		}
 		ps.Sets = append(ps.Sets, k)
 	}
-	if b.quiet {
-		ps.Policies = nil
-	}
-	if why == "" && ps.AlwaysFails == "" {
-		return ps, nil
-	}
-	ps.Nested = ps.Sets
-	ps.Target = isolatedTarget(ps.Target, PlaceSetTarget)
-	if why != "" && ps.Iterate != nil {
-		ps.IsolatedIterate = ps.Iterate.Var
-	}
-	ps.Iterate, ps.Policies, ps.Sets = nil, nil, nil
-	if why != "" {
-		b.isolate(b.at, why)
-		ps.Isolated, ps.AlwaysFails = why, ""
-	}
 	return ps, nil
+}
+
+// iterateFails returns the reason the legacy service never evaluates a set
+// with the iterate it, or "" when it evaluates one or it is nil.
+func iterateFails(it *exportIterate) string {
+	if it == nil {
+		return ""
+	}
+	if it.Foreach != "subject.permissionScope" {
+		return fmt.Sprintf("iterate foreach %s", quoted(it.Foreach))
+	}
+	if it.CombiningAlgorithm == "" {
+		return "iterate without a combiningAlgorithm"
+	}
+	if _, err := algorithmOf(it.CombiningAlgorithm); err != nil {
+		return "iterate " + middle(err.Error(), maxExcerpt)
+	}
+	return ""
+}
+
+// nestedSets returns sets as [PolicySet.Nested] holds them.
+func nestedSets(sets []exportSet) []*PolicySet {
+	var out []*PolicySet
+	for i := range sets {
+		out = append(out, &PolicySet{ID: sets[i].PolicySetID, Sets: nestedSets(sets[i].PolicySets)})
+	}
+	return out
 }
 
 // nodeError is an error inside a policy or a nested set. labels name the nodes
@@ -1051,57 +1050,54 @@ func within(label string, err error) error {
 	return &nodeError{labels: []string{label}, err: err}
 }
 
-// policy builds p, which stands at the node at.
+// policy builds p, which stands at the node at. Of an isolated policy it reads
+// nothing but its names and its target, as [setBuilder.set] does of a set.
 func (b setBuilder) policy(at *node, p *exportPolicy, iterVar string) (*Policy, error) {
-	alg, err := algorithmOf(textOf(p.CombiningAlgorithm))
-	if err != nil {
-		return nil, err
+	out := &Policy{ID: p.PolicyID, Name: p.Name, Target: condition(p.Target, PlacePolicyTarget, iterVar)}
+	why := ConditionRefused(out.Target)
+	if why == "" {
+		why = blankOf(p)
 	}
-	out := &Policy{
-		ID: p.PolicyID, Name: p.Name, Algorithm: alg,
-		Target: condition(p.Target, PlacePolicyTarget, iterVar),
-	}
+	var rules []*Rule
 	for i := range p.Rules {
 		r := &p.Rules[i]
-		effect := Effect(textOf(r.Effect))
-		if !slices.Contains(effects, effect) {
-			return nil, fmt.Errorf("rule %s: effect %s unknown; %s", quoted(r.RuleID), quoted(string(effect)),
-				expected(effects))
-		}
-		preds := predicates(r)
-		out.Rules = append(out.Rules, &Rule{
-			ID: r.RuleID, Name: r.Name, Effect: effect,
+		rules = append(rules, &Rule{
+			ID: r.RuleID, Name: r.Name, Effect: Effect(textOf(r.Effect)),
 			Frontend:   textOf(r.RuleType) == ruleTypeFrontend,
 			Target:     condition(r.Target, PlaceRuleTarget, iterVar),
 			Condition:  condition(r.Condition, PlaceRuleCondition, iterVar),
-			Predicates: preds,
+			Predicates: predicates(r),
 		})
 	}
-	why := ConditionRefused(out.Target)
-	target := out.Target
-	if why != "" {
-		target = trueCondition(PlacePolicyTarget)
-	} else {
-		why = blankOf(p)
-	}
-	rules := labels(out.Rules, ruleLabel)
-	for i := 0; why == "" && i < len(out.Rules); i++ {
-		w := ConditionRefused(out.Rules[i].Target)
+	names := labels(rules, ruleLabel)
+	for i := 0; why == "" && i < len(rules); i++ {
+		w := ConditionRefused(rules[i].Target)
 		if w == "" {
-			w = ConditionRefused(out.Rules[i].Condition)
+			w = ConditionRefused(rules[i].Condition)
 		}
 		if w == "" {
 			w = blankOf(&p.Rules[i])
 		}
 		if w != "" {
-			why = rules[i].String() + ": " + w
+			why = names[i].String() + ": " + w
 		}
 	}
 	if why != "" {
 		b.isolate(at, why)
-		return &Policy{ID: out.ID, Name: out.Name, Algorithm: out.Algorithm,
-			Target: isolatedTarget(target, PlacePolicyTarget), Isolated: why}, nil
+		out.Target, out.Isolated = isolatedTarget(out.Target, PlacePolicyTarget), why
+		return out, nil
 	}
+	alg, err := algorithmOf(textOf(p.CombiningAlgorithm))
+	if err != nil {
+		return nil, err
+	}
+	for _, r := range rules {
+		if !slices.Contains(effects, r.Effect) {
+			return nil, fmt.Errorf("rule %s: effect %s unknown; %s", quoted(r.ID), quoted(string(r.Effect)),
+				expected(effects))
+		}
+	}
+	out.Algorithm, out.Rules = alg, rules
 	return out, nil
 }
 
