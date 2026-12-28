@@ -27,10 +27,10 @@ import (
 // the subject alone, and no value for any other placeholder. In
 // requestAttributes a HEADER PIP of that name puts in the text of its
 // header, as the specification's lookup_placeholder reads it under
-// request_attr_local_raw=HEADER, a TOKEN PIP gives way to the subject's own
-// attribute, and a PIP of any other kind keeps the call from being made
-// (ADR-0098 R20). subject.permissions is no attribute that requestAttributes
-// read, so a TOKEN PIP of that name puts in its claim.
+// request_attr_local_raw=HEADER, and a PIP of any other kind gives way to the
+// subject's own attribute (ADR-0098 R20). subject.permissions is no attribute
+// that requestAttributes read, so a TOKEN PIP of that name puts in its claim,
+// and a PIP of another kind keeps the call from being made.
 func TestAPIPNamedLikeABuiltInSubjectAttributeDoesNotStandForIt(t *testing.T) {
 	builtin := map[string]string{
 		"id": `"u1"`, "name": `"n1"`, "type": `"t1"`, "serviceAccount": `"sa1"`, "roles": `["r1"]`,
@@ -71,7 +71,7 @@ func TestAPIPNamedLikeABuiltInSubjectAttributeDoesNotStandForIt(t *testing.T) {
 				}
 				decl := `{"name": "subject.g", "pipType": "GENERAL", "url": "http://g",
 					"requestAttributes": {"u": "${` + name + `}"}}, ` + pip
-				if kind != "HEADER" && kind != "TOKEN" {
+				if attr == "permissions" && kind != "HEADER" && kind != "TOKEN" {
 					checkPIPCases(t, decl, req, []pipCase{{name: "no call", response: answer, state: "ERROR"}})
 					return
 				}

@@ -173,8 +173,7 @@ func TestARequestIsDecidedWhereNoCallSendsItsValueOverALimit(t *testing.T) {
 		{carried{name: "a policy for another resource type", pips: fmt.Sprintf(sends, `"${subject.t}"`) + claimT, claims: longT,
 			policySet: strings.Replace(set("a", "subject.g CONTAINS 'y'"), "'doc'", "'other'", 1)}, nil},
 		{carried{name: "a PIP that only a predicate reads", pips: fmt.Sprintf(sends, `"${subject.t}"`) + claimT, claims: longT,
-			policySet: strings.Replace(set("a", "true"), `"effect": "ALLOW"`, `"effect": "ALLOW", "rsqlPredicate": "a=in=(${subject.g})"`, 1)},
-			[]string{`{"requestAttributes":{"p":"` + long + `"}}`}},
+			policySet: strings.Replace(set("a", "true"), `"effect": "ALLOW"`, `"effect": "ALLOW", "rsqlPredicate": "a=in=(${subject.g})"`, 1)}, nil},
 		{carried{name: "a placeholder inside a longer text", pips: fmt.Sprintf(sends, `"to ${subject.t}"`) + claimT, claims: longT},
 			slices.Repeat([]string{`{"requestAttributes":{"p":"to ${subject.t}"}}`}, 3)},
 		{carried{name: "a resource that goes in as null", pips: fmt.Sprintf(sends, `"${resource}"`), resource: `{"b": "` + long + `"}`},
@@ -189,6 +188,35 @@ func TestARequestIsDecidedWhereNoCallSendsItsValueOverALimit(t *testing.T) {
 			}
 			if !slices.Equal(calls, tc.calls) {
 				t.Errorf("calls = %d with bodies %.200q, want %d with %.200q", len(calls), calls, len(tc.calls), tc.calls)
+			}
+		})
+	}
+}
+
+// A predicate is neither a condition nor a target, so a value over a limit that
+// the call of its PIP would send fails the PIP and not the request.
+func TestAFilterDeniesOverAValueOverALimitThatThePIPOfAPredicateTakes(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		bytes int
+		want  string
+		calls int
+	}{
+		{"a claim of 65536 bytes", 65536, condition("rsqlFilterCondition", `a=in=("y")`), 1},
+		{"a claim of 65537 bytes", 65537, deny, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tr := &bodies{}
+			r := refusedRegistry(t, tr)
+			load(t, r, fmt.Sprintf(sends, `"${subject.t}"`)+claimT,
+				strings.Replace(set("a", "true"), `"effect": "ALLOW"`, `"effect": "ALLOW", "rsqlPredicate": "a=in=(${subject.g})"`, 1))
+			claims := mustObject(t, `{"sub": "u1", "t": "`+strings.Repeat("x", tc.bytes)+`"}`).(*jsonvalue.Object)
+
+			if got := filterOfClaims(t, r, claims, "a", "read"); got != tc.want {
+				t.Errorf("Filter = %s, want %s", got, tc.want)
+			}
+			if len(tr.got) != tc.calls {
+				t.Errorf("calls of subject.g = %d, want %d", len(tr.got), tc.calls)
 			}
 		})
 	}

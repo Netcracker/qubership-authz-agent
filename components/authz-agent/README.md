@@ -252,8 +252,8 @@ that the agent cannot read, the agent makes no call and the PIP fails, instead o
 - a `defaultValue` of a HEADER or TOKEN PIP over a [value limit](#the-limits-on-the-size-of-a-value), on a request that
   needs the default;
 - a PIP with two declarations that differ, which `/health` lists as `isolated: declared 2 times`. One named like a
-  built-in attribute of the subject, such as `subject.id`, does not count where every declaration of it is a TOKEN PIP,
-  since `requestAttributes` then read the attribute;
+  built-in attribute of the subject, such as `subject.id`, counts only where a declaration of it is a HEADER PIP, since
+  `requestAttributes` otherwise read the attribute;
 - a `${subject.…}` placeholder that is a whole value, such as `{"a": "${subject.inner}"}`, and names anything but
   `subject.id`, `subject.name`, `subject.type`, `subject.roles`, `subject.scopes`, `subject.serviceAccount`,
   `subject.isM2M`, or a HEADER or TOKEN PIP that the tenant declares. That covers `${subject.permissions}`,
@@ -874,7 +874,8 @@ compares, where a source that a condition or a target reads takes it: a value th
 sends in `requestAttributes`, in the `url`, or in a header that its `headers` list; the `subject.id` in the call of the
 entitlements or the permission scope service; and an attribute that a key of the MAPPING tables names. The agent answers
 before it calls any source. A value that no call sends does not count, such as one of a PIP that the agent does not call
-for an anonymous subject.
+for an anonymous subject. A PIP that only a predicate of `check/filter` reads does not refuse the request either: it
+fails without a call, and the answer is `DENY`.
 The `message` of the response names the operand, as in:
 
 ```text

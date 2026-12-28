@@ -291,9 +291,16 @@ func tokenChar(c byte) bool {
 		strings.IndexByte("!#$%&'*+-.^_`|~", c) >= 0
 }
 
-// pipCall returns the q of the PIP of r on req ([pipRequest.term]).
+// pipCall returns the q of the PIP of r, which a predicate of check/filter
+// reads, on req: that of [pipRequest.term], or ERROR for a call that would send
+// a value over a limit ([pipRequest.tooBig]). Such a value fails the source
+// alone (ADR-0098 R20), since no condition or target reads it.
 func pipCall(r *Ref, req *Request) *ast.Term {
-	return readPIPRequest(r, req).withResource(req.Body).term(req)
+	p := readPIPRequest(r, req).withResource(req.Body)
+	if _, err := p.tooBig(); err != nil {
+		return stateCall(r.pip.Name, spectables.StateError)
+	}
+	return p.term(req)
 }
 
 // pipRequest holds what a request gives the call of a GENERAL or FILTERED PIP.
@@ -1015,19 +1022,11 @@ func (ph bodyFit) resource(b Body) Resolved {
 // attrPIP returns the PIP that the placeholder expr of requestAttributes
 // names, and false where the tenant declares none under that name. The PIP may
 // be isolated ([policyir.PIP.Isolated]). A PIP named like one of [bodyAttrs] is
-// not named where every declaration of it is a TOKEN PIP: the specification's
-// lookup_placeholder reads that name from the subject (resolve_subject), as a
-// condition does.
+// named only where a declaration of it is a HEADER PIP: otherwise the
+// placeholder reads the attribute (ADR-0098 R20).
 func attrPIP(expr string, pips func(string) (*policyir.PIP, bool)) (*policyir.PIP, bool) {
 	p, ok := pips(expr)
-	if !ok {
-		return nil, false
-	}
-	types := p.IsolatedTypes
-	if p.Isolated == "" {
-		types = []policyir.PIPType{p.Type}
-	}
-	if bodyAttrs[expr] && !slices.ContainsFunc(types, func(t policyir.PIPType) bool { return t != policyir.PIPToken }) {
+	if !ok || bodyAttrs[expr] && !p.MayBe(policyir.PIPHeader) {
 		return nil, false
 	}
 	return p, true
