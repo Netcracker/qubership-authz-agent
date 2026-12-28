@@ -40,7 +40,8 @@ import (
 // rule.
 //
 // The answer is a of the root, the union of the top-level nodes' a: empty is
-// DENY, all rows ALLOW, anything else USE_FILTER_CONDITION with its text.
+// DENY, all rows ALLOW, anything else USE_FILTER_CONDITION with its text, or
+// DENY where a dialect that an ALLOW rule declares would have none.
 // Where the condition of a rule that applies is unknown on some row because a
 // value it reads failed, the check denies that resource whole, whatever the
 // algorithms give: a veto. The vetoes are collected by a walk of their own
@@ -68,6 +69,73 @@ type rows struct {
 	// allowed marks the rows a node does not deny because it allows them. An AND
 	// writes them before the negations of its siblings.
 	allowed bool
+	// lacks holds, by the index of [outputs], a DENY rule for a dialect in which
+	// the rows have no text, nil for none. The rows get a text there once the
+	// DENY rules without a predicate in the dialect, the held one among them,
+	// have one.
+	lacks lackingRules
+}
+
+// lackingRules holds, by the index of [outputs], a DENY rule that has no
+// predicate in the dialect.
+type lackingRules [len(outputs)]*fnode
+
+// obstacles gathers the lacks of an intersection from its operands without a
+// text. The intersection has a text only where every operand does, so one
+// operand that no predicate of a DENY rule would give a text leaves the
+// dialect without a rule.
+type obstacles struct {
+	first lackingRules
+	// other marks the dialects with such an operand.
+	other [len(outputs)]bool
+}
+
+// add counts an operand without a text in the dialect at index i, whose lacks
+// hold r there.
+func (o *obstacles) add(i int, r *fnode) {
+	switch {
+	case r == nil:
+		o.other[i], o.first[i] = true, nil
+	case o.first[i] == nil && !o.other[i]:
+		o.first[i] = r
+	}
+}
+
+// canWrite reports whether x has a text in d or needs none.
+func (x rows) canWrite(d policyir.Dialect) bool {
+	return x.kind == rowsAll || slices.ContainsFunc(x.groups, func(g *fexpr) bool { return g.canWrite(d) })
+}
+
+// orLacks sets the lacks of x, the union of xs: a text of one of them is a
+// text of x, so one rule is enough.
+func (x rows) orLacks(xs ...rows) rows {
+	x.lacks = lackingRules{}
+	for i, d := range outputs {
+		if x.canWrite(d) {
+			continue
+		}
+		for _, y := range xs {
+			if x.lacks[i] == nil {
+				x.lacks[i] = y.lacks[i]
+			}
+		}
+	}
+	return x
+}
+
+// andLacks sets the lacks of x, the intersection of xs, as [obstacles] gives
+// them.
+func (x rows) andLacks(xs ...rows) rows {
+	var o obstacles
+	for i, d := range outputs {
+		for _, y := range xs {
+			if !y.canWrite(d) {
+				o.add(i, y.lacks[i])
+			}
+		}
+	}
+	x.lacks = o.first
+	return x
 }
 
 // pair is what a node guarantees on the rows: a, those it allows, and n, those
@@ -106,9 +174,9 @@ func unionRows(xs ...rows) rows {
 		gs = append(gs, x.groups...)
 	}
 	if len(gs) == 0 {
-		return none
+		return none.orLacks(xs...)
 	}
-	return rows{kind: rowsSome, groups: distinct(gs)}
+	return rows{kind: rowsSome, groups: distinct(gs)}.orLacks(xs...)
 }
 
 // intersectRows is the intersection of xs, as one AND. Its cost follows the
@@ -119,7 +187,7 @@ func intersectRows(xs ...rows) rows {
 	for _, x := range xs {
 		switch {
 		case x.kind == rowsNone:
-			return none
+			return none.andLacks(xs...)
 		case x.kind == rowsAll:
 			continue
 		case x.allowed:
@@ -132,7 +200,7 @@ func intersectRows(xs ...rows) rows {
 	if parts = append(first, parts...); len(parts) < 2 {
 		return last
 	}
-	return rows{kind: rowsSome, groups: []*fexpr{andOf(parts)}, allowed: len(first) > 0}
+	return rows{kind: rowsSome, groups: []*fexpr{andOf(parts)}, allowed: len(first) > 0}.andLacks(xs...)
 }
 
 // filterEval holds what one evaluation of the filter reads.
@@ -148,6 +216,11 @@ type filterEval struct {
 	sub    *substituter
 	// belowUnknown is set while a node whose target is unknown is evaluated.
 	belowUnknown bool
+	// declared marks, by the index of [outputs], the dialects in which an ALLOW
+	// rule of a set that gives rows, under no target that is unknown, has a
+	// predicate. A simplified policy needs no mark: its rows are part of the
+	// answer in every dialect of its predicate.
+	declared [len(outputs)]bool
 	// once holds the pair of each node marked [fnode.passFree], from the
 	// first pass that evaluated it. Later passes reuse the pair.
 	once map[*fnode]pair
@@ -595,6 +668,7 @@ func (e *filterEval) policy(n *fnode, pass int, prefix string) (pair, error) {
 	case len(acc.deny) > 0:
 		kept = rows{kind: rowsSome, groups: []*fexpr{andOf(negations(acc.deny))}}
 	}
+	kept.lacks = acc.kept.first
 	return e.combine(n.alg, []pair{{a: a, n: kept}}), nil
 }
 
@@ -633,6 +707,32 @@ func (e *filterEval) passFreeKids(n *fnode, pass int, prefix string) (pair, erro
 type ruleRows struct {
 	allow, deny       []*fexpr
 	allowAll, denyAll bool
+	// kept gathers the lacks of the rows that the DENY rules leave.
+	kept obstacles
+}
+
+// denyEvery adds a DENY rule that denies every row or rows the filter cannot
+// name. r is the rule where it denies them for want of a predicate, and nil
+// otherwise.
+func (acc *ruleRows) denyEvery(r *fnode) {
+	acc.denyAll = true
+	for i := range outputs {
+		acc.kept.add(i, r)
+	}
+}
+
+// denyRows adds the DENY rule r, which denies the rows of term.
+func (acc *ruleRows) denyRows(r *fnode, term *fexpr) {
+	acc.deny = append(acc.deny, term)
+	for i, d := range outputs {
+		switch {
+		case !r.tmpl.hasDialect(d, false):
+			acc.kept.add(i, r)
+		case !r.tmpl.hasDialect(d, true):
+			// the dialect cannot write the negation of the predicate
+			acc.kept.add(i, nil)
+		}
+	}
 }
 
 // rule adds to acc what rule r gives in pass.
@@ -650,19 +750,23 @@ func (e *filterEval) rule(r *fnode, pass int, prefix string, acc *ruleRows) erro
 		if r.effect != "DENY" || c.v == 0 && c.unknown == rowsFalse {
 			return nil
 		}
-		if c.unknown != rowsFalse || r.tmpl == nil {
-			acc.denyAll = true
+		if c.unknown != rowsFalse {
+			acc.denyEvery(nil)
+			return nil
+		}
+		if r.tmpl == nil {
+			acc.denyEvery(r)
 			return nil
 		}
 		err := e.sub.check(r.tmpl, pass)
 		switch {
 		case errors.Is(err, errDenyAll):
 			// the rule's own target is unknown (ADR-0099 R6)
-			acc.denyAll = true
+			acc.denyEvery(nil)
 		case err != nil:
 			return err
 		default:
-			acc.deny = append(acc.deny, e.sub.term(r.tmpl, prefix+r.ruleID, pass))
+			acc.denyRows(r, e.sub.term(r.tmpl, prefix+r.ruleID, pass))
 		}
 		return nil
 	}
@@ -687,7 +791,7 @@ func (e *filterEval) rule(r *fnode, pass int, prefix string, acc *ruleRows) erro
 		// condition is unknown whatever the resource: an ALLOW rule allows
 		// no row, and a DENY rule denies every row where it may hold
 		if r.effect == "DENY" {
-			acc.denyAll = true
+			acc.denyEvery(nil)
 		}
 		return nil
 	}
@@ -695,7 +799,7 @@ func (e *filterEval) rule(r *fnode, pass int, prefix string, acc *ruleRows) erro
 		// the rule's rows are unknown: a DENY rule denies them, an ALLOW
 		// rule allows none
 		if r.effect == "DENY" && c.v != 0 {
-			acc.denyAll = true
+			acc.denyEvery(nil)
 		}
 		return nil
 	}
@@ -706,8 +810,13 @@ func (e *filterEval) rule(r *fnode, pass int, prefix string, acc *ruleRows) erro
 		term := e.sub.term(r.tmpl, prefix+r.ruleID, pass)
 		if r.effect == "ALLOW" {
 			acc.allow = append(acc.allow, term)
+			if !e.belowUnknown {
+				for i, d := range outputs {
+					e.declared[i] = e.declared[i] || r.tmpl.hasDialect(d, false)
+				}
+			}
 		} else {
-			acc.deny = append(acc.deny, term)
+			acc.denyRows(r, term)
 		}
 		return nil
 	}
@@ -715,7 +824,7 @@ func (e *filterEval) rule(r *fnode, pass int, prefix string, acc *ruleRows) erro
 	case c.v == 1 && r.effect == "ALLOW":
 		acc.allowAll = true
 	case c.v != 0 && r.effect == "DENY":
-		acc.denyAll = true
+		acc.denyEvery(r)
 	}
 	return nil
 }
@@ -750,11 +859,11 @@ func eitherRows(n, a rows) rows {
 	case n.kind == rowsAll || a.kind == rowsAll:
 		return allRows
 	case n.kind == rowsNone:
-		return a
+		return a.orLacks(n, a)
 	case a.kind == rowsNone:
-		return n
+		return n.orLacks(n, a)
 	}
-	return rows{kind: rowsSome, groups: []*fexpr{anyOf(append(slices.Clone(n.groups), a.groups...))}}
+	return rows{kind: rowsSome, groups: []*fexpr{anyOf(append(slices.Clone(n.groups), a.groups...))}}.orLacks(n, a)
 }
 
 // groupOf is the groups gs as one operand of an AND: the group alone, a

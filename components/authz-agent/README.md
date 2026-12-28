@@ -123,7 +123,8 @@ decision path=authorize tenant=default decisions=3 denied=1 reason="PIP resoluti
 ```
 
 For check/filter it carries `result` in place of the numbers, and `reason` where the subject's token or its roles were
-refused, the tenant has no published policies, a predicate reads a source that failed, or the filter is
+refused, the tenant has no published policies, a predicate reads a source that failed, the filter
+[cannot be written in a dialect](#a-deny-rule-that-empties-a-list) of an `ALLOW` rule, or the filter is
 [over its size limit](#the-size-of-a-filter). Any other `DENY` carries `result` alone, including one where a condition
 reads a source that failed; `authz_agent_pip_calls_total` counts such a failed call. For a refused caller, the line
 carries the `status` of the answer. The tenant is the value of the `tenant_id` parameter or of the `Tenant` header, or
@@ -611,6 +612,22 @@ denies, or is `DENY_OVERRIDES` and holds something else that can allow rows. It 
 rule may leave the answer as it is for some subjects, or for all. The warning changes no decision. The internal
 `/health` lists each such rule under the tenant's `warnings`. The load that finds it logs it once, and a later load logs
 it again only where a policy or a rule with no ID is inserted before it.
+
+A `DENY` rule can also have a predicate, but not in a dialect in which an `ALLOW` rule has one. The agent then has no condition in that
+dialect that leaves the denied rows out. Where the `ALLOW` rule applies to the request and the filter has no condition in
+one of its dialects, the whole answer is `DENY`, also for a client that reads another dialect. The five dialects are
+`rsqlPredicate`, `sqlPredicate`, `mongodbPredicate`, `predicate`, and `customPredicate`.
+
+Give the `DENY` rule a predicate in that dialect, or remove the dialect from the `ALLOW` rules if no client reads it. When
+a filter is `DENY` for this reason, the `debug` line of the decision names the fields of the answer that cannot be written
+and the `DENY` rules that lack a predicate:
+
+```text
+decision path=authorize tenant=default result=DENY reason="the filter cannot be written in sqlFilterCondition: the DENY rule set \"s\" > policy \"p\" > rule \"r\" has no sqlPredicate"
+```
+
+The reason names no rule where a predicate in that dialect would not help, such as where the `rsqlPredicate` of the
+`DENY` rule compares with `=like=`, which has no negation.
 
 ## Limits
 

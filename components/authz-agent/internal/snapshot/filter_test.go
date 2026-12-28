@@ -315,14 +315,14 @@ func TestAnRSQLNegationThatIsAnOrIsParenthesized(t *testing.T) {
 	}
 }
 
-// A dialect the DENY predicate does not write cannot subtract its rows, so
-// that dialect gets no condition rather than the ALLOW predicate alone, which
-// would return rows the check denies.
-func TestADialectWithoutTheDenyPredicateGetsNoCondition(t *testing.T) {
+// A dialect the DENY predicate does not write cannot subtract its rows, so the
+// ALLOW predicate alone would return rows the check denies there. The filter
+// is DENY for every dialect (ADR-0099 R5).
+func TestADenyRuleWithoutADialectOfTheAllowRuleDenies(t *testing.T) {
 	set := pairSet("s", "DENY_OVERRIDES", `"rsqlPredicate": "a==1", "mongodbPredicate": "{\"a\": {\"$eq\": 1}}"`,
 		`"rsqlPredicate": "b==2"`)
-	if got, want := filter(t, false, "read", set), condition("rsqlFilterCondition", `(a==1);b!=2`); got != want {
-		t.Errorf("Filter(doc, read) = %s, want %s", got, want)
+	if got := filter(t, false, "read", set); got != deny {
+		t.Errorf("Filter(doc, read) = %s, want %s", got, deny)
 	}
 }
 

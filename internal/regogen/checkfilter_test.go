@@ -442,6 +442,7 @@ const (
 	relNarrower    = "narrower"     // the filter leaves out a row that the check and the rules of ADR-0099 allow
 	relUnreadable  = "unreadable"   // the text of the filter is not one the dialect evaluators read
 	relFailureDeny = "failure-deny" // a part that fails as a source is reached, and the filter is not DENY
+	relNullDialect = "null-dialect" // a dialect that an ALLOW rule declares is null beside USE_FILTER_CONDITION
 )
 
 // checkFilterViolations asks tr about every subject and returns, by relation,
@@ -500,15 +501,17 @@ func checkFilterViolations(t *testing.T, tr *genTree, subjects []diffSubject,
 				some[ri], all[ri] = some[ri] || allowed, all[ri] && allowed
 			}
 		}
-		var sharedWant ruledRows
-		sameByDialect := !treeHasDialectDiff(tr)
-		if sameByDialect {
-			sharedWant = rowsByRule(t, tr, checks, s, rows, policyir.DialectRSQL)
-		}
-		for _, d := range append(slices.Clone(filterDialects), dialectCustom) {
-			want := sharedWant
-			if !sameByDialect {
-				want = rowsByRule(t, tr, checks, s, rows, d)
+		dialects := append(slices.Clone(filterDialects), dialectCustom)
+		wants := rowsByDialect(t, tr, checks, s, rows, dialects)
+		denied := fa.Result == FilterDeny && mayBeDenied(wants)
+		for i, d := range dialects {
+			want := wants[i]
+			if denied {
+				want.admitted, want.rules = make([]bool, len(rows)), map[string]bool{ruleR5: true}
+			}
+			if fa.Result == FilterCondition && want.declared && !hasText(fa, d) {
+				note(relNullDialect, fmt.Sprintf("for %s: check/filter(read) = %s has no text in %s, in which an "+
+					"ALLOW rule declares a predicate", s.name, filterText(fa, policyir.DialectRSQL), d))
 			}
 			if want.unread != "" && fa.Result != FilterDeny {
 				note(relFailureDeny, fmt.Sprintf("for %s, %s is reached, and check/filter(read) = %s, want %s",
@@ -536,6 +539,12 @@ func checkFilterViolations(t *testing.T, tr *genTree, subjects []diffSubject,
 		}
 	}
 	return out, true
+}
+
+// hasText reports whether the answer fa has a text in dialect d.
+func hasText(fa FilterAnswer, d policyir.Dialect) bool {
+	_, ok := fa.Text[d]
+	return ok || d == dialectCustom && fa.Custom != nil
 }
 
 // admitted is the truth, on a row, of the answer fa in dialect d. An answer

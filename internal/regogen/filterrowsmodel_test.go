@@ -45,13 +45,16 @@ type ruledRows struct {
 	// unread names the part that a failed source leaves unread under targets
 	// that are not false, for which the answer is DENY; "" for none.
 	unread string
+	// declared is set where an ALLOW rule that R5 of ADR-0099 counts has a
+	// predicate in the dialect.
+	declared bool
 }
 
 // The rules of ADR-0099 (filter) and ADR-0098 (values) that leave out of a
 // filter rows the check allows.
 const (
 	ruleR3  = "ADR-0099 R3"  // a condition unknown on the request, or a resource condition without a predicate
-	ruleR5  = "ADR-0099 R5"  // a predicate without a text in the dialect
+	ruleR5  = "ADR-0099 R5"  // a predicate without a text in the dialect, or in another that an ALLOW rule declares
 	ruleR6  = "ADR-0099 R6"  // a placeholder without a value
 	ruleR9  = "ADR-0099 R9"  // a target that is unknown on the request
 	ruleR11 = "ADR-0098 R11" // a condition that a failed source leaves unknown on some row
@@ -207,6 +210,29 @@ func rowsByRule(t *testing.T, tr *genTree, checks []diffCheck, s diffSubject, ro
 	return out
 }
 
+// rowsByDialect returns [rowsByRule] for each of dialects.
+func rowsByDialect(t *testing.T, tr *genTree, checks []diffCheck, s diffSubject, rows []diffRow,
+	dialects []policyir.Dialect) []ruledRows {
+	t.Helper()
+	out := make([]ruledRows, len(dialects))
+	same := !treeHasDialectDiff(tr)
+	for i, d := range dialects {
+		if i > 0 && same {
+			out[i] = out[0]
+			continue
+		}
+		out[i] = rowsByRule(t, tr, checks, s, rows, d)
+	}
+	return out
+}
+
+// mayBeDenied reports whether R5 of ADR-0099 lets the whole answer be DENY: a
+// dialect that an ALLOW rule declares may have no text, since the rows of the
+// rules hold none of the rows asked about in it.
+func mayBeDenied(byDialect []ruledRows) bool {
+	return slices.ContainsFunc(byDialect, func(r ruledRows) bool { return r.declared && !slices.Contains(r.admitted, true) })
+}
+
 func isolatesWrite(sets []*genSet) bool {
 	const readOnly = "operation == 'read'"
 	return slices.ContainsFunc(sets, func(s *genSet) bool {
@@ -328,6 +354,7 @@ func (m *rowModel) rule(r *genRule, simplified bool, pass int, below bool) nodeR
 		case !m.written(r.pred, simplified, false):
 			return m.narrowed(ruleR5, n)
 		}
+		m.out.declared = m.out.declared || !below
 		copy(n.a, m.selected(r.pred, pass))
 		return n
 	}

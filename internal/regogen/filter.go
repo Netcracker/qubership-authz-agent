@@ -77,8 +77,9 @@ type fnode struct {
 	simp []fsimp
 
 	// setID names the set of an iterate, which prefixes the keys of the
-	// custom predicates of its passes.
-	setID string
+	// custom predicates of its passes. setID and policyID of a rule name the
+	// innermost set and the policy that hold it.
+	setID, policyID string
 	// passFree is set where no pass of an iterate above the node changes what
 	// it gives: no status of the node or below it is answered per pass, and
 	// no rule at or below it has a predicate, whose custom key names its pass.
@@ -261,7 +262,7 @@ func (fg *filterGen) set(n *node, s *policyir.PolicySet, prefix dnf) *fnode {
 	inner := g.product(prefix, n.tgt.notF())
 	for i, k := range n.kids {
 		if i < len(s.Policies) {
-			f.kids = append(f.kids, fg.policy(k, s.Policies[i], inner))
+			f.kids = append(f.kids, fg.policy(k, s.Policies[i], s.ID, inner))
 		} else {
 			f.kids = append(f.kids, fg.set(k, s.Sets[i-len(s.Policies)], inner))
 		}
@@ -277,8 +278,8 @@ func (f *fnode) inheritVetoes() {
 	}
 }
 
-// policy returns the node of policy n, translated from p.
-func (fg *filterGen) policy(n *node, p *policyir.Policy, prefix dnf) *fnode {
+// policy returns the node of policy n, translated from p, in the set setID.
+func (fg *filterGen) policy(n *node, p *policyir.Policy, setID string, prefix dnf) *fnode {
 	if n.kind == kindUnknown {
 		return &fnode{kind: kindUnknown, tgt: fg.status(n.id+".t", fg.g.targetRegion(n, prefix), n.tgt), own: n.own}
 	}
@@ -289,6 +290,7 @@ func (fg *filterGen) policy(n *node, p *policyir.Policy, prefix dnf) *fnode {
 		// the filter reads a rule's condition only where its target is not
 		// false
 		rule := &fnode{kind: kindRule, effect: k.effect, tmpl: fg.templates.of(r.Predicates), ruleID: r.ID,
+			setID: setID, policyID: p.ID,
 			tgt:  fg.status(k.id+".t", inner, k.tgt),
 			cond: fg.condStatus(k.id+".c", fg.g.product(inner, k.tgt.notF()), k.cond)}
 		rule.vetoes = k.cond.fails
@@ -518,6 +520,11 @@ func (m *Module) Filter(ctx context.Context, st *Statuses, req *Request) (Filter
 	}
 	if err != nil {
 		return FilterAnswer{}, err
+	}
+	if a.kind == rowsSome {
+		if unwritten := a.unwritten(e.declared); len(unwritten) > 0 {
+			return FilterAnswer{Result: FilterDeny, Reason: a.unwrittenReason(unwritten)}, nil
+		}
 	}
 	return filterAnswer(a), nil
 }

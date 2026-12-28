@@ -75,6 +75,19 @@ var dialects = []Dialect{DialectRSQL, DialectSQL, DialectMongoDB, DialectQueryDS
 // the caller owns.
 func Dialects() []Dialect { return slices.Clone(dialects) }
 
+// DialectCustom is the customPredicate of a rule where the five forms of a
+// predicate are treated alike. It is not one of [Dialects], and no key of
+// [Predicates.Text].
+const DialectCustom Dialect = "custom"
+
+// Field returns the name of the field of a rule that holds its predicate in d.
+func (d Dialect) Field() string {
+	if d == DialectQueryDSL {
+		return "predicate"
+	}
+	return string(d) + "Predicate"
+}
+
 // Predicates are the filter predicates of a rule or a simplified policy.
 type Predicates struct {
 	// Text maps a dialect to its template. A dialect without one is not a key.

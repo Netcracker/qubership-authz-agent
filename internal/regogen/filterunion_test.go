@@ -60,8 +60,8 @@ func TestADenyOverridesSetDeniesTheUnionOfTheRowsItsPoliciesDeny(t *testing.T) {
 // denies: a PERMIT_UNLESS_DENY set whose PERMIT_OVERRIDES policy allows a==1
 // beside a DENY rule over a failed target, and whose other policy denies
 // b==2, allows a==1 and not b==2, in either order of its policies. Where the
-// RSQL denial has no negation, the RSQL text loses that group and the SQL
-// text keeps it. With a DENY rule over a failed target in each of two such
+// RSQL denial has no negation, the filter is DENY, since the ALLOW rule has an
+// rsqlPredicate. With a DENY rule over a failed target in each of two such
 // policies, the set allows the rows both ALLOW rules allow, and beside a
 // policy that denies every row but e==5, the rows of a==1 and e==5. A
 // DENY_OVERRIDES set allows the same rows. Without the sibling ALLOW rule no
@@ -99,7 +99,7 @@ func TestAnUnknownDenialUnitedWithAnotherKeepsTheRowsASiblingAllows(t *testing.T
 		{"the other denial first", set("PERMIT_UNLESS_DENY", denies("b==2", "b = 2")+", "+unknownBeside),
 			cond("(a==1);b!=2"), cond("(a = 1) AND NOT (b = 2)")},
 		{"a denial with no RSQL negation", set("PERMIT_UNLESS_DENY", unknownBeside+", "+denies("b=like=x", "b = 2")),
-			FilterCondition + " without text", cond("(a = 1) AND NOT (b = 2)")},
+			FilterDeny, FilterDeny},
 		{"two unknown denials", set("PERMIT_UNLESS_DENY", unknownBeside+", "+other),
 			cond("(a==1);(c==3)"), cond("(a = 1) AND (c = 3)")},
 		{"a denial of every row but some", set("PERMIT_UNLESS_DENY", unknownBeside+", "+exceptSome),
