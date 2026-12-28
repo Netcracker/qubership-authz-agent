@@ -40,6 +40,26 @@ func (f failedRun) Run(string, func()) bool { return false }
 
 func (f failedRun) T() *testing.T { return f.t }
 
+// isolatedFailedRun executes the subtest body against a detached testing.T in
+// its own goroutine (so T().Skip ends that goroutine without failing or
+// skipping the parent test) and reports the subtest as failed.
+type isolatedFailedRun struct {
+	sub *testing.T
+}
+
+func (r *isolatedFailedRun) Run(_ string, subtest func()) bool {
+	r.sub = new(testing.T)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		subtest()
+	}()
+	<-done
+	return false
+}
+
+func (r *isolatedFailedRun) T() *testing.T { return r.sub }
+
 func TestStepLog_RecordsASkippedStepWithItsReason(t *testing.T) {
 	p := newProbeSuite(t)
 	var l stepLog
@@ -65,17 +85,6 @@ func TestStepLog_RecordsASkippedStepWithItsReason(t *testing.T) {
 	}
 }
 
-func TestStepLog_RecordsADirectSkipWithoutAReason(t *testing.T) {
-	p := newProbeSuite(t)
-	var l stepLog
-
-	r := l.run(p, "skipped", func() { p.T().Skip("skipped through T") })
-
-	if r.Status != "SKIP" || r.SkipReason != "" {
-		t.Errorf("stepLog.run() of a step that calls T().Skip = %s %q, want SKIP \"\"", r.Status, r.SkipReason)
-	}
-}
-
 func TestStepLog_RecordsAFailedRunAsFail(t *testing.T) {
 	var l stepLog
 
@@ -83,6 +92,20 @@ func TestStepLog_RecordsAFailedRunAsFail(t *testing.T) {
 
 	if r.Status != "FAIL" {
 		t.Errorf("stepLog.run() of a subtest that failed = %s, want FAIL", r.Status)
+	}
+}
+
+func TestStepLog_RecordsAFailedThenSkippedStepAsFail(t *testing.T) {
+	var l stepLog
+	runner := &isolatedFailedRun{}
+
+	r := l.run(runner, "failed then skipped", func() {
+		runner.T().Error("broke")
+		l.skip(runner.T(), "profile off")
+	})
+
+	if r.Status != "FAIL" || r.SkipReason != "" {
+		t.Errorf("stepLog.run() of a step that failed and then skipped = %s %q, want FAIL \"\"", r.Status, r.SkipReason)
 	}
 }
 

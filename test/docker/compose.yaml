@@ -91,7 +91,7 @@ services:
     environment:
       PIP_STUB_PORT: "8090"
     healthcheck:
-      test: ["CMD", "curl", "--fail", "--silent", "--output", "/dev/null", "http://127.0.0.1:8090/pip-stub/calls"]
+      test: ["CMD", "curl", "--fail", "--silent", "--output", "/dev/null", "http://127.0.0.1:8090/pip-stub/health"]
       interval: 2s
       retries: 30
 
