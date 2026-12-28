@@ -185,16 +185,19 @@ e2e: e2e-cluster e2e-images e2e-harness e2e-install e2e-suite
 e2e-cluster:
 	kind get clusters | grep -qx $(KIND_CLUSTER) || kind create cluster --name $(KIND_CLUSTER) --wait 2m
 
-# The images the charts reference as local/<name>:ci. Keycloak is the public
-# image and is not built here. The agent is built with the paritytest tag, so
-# the parity suite can ask it to load the policies instead of waiting a pull
-# interval; the runtime suite does the same.
-e2e-images:
+# The images of the runtime stand as local/<name>:ci, which the e2e and the
+# docker-e2e targets share. Keycloak is the public image and is not built here.
+# The agent is built with the paritytest tag, so the parity suite can ask it to
+# load the policies instead of waiting a pull interval; the runtime suite does
+# the same.
+stand-images:
 	docker build -t local/authz-agent:ci               --build-arg GO_BUILD_TAGS=paritytest -f build/authz-agent/Dockerfile .
 	docker build -t local/authz-policy-admin:ci        -f build/authz-policy-admin/Dockerfile .
 	docker build -t local/pip-stub:ci                  -f test/integration/pipstub/Dockerfile test/integration/pipstub
 	docker build -t local/tenant-manager:ci            -f test/integration/tenantmanager/Dockerfile test/integration/tenantmanager
 	docker build -t local/authz-runtime-suite:ci       -f test/integration/testify/Dockerfile .
+# Adds the image of the parity suite and loads all six into the kind cluster.
+e2e-images: stand-images
 	docker build -t local/authz-parity-suite:ci        -f test/parity/suite/Dockerfile .
 	kind load docker-image --name $(KIND_CLUSTER) $(addprefix local/,$(addsuffix :ci,$(E2E_IMAGES)))
 
@@ -250,7 +253,7 @@ endef
 # the runtime suite Job, which e2e-suite runs.
 e2e-harness: test-stand-files
 	$(call restricted-namespace,$(E2E_NAMESPACE))
-	$(call upgrade-test-stand,$(E2E_KUBECTL),$(E2E_HELM),keycloak,--install -f test/k8s/test-stand-values.yaml --set suite.env.BASE_URL=$(E2E_BASE_URL) $(E2E_PULL_URL_ARGS) $(TEST_STAND_HELM_ARGS))
+	$(call upgrade-test-stand,$(E2E_KUBECTL),$(E2E_HELM),keycloak,--install -f test/k8s/test-stand-values.yaml --set-file suite.envFile=test/runtime-suite.env --set suite.env.BASE_URL=$(E2E_BASE_URL) $(E2E_PULL_URL_ARGS) $(TEST_STAND_HELM_ARGS))
 
 # The stub first: the agent reports Ready only once it has pulled its policies,
 # so its --wait would run out with no policy source to pull from. Each chart
@@ -372,4 +375,61 @@ parity-logs:
 	kind export logs --name $(KIND_CLUSTER) $(E2E_ARTIFACTS)/parity/cluster
 	$(PARITY_KUBECTL) get events --sort-by=.lastTimestamp > $(E2E_ARTIFACTS)/parity/events.txt
 
-.PHONY: lint install-hooks test-jayway jayway-suite-calls mutation-diff e2e e2e-cluster e2e-images test-stand-files e2e-harness e2e-install e2e-suite e2e-restart e2e-logs e2e-down parity parity-harness parity-install parity-suite parity-restart parity-logs
+# ── The Docker target (ADR-0101, #239) ───────────────────────────────────
+
+# The docker-e2e targets run the Compose example of deploy/docker with
+# test/docker/compose.yaml as an override file. The override replaces the
+# release image with the agent of `make stand-images`, and adds Keycloak, the
+# policy source, the PIP stubs, and tenant-manager.
+DOCKER_E2E := docker compose -p authz-docker-e2e -f deploy/docker/compose.yaml -f test/docker/compose.yaml
+DOCKER_E2E_ARTIFACTS ?= test/artifacts/docker
+# Bounds `docker compose up --wait` at the slowest healthy start (Keycloak's
+# 60 retries of 5s plus the agent's 60s start_period and healthcheck retries).
+DOCKER_E2E_WAIT_TIMEOUT ?= 420
+
+# Builds the images, starts the stand, and runs the suite, as the job
+# `Docker end-to-end` does. The three run one after another even under -j.
+docker-e2e:
+	$(MAKE) stand-images
+	$(MAKE) docker-e2e-up
+	$(MAKE) docker-e2e-suite
+
+# Starts the stand afresh and waits until the agent is ready, which it is only
+# once it has pulled its policies. Every container is created anew, so Keycloak
+# imports the realm files as they are now and the agent loads the keys of that
+# Keycloak. Because deploy/docker/compose.yaml keeps `restart: unless-stopped`,
+# an agent that exits at start is restarted until DOCKER_E2E_WAIT_TIMEOUT
+# expires, when Compose fails and names the service that did not become
+# healthy. The credentials are those of the client of the cloud-common realm in
+# test/k8s/authn. The agent and Keycloak run as UIDs that own none of the
+# bind-mounted paths, so the target makes every bind-mounted host directory and
+# file readable by every UID.
+docker-e2e-up:
+	mkdir -p test/docker/secret
+	printf test-app-client >test/docker/secret/username
+	printf test-app-secret >test/docker/secret/password
+	chmod -R a+rX test/docker/secret test/docker/authz test/k8s/authn
+	$(DOCKER_E2E) up --detach --wait --wait-timeout $(DOCKER_E2E_WAIT_TIMEOUT) --force-recreate --renew-anon-volumes
+
+# Runs TestRuntimeSuite against the stand docker-e2e-up started, prints its log
+# as it runs, and keeps the log in $(DOCKER_E2E_ARTIFACTS)/suite.log. With
+# --no-deps, run neither starts nor recreates another service, so a stand that
+# no longer matches the files and images it was started from keeps running as
+# it is, and the agent keeps the keys of its Keycloak. The suite binary fails a
+# full run on a skipped step, and its TestMain fails any run in which no step
+# ran without skipping (test/suitecheck).
+docker-e2e-suite:
+	mkdir -p $(DOCKER_E2E_ARTIFACTS)
+	{ $(DOCKER_E2E) run --rm --no-TTY --no-deps runtime-suite 2>&1; echo $$? >$(DOCKER_E2E_ARTIFACTS)/suite.status; } \
+		| tee $(DOCKER_E2E_ARTIFACTS)/suite.log; \
+	exit $$(cat $(DOCKER_E2E_ARTIFACTS)/suite.status)
+
+docker-e2e-logs:
+	mkdir -p $(DOCKER_E2E_ARTIFACTS)
+	$(DOCKER_E2E) ps --all >$(DOCKER_E2E_ARTIFACTS)/ps.txt
+	$(DOCKER_E2E) logs --no-color --timestamps >$(DOCKER_E2E_ARTIFACTS)/compose.log
+
+docker-e2e-down:
+	$(DOCKER_E2E) down --volumes --remove-orphans
+
+.PHONY: lint install-hooks test-jayway jayway-suite-calls mutation-diff stand-images docker-e2e docker-e2e-up docker-e2e-suite docker-e2e-logs docker-e2e-down e2e e2e-cluster e2e-images test-stand-files e2e-harness e2e-install e2e-suite e2e-restart e2e-logs e2e-down parity parity-harness parity-install parity-suite parity-restart parity-logs

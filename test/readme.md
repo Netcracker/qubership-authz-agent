@@ -220,6 +220,7 @@ The minimum CI gate for compatibility-sensitive changes should run:
    builds)
 4. `make e2e` (the Testify suite on kind)
 5. `make parity` (the parity replay on kind)
+6. `make docker-e2e` (the Testify suite under Docker)
 
 For running the runtime suite locally on a clean machine — prerequisites, the
 images the stack needs, ports, target platform, and troubleshooting — see

@@ -350,6 +350,26 @@ func TestBootstrap_ResolvesTheRealmDisplayName(t *testing.T) {
 	}
 }
 
+// The Docker end-to-end job mounts a providers file of its own, so this test
+// is the only check that the agent accepts the file the Compose example of
+// deploy/docker ships.
+func TestLoad_AcceptsTheComposeExampleProvidersFile(t *testing.T) {
+	const path = "../../../../deploy/docker/authz/trusted-providers.json"
+
+	doc, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load(%q) error = %v", path, err)
+	}
+	if len(doc.Providers) == 0 {
+		t.Fatalf("Load(%q) = no providers, want the example's entries", path)
+	}
+	for i, p := range doc.Providers {
+		if err := p.validate(i); err != nil {
+			t.Errorf("Load(%q): provider %d: %v", path, i, err)
+		}
+	}
+}
+
 // TestNewRealmResolver_LooksUpOnlyWithAnAddress: an empty or blank address
 // gives no resolver, and any other address gives one.
 func TestNewRealmResolver_LooksUpOnlyWithAnAddress(t *testing.T) {
