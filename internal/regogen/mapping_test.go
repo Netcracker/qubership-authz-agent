@@ -163,6 +163,15 @@ func TestResolveSubject_ComputesPermissionsFromTheMappingTables(t *testing.T) {
 				mapping(`{"subject.remote": {"x": ["p-x"]}, "subject.roles": {"r": ["p1"]}}`, `null`),
 			roles(`["r"]`), nil, Resolved{State: "ERROR", refusedBy: readRefusal{kind: refusedDeclaration,
 				words: "a key of a mapping table reads no GENERAL PIP", key: "subject.remote"}}},
+		{"a key naming a GENERAL PIP below subject.permissions fails the whole value",
+			`{"name": "subject.permissions.remote", "pipType": "GENERAL", "url": "http://pip"}, ` +
+				mapping(`{"subject.permissions.remote": {"x": ["p-x"]}, "subject.roles": {"r": ["p1"]}}`, `null`),
+			roles(`["r"]`), nil, Resolved{State: "ERROR", refusedBy: readRefusal{kind: refusedDeclaration,
+				words: "a key of a mapping table reads no GENERAL PIP", key: "subject.permissions.remote"}}},
+		{"a key naming a MAPPING PIP below subject.permissions grants nothing",
+			`{"name": "subject.permissions.other", "pipType": "MAPPING"}, ` +
+				mapping(`{"subject.permissions.other": {"p1": ["p-x"]}, "subject.roles": {"r": ["p1"]}}`, `null`),
+			roles(`["r"]`), nil, resolved(t, "VALUE", `["p1"]`)},
 		{"a key on the permission scope fails the whole value",
 			mapping(`{"subject.permissionScope.domain": {"d": ["p-d"]}, "subject.roles": {"r": ["p1"]}}`, `null`),
 			roles(`["r"]`), nil, Resolved{State: "ERROR"}},

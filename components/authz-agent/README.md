@@ -253,8 +253,8 @@ that the agent cannot read, the agent makes no call and the PIP fails, instead o
 - a GENERAL, FILTERED, MAPPING, or PERMISSION_SCOPE PIP whose placeholder is a whole value, such as
   `{"a": "${subject.inner}"}`. `/health` lists the PIP that has the `requestAttributes`, with a reason such as
   `${subject.inner} in requestAttributes: it names a GENERAL PIP, and a call carries only the value of a HEADER or TOKEN
-  PIP`. A placeholder inside a longer text goes in as written, and `${subject.permissions}` always reads the
-  permissions;
+  PIP`. A placeholder inside a longer text goes in as written, and `${subject.permissions}` reads the permissions,
+  unless a HEADER PIP has that name;
 - `${subject.permissions}` where a key of a mapping table reads such a value or a GENERAL or FILTERED PIP, where the
   permissions the tables grant are over a value limit, or where the tenant has no usable MAPPING PIP
   ([Parts the agent cannot evaluate](#parts-the-agent-cannot-evaluate)).

@@ -159,7 +159,7 @@ func placeholderSource(expr string, iterate bool, pips func(string) (*policyir.P
 // refused, since a key reads no PIP the agent calls.
 func mappingKeySource(key string, pips func(string) (*policyir.PIP, bool)) (fit sourceFit, read bool) {
 	name, ok := strings.CutPrefix(key, "subject.")
-	if !ok || name == "permissions" || strings.HasPrefix(name, "permissions.") {
+	if !ok || name == "permissions" {
 		return sourceFit{}, false
 	}
 	if o, ok := policyir.SubjectOperand(key).(policyir.Subject); ok {
