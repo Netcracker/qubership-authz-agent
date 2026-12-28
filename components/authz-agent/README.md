@@ -248,15 +248,21 @@ that the agent cannot read, the agent makes no call and the PIP fails, instead o
 - a `defaultValue` of a HEADER or TOKEN PIP over a [value limit](#the-limits-on-the-size-of-a-value), on a request that
   needs the default;
 - a PIP with two declarations that differ, which `/health` lists as `isolated: declared 2 times`. One named like a
-  built-in attribute of the subject, such as `subject.id`, counts only where one of its declarations is a HEADER PIP,
-  since without one `requestAttributes` read the attribute;
-- `${subject.permissions}` where a key of a mapping table reads such a value, where the permissions the tables grant are
-  over a value limit, or where the tenant has no usable MAPPING PIP
+  built-in attribute of the subject, such as `subject.id`, does not count where every declaration of it is a TOKEN PIP,
+  since `requestAttributes` then read the attribute;
+- a GENERAL, FILTERED, MAPPING, or PERMISSION_SCOPE PIP whose placeholder is a whole value, such as
+  `{"a": "${subject.inner}"}`. `/health` lists the PIP that has the `requestAttributes`, with a reason such as
+  `${subject.inner} in requestAttributes: it names a GENERAL PIP, and a call carries only the value of a HEADER or TOKEN
+  PIP`. A placeholder inside a longer text goes in as written, and `${subject.permissions}` always reads the
+  permissions;
+- `${subject.permissions}` where a key of a mapping table reads such a value or a GENERAL or FILTERED PIP, where the
+  permissions the tables grant are over a value limit, or where the tenant has no usable MAPPING PIP
   ([Parts the agent cannot evaluate](#parts-the-agent-cannot-evaluate)).
 
 A value the agent does not have, such as a claim the token lacks or a PIP the tenant does not declare, goes in as
-`null`. The agent warns of a call it does not make once for each PIP and kind of refusal, for as long as the process
-runs. Neither the interval of the other PIP warnings nor the record of a later `ok` call applies to it.
+`null`. A PIP with the `httpMethod` `GET` sends no `requestAttributes`, so none of these keeps it from being called. The
+agent warns of a call it does not make once for each PIP and kind of refusal, for as long as the process runs. Neither
+the interval of the other PIP warnings nor the record of a later `ok` call applies to it.
 
 The agent appends the path of its call to the `url` of a PERMISSION_SCOPE PIP, so that URL may hold no `?` and no `#`.
 A URL it refuses fails the permission scope of every request.

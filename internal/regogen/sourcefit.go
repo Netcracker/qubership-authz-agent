@@ -55,23 +55,23 @@ type sourceFit struct {
 	state spectables.State
 	// why says why state holds on every request.
 	why policyir.Text
+	// refused is set where a call whose requestAttributes read the source is
+	// not made. A source that gives no value for another reason goes into the
+	// call as null.
+	refused bool
 	// decl is the declaration of the PIP the name reads, nil for none.
 	decl *policyir.PIP
 }
 
 // resolved is the value of the source where fit decides its state on every
-// request. The value of an isolated declaration, or of a mapping table's key
-// that reads one, is refused ([Resolved.refusedBy]).
+// request, refused ([Resolved.refusedBy]) where fit.refused is set.
 func (fit sourceFit) resolved() Resolved {
 	v := Resolved{State: fit.state}
-	if fit.isolated() {
+	if fit.refused {
 		v.refusedBy = readRefusal{kind: refusedDeclaration, words: fit.why.String()}
 	}
 	return v
 }
-
-// isolated reports whether the name reads an isolated declaration.
-func (fit sourceFit) isolated() bool { return fit.decl != nil && fit.decl.Isolated != "" }
 
 // declSource returns what the declarations decide about the PIP that a reader
 // finds under name: ABSENT where the tenant declares none, ERROR for an
@@ -91,7 +91,7 @@ func declSource(name string, pips func(string) (*policyir.PIP, bool)) sourceFit 
 		return sourceFit{src: nvUndeclared, state: spectables.StateAbsent, why: policyir.Textf("not declared")}
 	case decl.Isolated != "":
 		return sourceFit{src: nvUndeclared, state: spectables.StateError, why: policyir.Excerpt("isolated: " + decl.Isolated),
-			decl: decl}
+			refused: true, decl: decl}
 	}
 	switch decl.Type {
 	case policyir.PIPHeader:
@@ -155,8 +155,8 @@ func placeholderSource(expr string, iterate bool, pips func(string) (*policyir.P
 // A permission scope key is SCOPE_OUTSIDE because the agent reads
 // mappings outside any pass of an iterate. The request determines the
 // state of a built-in subject attribute. Any other name reads the PIP
-// [declSource] finds, and a GENERAL or FILTERED PIP there is ERROR, since a
-// key reads no PIP the agent calls.
+// [declSource] finds, and a GENERAL or FILTERED PIP there is ERROR and
+// refused, since a key reads no PIP the agent calls.
 func mappingKeySource(key string, pips func(string) (*policyir.PIP, bool)) (fit sourceFit, read bool) {
 	name, ok := strings.CutPrefix(key, "subject.")
 	if !ok || name == "permissions" || strings.HasPrefix(name, "permissions.") {
@@ -171,7 +171,7 @@ func mappingKeySource(key string, pips func(string) (*policyir.PIP, bool)) (fit 
 	}
 	fit = declSource(key, pips)
 	if fit.src == nvRemote {
-		fit.state = spectables.StateError
+		fit.state, fit.refused = spectables.StateError, true
 		fit.why = policyir.Textf("a key of a mapping table reads no %s PIP", typeOf(fit.decl))
 	}
 	return fit, true
@@ -190,8 +190,8 @@ func typeOf(decl *policyir.PIP) policyir.PIPType {
 // the source goes under, where a rejection is placed, whether only
 // check/filter reads it ([Failure.Filter]), and whether it puts the value
 // into the body of a call. A value the agent does not have goes into a body
-// as null and the call is made, so a body site lists only the values the agent
-// cannot read ([gen.readMappings]).
+// as null and the call is made, so a body site lists only the values that keep
+// the call from being made ([gen.readMappings]).
 type readSite struct {
 	predicate predicateID
 	set       string
@@ -294,8 +294,8 @@ type pipFit struct {
 	refused policyir.Text
 	// fails lists the failures of the PIP itself and of a PIP its
 	// requestAttributes read that is isolated or whose defaultValue a limit
-	// refuses. A PIP they read that has no value goes into the body as null, so
-	// it fails nothing.
+	// refuses. Any other PIP they read that has no value goes into the body as
+	// null, so it fails nothing.
 	fails []Failure
 	// inBody is the part of fails that keeps a call whose requestAttributes
 	// read the source from being made, which a place that reads them lists.
@@ -316,9 +316,10 @@ type pipFit struct {
 // [placeholderValue] reads them by: a resource path outside the subset is
 // refused where the request carries a resource, a TOKEN claim outside the
 // subset is refused, and a source that gives no value fails nothing, since it
-// goes in as null and the call is made. An isolated PIP is a failure, since no
-// request makes the call, and so is a defaultValue over a limit: a request
-// that needs it makes no call.
+// goes in as null and the call is made. A placeholder [bodySource] refuses is a
+// failure, since no request makes the call: of the isolated PIP it names, and
+// of decl where it names a PIP of a type that requestAttributes do not read.
+// So is a defaultValue over a limit: a request that needs it makes no call.
 func (g *gen) fitPIP(decl *policyir.PIP, resource bool) pipFit {
 	var out pipFit
 	var refused []policyir.Text
@@ -357,8 +358,12 @@ func (g *gen) fitPIP(decl *policyir.PIP, resource bool) pipFit {
 				out.fails = append(out.fails,
 					Failure{PIP: policyir.Clip(ph.fit.decl.Name), Reason: src.fault(), Default: true})
 			}
-			if ph.fit.isolated() {
+			switch {
+			case !ph.fit.refused:
+			case ph.fit.decl.Isolated != "":
 				fail(ph.fit.decl.Name, ph.fit.why)
+			default:
+				fail(decl.Name, policyir.Textf("${%s} in requestAttributes: %s", expr, ph.fit.why))
 			}
 			switch {
 			case ph.kind == bodySubject:
@@ -461,7 +466,7 @@ func (g *gen) fitMappings() *pipFit {
 		}
 		fail := func(why policyir.Text, limited bool) {
 			for _, owner := range ix.owners[i] {
-				faults = append(faults, mappingFault{owner: owner, attr: attr, why: why, limited: limited, inBody: limited || fit.isolated()})
+				faults = append(faults, mappingFault{owner: owner, attr: attr, why: why, limited: limited, inBody: limited || fit.refused})
 			}
 		}
 		if fit.state != "" {

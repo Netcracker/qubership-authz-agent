@@ -820,7 +820,7 @@ type bodyFit struct {
 	// a path outside the subset.
 	path *jsonpath.Path
 	// local is the source of the TOKEN or HEADER PIP a bodyPIP placeholder
-	// reads, nil for an isolated declaration.
+	// reads, nil where fit decides its state.
 	local *localSource
 	// err is set where the path of a bodyResource placeholder, or the claim
 	// of the TOKEN PIP a bodyPIP placeholder reads, is outside the subset
@@ -834,10 +834,12 @@ type bodyFit struct {
 // bodySource is the declaration half of [placeholderValue]: what the
 // declarations decide about the placeholder expr of requestAttributes, which
 // starts with subject. or resource. A subject placeholder reads the PIP that
-// [attrPIP] names, as [declSource] gives it, and the subject otherwise. A
-// TOKEN PIP that is not isolated reads its claim through [claimPath], a PIP
-// that is not isolated has its source prepared by [newLocalSource], and a
-// resource placeholder its path through [regobuiltins.CompilePath].
+// [attrPIP] names, as [declSource] gives it, and the subject otherwise. A PIP
+// that is neither a HEADER nor a TOKEN PIP is refused ([sourceFit.refused]),
+// whether or not its own value can be read. A TOKEN PIP that is not isolated
+// reads its claim through [claimPath], a HEADER or TOKEN PIP that is not
+// isolated has its source prepared by [newLocalSource], and a resource
+// placeholder its path through [regobuiltins.CompilePath].
 func bodySource(expr string, pips func(string) (*policyir.PIP, bool)) bodyFit {
 	switch {
 	case strings.HasPrefix(expr, "subject."):
@@ -846,6 +848,10 @@ func bodySource(expr string, pips func(string) (*policyir.PIP, bool)) bodyFit {
 			return bodyFit{kind: bodySubject}
 		}
 		out := bodyFit{kind: bodyPIP, fit: declSource(expr, pips)}
+		if p.Isolated == "" && p.Type != policyir.PIPHeader && p.Type != policyir.PIPToken {
+			out.fit.state, out.fit.refused = spectables.StateError, true
+			out.fit.why = policyir.Textf("it names a %s PIP, and a call carries only the value of a HEADER or TOKEN PIP", typeOf(p))
+		}
 		if out.fit.state == "" {
 			out.local = newLocalSource(p)
 		}
@@ -880,29 +886,34 @@ func (ph bodyFit) resource(b Body) Resolved {
 }
 
 // attrPIP returns the PIP that the placeholder expr of requestAttributes
-// reads as its declaration reads it, and false where expr reads the subject
-// or no such PIP: a HEADER PIP of that name, whatever the name, which puts in
-// the text of its header (request_attr_local_raw=HEADER), and a TOKEN PIP
-// whose name is not a built-in attribute of the subject. A TOKEN PIP named
-// like a built-in attribute, such as subject.id, gives no value: the
-// specification's lookup_placeholder reads that name from the subject
-// (resolve_subject), as a condition does. An isolated declaration
-// ([policyir.PIP.Isolated]), whose value is ERROR ([declSource]), is named too
-// where the name is not a built-in attribute or the declaration may be a
-// HEADER PIP.
+// names, and false where expr reads the subject or the tenant declares no
+// such PIP. expr names the PIP declared under it, isolated or not
+// ([policyir.PIP.Isolated]), with two exceptions. A PIP named like a built-in
+// attribute of the subject, such as subject.id, is not named where every
+// declaration of it is a TOKEN PIP: the specification's lookup_placeholder
+// reads that name from the subject (resolve_subject), as a condition does. A
+// PIP named subject.permissions is named only where it may be a HEADER PIP:
+// the name otherwise reads the permissions that the MAPPING tables grant.
 func attrPIP(expr string, pips func(string) (*policyir.PIP, bool)) (*policyir.PIP, bool) {
 	p, ok := pips(expr)
 	if !ok {
 		return nil, false
 	}
-	_, builtin := policyir.SubjectOperand(expr).(policyir.Subject)
-	switch {
-	case p.MayBe(policyir.PIPHeader):
+	if p.MayBe(policyir.PIPHeader) {
 		return p, true
-	case p.Type == policyir.PIPToken, p.Isolated != "":
-		return p, !builtin
 	}
-	return nil, false
+	if expr == pipNamePermissions {
+		return nil, false
+	}
+	types := p.IsolatedTypes
+	if p.Isolated == "" {
+		types = []policyir.PIPType{p.Type}
+	}
+	_, builtin := policyir.SubjectOperand(expr).(policyir.Subject)
+	if builtin && !slices.ContainsFunc(types, func(t policyir.PIPType) bool { return t != policyir.PIPToken }) {
+		return nil, false
+	}
+	return p, true
 }
 
 // subjectPlaceholder returns the value the subject placeholder expr puts into

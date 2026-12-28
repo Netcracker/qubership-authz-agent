@@ -161,7 +161,8 @@ func TestResolveSubject_ComputesPermissionsFromTheMappingTables(t *testing.T) {
 		{"a key naming a GENERAL PIP fails the whole value",
 			`{"name": "subject.remote", "pipType": "GENERAL", "url": "http://pip"}, ` +
 				mapping(`{"subject.remote": {"x": ["p-x"]}, "subject.roles": {"r": ["p1"]}}`, `null`),
-			roles(`["r"]`), nil, Resolved{State: "ERROR"}},
+			roles(`["r"]`), nil, Resolved{State: "ERROR", refusedBy: readRefusal{kind: refusedDeclaration,
+				words: "a key of a mapping table reads no GENERAL PIP", key: "subject.remote"}}},
 		{"a key on the permission scope fails the whole value",
 			mapping(`{"subject.permissionScope.domain": {"d": ["p-d"]}, "subject.roles": {"r": ["p1"]}}`, `null`),
 			roles(`["r"]`), nil, Resolved{State: "ERROR"}},

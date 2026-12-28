@@ -80,8 +80,9 @@ const (
 	// refusedPermissions is a list of granted permissions over a value limit.
 	refusedPermissions refusalKind = "permissions"
 	// refusedDeclaration is a value that the declarations of the tenant fail on
-	// every request: of an isolated PIP, or of subject.permissions without a
-	// MAPPING PIP.
+	// every request: of an isolated PIP, of a PIP of a type that
+	// requestAttributes or the key of a mapping table do not read, or of
+	// subject.permissions without a MAPPING PIP.
 	refusedDeclaration refusalKind = "declaration"
 )
 

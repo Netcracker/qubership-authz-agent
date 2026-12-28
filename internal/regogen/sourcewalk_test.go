@@ -112,7 +112,7 @@ func loadGives(t *testing.T, sets, rule, pips string, want loadOutcome) string {
 // request fails no source the load does not name, and each source the load
 // names fails on it ([requestFails]): a source the request reads is in state
 // ERROR or named as failed, and of a source the module decides without
-// reading it, such as an undeclared PIP folded to a failed leaf, the request
+// reading it, such as an undeclared PIP, the request
 // has an unknown decision.
 //
 // Besides a faulty PIP, a place may read a HEADER PIP, a
@@ -129,21 +129,22 @@ func loadGives(t *testing.T, sets, rule, pips string, want loadOutcome) string {
 // permission scope of an iterate. A place names the fault of the source it
 // reads, which can differ from the source it names:
 //
-//   - requestAttributes read a declared PIP only where it is a TOKEN or a
-//     HEADER PIP; any other placeholder reads the subject. A value a
+//   - requestAttributes read the value of a TOKEN or a HEADER PIP. A value a
 //     placeholder lacks, a blank claim's included, goes in as null, so the
-//     call is made and no source fails. For an isolated PIP the call is not
-//     made: the PIP of the call fails, and the load names the isolated one.
-//     An isolated PIP named like a built-in attribute counts only where one of
-//     its declarations is a HEADER PIP;
+//     call is made and no source fails. For an isolated PIP, and for a PIP of
+//     any other type, the call is not made: the PIP of the call fails, and the
+//     load names the isolated one, or the PIP of the call where the type is at
+//     fault. An isolated PIP named like a built-in attribute counts unless
+//     every declaration of it is a TOKEN PIP;
 //   - a mapping key fails subject.permissions where its value is an error
 //     (mapping_key_error=ERR), which a GENERAL or FILTERED PIP, a
 //     PERMISSION_SCOPE PIP, an isolated PIP, and a blank claim give whatever
 //     the request holds, and grants nothing where the tenant declares no PIP
 //     under it (mapping_key_nonvalue=EMPTY). Read by requestAttributes, the
-//     error goes in as null, so only a claim outside the subset and an
-//     isolated PIP, for which the call is not made, are named there, for a
-//     condition's PIP and a filter predicate's alike;
+//     error of a blank claim and of a PERMISSION_SCOPE PIP goes in as null,
+//     and for any other the call is not made, so only that one is named there,
+//     as a claim outside the subset is, for a condition's PIP and a filter
+//     predicate's alike;
 //   - an iterate reads the scope service through the url of the tenant's
 //     PERMISSION_SCOPE PIP, and fails its scope where there is none, it has
 //     no url, or the url built from it is refused whatever the subject's id.
@@ -228,7 +229,7 @@ func TestEveryPlaceThatReadsASourceNamesItsFaultAtLoad(t *testing.T) {
 		{fit, keyBody, clean},
 		{fitGeneral, condition, clean},
 		{fitGeneral, predicate, clean},
-		{fitGeneral, attrs, clean},
+		{fitGeneral, attrs, failed("subject.g")},
 
 		{claimOut, condition, refused("subject.x")},
 		{claimOut, predicate, refused("subject.x")},
@@ -267,10 +268,10 @@ func TestEveryPlaceThatReadsASourceNamesItsFaultAtLoad(t *testing.T) {
 		{ftp, condition, failed("subject.x")},
 		{ftp, predicate, failed("subject.x")},
 		{ftp, param, failed("subject.x")},
-		{ftp, attrs, clean},
+		{ftp, attrs, failed("subject.g")},
 		{ftp, keyCond, failed("subject.permissions")},
 		{ftp, keyPred, failed("subject.permissions")},
-		{ftp, keyBody, clean},
+		{ftp, keyBody, failed("subject.permissions")},
 
 		{resURL, condition, failed("subject.x")},
 		{resURL, predicate, failed("subject.x")},
@@ -279,7 +280,7 @@ func TestEveryPlaceThatReadsASourceNamesItsFaultAtLoad(t *testing.T) {
 		{method, condition, failed("subject.x")},
 		{method, predicate, failed("subject.x")},
 		{method, param, failed("subject.x")},
-		{method, attrs, clean},
+		{method, attrs, failed("subject.g")},
 		{methodLF, condition, failed("subject.x")},
 		{methodLF, predicate, failed("subject.x")},
 
@@ -291,6 +292,8 @@ func TestEveryPlaceThatReadsASourceNamesItsFaultAtLoad(t *testing.T) {
 		{scopeByName, condition, failed("subject.x")},
 		{scopeByName, predicate, failed("subject.x")},
 		{scopeByName, param, failed("subject.x")},
+		{scopeByName, attrs, failed("subject.g")},
+		{scopeByName, attrsPred, failed("subject.g")},
 		{scopeByName, keyCond, failed("subject.permissions")},
 		{scopeByName, keyPred, failed("subject.permissions")},
 		{scopeByName, keyBody, clean},
@@ -306,7 +309,7 @@ func TestEveryPlaceThatReadsASourceNamesItsFaultAtLoad(t *testing.T) {
 		{mapByName, condition, clean},
 		{mapByName, predicate, failed("subject.x")},
 		{mapByName, param, failed("subject.x")},
-		{mapByName, attrs, clean},
+		{mapByName, attrs, failed("subject.g")},
 		{mapByName, keyCond, clean},
 		{mapByName, keyPred, clean},
 		{mapByName, keyBody, clean},
@@ -362,7 +365,7 @@ func TestEveryPlaceThatReadsASourceNamesItsFaultAtLoad(t *testing.T) {
 		{highPort, condition, failed("subject.x")},
 		{highPort, predicate, failed("subject.x")},
 		{highPort, param, failed("subject.x")},
-		{highPort, attrs, clean},
+		{highPort, attrs, failed("subject.g")},
 		{highPort, setTarget, failed("subject.x")},
 		{highPort, keyCond, failed("subject.permissions")},
 	} {
@@ -390,7 +393,7 @@ func TestEveryPlaceThatReadsASourceNamesItsFaultAtLoad(t *testing.T) {
 					t.Errorf("a request fails subject.g = %t, want %t: the load names %q for its requestAttributes",
 						got, want, load)
 				}
-				request = slices.DeleteFunc(request, func(n string) bool { return n == "subject.g" })
+				request = slices.DeleteFunc(request, func(n string) bool { return n == "subject.g" && !slices.Contains(load, n) })
 			}
 			for _, n := range request {
 				if !slices.Contains(load, n) {

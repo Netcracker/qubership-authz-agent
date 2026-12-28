@@ -18,6 +18,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -138,6 +139,9 @@ func TestACallThatReadsAnIsolatedSourceIsNotMade(t *testing.T) {
 		}
 		return string(list)
 	}
+	pip := func(name, pipType string) string {
+		return fmt.Sprintf(`{"tenantId": "a", "name": %q, "pipType": %q, "url": "http://i"}`, name, pipType)
+	}
 	grantsOf := func(list string) string {
 		return `{"tenantId": "a", "name": "subject.permissions", "pipType": "MAPPING", "customMapping": {"subject.x": {"u1": ` + list + `}}}`
 	}
@@ -183,6 +187,28 @@ func TestACallThatReadsAnIsolatedSourceIsNotMade(t *testing.T) {
 			body: `{"requestAttributes":{"p":"to ${subject.x}"}}`},
 		{name: "an undeclared PIP as the key of a mapping table", attribute: `"${subject.permissions}"`, pips: []string{grants},
 			body: `{"requestAttributes":{"p":[]}}`},
+		{name: "a GENERAL PIP", attribute: `"${subject.i}"`, pips: []string{pip("subject.i", "GENERAL")},
+			reason: "PIP resolution failed: subject.g", listed: "PIP subject.g: ${subject.i} in requestAttributes: it names a GENERAL PIP, and a call carries only the value of a HEADER or TOKEN PIP"},
+		{name: "a PIP without a type", attribute: `"${subject.i}"`, pips: []string{`{"tenantId": "a", "name": "subject.i", "url": "http://i"}`},
+			reason: "PIP resolution failed: subject.g", listed: "PIP subject.g: ${subject.i} in requestAttributes: it names a GENERAL PIP, and a call carries only the value of a HEADER or TOKEN PIP"},
+		{name: "a FILTERED PIP", attribute: `"${subject.i.filtered}"`, pips: []string{pip("subject.i.filtered", "FILTERED")},
+			reason: "PIP resolution failed: subject.g", listed: "PIP subject.g: ${subject.i.filtered} in requestAttributes: it names a FILTERED PIP, and a call carries only the value of a HEADER or TOKEN PIP"},
+		{name: "a MAPPING PIP by a name of its own", attribute: `"${subject.i}"`, pips: []string{pip("subject.i", "MAPPING")},
+			reason: "PIP resolution failed: subject.g", listed: "PIP subject.g: ${subject.i} in requestAttributes: it names a MAPPING PIP, and a call carries only the value of a HEADER or TOKEN PIP"},
+		{name: "a PERMISSION_SCOPE PIP", attribute: `"${subject.permissionScope}"`, pips: []string{pip("subject.permissionScope", "PERMISSION_SCOPE")},
+			reason: "PIP resolution failed: subject.g", listed: "PIP subject.g: ${subject.permissionScope} in requestAttributes: it names a PERMISSION_SCOPE PIP, and a call carries only the value of a HEADER or TOKEN PIP"},
+		{name: "a GENERAL PIP in a nested object", attribute: `{"o": "${subject.i}"}`, pips: []string{pip("subject.i", "GENERAL")},
+			reason: "PIP resolution failed: subject.g", listed: "PIP subject.g: ${subject.i} in requestAttributes: it names a GENERAL PIP, and a call carries only the value of a HEADER or TOKEN PIP"},
+		{name: "a GENERAL PIP named like a built-in attribute", attribute: `"${subject.id}"`, pips: []string{pip("subject.id", "GENERAL")},
+			reason: "PIP resolution failed: subject.g", listed: "PIP subject.g: ${subject.id} in requestAttributes: it names a GENERAL PIP, and a call carries only the value of a HEADER or TOKEN PIP"},
+		{name: "a GENERAL PIP inside a longer text", attribute: `"to ${subject.i}"`, pips: []string{pip("subject.i", "GENERAL")},
+			body: `{"requestAttributes":{"p":"to ${subject.i}"}}`},
+		{name: "the permissions that a MAPPING PIP of that name grants", attribute: `"${subject.permissions}"`, pips: []string{grants, x},
+			body: `{"requestAttributes":{"p":["p1"]}}`},
+		{name: "a GENERAL PIP as the key of a mapping table", attribute: `"${subject.permissions}"`, pips: []string{grants, pip("subject.x", "GENERAL")},
+			reason: "PIP resolution failed: subject.g, subject.permissions", listed: "PIP subject.permissions: the key subject.x of its table: a key of a mapping table reads no GENERAL PIP"},
+		{name: "a FILTERED PIP as the key of a mapping table", attribute: `"${subject.permissions}"`, pips: []string{grants, pip("subject.x", "FILTERED")},
+			reason: "PIP resolution failed: subject.g, subject.permissions", listed: "PIP subject.permissions: the key subject.x of its table: a key of a mapping table reads no FILTERED PIP"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			tr := &bodies{}
@@ -223,6 +249,38 @@ func TestACallThatReadsAnIsolatedSourceIsNotMade(t *testing.T) {
 			}
 			if !slices.Equal(listed, wantListed) {
 				t.Errorf("failures of /health = %q, want %q", listed, wantListed)
+			}
+		})
+	}
+}
+
+func TestAGETPIPIsCalledWhateverPIPItsRequestAttributesName(t *testing.T) {
+	const general = `{"tenantId": "a", "name": "subject.i", "pipType": "GENERAL", "url": "http://i"}`
+	for _, tc := range []struct{ name, attribute, pips string }{
+		{"a GENERAL PIP", "${subject.i}", general},
+		{"a mapping table with a GENERAL PIP as its key", "${subject.permissions}", general +
+			`, {"tenantId": "a", "name": "subject.permissions", "pipType": "MAPPING", "customMapping": {"subject.i": {"u1": ["p1"]}}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			src := &bulkSources{answer: func(string, string) (int, string) { return http.StatusOK, `["y"]` }}
+			r := bulkRegistry(t, src, 1, `{"tenantId": "a", "name": "subject.g", "pipType": "GENERAL", "url": "http://pip/g",
+				"httpMethod": "GET", "requestAttributes": {"p": "`+tc.attribute+`"}}, `+tc.pips,
+				denyBesideAllow("PERMIT_OVERRIDES", "subject.g CONTAINS 'z'"))
+
+			check := decide(t, r, readDoc(t, "a", "v", 1))
+			filter := filterOfClaims(t, r, readDoc(t, "a", "v", 1).Claims, "a", "read")
+
+			if want := []Result{{Allowed: true}}; !slices.Equal(check, want) {
+				t.Errorf("Decide = %+v, want %+v", check, want)
+			}
+			if filter != allow {
+				t.Errorf("Filter = %s, want %s", filter, allow)
+			}
+			if len(src.calls) != 1 || slices.Collect(maps.Values(src.calls))[0] != 2 {
+				t.Errorf("calls = %v, want one of subject.g for each of the two requests", src.calls)
+			}
+			if th, _ := tenantHealth(r, "a"); len(th.Failures) != 0 {
+				t.Errorf("failures of /health = %v, want none", th.Failures)
 			}
 		})
 	}
