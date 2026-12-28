@@ -15,6 +15,7 @@
 package snapshot
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -113,8 +114,104 @@ func checkRefused(t *testing.T, lim refusalcases.Limit, place refusalcases.Place
 	}
 }
 
+// A call whose requestAttributes read a value the agent could not read is not
+// made, for check, bulk, and filter: a DENY rule over the PIP denies the
+// resource, which it would allow over the answer ["y"], and /health lists what
+// the agent could not read. A value the agent does not have goes in as null or
+// [], and the call is made.
+func TestACallThatReadsAnIsolatedSourceIsNotMade(t *testing.T) {
+	const (
+		x         = `{"tenantId": "a", "name": "subject.x", "pipType": "TOKEN", "claim": "sub"}`
+		otherX    = `{"tenantId": "a", "name": "subject.x", "pipType": "TOKEN", "claim": "other"}`
+		grants    = `{"tenantId": "a", "name": "subject.permissions", "pipType": "MAPPING", "customMapping": {"subject.x": {"u1": ["p1"]}}}`
+		noGrants  = `{"tenantId": "a", "name": "subject.permissions", "pipType": "MAPPING", "customMapping": {}}`
+		undefined = "the tenant declares no MAPPING PIP to give the permissions"
+	)
+	big, err := json.Marshal(refusalcases.Numbered(10001))
+	if err != nil {
+		t.Fatal(err)
+	}
+	manyGrants := `{"tenantId": "a", "name": "subject.permissions", "pipType": "MAPPING", "customMapping": {"subject.x": {"u1": ` + string(big) + `}}}`
+	for _, tc := range []struct {
+		name, attribute string
+		pips            []string
+		// body is the body of the call, "" for no call.
+		body string
+		// reason is the reason of the denial, "" where the resource is allowed.
+		reason string
+		// listed is the failure under failures of /health, "" for none.
+		listed string
+	}{
+		{name: "an isolated PIP", attribute: `"${subject.x}"`, pips: []string{x, otherX},
+			reason: "PIP resolution failed: subject.g, subject.x", listed: "PIP subject.x: isolated: declared 2 times"},
+		{name: "an isolated PIP in a nested object", attribute: `{"o": "${subject.x}"}`, pips: []string{x, otherX},
+			reason: "PIP resolution failed: subject.g, subject.x", listed: "PIP subject.x: isolated: declared 2 times"},
+		{name: "the permissions of a tenant without a MAPPING PIP", attribute: `"${subject.permissions}"`,
+			reason: "PIP resolution failed: subject.g, subject.permissions", listed: "PIP subject.permissions: " + undefined},
+		{name: "the permissions of an isolated MAPPING PIP", attribute: `"${subject.permissions}"`,
+			pips:   []string{grants, noGrants, x},
+			reason: "PIP resolution failed: subject.g, subject.permissions", listed: "PIP subject.permissions: isolated: declared 2 times"},
+		{name: "an isolated PIP as the key of a mapping table", attribute: `"${subject.permissions}"`,
+			pips:   []string{grants, x, otherX},
+			reason: "PIP resolution failed: subject.g, subject.permissions",
+			listed: "PIP subject.permissions: the key subject.x of its table: isolated: declared 2 times"},
+		{name: "permissions over a value limit", attribute: `"${subject.permissions}"`, pips: []string{manyGrants, x},
+			reason: "PIP resolution failed: subject.g"},
+		{name: "a PIP declared once", attribute: `"${subject.x}"`, pips: []string{x}, body: `{"requestAttributes":{"p":"u1"}}`},
+		{name: "a claim the token lacks", attribute: `"${subject.x}"`, pips: []string{otherX}, body: `{"requestAttributes":{"p":null}}`},
+		{name: "a PIP the tenant does not declare", attribute: `"${subject.x}"`, body: `{"requestAttributes":{"p":null}}`},
+		{name: "an isolated PIP inside a longer text", attribute: `"to ${subject.x}"`, pips: []string{x, otherX},
+			body: `{"requestAttributes":{"p":"to ${subject.x}"}}`},
+		{name: "an undeclared PIP as the key of a mapping table", attribute: `"${subject.permissions}"`, pips: []string{grants},
+			body: `{"requestAttributes":{"p":[]}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tr := &bodies{}
+			r := refusedRegistry(t, tr)
+			g := `{"tenantId": "a", "name": "subject.g", "pipType": "GENERAL", "url": "http://g", "httpMethod": "POST",
+				"requestAttributes": {"p": ` + tc.attribute + `}}`
+			loadUnchecked(t, r, strings.Join(append([]string{g}, tc.pips...), ", "),
+				denyBesideAllow("PERMIT_OVERRIDES", "subject.g CONTAINS 'z'"))
+			want, wantFilter, wantCalls := Result{Allowed: true}, allow, []string{tc.body, tc.body, tc.body}
+			if tc.body == "" {
+				want, wantFilter, wantCalls = Result{Reason: tc.reason}, deny, nil
+			}
+
+			check := decide(t, r, readDoc(t, "a", "v", 1))
+			bulk := decide(t, r, readDoc(t, "a", "v", 2))
+			filter := filterOfClaims(t, r, readDoc(t, "a", "v", 1).Claims, "a", "read")
+
+			if !slices.Equal(check, []Result{want}) {
+				t.Errorf("Decide of one item = %+v, want %+v", check, want)
+			}
+			if !slices.Equal(bulk, []Result{want, want}) {
+				t.Errorf("Decide of two items = %+v, want %+v twice", bulk, want)
+			}
+			if filter != wantFilter {
+				t.Errorf("Filter = %s, want %s", filter, wantFilter)
+			}
+			if !slices.Equal(tr.got, wantCalls) {
+				t.Errorf("bodies of the calls of subject.g = %q, want %q", tr.got, wantCalls)
+			}
+			var wantListed []string
+			if tc.listed != "" {
+				wantListed = []string{"policy set s: " + tc.listed}
+			}
+			th, _ := tenantHealth(r, "a")
+			var listed []string
+			for _, f := range th.Failures {
+				listed = append(listed, fmt.Sprint(f))
+			}
+			if !slices.Equal(listed, wantListed) {
+				t.Errorf("failures of /health = %q, want %q", listed, wantListed)
+			}
+		})
+	}
+}
+
 // /health lists each fault of a mapping table that a condition reads, also
-// where requestAttributes, which list only what a limit refuses, read it too.
+// where requestAttributes, which list only the values the agent cannot
+// read, read it too.
 func TestAMappingReadByRequestAttributesAndAConditionListsEveryFault(t *testing.T) {
 	pips := fmt.Sprintf(tokenK, "k", listOf(refusalcases.Numbered(10001))) +
 		`, {"tenantId": "t", "name": "subject.b", "pipType": "TOKEN"},

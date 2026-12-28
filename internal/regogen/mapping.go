@@ -41,8 +41,8 @@ import (
 // attribute is ERROR, or a list or a scalar the PIP's type does not give, makes
 // the whole value ERROR, and so does a key subject.permissionScope.<key>, which
 // has no value outside an iterate (SCOPE_OUTSIDE). Any other key without a
-// value grants nothing. Where a limit refused the value of a key, the result
-// holds the first such refusal, with its key.
+// value grants nothing. Where the agent could not read the value of a key, the
+// result holds the first such refusal, with its key ([Resolved.refusedBy]).
 //
 // The knobs of the agent profile this follows: assigned_grants=mapping (the
 // export lists assigned permissions as MAPPING), mapping_names=any,
@@ -56,8 +56,8 @@ import (
 // linearly with the values of the subject's attributes and the number of
 // permissions granted.
 func (m *Module) permissions(req *Request) Resolved {
-	if m.permissionsFail {
-		return Resolved{State: spectables.StateError}
+	if m.permissionsRefused.kind != "" {
+		return Resolved{State: spectables.StateError, refusedBy: m.permissionsRefused}
 	}
 	failed := false
 	var refused readRefusal
@@ -241,8 +241,8 @@ var mappingErrorStates = map[spectables.State]bool{
 }
 
 // mappingKeyValues returns the values of the subject attribute a mapping
-// key names, whether its state makes subject.permissions fail, and the
-// refusal of a limit that made it so ([Resolved.refusedBy]). Where
+// key names, whether its state makes subject.permissions fail, and why the
+// agent could not read it ([Resolved.refusedBy]). Where
 // [mappingKeySource] leaves the state to the request, a built-in attribute
 // of the subject is read from the subject, and a TOKEN or HEADER PIP from its
 // claim or header.
@@ -252,7 +252,7 @@ func (m *Module) mappingKeyValues(key string, req *Request) ([]jsonvalue.Value, 
 		return nil, false, readRefusal{}
 	}
 	name := strings.TrimPrefix(key, "subject.")
-	v := Resolved{State: fit.state}
+	v := fit.resolved()
 	switch {
 	case fit.state != "":
 	case fit.src == nvToken || fit.src == nvHeader:
@@ -298,6 +298,17 @@ func mappingDeclFaults(pips []*policyir.PIP) []Failure {
 			Reason: policyir.Textf("the tenant declares no MAPPING PIP to give the permissions")})
 	}
 	return out
+}
+
+// permissionsRefusal is why the declarations pips fail subject.permissions on
+// every request, the first of [mappingDeclFaults], and the zero value where
+// they do not.
+func permissionsRefusal(pips []*policyir.PIP) readRefusal {
+	faults := mappingDeclFaults(pips)
+	if len(faults) == 0 {
+		return readRefusal{}
+	}
+	return readRefusal{kind: refusedDeclaration, words: faults[0].Reason.String()}
 }
 
 // mappingPIPs returns the MAPPING PIPs of pips that are not isolated, in the

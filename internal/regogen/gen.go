@@ -143,12 +143,12 @@ type Module struct {
 	// subject's operands those requests put into them.
 	pips         func(string) (*policyir.PIP, bool)
 	placeholders []string
-	// permissionsFail is set where the declarations of the tenant's MAPPING
-	// PIPs fail subject.permissions on every request ([mappingDeclFaults]),
-	// and scopePIP is the first PERMISSION_SCOPE PIP, whose url
+	// permissionsRefused is why the declarations of the tenant's MAPPING PIPs
+	// fail subject.permissions on every request ([permissionsRefusal]), and
+	// scopePIP is the first PERMISSION_SCOPE PIP, whose url
 	// [Module.ReadScope] calls; nil for none.
-	permissionsFail bool
-	scopePIP        *policyir.PIP
+	permissionsRefused readRefusal
+	scopePIP           *policyir.PIP
 	// mapIx indexes the tenant's mapping tables, nil where no request of the
 	// module reads subject.permissions, and ix the subject groups; both are
 	// built with the module, so a request only reads them.
@@ -692,7 +692,7 @@ func (g *gen) newModule() *Module {
 	}
 	lookup := func(name string) (*policyir.PIP, bool) { p, ok := declarations[name]; return p, ok }
 	m := &Module{locals: g.locals, network: map[string]*Ref{}, Iterates: g.stats.Iterates > 0, Groups: g.groups, Report: g.report,
-		Failures: g.failures, pips: lookup, permissionsFail: len(mappingDeclFaults(tree.PIPs)) > 0, scopePIP: scopePIPOf(tree.PIPs),
+		Failures: g.failures, pips: lookup, permissionsRefused: permissionsRefusal(tree.PIPs), scopePIP: scopePIPOf(tree.PIPs),
 		ix: newGroupIndex(g.groups), readsRoles: g.readsRoles}
 	if m.ix != nil {
 		m.groupSets = []*groupSet{m.ix.whole()}

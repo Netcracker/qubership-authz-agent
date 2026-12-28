@@ -73,7 +73,8 @@ type nvKey struct {
 // fails (ADR-0098 R16). In the path of the scope or the entitlements call,
 // which takes subject.id, the agent makes no call either, and the source
 // fails (ADR-0098 R18). In requestAttributes it is null, the value the
-// legacy service sends for a placeholder it reads no value for.
+// legacy service sends for a placeholder it reads no value for; a value the
+// agent could not read ([Resolved.refusedBy]) does not reach the table.
 var noValueDefault = map[nvConsumer]nvForm{
 	inFilter: formFail,
 	inURL:    formFail,

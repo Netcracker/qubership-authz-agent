@@ -53,8 +53,9 @@ const (
 	// outcomeURL is a call not made because its url is refused: a value
 	// of a placeholder the url may not hold, or a url [CheckURL] refuses.
 	outcomeURL = "url"
-	// outcomeAttributes is a call not made because a limit refuses a value
-	// its requestAttributes read.
+	// outcomeAttributes is a call not made because its requestAttributes
+	// read a value the agent cannot read: one that a limit refuses, or that
+	// the declarations of the tenant fail.
 	outcomeAttributes = "request_attributes"
 )
 
@@ -253,8 +254,9 @@ func NewPIPLog(log Logger) *PIPLog {
 				"too_big (a body over its size limit, an answer over the memory budget of the decision request, " +
 				"or a permission scope with too many policies), redirect (a redirect not followed), " +
 				"no_token (the agent has no token to present), url (no call made, for a url or a value in it the " +
-				"agent refuses), or request_attributes (no call made, because a limit refuses a value that " +
-				"requestAttributes read). Every outcome but ok fails the source; what the agent refuses of an ok answer " +
+				"agent refuses), or request_attributes (no call made, because requestAttributes read a " +
+				"value that a limit refuses or that the tenant's PIP declarations fail). Every outcome but ok fails " +
+				"the source; what the agent refuses of an ok answer " +
 				"is counted in authz_agent_pip_answers_refused_total. Equal calls of one decision request count " +
 				"once; a call whose decision request ended first, cancelled or past its deadline, is not counted.",
 		}, []string{"tenant", "pip", "outcome"}),
@@ -566,9 +568,9 @@ func urlKind(why string) string {
 	return kind
 }
 
-// NoteRefusedBody is [NoteRefused] for a call not made because a limit
-// refuses a value that its requestAttributes read, as why says. It warns once
-// per pip and kind of the limit, one of a closed set.
+// NoteRefusedBody is [NoteRefused] for a call not made because its
+// requestAttributes read a value the agent cannot read, as why says. It warns
+// once per pip and kind of refusal, one of a closed set.
 func NoteRefusedBody(ctx context.Context, call *ast.Term, pip, kind, why string) {
 	noteRefused(ctx, call, pip, outcomeAttributes, kind, why)
 }

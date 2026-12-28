@@ -131,15 +131,17 @@ func loadGives(t *testing.T, sets, rule, pips string, want loadOutcome) string {
 //
 //   - requestAttributes read a declared PIP only where it is a TOKEN or a
 //     HEADER PIP; any other placeholder reads the subject. A value a
-//     placeholder lacks, an isolated PIP's or a blank claim's included, goes
-//     in as null, so the call is made and no source fails;
+//     placeholder lacks, a blank claim's included, goes in as null, so the
+//     call is made and no source fails. For an isolated PIP the call is not
+//     made: the PIP of the call fails, and the load names the isolated one;
 //   - a mapping key fails subject.permissions where its value is an error
 //     (mapping_key_error=ERR), which a GENERAL or FILTERED PIP, a
 //     PERMISSION_SCOPE PIP, an isolated PIP, and a blank claim give whatever
 //     the request holds, and grants nothing where the tenant declares no PIP
 //     under it (mapping_key_nonvalue=EMPTY). Read by requestAttributes, the
-//     error goes in as null, so only a claim outside the subset is named
-//     there, for a condition's PIP and a filter predicate's alike;
+//     error goes in as null, so only a claim outside the subset and an
+//     isolated PIP, for which the call is not made, are named there, for a
+//     condition's PIP and a filter predicate's alike;
 //   - an iterate reads the scope service through the url of the tenant's
 //     PERMISSION_SCOPE PIP, and fails its scope where there is none, it has
 //     no url, or the url built from it is refused whatever the subject's id.
@@ -180,8 +182,8 @@ func TestEveryPlaceThatReadsASourceNamesItsFaultAtLoad(t *testing.T) {
 		name, rule, pips string
 		// level is what rule is, as [sourceSets] reads it
 		level string
-		// body is set where only requestAttributes read the source, which
-		// put a value in state ERROR into the call as null
+		// body is set where only the requestAttributes of subject.g read the
+		// source
 		body bool
 	}
 	var (
@@ -246,11 +248,12 @@ func TestEveryPlaceThatReadsASourceNamesItsFaultAtLoad(t *testing.T) {
 		{isolated, condition, failed("subject.x")},
 		{isolated, predicate, failed("subject.x")},
 		{isolated, param, failed("subject.x")},
-		{isolated, attrs, clean},
+		{isolated, attrs, failed("subject.x")},
+		{isolated, attrsPred, failed("subject.x")},
 		{isolated, keyCond, failed("subject.permissions")},
 		{isolated, keyPred, failed("subject.permissions")},
-		{isolated, keyBody, clean},
-		{isolated, keyBodyPred, clean},
+		{isolated, keyBody, failed("subject.permissions")},
+		{isolated, keyBodyPred, failed("subject.permissions")},
 
 		{undeclared, condition, failed("subject.x")},
 		{undeclared, predicate, failed("subject.x")},
@@ -379,6 +382,13 @@ func TestEveryPlaceThatReadsASourceNamesItsFaultAtLoad(t *testing.T) {
 
 			if refused {
 				return
+			}
+			if tc.site.body {
+				if got, want := slices.Contains(request, "subject.g"), len(load) > 0; got != want {
+					t.Errorf("a request fails subject.g = %t, want %t: the load names %q for its requestAttributes",
+						got, want, load)
+				}
+				request = slices.DeleteFunc(request, func(n string) bool { return n == "subject.g" })
 			}
 			for _, n := range request {
 				if !slices.Contains(load, n) {
@@ -907,8 +917,10 @@ func TestMappingKeyFaultsWithALongCommonPrefixAreTwoDetails(t *testing.T) {
 // sources the load of the same module lists as failures under the set s1. A
 // rule with a filter predicate is answered by check/filter, and any other by
 // check. The subject u1 has the claim a, the header X-H, and the role admin,
-// and every PIP the module calls answers "x". It returns refused for a
-// tenant the load refuses, where no request is answered.
+// and every PIP the module calls answers "x". With body, a value of the
+// subject counts as failed only where the agent could not read it
+// ([Resolved.refusedBy]): any other goes into requestAttributes as null. It
+// returns refused for a tenant the load refuses, where no request is answered.
 func requestFails(t *testing.T, sets, rule, pips string, body bool) (request, load, read []string, failedDecision, refused bool) {
 	t.Helper()
 	tree, err := sourceTreeOfSets(t, sets, pips)
@@ -987,7 +999,7 @@ func requestFails(t *testing.T, sets, rule, pips string, body bool) (request, lo
 		if err := json.Unmarshal([]byte(k), &key); err != nil || len(key) != 2 || key[0] != "subj" {
 			continue
 		}
-		if n := "subject." + key[1]; v.State == spectables.StateError && !body && !slices.Contains(request, n) {
+		if n := "subject." + key[1]; v.State == spectables.StateError && (!body || v.refusedBy.kind != "") && !slices.Contains(request, n) {
 			request = append(request, n)
 			read = append(read, n)
 		} else if v.State != "" {

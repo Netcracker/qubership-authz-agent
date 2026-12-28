@@ -185,6 +185,9 @@ func TestEveryLimitAndReadPlaceHasACase(t *testing.T) {
 	}
 	want := []string{
 		"(*authz-agent/internal/regogen.Module).permissions",
+		// an isolated PIP, which no limit refuses
+		// (TestACallThatReadsAnIsolatedSourceIsNotMade of the snapshot package)
+		"(authz-agent/internal/regogen.sourceFit).resolved",
 		"authz-agent/internal/regogen.newLocalSource",
 		"authz-agent/internal/regogen.selectedToken",
 		"authz-agent/internal/regogen.selection",

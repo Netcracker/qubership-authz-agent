@@ -973,10 +973,9 @@ func TestAnHTTPMethodIsCheckedBeforeItsCaseIsChanged(t *testing.T) {
 	}
 }
 
-// A requestAttributes placeholder whose PIP gives no value, an isolated
-// declaration or a TOKEN PIP with a blank claim, goes into the body as null,
-// and the call is made; a TOKEN PIP whose claim the token holds puts its value
-// in.
+// A requestAttributes placeholder of a TOKEN PIP with a blank claim, which
+// gives no value, goes into the body as null, and the call is made; a TOKEN
+// PIP whose claim the token holds puts its value in.
 func TestARequestAttributeWithoutAValueGoesInAsNull(t *testing.T) {
 	decl := &policyir.PIP{Name: "subject.g", Type: policyir.PIPGeneral, URL: "http://g",
 		RequestAttributes: map[string]string{"a": `"${subject.x}"`}}
@@ -989,7 +988,6 @@ func TestARequestAttributeWithoutAValueGoesInAsNull(t *testing.T) {
 		x    *policyir.PIP
 		want string
 	}{
-		{"an isolated declaration", &policyir.PIP{Name: "subject.x", Isolated: "declared twice"}, `null`},
 		{"a TOKEN PIP with a blank claim", &policyir.PIP{Name: "subject.x", Type: policyir.PIPToken, Claim: "  "}, `null`},
 		{"a TOKEN PIP whose claim the token holds", &policyir.PIP{Name: "subject.x", Type: policyir.PIPToken, Claim: "c"},
 			`"v"`},
@@ -1221,6 +1219,19 @@ func TestAPIPWithARefusedRequestAttributeMakesNoCall(t *testing.T) {
 			checkRefusedCall(t, q, refusedDefault, "${subject.a} in requestAttributes: "+textLimit)
 		})
 	}
+}
+
+// An isolated PIP is refused under a kind of its own, so that the warning of a
+// default over a limit does not keep it out of the log.
+func TestAPIPWhoseRequestAttributesReadAnIsolatedPIPMakesNoCall(t *testing.T) {
+	isolated := &policyir.PIP{Name: "subject.x", Isolated: "declared 2 times"}
+	pips := func(name string) (*policyir.PIP, bool) { return isolated, name == "subject.x" }
+	decl := &policyir.PIP{Name: "subject.g", Type: policyir.PIPGeneral, URL: "http://g",
+		RequestAttributes: map[string]string{"a": `"${subject.x}"`}}
+
+	q := pipCall(&Ref{pip: decl, plan: planCall(decl, pips)}, &Request{Values: subjectValues(t, `"u1"`)})
+
+	checkRefusedCall(t, q, refusedDeclaration, "${subject.x} in requestAttributes: isolated: declared 2 times")
 }
 
 // The resource path stops at the work limit of jsonPath, so the agent makes

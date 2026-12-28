@@ -240,13 +240,20 @@ URL must also pass the check the agent makes before every call. It refuses a spa
 hex digits do not follow. It refuses `[` and `]` in the path, and before the path anywhere but around an IP address that
 is the whole host. The reason under `failures` says what it refused, as in
 `the url holds "\u00a0", which a url may not hold`.
-`requestAttributes` are not limited this way: their values go into the JSON body of the request. Where a limit refuses
-a value that they read, the agent makes no call and the PIP fails, instead of sending `null`. This covers a jsonPath
-selection over the claims or the resource that stops at the [work limit](#limits), and a `defaultValue` of a HEADER or
-TOKEN PIP over a [value limit](#the-limits-on-the-size-of-a-value) on a request that needs the default, also through a
-mapping key that `${subject.permissions}` reads. A value the agent does not have still goes in as `null`. The agent
-warns of such a refusal once for each PIP and kind of limit, the work limit or the `defaultValue`, for as long as the
-process runs. Neither the interval of the other PIP warnings nor the record of a later `ok` call applies to it.
+`requestAttributes` are not limited this way: their values go into the JSON body of the request. Where they read a value
+that the agent cannot read, the agent makes no call and the PIP fails, instead of sending `null`:
+
+- a jsonPath selection over the claims or the resource that stops at the [work limit](#limits);
+- a `defaultValue` of a HEADER or TOKEN PIP over a [value limit](#the-limits-on-the-size-of-a-value), on a request that
+  needs the default;
+- a PIP with two declarations that differ, which `/health` lists as `isolated: declared 2 times`;
+- `${subject.permissions}` where a key of a mapping table reads such a value, where the permissions the tables grant are
+  over a value limit, or where the tenant has no usable MAPPING PIP
+  ([Parts the agent cannot evaluate](#parts-the-agent-cannot-evaluate)).
+
+A value the agent does not have, such as a claim the token lacks or a PIP the tenant does not declare, goes in as
+`null`. The agent warns of a call it does not make once for each PIP and kind of refusal, for as long as the process
+runs. Neither the interval of the other PIP warnings nor the record of a later `ok` call applies to it.
 
 The agent appends the path of its call to the `url` of a PERMISSION_SCOPE PIP, so that URL may hold no `?` and no `#`.
 A URL it refuses fails the permission scope of every request.
@@ -316,9 +323,9 @@ body or one JSON value), `status` (any other status), `body` (status 200 with a 
 scope of a shape the agent cannot read), `timeout`, `transport`, `too_big` (a body over the limit of a PIP response, one
 whose estimated memory would exceed the budget of the decision request, or a permission scope with too many
 policies, see [Limits](#limits)), `redirect` (a redirect not followed), `no_token`,
-`url` (no call made, see [The url of a PIP](#the-url-of-a-pip)), or `request_attributes` (no call made, because a limit
-refuses a value that `requestAttributes` read). Every outcome but `ok` fails the source, and the
-warning for a permission scope names what is at fault.
+`url` (no call made, see [The url of a PIP](#the-url-of-a-pip)), or `request_attributes` (no call made, because
+`requestAttributes` read a value the agent cannot read, see [The url of a PIP](#the-url-of-a-pip)). Every outcome but
+`ok` fails the source, and the warning for a permission scope names what is at fault.
 
 `authz_agent_pip_answers_refused_total` counts by `tenant`, `pip`, and `reason` the values of a source that the agent
 read and then refused, though the call that brought it counts `ok`. The reasons are `too_big_record` (a record that
@@ -396,6 +403,8 @@ evaluates. The rest of the tenant is served, and the part decides a check reques
   one PIP name differ and one of them is a MAPPING PIP, even beside another MAPPING PIP that is usable. The entry under
   `failures` reads `the tenant declares no MAPPING PIP to give the permissions` or `isolated: declared 2 times`. The
   permission scope of an iterate fails the same way where the first PERMISSION_SCOPE PIP of the export is so declared.
+  A PIP whose `requestAttributes` read such a `subject.permissions`, or any PIP with two declarations that differ, fails
+  too, without a call.
 - A set or a policy under `failures` has an unknown decision wherever its target lets it apply: a resource whose answer
   depends on it is denied, and one that the other parts decide whatever it gives is decided by them.
 

@@ -293,7 +293,7 @@ func tokenChar(c byte) bool {
 // nc.http.send, or the q of [stateCall] for a call the agent does not make:
 // ERROR for one [planCall] refuses, a [refusedCall] for one whose url
 // [callURL] refuses, and a [refusedBodyCall] for one whose requestAttributes
-// read a value that a limit refuses.
+// read a value the agent could not read ([Resolved.refusedBy]).
 func pipCall(r *Ref, req *Request) *ast.Term {
 	decl, plan := r.pip, r.plan
 	if st, refused := remoteRefused(req); refused {
@@ -360,8 +360,8 @@ func pipCall(r *Ref, req *Request) *ast.Term {
 // requestBody keeps a large request as one JSON string, shared by PIPs
 // that send the same body for this resource. Small requests keep their
 // structured form so a Rego mock can inspect individual attributes. It also
-// returns the first placeholder of requestAttributes whose value a limit
-// refuses, with the refusal, for which the call must not be made.
+// returns the first placeholder of requestAttributes whose value the agent
+// could not read, with the refusal, for which the call must not be made.
 func (p *callPlan) requestBody(req *Request) (string, *ast.Term, string, readRefusal) {
 	var attrs jsonvalue.Value
 	var expr string
@@ -631,7 +631,8 @@ func refusedCall(pip, why, call string) *ast.Term {
 }
 
 // refusedBodyCall is [refusedCall] for a call of pip that the agent does not
-// make because a limit of kind refuses a value its requestAttributes read.
+// make because the agent could not read a value of its requestAttributes, for
+// a refusal of kind.
 func refusedBodyCall(pip string, kind refusalKind, why, call string) *ast.Term {
 	q := refusedCall(pip, why, call)
 	q.Value.(ast.Object).Insert(ast.StringTerm(queryBody), ast.StringTerm(string(kind)))
@@ -709,7 +710,7 @@ func remoteRefused(req *Request) (spectables.State, bool) {
 // substituteAttr returns the value v of requestAttributes with a string that
 // is one placeholder of the subject or the resource replaced by its value, as
 // [mapAttrPlaceholders] finds them. It also returns the first placeholder
-// whose value a limit refuses, with the refusal.
+// whose value the agent could not read, with the refusal.
 func substituteAttr(v jsonvalue.Value, req *Request, sources map[string]bodyFit) (jsonvalue.Value, string, readRefusal) {
 	var first string
 	var refused readRefusal
@@ -769,8 +770,7 @@ func placeholderValue(expr string, req *Request, ph bodyFit) (jsonvalue.Value, r
 	}
 	fit, p := ph.fit, ph.fit.decl
 	if fit.state != "" {
-		// an isolated declaration, which gives no value
-		return bodyValue(fit.src, Resolved{State: fit.state})
+		return bodyValue(fit.src, fit.resolved())
 	}
 	if p.Type == policyir.PIPHeader {
 		// the header as it stands, unsplit, or the default
@@ -908,7 +908,8 @@ func attrPIP(expr string, pips func(string) (*policyir.PIP, bool)) (*policyir.PI
 // the requestAttributes of a call, nil for none, read from the subject alone,
 // never from a PIP the tenant declares under that name: requestAttributes
 // take every placeholder [attrPIP] does not name this way. It returns the
-// refusal of [bodyValue] too.
+// refusal of [bodyValue] too, and one for permissions over a value limit
+// ([overLimits]).
 func subjectPlaceholder(expr string, req *Request) (jsonvalue.Value, readRefusal) {
 	if expr == "subject.isM2M" {
 		return req.M2M, readRefusal{}
@@ -917,13 +918,18 @@ func subjectPlaceholder(expr string, req *Request) (jsonvalue.Value, readRefusal
 	if !ok {
 		return nil, readRefusal{}
 	}
+	if expr == pipNamePermissions {
+		if over := overLimits(v.Value, recordLimits); over != withinLimits {
+			return nil, readRefusal{kind: refusedPermissions, words: limitWords[over]}
+		}
+	}
 	return bodyValue(subjectSource(expr), v)
 }
 
 // bodyValue returns the value a placeholder whose source src resolved to v
 // puts into a call: its value, or the form [noValue] gives for a call's
 // body, [] for formEmpty and nil otherwise. It also returns v.refusedBy: a
-// value a limit refused has no form, and the call is not made.
+// value the agent could not read has no form, and the call is not made.
 func bodyValue(src nvSource, v Resolved) (jsonvalue.Value, readRefusal) {
 	if v.refusedBy.kind != "" {
 		return nil, v.refusedBy

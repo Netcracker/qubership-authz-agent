@@ -59,6 +59,20 @@ type sourceFit struct {
 	decl *policyir.PIP
 }
 
+// resolved is the value of the source where fit decides its state on every
+// request. The value of an isolated declaration, or of a mapping table's key
+// that reads one, is refused ([Resolved.refusedBy]).
+func (fit sourceFit) resolved() Resolved {
+	v := Resolved{State: fit.state}
+	if fit.isolated() {
+		v.refusedBy = readRefusal{kind: refusedDeclaration, words: fit.why.String()}
+	}
+	return v
+}
+
+// isolated reports whether the name reads an isolated declaration.
+func (fit sourceFit) isolated() bool { return fit.decl != nil && fit.decl.Isolated != "" }
+
 // declSource returns what the declarations decide about the PIP that a reader
 // finds under name: ABSENT where the tenant declares none, ERROR for an
 // isolated declaration ([policyir.PIP.Isolated]), ABSENT for a MAPPING PIP,
@@ -175,9 +189,9 @@ func typeOf(decl *policyir.PIP) policyir.PIPType {
 // readSite is a place of the tree that reads a source: the set a failure of
 // the source goes under, where a rejection is placed, whether only
 // check/filter reads it ([Failure.Filter]), and whether it puts the value
-// into the body of a call. A source without a value goes into a body as
-// null and the call is made, so a body site lists only what a limit refuses
-// ([gen.readMappings]).
+// into the body of a call. A value the agent does not have goes into a body
+// as null and the call is made, so a body site lists only the values the agent
+// cannot read ([gen.readMappings]).
 type readSite struct {
 	predicate predicateID
 	set       string
@@ -279,13 +293,14 @@ type pipFit struct {
 	// "; ".
 	refused policyir.Text
 	// fails lists the failures of the PIP itself and of a PIP its
-	// requestAttributes read whose defaultValue a limit refuses, with only
-	// PIP and Reason set. A PIP they read that has no value goes into the body
-	// as null, so it fails nothing.
+	// requestAttributes read that is isolated or whose defaultValue a limit
+	// refuses. A PIP they read that has no value goes into the body as null, so
+	// it fails nothing.
 	fails []Failure
-	// limited is the part of fails that a limit refuses, which a place that
-	// reads requestAttributes lists too. Only fitMappings sets it.
-	limited []Failure
+	// inBody is the part of fails that keeps a call whose requestAttributes
+	// read the source from being made, which a place that reads them lists.
+	// Only fitMappings sets it.
+	inBody []Failure
 	// permissions is set where its requestAttributes read
 	// ${subject.permissions}.
 	permissions bool
@@ -301,8 +316,9 @@ type pipFit struct {
 // [placeholderValue] reads them by: a resource path outside the subset is
 // refused where the request carries a resource, a TOKEN claim outside the
 // subset is refused, and a source that gives no value fails nothing, since it
-// goes in as null and the call is made. A defaultValue over a limit is a
-// failure of its PIP: a request that needs it makes no call.
+// goes in as null and the call is made. An isolated PIP is a failure, since no
+// request makes the call, and so is a defaultValue over a limit: a request
+// that needs it makes no call.
 func (g *gen) fitPIP(decl *policyir.PIP, resource bool) pipFit {
 	var out pipFit
 	var refused []policyir.Text
@@ -341,6 +357,9 @@ func (g *gen) fitPIP(decl *policyir.PIP, resource bool) pipFit {
 				out.fails = append(out.fails,
 					Failure{PIP: policyir.Clip(ph.fit.decl.Name), Reason: src.fault(), Default: true})
 			}
+			if ph.fit.isolated() {
+				fail(ph.fit.decl.Name, ph.fit.why)
+			}
 			switch {
 			case ph.kind == bodySubject:
 				out.permissions = out.permissions || expr == pipNamePermissions
@@ -377,10 +396,10 @@ func anyURLValue(expr string) jsonvalue.Value {
 // ([mappingErrorStates]) is a failure of the MAPPING PIP whose table holds
 // it. A refused default is a fault of the same key, though a request can
 // still supply its value. A place that reads requestAttributes lists only the
-// faults a limit makes, since permissions without a value go into the body as
-// null. A TOKEN claim outside the subset is a rejection
-// that names that PIP. The tables are checked once, whatever the
-// number of places.
+// faults that keep the call from being made ([pipFit].inBody), since other
+// permissions without a value go into the body as null. A TOKEN claim outside
+// the subset is a rejection that names that PIP. The tables are checked once,
+// whatever the number of places.
 //
 // A fault of a key is one failure per MAPPING PIP whose table holds the key.
 // The failures are listed once, under the set of the first place that reads
@@ -395,7 +414,7 @@ func (g *gen) readMappings(s readSite) []Rejection {
 	}
 	fails, listed := g.mapFit.fails, &g.mapListed
 	if s.body {
-		fails, listed = g.mapFit.limited, &g.mapListedByBody
+		fails, listed = g.mapFit.inBody, &g.mapListedByBody
 	}
 	if len(fails) > 0 {
 		switch {
@@ -442,7 +461,7 @@ func (g *gen) fitMappings() *pipFit {
 		}
 		fail := func(why policyir.Text, limited bool) {
 			for _, owner := range ix.owners[i] {
-				faults = append(faults, mappingFault{owner, attr, why, limited})
+				faults = append(faults, mappingFault{owner: owner, attr: attr, why: why, limited: limited, inBody: limited || fit.isolated()})
 			}
 		}
 		if fit.state != "" {
@@ -465,10 +484,12 @@ func (g *gen) fitMappings() *pipFit {
 			fail(src.fault(), true)
 		}
 	}
-	out.fails = append(mappingDeclFaults(g.tree.PIPs), mappingFailures(faults)...)
-	for _, f := range out.fails {
-		if f.Default {
-			out.limited = append(out.limited, f)
+	out.fails = mappingDeclFaults(g.tree.PIPs)
+	out.inBody = slices.Clone(out.fails)
+	for i, f := range mappingFailures(faults) {
+		out.fails = append(out.fails, f)
+		if faults[i].inBody {
+			out.inBody = append(out.inBody, f)
 		}
 	}
 	out.refused = policyir.Join("; ", refused...)
@@ -480,8 +501,9 @@ func (g *gen) fitMappings() *pipFit {
 type mappingFault struct {
 	owner, attr string
 	why         policyir.Text
-	// limited is set where a limit refuses the value of the key.
-	limited bool
+	// limited is set where a limit refuses the value of the key, and inBody
+	// where a call whose requestAttributes read the permissions is not made.
+	limited, inBody bool
 }
 
 // mappingListing is the faults of the keys that the places of one kind have

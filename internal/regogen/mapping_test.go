@@ -168,7 +168,8 @@ func TestResolveSubject_ComputesPermissionsFromTheMappingTables(t *testing.T) {
 		{"a key naming an isolated PIP fails the whole value",
 			`{"name": "subject.x", "pipType": "TOKEN", "claim": "a"}, {"name": "subject.x", "pipType": "TOKEN", "claim": "b"}, ` +
 				mapping(`{"subject.x": {"v": ["p-x"]}, "subject.roles": {"r": ["p1"]}}`, `null`),
-			roles(`["r"]`), nil, Resolved{State: "ERROR"}},
+			roles(`["r"]`), nil, Resolved{State: "ERROR", refusedBy: readRefusal{kind: refusedDeclaration,
+				words: "isolated: declared 2 times", key: "subject.x"}}},
 		{"a key naming another MAPPING PIP grants nothing and fails nothing",
 			mapping(`{"subject.grants": {"v": ["p-g"]}, "subject.roles": {"r": ["p1"]}}`, `null`) +
 				`, {"name": "subject.grants", "pipType": "MAPPING", "customMapping": null, "productMapping": null}`,
@@ -179,11 +180,13 @@ func TestResolveSubject_ComputesPermissionsFromTheMappingTables(t *testing.T) {
 		{"a key under subject.permissions grants nothing and fails nothing",
 			mapping(`{"subject.permissions.x": {"p1": ["p-self"]}, "subject.roles": {"r": ["p1"]}}`, `null`),
 			roles(`["r"]`), nil, resolved(t, "VALUE", `["p1"]`)},
-		{"no MAPPING PIP", ``, roles(`["admin"]`), nil, Resolved{State: "ERROR"}},
+		{"no MAPPING PIP", ``, roles(`["admin"]`), nil, Resolved{State: "ERROR", refusedBy: readRefusal{
+			kind: refusedDeclaration, words: "the tenant declares no MAPPING PIP to give the permissions"}}},
 		{"a MAPPING PIP declared twice differently beside another",
 			mapping(`{"subject.roles": {"r": ["p1"]}}`, `null`) + `, ` + mapping(`{"subject.roles": {"r": ["p2"]}}`, `null`) +
 				`, {"name": "subject.grants", "pipType": "MAPPING", "customMapping": {"subject.roles": {"r": ["p3"]}}}`,
-			roles(`["r"]`), nil, Resolved{State: "ERROR"}},
+			roles(`["r"]`), nil, Resolved{State: "ERROR", refusedBy: readRefusal{kind: refusedDeclaration,
+				words: "isolated: declared 2 times"}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := permissionsOf(t, tc.pips, tc.claims, tc.headers); !reflect.DeepEqual(got, tc.want) {
@@ -246,7 +249,7 @@ func TestTheIndexOfAMappingTableMatchesByText(t *testing.T) {
 // A PIP request that reads ${subject.permissions} carries the permissions
 // the mapping tables grant whether or not a condition of the tenant reads
 // subject.permissions: in requestAttributes and inside a nested object.
-// Without a MAPPING PIP, or with an isolated one, the placeholder is null.
+// Without a MAPPING PIP, or with an isolated one, the call is not made.
 func TestAPIPRequestCarriesThePermissionsWhetherOrNotAConditionReadsThem(t *testing.T) {
 	const grants = `{"name": "subject.permissions", "pipType": "MAPPING",
 		"customMapping": {"subject.roles": {"admin": ["p1"]}}, "productMapping": null}`
@@ -261,9 +264,11 @@ func TestAPIPRequestCarriesThePermissionsWhetherOrNotAConditionReadsThem(t *test
 		{"a nested object", general(`", "requestAttributes": {"o": {"p": "${subject.permissions}"}}`) + ", " + grants,
 			`"body": {"requestAttributes": {"o": {"p": ["p1"]}}}`},
 		{"no MAPPING PIP", general(`", "requestAttributes": {"p": "${subject.permissions}"}`),
-			`"body": {"requestAttributes": {"p": null}}`},
+			`"pip": "subject.g", "state": "ERROR", ` +
+				`"why": "${subject.permissions} in requestAttributes: the tenant declares no MAPPING PIP to give the permissions"`},
 		{"a MAPPING PIP declared twice differently", general(`", "requestAttributes": {"p": "${subject.permissions}"}`) + ", " +
-			grants + ", " + strings.Replace(grants, "p1", "p2", 1), `"body": {"requestAttributes": {"p": null}}`},
+			grants + ", " + strings.Replace(grants, "p1", "p2", 1), `"pip": "subject.g", "state": "ERROR", ` +
+			`"why": "${subject.permissions} in requestAttributes: isolated: declared 2 times"`},
 	} {
 		for _, cond := range []string{"subject.g == 'x'", "subject.g == 'x' OR subject.permissions CONTAINS 'zz'"} {
 			t.Run(tc.name+"/"+cond, func(t *testing.T) {
