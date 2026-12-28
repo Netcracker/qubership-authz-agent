@@ -129,7 +129,8 @@ follows five rules.
   condition.
 - **R4** (`translate`). The reader carries no semantics. It keeps values, paths, and absent fields as written. What they
   mean belongs to ADR-0082 for jsonPath, ADR-0083 for values, and the Rego generator for everything else, such as an
-  absent combining algorithm, an absent effect, or the effects `NOT_APPLICABLE` and `USE_FILTER_CONDITION`.
+  absent combining algorithm, an absent effect, or the effects `NOT_APPLICABLE` and `USE_FILTER_CONDITION`. One field is
+  not kept as written: a `pipType` that is absent, empty, or `null` reads as `GENERAL`.
 - **R5** (`translate`). Every difference from legacy at this boundary is documented. Where the reader is stricter or
   narrower than legacy, the doc comment of `FromRegular`, or of the tree node the difference produces, states what the
   reader does and what legacy does, and a test pins what the reader does.

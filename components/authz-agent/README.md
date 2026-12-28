@@ -161,6 +161,9 @@ the default 10 seconds.
 
 ## Running it
 
+Without Kubernetes, the agent runs under Docker: [`deploy/docker`](../../deploy/docker/README.md) holds a Compose
+example and its steps.
+
 On a kind cluster:
 
 ```bash
@@ -168,5 +171,5 @@ make e2e           # cluster, images, test stand, charts, runtime suite
 make parity        # the parity replay in its own namespace
 ```
 
-Both suites gate the service in CI: the runtime suite in `Kind end-to-end`, the
-parity replay in `Parity on kind`.
+Both suites gate the service in CI: the runtime suite in `Kind end-to-end` and
+`Docker end-to-end`, the parity replay in `Parity on kind`.

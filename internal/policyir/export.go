@@ -75,8 +75,13 @@ type Export struct {
 // the exact text the PAP writes, so a policy target operation == 'ALL' or
 // operation EQUALS 'O' is another shape. A SIMPLIFIED set of any other shape is
 // read as a regular set. A rule keeps its querydsl template in the field
-// predicate; the export has no field querydslPredicate. A PIP without a
-// pipType is GENERAL. A dropped set is listed in [Export.Dropped].
+// predicate; the export has no field querydslPredicate. A PIP with an absent,
+// empty, or null pipType reads as GENERAL. Absent or null optional string
+// fields, headers, defaultValue, productMapping, customMapping, cacheable, and
+// cachePeriod become empty strings. A headers string array is joined with
+// commas into [PIP.Headers]. An absent, null, or empty requestAttributes
+// becomes a nil map, while null JSON values inside a non-empty
+// requestAttributes stay as "null". A dropped set is listed in [Export.Dropped].
 func FromRegular(policySets, pips []byte) (*Export, error) {
 	var setsDoc struct {
 		PolicySets *[]json.RawMessage `json:"policySets"`
