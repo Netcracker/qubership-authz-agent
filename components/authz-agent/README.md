@@ -161,6 +161,9 @@ the default 10 seconds.
 
 ## Running it
 
+Without Kubernetes, the agent runs under Docker: [`deploy/docker`](../../deploy/docker/README.md) holds a Compose
+example and its steps.
+
 On a kind cluster:
 
 ```bash
