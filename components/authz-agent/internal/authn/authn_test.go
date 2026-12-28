@@ -350,8 +350,9 @@ func TestBootstrap_ResolvesTheRealmDisplayName(t *testing.T) {
 	}
 }
 
-// TestLoad_AcceptsTheComposeExampleProvidersFile loads the providers file of
-// deploy/docker through the same Load call the agent runs on start.
+// The Docker end-to-end job mounts a providers file of its own, so this test
+// is the only check that the agent accepts the file the Compose example of
+// deploy/docker ships.
 func TestLoad_AcceptsTheComposeExampleProvidersFile(t *testing.T) {
 	const path = "../../../../deploy/docker/authz/trusted-providers.json"
 

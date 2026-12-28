@@ -128,7 +128,8 @@ make e2e-down     # delete the cluster
 
 The same suite also runs under Docker. `test/docker/compose.yaml` is an override file that Compose merges over the
 example of [`deploy/docker`](../deploy/docker/README.md). It replaces the release image with the agent of
-`make stand-images`, runs the agent as uid `12345` in group `0` with no entry in `/etc/passwd`, and adds
+`make stand-images`, runs the agent as uid `12345` in group `0` with no entry in `/etc/passwd` to check
+[ADR-0101](decisions/20261110-authz-agent-adr-0101-run-in-a-container-runtime-without-kubernetes.md) R4, and adds
 Keycloak, the policy source, the PIP stubs, and the tenant-manager emulator. Shared suite variables come from
 `test/runtime-suite.env`. CI runs it in the job `Docker end-to-end`.
 

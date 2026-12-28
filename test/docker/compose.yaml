@@ -16,9 +16,9 @@
 # policies in memory.
 services:
   # The agent of the commit, built by `make stand-images` with the paritytest
-  # tag, replaces the release image. A uid in group 0 that has no entry in the
-  # image's /etc/passwd shows the agent needs none. The suite reaches the agent
-  # by service name, so the stand publishes no host port.
+  # tag, replaces the release image. It runs as uid 12345 in group 0, with no
+  # entry in the image's /etc/passwd, to check ADR-0101 R4. The suite reaches
+  # the agent by service name, so the stand publishes no host port.
   authz-agent:
     image: local/authz-agent:ci
     pull_policy: never

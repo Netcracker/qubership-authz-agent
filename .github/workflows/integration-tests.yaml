@@ -339,7 +339,10 @@ jobs:
   # deploy/docker with the agent of the commit and the stand of
   # test/docker/compose.yaml, with no Kubernetes, and runs the runtime suite of
   # kind-e2e against it. The agent is the one make stand-images builds with the
-  # paritytest tag. The label pins Ubuntu 26.04; GitHub still updates the tools
+  # paritytest tag. The label pins Ubuntu 26.04, and Renovate proposes a newer
+  # Ubuntu label as a major update for review; add that label to
+  # .github/linters/actionlint.yml in the same pull request while the
+  # actionlint of Super-Linter does not know it. GitHub still updates the tools
   # of the runner image, Docker and Compose among them, every week.
   docker-e2e:
     name: Docker end-to-end
