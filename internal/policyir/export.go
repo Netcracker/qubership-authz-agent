@@ -166,9 +166,14 @@ func (e *ElementError) Unwrap() error { return e.Err }
 // read as a regular set, except that a set with the target true, which holds
 // simplified policies of resourceType ALL, fails its tenant when one of them
 // is not a global policy, and is isolated whole for blank text in a policy or a
-// rule where the rest of it has the shape above. A rule keeps its querydsl template in the field
-// predicate; the export has no field querydslPredicate. A PIP without a
-// pipType is GENERAL. A dropped set is listed in [Export.Dropped].
+// rule where the rest of it has the shape above. A rule keeps its querydsl
+// template in the field predicate; the export has no field querydslPredicate. A
+// PIP with an absent, empty, or null pipType reads as GENERAL. Absent or null
+// optional string fields, headers, defaultValue, productMapping, customMapping,
+// cacheable, and cachePeriod become empty strings. A headers string array is
+// joined with commas into [PIP.Headers]. An absent or null requestAttributes
+// becomes a nil map and {} an empty one, while null JSON values inside
+// requestAttributes stay as "null". A dropped set is listed in [Export.Dropped].
 func FromRegular(policySets, pips []byte) (*Export, error) {
 	var setsDoc struct {
 		PolicySets *[]json.RawMessage `json:"policySets"`

@@ -242,8 +242,8 @@ type Rule struct {
 // PIPType is the pipType of a PIP declaration.
 type PIPType string
 
-// The PIP types the PAP accepts. A frontend reads an absent pipType as
-// GENERAL.
+// The PIP types the PAP accepts. [FromRegular] reads an absent, empty, or null
+// pipType as GENERAL.
 const (
 	PIPGeneral         PIPType = "GENERAL"
 	PIPFiltered        PIPType = "FILTERED"
@@ -276,8 +276,10 @@ type PIP struct {
 	JSONPath   string
 	// ReturnType is the type field: UUID, REGULAR, JSON, or empty.
 	ReturnType string
-	// Headers names the request headers the call forwards, as the
-	// comma-separated text the export writes.
+	// Headers names the request headers the call forwards, as written when the
+	// export carries a string, joined with commas when it carries a string
+	// array, or empty when absent or null (a headers object sets
+	// [PIP.Unsupported]).
 	Headers string
 	// ResourceType is the resource type of a FILTERED PIP.
 	ResourceType string

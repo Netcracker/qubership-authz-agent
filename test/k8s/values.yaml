@@ -2,6 +2,10 @@
 # deployment profile: what the platform normally injects comes from the
 # harness Deployments instead, and they share one namespace with the chart, so
 # the plain Service names below resolve.
+#
+# test/scripts/test-docker-stand-parity.sh compares the rendered authz-agent
+# env and trusted-providers.json against test/docker/compose.yaml and
+# test/docker/authz/trusted-providers.json in CI.
 
 # The images come from `make e2e-images`, which side-loads them into the kind
 # node.
