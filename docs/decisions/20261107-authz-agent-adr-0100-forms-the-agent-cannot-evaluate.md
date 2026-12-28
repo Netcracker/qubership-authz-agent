@@ -36,8 +36,8 @@ whatever its sources answer. Such a set is a fault of the data, not of the agent
 A `MATCH` or `NOT MATCH` pattern stands for a regular expression, and the syntax of that expression was never
 documented. Legacy compiles it with `java.util.regex`, and while a tenant's loaded policy data holds a pattern that
 `java.util.regex` refuses, legacy answers 400 to every check of that tenant. Policy evaluation in the agent matches a
-pattern in the RE2 syntax, the syntax of the Go package `regexp`, which refuses some expressions that Java accepts,
-such as the backreference `(a)\1`.
+pattern in the RE2 syntax, the syntax of the Go package `regexp`, which refuses some expressions that Java accepts, such
+as the nested character class of `x[a-[b]c]`.
 
 ## Decision
 
@@ -71,17 +71,18 @@ a tenant whose policy sets nest deeper than 8 levels.
 - **Set of simplified policies**: an exported set of the type `SIMPLIFIED` in the shape that the PAP writes for the
   simplified policies of one resource type.
 - **Pattern that does not compile**: a `MATCH` or `NOT MATCH` pattern whose expression fails either compilation of R9,
-  such as `a)|(b` or `(a)\1`.
+  such as `a)|(b` or `x[a-[b]c]`.
 
 ### Rules
 
 - **R1** (`snapshot`). A candidate snapshot that holds a form the agent cannot evaluate is rejected whole, and no part
-  of it is published. R15 states the exception for a target. The candidates of the other tenants are published as usual.
+  of it is published. R15 states the exception for a node that keeps nothing but its target. The candidates of the other
+  tenants are published as usual.
 - **R2** (`snapshot`). A rejected candidate snapshot is reported by a `WARN` line and in the `/health` of the internal
   listener, each naming the tenant, the policy set, and the reason.
 - **R3** (`translate`). A form the agent cannot evaluate fails the translation of the candidate snapshot with an error
   that names the policy set and the form. The translator does not replace the form with an undefined value, a skipped
-  rule, or an unknown value.
+  rule, or an unknown value. R15 states the exception for a node that keeps nothing but its target.
 - **R4** (`snapshot`). A policy set that legacy never evaluates does not reject the candidate snapshot. Its decision
   is an unknown value of ADR-0098, and the `/health` of the internal listener names the policy set.
 - **R5** (`docs`). The documentation of each release lists the forms the agent cannot evaluate.
@@ -114,10 +115,10 @@ a tenant whose policy sets nest deeper than 8 levels.
   isolates a policy, the pattern, and the error of the compilation. A policy set or a PIP that ADR-0090 rule 2 isolates
   is reported in the same two places, with its name and the reason. A tenant whose only fault is such a node has its
   candidate snapshot published, and it counts toward readiness under ADR-0093 R19 as any published snapshot does.
-- **R12** (`translate`). The RE2 syntax of R9 gives these departures from legacy. Items 2 and 3 can allow a resource or
-  a row that legacy denies, and they are departures that allow more under ADR-0097 R5:
-  1. a pattern that `java.util.regex` accepts and the RE2 syntax refuses, such as `(a)\1`, isolates its node under R10,
-     where legacy evaluates the pattern;
+- **R12** (`translate`). The RE2 syntax of R9 gives these departures from legacy. Each can allow a resource or a row
+  that legacy denies, item 1 in the case that R15 states, and is a departure that allows more under ADR-0097 R5:
+  1. a pattern that `java.util.regex` accepts and the RE2 syntax refuses, such as `x[a-[b]c]`, isolates its node under
+     R10, where legacy evaluates the pattern;
   2. a check of a tenant whose policy data holds a pattern that `java.util.regex` refuses, which legacy answers with
      400, gets the answer that the other rules give instead of 400, and each resource and row gets its decision under
      R10 or, where the RE2 syntax accepts the pattern, from the pattern as the RE2 syntax reads it;
@@ -132,29 +133,37 @@ a tenant whose policy sets nest deeper than 8 levels.
   2. the policy set, where the text is one of these fields of the set;
   3. the set of simplified policies, where the text is one of these fields of the set or of one of its policies.
 
-  The `combiningAlgorithm` of `iterate` is not one of these fields. An isolated node keeps its target under R15 unless
-  the blank text is that target, and a node isolated by its own target matches every request that reaches it. A field
-  that the export leaves out is not blank. The decision of the isolated node is an unknown value of ADR-0098, item 7,
-  and the node is reported as R11 reports a node isolated under R10, with the field, prefixed by its rule where a rule
-  holds it, and a reason that says the field is blank, in place of the pattern and the error. Where legacy answers 400
-  to every check of the tenant, as it does for a condition it cannot parse, the agent lets the other nodes decide, and
-  this departure allows more under ADR-0097 R5, as R12 item 2 does. The PAP refuses such text in each of these fields
-  with 400, as in `q20-blank-rule-condition`, `q20-empty-set-target`, `p50f-rule-effect-blank-space`, and
-  `p50f-set-status-blank-space`, so it reaches the agent only from data that an older PAP stored, and no golden records
-  what the legacy PDP answers for it.
+  The `combiningAlgorithm` of `iterate` is not one of these fields. A simplified policy with `resourceType: ALL` that
+  anything besides such text keeps from being a global policy is not isolated: ADR-0102 R4 decides it. An isolated node
+  keeps its target under R15 unless the blank text is that target, and a node isolated by its own target matches every
+  request that reaches it. A field that the export leaves out is not blank. The decision of the isolated node is an
+  unknown value of ADR-0098, item 7, and the node is reported as R11 reports a node isolated under R10, with the field,
+  prefixed by its rule where a rule holds it, and a reason that says the field is blank, in place of the pattern and the
+  error. Where legacy answers 400 to every check of the tenant, as it does for a condition it cannot parse, the agent
+  lets the other nodes decide, and this departure allows more under ADR-0097 R5, as R12 item 2 does. The PAP refuses
+  such text in each of these fields with 400, as in `q20-blank-rule-condition`, `q20-empty-set-target`,
+  `p50f-rule-effect-blank-space`, and `p50f-set-status-blank-space`, so it reaches the agent only from data that an
+  older PAP stored, and no golden records what the legacy PDP answers for it.
 - **R14** (`translate`, `snapshot`). A candidate snapshot whose policy data holds a policy set nested deeper than level
   8, where a top-level set is at level 1, is rejected whole, as R1 rejects one, and is reported under R2, naming the
   first such set, with the reason `nested-sets` and the text `a set at depth 9, deeper than 8`. A top-level set whose
-  `status` is INACTIVE, DRAFT, or ARCHIVED is dropped before any check. Every other set counts, whatever its target, its
-  `status`, or its `iterate`. Legacy evaluates a set at any depth. The list of R5 names this bound with the forms the
+  `status` is neither ACTIVE nor blank is dropped before any check, as legacy, by its source code, selects only the
+  ACTIVE ones. Where that `status` is not INACTIVE, DRAFT, or ARCHIVED either, the log names the set and the `status`. A
+  set without a `status` is not dropped (`r29structure-status-absent-top-deny-unless-permit`). Every set that is not
+  dropped counts, whatever its target, its `status`, or its `iterate`, except a set inside a top-level set that
+  ADR-0090 rule 2 isolates. Legacy evaluates a set at any depth. The list of R5 names this bound with the forms the
   agent cannot evaluate.
 - **R15** (`translate`, `snapshot`). A policy set that legacy never evaluates, and a node isolated under ADR-0100 R10,
-  ADR-0100 R13, or ADR-0090 rule 2 for a reason other than blank text in its own target, keep their target, except that
-  a target that does not parse, or that holds a form the agent refuses or lists as unsupported, becomes `true` and
-  matches every request that reaches the node. Such a target does not reject the candidate snapshot under R1. Where
-  legacy answers 400 to every check of the tenant because it cannot parse the target, or a condition in such a node,
-  which ADR-0090 rule 2 does not reject either, the agent lets the other nodes decide, and this departure allows more
-  under ADR-0097 R5, as R12 item 2 does.
+  ADR-0100 R13, or ADR-0090 rule 2, keep nothing but their target. A target that is blank, that does not parse, or that
+  holds a form the agent refuses or lists as unsupported becomes `true` and matches every request that reaches the node.
+  The agent evaluates no rule, no nested policy or set, and no `iterate` of the node, so none of them reads a source,
+  denies under ADR-0098 R11 or ADR-0098 R23, or refuses a request under ADR-0098 R25. Neither the target nor a form in
+  the rest of the node rejects the candidate snapshot under R1. Where legacy answers 400 to every check of the tenant
+  because it cannot parse the target, or a condition in such a node, which ADR-0090 rule 2 does not reject either, the
+  agent lets the other nodes decide, and this departure allows more under ADR-0097 R5, as R12 item 2 does. Another
+  departure allows more there: legacy evaluates a node whose pattern only the RE2 syntax refuses, and a set that
+  ADR-0090 rule 2 isolates, so a source that fails inside such a node can make legacy deny a resource, depending on the
+  order in which it evaluates the nodes, where the other nodes allow it in the agent.
 
 ### Justification
 
@@ -206,8 +215,10 @@ INACTIVE, DRAFT, or ARCHIVED never reaches policy evaluation, so no check reads 
 The decision of an isolated node, or of a set that legacy never evaluates, is unknown whatever its target is, so a wider
 target can make the node deny more and never makes it allow. The owner decided on 2026-12-02 that a target the agent
 does not translate becomes `true` rather than stopping the tenant, and that every other target stays, so that the node
-does not answer for requests that its target excludes. The same holds for a set that legacy never evaluates, because an
-unusable target of a set that decides nothing is no more reason to stop the tenant than the set itself (R15).
+does not answer for requests that its target excludes. The rest of the node cannot change its decision, so evaluating it
+would only call sources and deny resources for a rule that does not decide them. The same holds for a set that legacy
+never evaluates, because an unusable target of a set that decides nothing is no more reason to stop the tenant than the
+set itself (R15).
 
 A release may evaluate part of the language, provided the part it does not evaluate is published, so that a project can
 check its policies before migration (R5).
@@ -244,6 +255,6 @@ Negative:
   stays not ready under ADR-0093 R19. An installation is therefore checked for forms the agent cannot evaluate before
   the agent replaces legacy there (R5).
 - A node that R10 or R13 isolates gives an unknown value to every request that reaches it until its text is changed,
-  including a pattern that legacy evaluates, such as `(a)\1` (R12).
+  including a pattern that legacy evaluates, such as `x[a-[b]c]` (R12).
 - A check that legacy refuses with 400 because of a pattern that Java refuses gets decisions from the agent,
   and a pattern that both syntaxes accept matches as the RE2 syntax reads it (R12).

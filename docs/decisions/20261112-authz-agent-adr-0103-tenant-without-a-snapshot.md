@@ -80,7 +80,9 @@ status of `/health`.
   ADR-0091 R18: its status does not change for a tenant without a snapshot or for a default tenant whose name is not
   translated yet, and it lists the tenants only in its body under R6.
 - **R5** (`startup`). While no pull since the start has succeeded, the 503 of `/ready` names that reason, besides the
-  conditions of ADR-0091 R17. `/ready` is served on the internal listener only.
+  conditions of ADR-0091 R17. The exception is an agent whose settings turn the pull off, with
+  `AUTHZ_PAP_CLIENT_SOURCE_URL` empty or `AUTHZ_PAP_CLIENT_PULL_INTERVAL` set to `0`: only the conditions of
+  ADR-0091 R17 keep its `/ready` at 503. `/ready` is served on the internal listener only.
 - **R6** (`snapshot`). The `/health` of the internal listener lists each tenant that the policy source names, with
   whether it has a published snapshot. ADR-0100 R2 adds the reason of a rejected candidate.
 - **R7** (`snapshot`). The agent exports the number of tenants that the policy source names and that have no published
@@ -91,8 +93,8 @@ status of `/health`.
 
 A tenant without a snapshot has nothing that could allow a request, so the answer is a denial in every case. One rule
 covers the three reasons a tenant can lack a snapshot, because a caller cannot tell them apart and the answer is the
-same. Until a pull succeeds, the 503 of `/ready` keeps traffic away from the agent, so that case needs no answer of its
-own (R1).
+same. Until a pull succeeds, the 503 of `/ready` keeps traffic away from an agent that pulls its policies, so that case
+needs no answer of its own (R1).
 
 A default tenant whose name is not translated yet gets the 503 of ADR-0093 R22 instead, because that window has one
 reason and always ends: the translation finishes, or ADR-0093 R11 keeps the agent not ready, so a retry succeeds.
