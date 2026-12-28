@@ -383,6 +383,9 @@ parity-logs:
 # policy source, the PIP stubs, and tenant-manager.
 DOCKER_E2E := docker compose -p authz-docker-e2e -f deploy/docker/compose.yaml -f test/docker/compose.yaml
 DOCKER_E2E_ARTIFACTS ?= test/artifacts/docker
+# Bounds `docker compose up --wait` at the slowest healthy start (Keycloak's
+# 60 retries of 5s plus the agent's 60s start_period and healthcheck retries).
+DOCKER_E2E_WAIT_TIMEOUT ?= 420
 
 # Builds the images, starts the stand, and runs the suite, as the job
 # `Docker end-to-end` does. The three run one after another even under -j.
@@ -394,37 +397,32 @@ docker-e2e:
 # Starts the stand afresh and waits until the agent is ready, which it is only
 # once it has pulled its policies. Every container is created anew, so Keycloak
 # imports the realm files as they are now and the agent loads the keys of that
-# Keycloak. When a healthcheck keeps failing, the wait ends with an error that
-# names its service; for Keycloak, after about five minutes. The credentials
-# are those of the client of the cloud-common realm in test/k8s/authn. The
-# agent runs as a uid that owns neither the files nor their directory, so the
-# target makes both readable by every uid.
+# Keycloak. Because deploy/docker/compose.yaml keeps `restart: unless-stopped`,
+# an agent that exits at start is restarted until DOCKER_E2E_WAIT_TIMEOUT
+# expires, when Compose fails and names the service that did not become
+# healthy. The credentials are those of the client of the cloud-common realm in
+# test/k8s/authn. The agent and Keycloak run as UIDs that own none of the
+# bind-mounted paths, so the target makes every bind-mounted host directory and
+# file readable by every UID.
 docker-e2e-up:
 	mkdir -p test/docker/secret
 	printf test-app-client >test/docker/secret/username
 	printf test-app-secret >test/docker/secret/password
-	chmod 0755 test/docker/secret
-	chmod 0644 test/docker/secret/username test/docker/secret/password
-	$(DOCKER_E2E) up --detach --wait --force-recreate --renew-anon-volumes
+	chmod -R a+rX test/docker/secret test/docker/authz test/k8s/authn
+	$(DOCKER_E2E) up --detach --wait --wait-timeout $(DOCKER_E2E_WAIT_TIMEOUT) --force-recreate --renew-anon-volumes
 
 # Runs TestRuntimeSuite against the stand docker-e2e-up started, prints its log
 # as it runs, and keeps the log in $(DOCKER_E2E_ARTIFACTS)/suite.log. With
 # --no-deps, run neither starts nor recreates another service, so a stand that
 # no longer matches the files and images it was started from keeps running as
-# it is, and the agent keeps the keys of its Keycloak. The suite fails a full
-# run on a skipped step by itself. A test binary that runs no test exits 0, so
-# the target also fails when the log has no result line for TestRuntimeSuite;
-# -test.v in the runtime-suite command prints that line.
+# it is, and the agent keeps the keys of its Keycloak. The suite binary fails a
+# full run on a skipped step, and its TestMain fails any run in which no step
+# ran without skipping (test/suitecheck).
 docker-e2e-suite:
 	mkdir -p $(DOCKER_E2E_ARTIFACTS)
 	{ $(DOCKER_E2E) run --rm --no-TTY --no-deps runtime-suite 2>&1; echo $$? >$(DOCKER_E2E_ARTIFACTS)/suite.status; } \
 		| tee $(DOCKER_E2E_ARTIFACTS)/suite.log; \
-	status=$$(cat $(DOCKER_E2E_ARTIFACTS)/suite.status); \
-	if [ "$$status" -ne 0 ]; then exit $$status; fi; \
-	if ! grep -q -- '--- PASS: TestRuntimeSuite (' $(DOCKER_E2E_ARTIFACTS)/suite.log; then \
-		echo "The runtime suite ran no test under Docker: $(DOCKER_E2E_ARTIFACTS)/suite.log has no line --- PASS: TestRuntimeSuite. Check that the runtime-suite command of test/docker/compose.yaml keeps -test.v and a -test.run that matches TestRuntimeSuite, and that make stand-images built the suite image with the integration tag."; \
-		exit 1; \
-	fi
+	exit $$(cat $(DOCKER_E2E_ARTIFACTS)/suite.status)
 
 docker-e2e-logs:
 	mkdir -p $(DOCKER_E2E_ARTIFACTS)
