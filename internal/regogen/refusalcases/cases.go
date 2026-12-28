@@ -65,9 +65,6 @@ type Place struct {
 	// Source is the type of the PIP that gives the value, TOKEN as subject.k
 	// or HEADER as subject.h, and "" for a path of the resource.
 	Source string
-	// Mapping is set where the value is read as a key of a mapping table, so
-	// that the PIP subject.permissions is what Attribute reads.
-	Mapping bool
 }
 
 // Places has a case for each way requestAttributes read a value.
@@ -81,10 +78,6 @@ var Places = []Place{
 	{Name: "a HEADER PIP", Kind: "bodyPIP", Attribute: `"${subject.h}"`, Source: "HEADER"},
 	{Name: "a HEADER PIP in a nested object", Kind: "bodyPIP", Attribute: `{"q": {"r": "${subject.h}"}}`,
 		Source: "HEADER"},
-	{Name: "a mapping key over a TOKEN PIP", Kind: "bodySubject", Attribute: `"${subject.permissions}"`,
-		Source: "TOKEN", Mapping: true},
-	{Name: "a mapping key over a HEADER PIP", Kind: "bodySubject", Attribute: `"${subject.permissions}"`,
-		Source: "HEADER", Mapping: true},
 	{Name: "a path of the resource", Kind: "bodyResource", Attribute: `"${resource..secret}"`},
 }
 

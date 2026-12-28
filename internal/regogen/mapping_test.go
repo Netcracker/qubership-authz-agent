@@ -161,13 +161,11 @@ func TestResolveSubject_ComputesPermissionsFromTheMappingTables(t *testing.T) {
 		{"a key naming a GENERAL PIP fails the whole value",
 			`{"name": "subject.remote", "pipType": "GENERAL", "url": "http://pip"}, ` +
 				mapping(`{"subject.remote": {"x": ["p-x"]}, "subject.roles": {"r": ["p1"]}}`, `null`),
-			roles(`["r"]`), nil, Resolved{State: "ERROR", refusedBy: readRefusal{kind: refusedDeclaration,
-				words: "a key of a mapping table reads no GENERAL PIP", key: "subject.remote"}}},
+			roles(`["r"]`), nil, Resolved{State: "ERROR"}},
 		{"a key naming a GENERAL PIP below subject.permissions fails the whole value",
 			`{"name": "subject.permissions.remote", "pipType": "GENERAL", "url": "http://pip"}, ` +
 				mapping(`{"subject.permissions.remote": {"x": ["p-x"]}, "subject.roles": {"r": ["p1"]}}`, `null`),
-			roles(`["r"]`), nil, Resolved{State: "ERROR", refusedBy: readRefusal{kind: refusedDeclaration,
-				words: "a key of a mapping table reads no GENERAL PIP", key: "subject.permissions.remote"}}},
+			roles(`["r"]`), nil, Resolved{State: "ERROR"}},
 		{"a key naming a TOKEN PIP below subject.permissions matches its value",
 			`{"name": "subject.permissions.dept", "pipType": "TOKEN", "claim": "dept"}, ` +
 				mapping(`{"subject.permissions.dept": {"hr": ["p-hr"]}}`, `null`),
@@ -186,8 +184,7 @@ func TestResolveSubject_ComputesPermissionsFromTheMappingTables(t *testing.T) {
 		{"a key naming an isolated PIP fails the whole value",
 			`{"name": "subject.x", "pipType": "TOKEN", "claim": "a"}, {"name": "subject.x", "pipType": "TOKEN", "claim": "b"}, ` +
 				mapping(`{"subject.x": {"v": ["p-x"]}, "subject.roles": {"r": ["p1"]}}`, `null`),
-			roles(`["r"]`), nil, Resolved{State: "ERROR", refusedBy: readRefusal{kind: refusedDeclaration,
-				words: "isolated: declared 2 times", key: "subject.x"}}},
+			roles(`["r"]`), nil, Resolved{State: "ERROR"}},
 		{"a key naming another MAPPING PIP grants nothing and fails nothing",
 			mapping(`{"subject.grants": {"v": ["p-g"]}, "subject.roles": {"r": ["p1"]}}`, `null`) +
 				`, {"name": "subject.grants", "pipType": "MAPPING", "customMapping": null, "productMapping": null}`,
@@ -198,13 +195,11 @@ func TestResolveSubject_ComputesPermissionsFromTheMappingTables(t *testing.T) {
 		{"a key under subject.permissions grants nothing and fails nothing",
 			mapping(`{"subject.permissions.x": {"p1": ["p-self"]}, "subject.roles": {"r": ["p1"]}}`, `null`),
 			roles(`["r"]`), nil, resolved(t, "VALUE", `["p1"]`)},
-		{"no MAPPING PIP", ``, roles(`["admin"]`), nil, Resolved{State: "ERROR", refusedBy: readRefusal{
-			kind: refusedDeclaration, words: "the tenant declares no MAPPING PIP to give the permissions"}}},
+		{"no MAPPING PIP", ``, roles(`["admin"]`), nil, Resolved{State: "ERROR"}},
 		{"a MAPPING PIP declared twice differently beside another",
 			mapping(`{"subject.roles": {"r": ["p1"]}}`, `null`) + `, ` + mapping(`{"subject.roles": {"r": ["p2"]}}`, `null`) +
 				`, {"name": "subject.grants", "pipType": "MAPPING", "customMapping": {"subject.roles": {"r": ["p3"]}}}`,
-			roles(`["r"]`), nil, Resolved{State: "ERROR", refusedBy: readRefusal{kind: refusedDeclaration,
-				words: "isolated: declared 2 times"}}},
+			roles(`["r"]`), nil, Resolved{State: "ERROR"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := permissionsOf(t, tc.pips, tc.claims, tc.headers); !reflect.DeepEqual(got, tc.want) {
@@ -260,53 +255,6 @@ func TestTheIndexOfAMappingTableMatchesByText(t *testing.T) {
 		}
 		if !slices.Equal(got, tc.want) {
 			t.Errorf("match(%s) = %q, want %q", tc.val, got, tc.want)
-		}
-	}
-}
-
-// A PIP request that reads ${subject.permissions} carries the permissions
-// the mapping tables grant whether or not a condition of the tenant reads
-// subject.permissions: in requestAttributes and inside a nested object.
-// Without a MAPPING PIP, or with an isolated one, the call is not made.
-func TestAPIPRequestCarriesThePermissionsWhetherOrNotAConditionReadsThem(t *testing.T) {
-	const grants = `{"name": "subject.permissions", "pipType": "MAPPING",
-		"customMapping": {"subject.roles": {"admin": ["p1"]}}, "productMapping": null}`
-	general := func(fields string) string {
-		return `{"name": "subject.g", "pipType": "GENERAL", "url": "http://g` + fields + `}`
-	}
-	for _, tc := range []struct {
-		name, pips, want string
-	}{
-		{"requestAttributes", general(`", "requestAttributes": {"p": "${subject.permissions}"}`) + ", " + grants,
-			`"body": {"requestAttributes": {"p": ["p1"]}}`},
-		{"a nested object", general(`", "requestAttributes": {"o": {"p": "${subject.permissions}"}}`) + ", " + grants,
-			`"body": {"requestAttributes": {"o": {"p": ["p1"]}}}`},
-		{"no MAPPING PIP", general(`", "requestAttributes": {"p": "${subject.permissions}"}`),
-			`"pip": "subject.g", "state": "ERROR", ` +
-				`"why": "${subject.permissions} in requestAttributes: the tenant declares no MAPPING PIP to give the permissions"`},
-		{"a MAPPING PIP declared twice differently", general(`", "requestAttributes": {"p": "${subject.permissions}"}`) + ", " +
-			grants + ", " + strings.Replace(grants, "p1", "p2", 1), `"pip": "subject.g", "state": "ERROR", ` +
-			`"why": "${subject.permissions} in requestAttributes: isolated: declared 2 times"`},
-	} {
-		for _, cond := range []string{"subject.g == 'x'", "subject.g == 'x' OR subject.permissions CONTAINS 'zz'"} {
-			t.Run(tc.name+"/"+cond, func(t *testing.T) {
-				m, err := Generate(tenantWithSetAndPIPs(t, "DENY_UNLESS_PERMIT", "ALLOW", cond, tc.pips), table(t),
-					DefaultOptions())
-				if err != nil {
-					t.Fatalf("Generate: %v", err)
-				}
-				req := Request{Claims: mustDecode(t, `{"sub": "u1", "realm_access": {"roles": ["admin"]}}`).(*jsonvalue.Object)}
-				SubjectOf(req.Claims, false, DefaultSubjectRules).Apply(&req)
-				m.ResolveSubject(&req)
-				req.Body = Body{Operation: "read", ResourceType: "doc", HasResource: true, Resource: jsonvalue.NewObject()}
-				in, err := Project(m, req)
-				if err != nil {
-					t.Fatalf("Project: %v", err)
-				}
-				if got := in.calls.String(); !strings.Contains(got, tc.want) {
-					t.Errorf("the request of subject.g is %s, want it to hold %s", got, tc.want)
-				}
-			})
 		}
 	}
 }

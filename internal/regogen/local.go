@@ -44,11 +44,8 @@ const pipNamePermissions = "subject.permissions"
 // subject.entitledResources is left to
 // the module, which calls the entitlements service, unless req names no
 // such service: then it is ERROR, and the result holds [entitlementsPIP],
-// the name the reason of a denial gives that source. A placeholder a PIP's
-// request reads takes its value from its source as an operand does:
-// ${subject.permissions} from the mapping tables, whether or not a
-// condition reads subject.permissions; any other that nothing gives is
-// ABSENT. An operand
+// the name the reason of a denial gives that source. An attribute of the
+// subject that a PIP's request reads and nothing gives is ABSENT. An operand
 // req.Values already holds is left as it is.
 //
 // The knobs of the agent profile these follow, which the export of the
@@ -101,15 +98,9 @@ func (m *Module) ResolveSubject(req *Request) []string {
 		req.Values[r.Key] = v
 	}
 	for _, k := range m.placeholders {
-		if _, ok := req.Values[k]; ok {
-			continue
+		if _, ok := req.Values[k]; !ok {
+			req.Values[k] = Resolved{State: spectables.StateAbsent}
 		}
-		if k == keySubjPermissions {
-			// the mapping tables give it whether or not a condition reads it
-			req.Values[k] = m.permissions(req)
-			continue
-		}
-		req.Values[k] = Resolved{State: spectables.StateAbsent}
 	}
 	return unread
 }

@@ -100,8 +100,6 @@ var noValueLegacy = []struct {
 		"", "no golden and no ADR rule: the form the agent wrote before"},
 	{nvSubjectOther, inBody, []spectables.State{spectables.StateEmptyColl, spectables.StateEmptySel}, formEmpty,
 		"", "no golden and no ADR rule: the form the agent wrote before"},
-	{nvPermissions, inBody, []spectables.State{spectables.StateEmptyColl, spectables.StateEmptySel}, formEmpty,
-		"", "no golden and no ADR rule: the form the agent wrote before"},
 	{nvResource, inBody, []spectables.State{spectables.StateEmptyColl, spectables.StateEmptySel}, formEmpty,
 		"", "no golden and no ADR rule: the form the agent wrote before"},
 }

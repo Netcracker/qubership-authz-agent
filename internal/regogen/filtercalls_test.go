@@ -436,24 +436,22 @@ func (b *bodyRecorder) RoundTrip(r *http.Request) (*http.Response, error) {
 		Header: http.Header{}, Request: r}, nil
 }
 
-// A PIP that only a filter predicate reads puts ${subject.permissions} into
-// its body as the mapping tables give it, as a PIP a condition reads does.
-// The control is a GET of the same declaration, which sends no body.
-func TestAPredicateOnlyPIPSendsTheMappedPermissions(t *testing.T) {
+// A PIP that only a filter predicate reads puts ${subject.roles} into its
+// body, as a PIP a condition reads does. A GET of the same declaration sends no
+// body.
+func TestAPredicateOnlyPIPSendsTheRoles(t *testing.T) {
 	const sets = `{"policySetId": "s", "name": "s", "status": "ACTIVE", "target": "resourceType == 'doc'",
 		"combiningAlgorithm": "DENY_UNLESS_PERMIT", "tenantId": "t1", "policies": [{"policyId": "p",
 		"target": "true", "combiningAlgorithm": "DENY_UNLESS_PERMIT", "tenantId": "t1", "rules": [{"ruleId": "r",
 		"target": "true", "effect": "ALLOW", "tenantId": "t1", "rsqlPredicate": "c=in=(${subject.f})"}]}]}`
 	pips := func(method string) string {
-		return `{"pips": [{"tenantId": "t1", "name": "subject.permissions", "pipType": "MAPPING",
-			"customMapping": {"subject.roles": {"R": ["PARITY_PERM"]}}},
-			{"tenantId": "t1", "name": "subject.f", "pipType": "GENERAL", "url": "http://f", "httpMethod": "` + method + `",
-			"requestAttributes": {"perms": "${subject.permissions}"}}]}`
+		return `{"pips": [{"tenantId": "t1", "name": "subject.f", "pipType": "GENERAL", "url": "http://f", "httpMethod": "` + method + `",
+			"requestAttributes": {"roles": "${subject.roles}"}}]}`
 	}
 	for _, tc := range []struct {
 		method, want string
 	}{
-		{"POST", `{"requestAttributes":{"perms":["PARITY_PERM"]}}`},
+		{"POST", `{"requestAttributes":{"roles":["R"]}}`},
 		{"GET", ``},
 	} {
 		t.Run(tc.method, func(t *testing.T) {

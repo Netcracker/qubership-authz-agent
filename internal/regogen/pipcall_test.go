@@ -897,26 +897,6 @@ func TestURLValueError_AcceptsTheUnreservedCharactersAndNoNeighbour(t *testing.T
 	}
 }
 
-// A placeholder of requestAttributes that names a subject attribute neither
-// built in nor declared as a PIP gets its value from ResolveSubject alone,
-// and goes into the call as null, at the top of requestAttributes and inside
-// an object they hold.
-func TestResolveSubject_SendsNullForAnAttributeNothingGives(t *testing.T) {
-	const decl = `{"name": "subject.g", "pipType": "GENERAL", "url": "http://g", "requestAttributes":
-		{"d": "${subject.department}", "o": {"d": "${subject.department}"}}}`
-	m, err := Generate(tenantWithSetAndPIPs(t, "DENY_UNLESS_PERMIT", "ALLOW", "subject.g == 'acc-7'", decl),
-		table(t), DefaultOptions())
-	if err != nil {
-		t.Fatalf("Generate: %v", err)
-	}
-	req := Request{}
-	m.ResolveSubject(&req)
-	checkPIPCases(t, decl, req, []pipCase{{name: "an attribute nothing gives",
-		want: `{"method": "POST", "url": "http://g", "headers": {}, "raise_error": false, "pip": "subject.g",
-			"body": {"requestAttributes": {"d": null, "o": {"d": null}}}}`,
-		response: `{"status_code": 200, "raw_body": "[\"acc-7\"]", "body": ["acc-7"]}`, state: "VALUE"}})
-}
-
 // A call that the declaration alone keeps the agent from making, for a
 // requestAttributes value that is not JSON or an httpMethod that is not an
 // HTTP token, is a failed source with no reason of a refused url, so the
@@ -1011,22 +991,22 @@ func TestARequestAttributeWithoutAValueGoesInAsNull(t *testing.T) {
 // declaration with no url, and a POST to a url the agent refuses register
 // none; the url's ${subject.id} counts in each case that has a url.
 func TestAPIPRegistersTheBodyPlaceholdersOnlyWhereItsCallSendsThem(t *testing.T) {
-	perms := specKey("subj", "permissions")
+	roles := specKey("subj", "roles")
 	id := specKey("subj", "id")
 	for _, tc := range []struct {
 		name, url, method string
 		want              []string
 	}{
-		{"a POST", "http://f/${subject.id}", "POST", []string{id, perms}},
+		{"a POST", "http://f/${subject.id}", "POST", []string{id, roles}},
 		{"a GET", "http://f/${subject.id}", "GET", []string{id}},
 		{"no url", "", "POST", nil},
 		{"a POST to a url the agent refuses", "ftp://f/${subject.id}", "POST", []string{id}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			decl := &policyir.PIP{Name: "subject.f", Type: policyir.PIPGeneral, URL: tc.url, HTTPMethod: tc.method,
-				RequestAttributes: map[string]string{"perms": `"${subject.permissions}"`}}
+				RequestAttributes: map[string]string{"r": `"${subject.roles}"`}}
 			lookup := func(string) (*policyir.PIP, bool) { return nil, false }
-			got := pipPlaceholders(decl, planCall(decl, lookup), lookup)
+			got := pipPlaceholders(decl, planCall(decl, lookup))
 			if !slices.Equal(got, tc.want) {
 				t.Errorf("pipPlaceholders = %q, want %q", got, tc.want)
 			}
@@ -1138,7 +1118,7 @@ func TestAPIPPlaceholderAfterOneThatReadsAHeaderPIPIsResolved(t *testing.T) {
 		return &policyir.PIP{Name: "subject.h", Type: policyir.PIPHeader, Header: "X-H"}, name == "subject.h"
 	}
 
-	got := pipPlaceholders(decl, planCall(decl, pips), pips)
+	got := pipPlaceholders(decl, planCall(decl, pips))
 
 	if want := []string{specKey("subj", "id")}; !slices.Equal(got, want) {
 		t.Errorf("pipPlaceholders = %q, want %q", got, want)
@@ -1224,7 +1204,7 @@ func TestAPIPWithARefusedRequestAttributeMakesNoCall(t *testing.T) {
 // An isolated PIP is refused under a kind of its own, so that the warning of a
 // default over a limit does not keep it out of the log.
 func TestAPIPWhoseRequestAttributesReadAnIsolatedPIPMakesNoCall(t *testing.T) {
-	isolated := &policyir.PIP{Name: "subject.x", Isolated: "declared 2 times"}
+	isolated := &policyir.PIP{Name: "subject.x", Isolated: "declared 2 times", IsolatedTypes: []policyir.PIPType{policyir.PIPToken}}
 	pips := func(name string) (*policyir.PIP, bool) { return isolated, name == "subject.x" }
 	decl := &policyir.PIP{Name: "subject.g", Type: policyir.PIPGeneral, URL: "http://g",
 		RequestAttributes: map[string]string{"a": `"${subject.x}"`}}

@@ -41,8 +41,7 @@ import (
 // attribute is ERROR, or a list or a scalar the PIP's type does not give, makes
 // the whole value ERROR, and so does a key subject.permissionScope.<key>, which
 // has no value outside an iterate (SCOPE_OUTSIDE). Any other key without a
-// value grants nothing. Where the agent could not read the value of a key, the
-// result holds the first such refusal, with its key ([Resolved.refusedBy]).
+// value grants nothing.
 //
 // The knobs of the agent profile this follows: assigned_grants=mapping (the
 // export lists assigned permissions as MAPPING), mapping_names=any,
@@ -56,21 +55,16 @@ import (
 // linearly with the values of the subject's attributes and the number of
 // permissions granted.
 func (m *Module) permissions(req *Request) Resolved {
-	if m.permissionsRefused.kind != "" {
-		return Resolved{State: spectables.StateError, refusedBy: m.permissionsRefused}
+	if m.permissionsFail {
+		return Resolved{State: spectables.StateError}
 	}
 	failed := false
-	var refused readRefusal
 	var perms []jsonvalue.Value
 	seen := map[int]bool{}
 	var hits []mappingHit
 	for _, attr := range m.mapIx.attrs {
-		vals, fail, by := m.mappingKeyValues(attr, req)
+		vals, fail := m.mappingKeyValues(attr, req)
 		failed = failed || fail
-		if by.kind != "" && refused.kind == "" {
-			refused = by
-			refused.key = attr
-		}
 		hits = append(hits, m.mapIx.match(attr, vals)...)
 	}
 	slices.SortFunc(hits, compareHits)
@@ -84,7 +78,7 @@ func (m *Module) permissions(req *Request) Resolved {
 	}
 	switch {
 	case failed:
-		return Resolved{State: spectables.StateError, refusedBy: refused}
+		return Resolved{State: spectables.StateError}
 	case len(perms) == 0:
 		return Resolved{State: spectables.StateEmptyColl}
 	}
@@ -241,18 +235,17 @@ var mappingErrorStates = map[spectables.State]bool{
 }
 
 // mappingKeyValues returns the values of the subject attribute a mapping
-// key names, whether its state makes subject.permissions fail, and why the
-// agent could not read it ([Resolved.refusedBy]). Where
+// key names, and whether its state makes subject.permissions fail. Where
 // [mappingKeySource] leaves the state to the request, a built-in attribute
 // of the subject is read from the subject, and a TOKEN or HEADER PIP from its
 // claim or header.
-func (m *Module) mappingKeyValues(key string, req *Request) ([]jsonvalue.Value, bool, readRefusal) {
+func (m *Module) mappingKeyValues(key string, req *Request) ([]jsonvalue.Value, bool) {
 	fit, read := mappingKeySource(key, m.pips)
 	if !read {
-		return nil, false, readRefusal{}
+		return nil, false
 	}
 	name := strings.TrimPrefix(key, "subject.")
-	v := fit.resolved()
+	v := Resolved{State: fit.state}
 	switch {
 	case fit.state != "":
 	case fit.src == nvToken || fit.src == nvHeader:
@@ -268,13 +261,13 @@ func (m *Module) mappingKeyValues(key string, req *Request) ([]jsonvalue.Value, 
 	switch v.State {
 	case spectables.StateValue:
 		if l, ok := v.Value.([]jsonvalue.Value); ok {
-			return l, false, readRefusal{}
+			return l, false
 		}
-		return []jsonvalue.Value{v.Value}, false, readRefusal{}
+		return []jsonvalue.Value{v.Value}, false
 	case spectables.StateEmptyColl:
-		return nil, false, readRefusal{}
+		return nil, false
 	}
-	return nil, mappingErrorStates[v.State], v.refusedBy
+	return nil, mappingErrorStates[v.State]
 }
 
 // mappingDeclFaults returns the failures of subject.permissions that the
@@ -298,17 +291,6 @@ func mappingDeclFaults(pips []*policyir.PIP) []Failure {
 			Reason: policyir.Textf("the tenant declares no MAPPING PIP to give the permissions")})
 	}
 	return out
-}
-
-// permissionsRefusal is why the declarations pips fail subject.permissions on
-// every request, the first of [mappingDeclFaults], and the zero value where
-// they do not.
-func permissionsRefusal(pips []*policyir.PIP) readRefusal {
-	faults := mappingDeclFaults(pips)
-	if len(faults) == 0 {
-		return readRefusal{}
-	}
-	return readRefusal{kind: refusedDeclaration, words: faults[0].Reason.String()}
 }
 
 // mappingPIPs returns the MAPPING PIPs of pips that are not isolated, in the

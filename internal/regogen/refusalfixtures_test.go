@@ -88,9 +88,6 @@ func TestEachPlaceReadsAsTheKindItNames(t *testing.T) {
 		case "HEADER":
 			decls["subject.h"] = &policyir.PIP{Name: "subject.h", Type: policyir.PIPHeader, Header: "x-h"}
 		}
-		if place.Mapping {
-			decls["subject.permissions"] = &policyir.PIP{Name: "subject.permissions", Type: policyir.PIPMapping}
-		}
 		found := placeholder.FindAllStringSubmatch(place.Attribute, -1)
 		if len(found) == 0 {
 			t.Errorf("%s reads no placeholder", place.Name)
@@ -157,8 +154,9 @@ func TestEveryLimitAndReadPlaceHasACase(t *testing.T) {
 	}{
 		{types: []string{"overLimit", "Kind"}, cases: limits, none: []string{"withinLimits",
 			"KindOne", "KindMany", "KindMissing", "KindNullParent", "KindIndexOutOfBounds", "KindBracket"}},
-		// ${resourceType} goes into the body as written
-		{types: []string{"bodyKind"}, cases: kinds, none: []string{"bodyResourceType"}},
+		// ${resourceType} goes into the body as written, and an attribute of the
+		// subject has no default and no path
+		{types: []string{"bodyKind"}, cases: kinds, none: []string{"bodyResourceType", "bodySubject"}},
 		// the url and the path of a call take subject.id, which no limit of a
 		// value refuses, and a filter fails on every value without one
 		{types: []string{"nvConsumer"}, none: []string{"inBody", "inFilter", "inURL", "inPath"}},
@@ -184,9 +182,8 @@ func TestEveryLimitAndReadPlaceHasACase(t *testing.T) {
 		}
 	}
 	want := []string{
-		"(*authz-agent/internal/regogen.Module).permissions",
 		// an isolated PIP, which no limit refuses
-		// (TestACallThatReadsAnIsolatedSourceIsNotMade of the snapshot package)
+		// (TestACallWithAPlaceholderTheAgentCannotFillIsNotMade of the snapshot package)
 		"(authz-agent/internal/regogen.sourceFit).resolved",
 		"authz-agent/internal/regogen.newLocalSource",
 		"authz-agent/internal/regogen.selectedToken",

@@ -134,7 +134,7 @@ func TestAnInapplicablePolicyPreparesNoResourceOrPIPValues(t *testing.T) {
 // A filter predicate can call a PIP whose body needs values no condition
 // mentions. Only a predicate of the selected type needs those values.
 func TestFilterPreparesOnlyThePlaceholdersOfApplicablePredicates(t *testing.T) {
-	const pips = `{"name":"subject.g","pipType":"GENERAL","url":"http://g","httpMethod":"POST","requestAttributes":{"role":"${subject.permissions}"}}`
+	const pips = `{"name":"subject.g","pipType":"GENERAL","url":"http://g","httpMethod":"POST","requestAttributes":{"role":"${subject.serviceAccount}"}}`
 	tree, err := placeholderTree(t, "ALLOW", "subject.g", pips, false)
 	if err != nil {
 		t.Fatal(err)
@@ -147,8 +147,8 @@ func TestFilterPreparesOnlyThePlaceholdersOfApplicablePredicates(t *testing.T) {
 		b := Body{ResourceType: typ, Operation: "read"}
 		req := Request{Body: b}
 		m.ForBody(b).ResolveSubject(&req)
-		if _, got := req.Values[keySubjPermissions]; got != (typ == "doc") {
-			t.Errorf("%s resolved permissions = %t", typ, got)
+		if _, got := req.Values[specKey("subj", "serviceAccount")]; got != (typ == "doc") {
+			t.Errorf("%s resolved subject.serviceAccount = %t", typ, got)
 		}
 	}
 }
@@ -277,7 +277,7 @@ func TestTheApplicableComparisonChoosesTheLookupIndex(t *testing.T) {
 }
 
 func TestTargetSelectsFilterPlaceholdersAndGeneralCalls(t *testing.T) {
-	const pips = `{"name":"subject.g","pipType":"GENERAL","url":"http://g","httpMethod":"POST","requestAttributes":{"role":"${subject.permissions}"}}`
+	const pips = `{"name":"subject.g","pipType":"GENERAL","url":"http://g","httpMethod":"POST","requestAttributes":{"role":"${subject.serviceAccount}"}}`
 	for _, tc := range []struct {
 		target string
 		want   int
@@ -302,7 +302,7 @@ func TestTargetSelectsFilterPlaceholdersAndGeneralCalls(t *testing.T) {
 		b := Body{Operation: "read", ResourceType: "user", HasResource: true, Resource: mustDecode(t, `{"b":["y"]}`)}
 		req := Request{Body: b}
 		filter.ForBody(b).ResolveSubject(&req)
-		_, hasPermissions := req.Values[keySubjPermissions]
+		_, resolved := req.Values[specKey("subj", "serviceAccount")]
 		tree := tenantWithSetAndPIPs(t, "DENY_UNLESS_PERMIT", "ALLOW", "resource.b[0] == 'y' AND subject.g == 'ok'", pips)
 		tree.Sets[0].Target = tr.Sets[0].Target
 		m, err := Generate(tree, table(t), agentOptions())
@@ -319,8 +319,8 @@ func TestTargetSelectsFilterPlaceholdersAndGeneralCalls(t *testing.T) {
 		if in.calls != nil {
 			calls = in.calls.Len()
 		}
-		if hasPermissions != (tc.want == 1) || pathsOf(in) != tc.want || calls != tc.want {
-			t.Errorf("%s: filter permissions=%t, paths=%d, GENERAL calls=%d, want %t, %d, %d", target, hasPermissions, pathsOf(in), calls, tc.want == 1, tc.want, tc.want)
+		if resolved != (tc.want == 1) || pathsOf(in) != tc.want || calls != tc.want {
+			t.Errorf("%s: filter permissions=%t, paths=%d, GENERAL calls=%d, want %t, %d, %d", target, resolved, pathsOf(in), calls, tc.want == 1, tc.want, tc.want)
 		}
 	}
 }

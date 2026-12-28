@@ -115,7 +115,7 @@ var noValueTable = func() map[nvKey]nvForm {
 	set(inFilter, formValue, []spectables.State{spectables.StateSingleOdd}, nvRemote)
 	// An empty collection or selection goes into a call as [].
 	set(inBody, formEmpty, []spectables.State{spectables.StateEmptyColl, spectables.StateEmptySel},
-		nvSubjectScalar, nvSubjectRoles, nvSubjectScopes, nvSubjectOther, nvPermissions, nvToken, nvResource)
+		nvSubjectScalar, nvSubjectRoles, nvSubjectScopes, nvSubjectOther, nvToken, nvResource)
 	return t
 }()
 
@@ -143,8 +143,6 @@ func subjectSource(expr string) nvSource {
 		return nvSubjectRoles
 	case "scopes":
 		return nvSubjectScopes
-	case "permissions":
-		return nvPermissions
 	}
 	return nvSubjectOther
 }

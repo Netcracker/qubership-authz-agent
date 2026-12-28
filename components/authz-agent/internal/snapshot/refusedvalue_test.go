@@ -15,7 +15,6 @@
 package snapshot
 
 import (
-	"encoding/json"
 	"fmt"
 	"io"
 	"maps"
@@ -47,7 +46,6 @@ const (
 	tokenK   = `{"tenantId": "t", "name": "subject.k", "pipType": "TOKEN", "claim": %q, "defaultValue": %q}`
 	headerH  = `{"tenantId": "t", "name": "subject.h", "pipType": "HEADER", "header": "x-h", "defaultValue": %q}`
 	mappingK = `, {"tenantId": "t", "name": "subject.permissions", "pipType": "MAPPING", "customMapping": {"subject.k": {"r": ["p1"]}}}`
-	mappingH = `, {"tenantId": "t", "name": "subject.permissions", "pipType": "MAPPING", "customMapping": {"subject.h": {"r": ["p1"]}}}`
 )
 
 // A call whose requestAttributes read a value that a limit refuses is not
@@ -100,8 +98,6 @@ func checkRefused(t *testing.T, lim refusalcases.Limit, place refusalcases.Place
 	var want []string
 	switch {
 	case lim.Default == "":
-	case place.Mapping:
-		want = []string{"subject.permissions"}
 	case place.Source == "TOKEN":
 		want = []string{"subject.k"}
 	default:
@@ -118,9 +114,10 @@ func checkRefused(t *testing.T, lim refusalcases.Limit, place refusalcases.Place
 // A call whose requestAttributes read a value the agent could not read is not
 // made, for check, bulk, and filter: a DENY rule over the PIP denies the
 // resource, which it would allow over the answer ["y"], and /health lists what
-// the agent could not read. A value the agent does not have goes in as null or
-// [], and the call is made.
-func TestACallThatReadsAnIsolatedSourceIsNotMade(t *testing.T) {
+// the agent could not read. Neither is a call with a placeholder of the subject
+// that requestAttributes do not read (ADR-0098 R20). A claim the token lacks goes
+// in as null, and the call is made.
+func TestACallWithAPlaceholderTheAgentCannotFillIsNotMade(t *testing.T) {
 	const (
 		x             = `{"tenantId": "a", "name": "subject.x", "pipType": "TOKEN", "claim": "sub"}`
 		otherX        = `{"tenantId": "a", "name": "subject.x", "pipType": "TOKEN", "claim": "other"}`
@@ -130,20 +127,10 @@ func TestACallThatReadsAnIsolatedSourceIsNotMade(t *testing.T) {
 		otherIDHeader = `{"tenantId": "a", "name": "subject.id", "pipType": "HEADER", "header": "X-B"}`
 		idToken       = `{"tenantId": "a", "name": "subject.id", "pipType": "TOKEN", "claim": "a"}`
 		otherIDToken  = `{"tenantId": "a", "name": "subject.id", "pipType": "TOKEN", "claim": "b"}`
-		undefined     = "the tenant declares no MAPPING PIP to give the permissions"
+		none          = "it names neither an attribute of the subject that a call carries nor a HEADER or TOKEN PIP that the tenant declares"
 	)
-	numbered := func(n int) string {
-		list, err := json.Marshal(refusalcases.Numbered(n))
-		if err != nil {
-			t.Fatal(err)
-		}
-		return string(list)
-	}
 	pip := func(name, pipType string) string {
 		return fmt.Sprintf(`{"tenantId": "a", "name": %q, "pipType": %q, "url": "http://i"}`, name, pipType)
-	}
-	grantsOf := func(list string) string {
-		return `{"tenantId": "a", "name": "subject.permissions", "pipType": "MAPPING", "customMapping": {"subject.x": {"u1": ` + list + `}}}`
 	}
 	for _, tc := range []struct {
 		name, attribute string
@@ -160,18 +147,19 @@ func TestACallThatReadsAnIsolatedSourceIsNotMade(t *testing.T) {
 		{name: "an isolated PIP in a nested object", attribute: `{"o": "${subject.x}"}`, pips: []string{x, otherX},
 			reason: "PIP resolution failed: subject.g, subject.x", listed: "PIP subject.x: isolated: declared 2 times"},
 		{name: "the permissions of a tenant without a MAPPING PIP", attribute: `"${subject.permissions}"`,
-			reason: "PIP resolution failed: subject.g, subject.permissions", listed: "PIP subject.permissions: " + undefined},
+			reason: "PIP resolution failed: subject.g", listed: "PIP subject.g: ${subject.permissions} in requestAttributes: " + none},
 		{name: "the permissions of an isolated MAPPING PIP", attribute: `"${subject.permissions}"`,
 			pips:   []string{grants, noGrants, x},
-			reason: "PIP resolution failed: subject.g, subject.permissions", listed: "PIP subject.permissions: isolated: declared 2 times"},
-		{name: "an isolated PIP as the key of a mapping table", attribute: `"${subject.permissions}"`,
-			pips:   []string{grants, x, otherX},
-			reason: "PIP resolution failed: subject.g, subject.permissions",
-			listed: "PIP subject.permissions: the key subject.x of its table: isolated: declared 2 times"},
-		{name: "permissions over a value limit", attribute: `"${subject.permissions}"`, pips: []string{grantsOf(numbered(10001)), x},
-			reason: "PIP resolution failed: subject.g"},
-		{name: "as many permissions as the value limit allows", attribute: `"${subject.permissions}"`,
-			pips: []string{grantsOf(numbered(10000)), x}, body: `{"requestAttributes":{"p":` + numbered(10000) + `}}`},
+			reason: "PIP resolution failed: subject.g", listed: "PIP subject.g: ${subject.permissions} in requestAttributes: it names a MAPPING PIP, and a call carries only the value of a HEADER or TOKEN PIP"},
+		{name: "a TOKEN PIP named subject.permissions", attribute: `"${subject.permissions}"`,
+			pips: []string{`{"tenantId": "a", "name": "subject.permissions", "pipType": "TOKEN", "claim": "sub"}`},
+			body: `{"requestAttributes":{"p":"u1"}}`},
+		{name: "the entitlements", attribute: `"${subject.entitledResources.of('doc').as('owner')}"`,
+			reason: "PIP resolution failed: subject.g", listed: "PIP subject.g: ${subject.entitledResources.of('doc').as('owner')} in requestAttributes: " + none},
+		{name: "a key of the permission scope", attribute: `"${subject.permissionScope.region}"`,
+			reason: "PIP resolution failed: subject.g", listed: "PIP subject.g: ${subject.permissionScope.region} in requestAttributes: " + none},
+		{name: "an attribute that subjects do not have", attribute: `"${subject.}"`,
+			reason: "PIP resolution failed: subject.g", listed: "PIP subject.g: ${subject.} in requestAttributes: " + none},
 		{name: "an isolated HEADER PIP named like a built-in attribute", attribute: `"${subject.id}"`,
 			pips:   []string{idHeader, otherIDHeader},
 			reason: "PIP resolution failed: subject.g, subject.id", listed: "PIP subject.id: isolated: declared 2 times"},
@@ -182,11 +170,14 @@ func TestACallThatReadsAnIsolatedSourceIsNotMade(t *testing.T) {
 			pips: []string{idToken, otherIDToken}, body: `{"requestAttributes":{"p":"u1"}}`},
 		{name: "a PIP declared once", attribute: `"${subject.x}"`, pips: []string{x}, body: `{"requestAttributes":{"p":"u1"}}`},
 		{name: "a claim the token lacks", attribute: `"${subject.x}"`, pips: []string{otherX}, body: `{"requestAttributes":{"p":null}}`},
-		{name: "a PIP the tenant does not declare", attribute: `"${subject.x}"`, body: `{"requestAttributes":{"p":null}}`},
+		{name: "a PIP the tenant does not declare", attribute: `"${subject.x}"`,
+			reason: "PIP resolution failed: subject.g", listed: "PIP subject.g: ${subject.x} in requestAttributes: " + none},
+		{name: "a PIP the tenant does not declare in a nested object", attribute: `{"o": {"i": "${subject.x}"}}`,
+			reason: "PIP resolution failed: subject.g", listed: "PIP subject.g: ${subject.x} in requestAttributes: " + none},
+		{name: "a PIP the tenant does not declare inside a longer text", attribute: `"to ${subject.x}"`,
+			body: `{"requestAttributes":{"p":"to ${subject.x}"}}`},
 		{name: "an isolated PIP inside a longer text", attribute: `"to ${subject.x}"`, pips: []string{x, otherX},
 			body: `{"requestAttributes":{"p":"to ${subject.x}"}}`},
-		{name: "an undeclared PIP as the key of a mapping table", attribute: `"${subject.permissions}"`, pips: []string{grants},
-			body: `{"requestAttributes":{"p":[]}}`},
 		{name: "a GENERAL PIP", attribute: `"${subject.i}"`, pips: []string{pip("subject.i", "GENERAL")},
 			reason: "PIP resolution failed: subject.g", listed: "PIP subject.g: ${subject.i} in requestAttributes: it names a GENERAL PIP, and a call carries only the value of a HEADER or TOKEN PIP"},
 		{name: "a PIP without a type", attribute: `"${subject.i}"`, pips: []string{`{"tenantId": "a", "name": "subject.i", "url": "http://i"}`},
@@ -204,11 +195,7 @@ func TestACallThatReadsAnIsolatedSourceIsNotMade(t *testing.T) {
 		{name: "a GENERAL PIP inside a longer text", attribute: `"to ${subject.i}"`, pips: []string{pip("subject.i", "GENERAL")},
 			body: `{"requestAttributes":{"p":"to ${subject.i}"}}`},
 		{name: "the permissions that a MAPPING PIP of that name grants", attribute: `"${subject.permissions}"`, pips: []string{grants, x},
-			body: `{"requestAttributes":{"p":["p1"]}}`},
-		{name: "a GENERAL PIP as the key of a mapping table", attribute: `"${subject.permissions}"`, pips: []string{grants, pip("subject.x", "GENERAL")},
-			reason: "PIP resolution failed: subject.g, subject.permissions", listed: "PIP subject.permissions: the key subject.x of its table: a key of a mapping table reads no GENERAL PIP"},
-		{name: "a FILTERED PIP as the key of a mapping table", attribute: `"${subject.permissions}"`, pips: []string{grants, pip("subject.x", "FILTERED")},
-			reason: "PIP resolution failed: subject.g, subject.permissions", listed: "PIP subject.permissions: the key subject.x of its table: a key of a mapping table reads no FILTERED PIP"},
+			reason: "PIP resolution failed: subject.g", listed: "PIP subject.g: ${subject.permissions} in requestAttributes: it names a MAPPING PIP, and a call carries only the value of a HEADER or TOKEN PIP"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			tr := &bodies{}
@@ -258,7 +245,7 @@ func TestAGETPIPIsCalledWhateverPIPItsRequestAttributesName(t *testing.T) {
 	const general = `{"tenantId": "a", "name": "subject.i", "pipType": "GENERAL", "url": "http://i"}`
 	for _, tc := range []struct{ name, attribute, pips string }{
 		{"a GENERAL PIP", "${subject.i}", general},
-		{"a mapping table with a GENERAL PIP as its key", "${subject.permissions}", general +
+		{"a MAPPING PIP", "${subject.permissions}", general +
 			`, {"tenantId": "a", "name": "subject.permissions", "pipType": "MAPPING", "customMapping": {"subject.i": {"u1": ["p1"]}}}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -281,36 +268,6 @@ func TestAGETPIPIsCalledWhateverPIPItsRequestAttributesName(t *testing.T) {
 			}
 			if th, _ := tenantHealth(r, "a"); len(th.Failures) != 0 {
 				t.Errorf("failures of /health = %v, want none", th.Failures)
-			}
-		})
-	}
-}
-
-// /health lists each fault of a mapping table that a condition reads, also
-// where requestAttributes, which list only the values the agent cannot
-// read, read it too.
-func TestAMappingReadByRequestAttributesAndAConditionListsEveryFault(t *testing.T) {
-	pips := fmt.Sprintf(tokenK, "k", listOf(refusalcases.Numbered(10001))) +
-		`, {"tenantId": "t", "name": "subject.b", "pipType": "TOKEN"},
-		{"tenantId": "t", "name": "subject.permissions", "pipType": "MAPPING",
-			"customMapping": {"subject.b": {"r": ["p1"]}, "subject.k": {"r": ["p1"]}}},
-		{"tenantId": "t", "name": "subject.g", "pipType": "GENERAL", "url": "http://g", "httpMethod": "POST",
-			"requestAttributes": {"p": "${subject.permissions}"}}`
-	for _, condition := range []string{
-		"subject.g CONTAINS 'y' OR subject.permissions CONTAINS 'p1'",
-		"subject.permissions CONTAINS 'p1' OR subject.g CONTAINS 'y'",
-	} {
-		t.Run(condition, func(t *testing.T) {
-			r := refusedRegistry(t, &bodies{})
-			load(t, r, pips, set("t", condition))
-
-			th, _ := tenantHealth(r, "t")
-
-			listed := fmt.Sprint(th.Failures)
-			for _, want := range []string{"the claim is blank", "defaultValue holds more than 10000 elements"} {
-				if !strings.Contains(listed, want) {
-					t.Errorf("/health lists %s, want a fault with %q", listed, want)
-				}
 			}
 		})
 	}
@@ -399,19 +356,13 @@ func refusedRegistry(t *testing.T, tr *bodies) *Registry {
 func refusedPIPs(place refusalcases.Place, claim, dflt string) string {
 	g := `{"tenantId": "t", "name": "subject.g", "pipType": "GENERAL", "url": "http://g", "httpMethod": "POST",
 		"requestAttributes": {"p": ` + place.Attribute + `}}`
-	var source, mapping string
 	switch place.Source {
 	case "":
 		return g
 	case "TOKEN":
-		source, mapping = fmt.Sprintf(tokenK, claim, dflt), mappingK
-	default:
-		source, mapping = fmt.Sprintf(headerH, dflt), mappingH
+		return fmt.Sprintf(tokenK, claim, dflt) + ", " + g
 	}
-	if !place.Mapping {
-		mapping = ""
-	}
-	return source + mapping + ", " + g
+	return fmt.Sprintf(headerH, dflt) + ", " + g
 }
 
 // A call is made, with the value or with null, where no limit refuses what
@@ -431,19 +382,13 @@ func TestACallThatReadsNoRefusedValueIsMade(t *testing.T) {
 		// fault is set where /health lists the defaultValue although the
 		// call is made
 		fault bool
-		// noFault is set where /health lists nothing
-		noFault bool
 	}{
 		{name: "the claim beside a default over a limit", source: token("k", long), claims: `"k": "v"`,
 			attribute: `"${subject.k}"`, body: `"v"`},
-		{name: "the claim behind a mapping key beside a default over a limit", source: token("k", long) + mappingK,
-			claims: `"k": "r"`, attribute: `"${subject.permissions}"`, body: `["p1"]`},
 		{name: "the header beside a default over a limit", source: fmt.Sprintf(headerH, long), header: "v",
 			attribute: `"${subject.h}"`, body: `"v"`},
 		{name: "a claim of an empty string", source: token("k", ""), claims: `"k": ""`, attribute: `"${subject.k}"`, body: `""`},
 		{name: "a claim the PIP leaves blank", source: token("", ""), attribute: `"${subject.k}"`, body: `null`},
-		{name: "a mapping key over a claim the PIP leaves blank", source: token("", "") + mappingK,
-			attribute: `"${subject.permissions}"`, body: `null`, noFault: true},
 		{name: "a claim the token lacks", source: token("k", ""), attribute: `"${subject.k}"`, body: `null`},
 		{name: "a shallow path of the resource", attribute: `"${resource..secret}"`,
 			resource: `{"a": "x", "secret": "x"}`, body: `["x"]`},
@@ -489,9 +434,6 @@ func TestACallThatReadsNoRefusedValueIsMade(t *testing.T) {
 			}
 			if th, _ := tenantHealth(r, "t"); tc.fault && len(th.Failures) == 0 {
 				t.Errorf("/health lists no failure, want the default that a lookup refuses")
-			}
-			if th, _ := tenantHealth(r, "t"); tc.noFault && len(th.Failures) != 0 {
-				t.Errorf("/health lists %v, want nothing", th.Failures)
 			}
 			want := `{"requestAttributes":{"p":` + tc.body + `}}`
 			if body := mustObject(t, tr.got[0]); string(jsonvalue.Encode(body)) != string(jsonvalue.Encode(mustObject(t, want))) {

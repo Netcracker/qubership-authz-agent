@@ -19,6 +19,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
 	"strings"
@@ -147,32 +148,21 @@ var (
 // pipPlaceholders returns the keys of the subject's operands that a call of
 // the plan plan of decl puts into its request, which [Project] needs in
 // [Request.Values]. The url puts in the subject's id alone ([callURL]); the
-// requestAttributes count only where the call sends them ([callPlan].body),
-// and a placeholder of theirs that [attrPIP] names reads [Request.Headers]
-// or [Request.Claims] instead.
-func pipPlaceholders(decl *policyir.PIP, plan *callPlan, pips func(string) (*policyir.PIP, bool)) []string {
-	var exprs []string
+// requestAttributes count only where the call sends them ([callPlan].sources),
+// and a placeholder of theirs that reads a PIP takes its value from
+// [Request.Headers] or [Request.Claims] instead.
+func pipPlaceholders(decl *policyir.PIP, plan *callPlan) []string {
 	var keys []string
 	if slices.ContainsFunc(placeholderRE.FindAllStringSubmatch(decl.URL, -1), func(m []string) bool {
 		return m[1] == urlPlaceholder
 	}) {
 		keys = append(keys, specKey("subj", strings.TrimPrefix(urlPlaceholder, "subject.")))
 	}
-	for _, a := range plan.body {
-		mapAttrPlaceholders(a.value, func(expr string) jsonvalue.Value {
-			exprs = append(exprs, expr)
-			return nil
-		})
-	}
-	for _, expr := range exprs {
-		attr, ok := strings.CutPrefix(expr, "subject.")
-		if !ok || attr == "isM2M" {
+	for _, expr := range slices.Sorted(maps.Keys(plan.sources)) {
+		if plan.sources[expr].kind != bodySubject || expr == "subject.isM2M" {
 			continue
 		}
-		if _, ok := attrPIP(expr, pips); ok {
-			continue
-		}
-		if k := specKey("subj", attr); !slices.Contains(keys, k) {
+		if k := specKey("subj", strings.TrimPrefix(expr, "subject.")); !slices.Contains(keys, k) {
 			keys = append(keys, k)
 		}
 	}
@@ -821,9 +811,10 @@ func placeholderValue(expr string, req *Request, ph bodyFit) (jsonvalue.Value, r
 type bodyKind int
 
 const (
-	// bodySubject reads the subject, as a condition does.
+	// bodySubject reads one of [bodyAttrs], as a condition does.
 	bodySubject bodyKind = iota
-	// bodyPIP reads a PIP that [attrPIP] names.
+	// bodyPIP reads a PIP that [attrPIP] names, or nothing where [bodySource]
+	// refuses the placeholder.
 	bodyPIP
 	// bodyResourceType puts in the placeholder ${resourceType} as written.
 	bodyResourceType
@@ -852,27 +843,39 @@ type bodyFit struct {
 	whole bool
 }
 
+// bodyAttrs are the attributes of the subject that a placeholder of
+// requestAttributes reads (ADR-0098 R20).
+var bodyAttrs = map[string]bool{
+	"subject.id": true, "subject.name": true, "subject.type": true, "subject.roles": true, "subject.scopes": true,
+	"subject.serviceAccount": true, "subject.isM2M": true,
+}
+
 // bodySource is the declaration half of [placeholderValue]: what the
 // declarations decide about the placeholder expr of requestAttributes, which
-// starts with subject. or resource. A subject placeholder reads the PIP that
-// [attrPIP] names, as [declSource] gives it, and the subject otherwise. A PIP
-// that is neither a HEADER nor a TOKEN PIP is refused ([sourceFit.refused]),
-// whether or not its own value can be read. A TOKEN PIP that is not isolated
+// starts with subject. or resource. A subject placeholder reads a HEADER or
+// TOKEN PIP that [attrPIP] names, as [declSource] gives it, or one of
+// [bodyAttrs]. Any other is refused ([sourceFit.refused]), with no declaration
+// in its fit, whatever its value would be. A TOKEN PIP that is not isolated
 // reads its claim through [claimPath], a HEADER or TOKEN PIP that is not
 // isolated has its source prepared by [newLocalSource], and a resource
 // placeholder its path through [regobuiltins.CompilePath].
 func bodySource(expr string, pips func(string) (*policyir.PIP, bool)) bodyFit {
+	refuse := func(why policyir.Text) bodyFit {
+		return bodyFit{kind: bodyPIP, fit: sourceFit{src: nvUndeclared, state: spectables.StateError, refused: true, why: why}}
+	}
 	switch {
 	case strings.HasPrefix(expr, "subject."):
 		p, ok := attrPIP(expr, pips)
-		if !ok {
+		switch {
+		case !ok && bodyAttrs[expr]:
 			return bodyFit{kind: bodySubject}
+		case !ok:
+			return refuse(policyir.Textf("it names neither an attribute of the subject that a call carries " +
+				"nor a HEADER or TOKEN PIP that the tenant declares"))
+		case !p.MayBe(policyir.PIPHeader) && !p.MayBe(policyir.PIPToken):
+			return refuse(policyir.Textf("it names a %s PIP, and a call carries only the value of a HEADER or TOKEN PIP", typeOf(p)))
 		}
 		out := bodyFit{kind: bodyPIP, fit: declSource(expr, pips)}
-		if p.Isolated == "" && p.Type != policyir.PIPHeader && p.Type != policyir.PIPToken {
-			out.fit.state, out.fit.refused = spectables.StateError, true
-			out.fit.why = policyir.Textf("it names a %s PIP, and a call carries only the value of a HEADER or TOKEN PIP", typeOf(p))
-		}
 		if out.fit.state == "" {
 			out.local = newLocalSource(p)
 		}
@@ -907,42 +910,29 @@ func (ph bodyFit) resource(b Body) Resolved {
 }
 
 // attrPIP returns the PIP that the placeholder expr of requestAttributes
-// names, and false where expr reads the subject or the tenant declares no
-// such PIP. expr names the PIP declared under it, isolated or not
-// ([policyir.PIP.Isolated]), with two exceptions. A PIP named like a built-in
-// attribute of the subject, such as subject.id, is not named where every
-// declaration of it is a TOKEN PIP: the specification's lookup_placeholder
-// reads that name from the subject (resolve_subject), as a condition does. A
-// PIP named subject.permissions is named only where it may be a HEADER PIP:
-// the name otherwise reads the permissions that the MAPPING tables grant.
+// names, and false where the tenant declares none under that name. The PIP may
+// be isolated ([policyir.PIP.Isolated]). A PIP named like one of [bodyAttrs] is
+// not named where every declaration of it is a TOKEN PIP: the specification's
+// lookup_placeholder reads that name from the subject (resolve_subject), as a
+// condition does.
 func attrPIP(expr string, pips func(string) (*policyir.PIP, bool)) (*policyir.PIP, bool) {
 	p, ok := pips(expr)
 	if !ok {
-		return nil, false
-	}
-	if p.MayBe(policyir.PIPHeader) {
-		return p, true
-	}
-	if expr == pipNamePermissions {
 		return nil, false
 	}
 	types := p.IsolatedTypes
 	if p.Isolated == "" {
 		types = []policyir.PIPType{p.Type}
 	}
-	_, builtin := policyir.SubjectOperand(expr).(policyir.Subject)
-	if builtin && !slices.ContainsFunc(types, func(t policyir.PIPType) bool { return t != policyir.PIPToken }) {
+	if bodyAttrs[expr] && !slices.ContainsFunc(types, func(t policyir.PIPType) bool { return t != policyir.PIPToken }) {
 		return nil, false
 	}
 	return p, true
 }
 
-// subjectPlaceholder returns the value the subject placeholder expr puts into
+// subjectPlaceholder returns the value that expr, one of [bodyAttrs], puts into
 // the requestAttributes of a call, nil for none, read from the subject alone,
-// never from a PIP the tenant declares under that name: requestAttributes
-// take every placeholder [attrPIP] does not name this way. It returns the
-// refusal of [bodyValue] too, and one for permissions over a value limit
-// ([overLimits]).
+// never from a PIP the tenant declares under that name.
 func subjectPlaceholder(expr string, req *Request) (jsonvalue.Value, readRefusal) {
 	if expr == "subject.isM2M" {
 		return req.M2M, readRefusal{}
@@ -950,11 +940,6 @@ func subjectPlaceholder(expr string, req *Request) (jsonvalue.Value, readRefusal
 	v, ok := req.Values[specKey("subj", strings.TrimPrefix(expr, "subject."))]
 	if !ok {
 		return nil, readRefusal{}
-	}
-	if expr == pipNamePermissions {
-		if over := overLimits(v.Value, recordLimits); over != withinLimits {
-			return nil, readRefusal{kind: refusedPermissions, words: limitWords[over]}
-		}
 	}
 	return bodyValue(subjectSource(expr), v)
 }

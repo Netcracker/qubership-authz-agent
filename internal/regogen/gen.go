@@ -143,12 +143,12 @@ type Module struct {
 	// subject's operands those requests put into them.
 	pips         func(string) (*policyir.PIP, bool)
 	placeholders []string
-	// permissionsRefused is why the declarations of the tenant's MAPPING PIPs
-	// fail subject.permissions on every request ([permissionsRefusal]), and
+	// permissionsFail is set where the declarations of the tenant's MAPPING
+	// PIPs fail subject.permissions on every request ([mappingDeclFaults]), and
 	// scopePIP decides the permission scope that [Module.ReadScope] reads
 	// ([scopePIPOf]); nil for none.
-	permissionsRefused readRefusal
-	scopePIP           *policyir.PIP
+	permissionsFail bool
+	scopePIP        *policyir.PIP
 	// mapIx indexes the tenant's mapping tables, nil where no request of the
 	// module reads subject.permissions, and ix the subject groups; both are
 	// built with the module, so a request only reads them.
@@ -384,10 +384,9 @@ type gen struct {
 	// resolves as it does those of the PIPs a condition reads.
 	filterPIPs     []*policyir.PIP
 	predicateCalls map[predicateID][]*policyir.PIP
-	// mapListed and mapListedByBody hold the faults of mapFit once a
-	// place lists them, the second for places that read requestAttributes
+	// mapListed holds the faults of mapFit once a place lists them
 	// ([gen.readMappings]).
-	mapListed, mapListedByBody mappingListing
+	mapListed mappingListing
 	// mapIx indexes the tenant's mapping tables ([gen.mappingIndex]).
 	mapIx *mappingIndex
 
@@ -695,7 +694,7 @@ func (g *gen) newModule() *Module {
 	}
 	lookup := func(name string) (*policyir.PIP, bool) { p, ok := declarations[name]; return p, ok }
 	m := &Module{locals: g.locals, network: map[string]*Ref{}, Iterates: g.stats.Iterates > 0, Groups: g.groups, Report: g.report,
-		Failures: g.failures, pips: lookup, permissionsRefused: permissionsRefusal(tree.PIPs), scopePIP: scopePIPOf(tree.PIPs),
+		Failures: g.failures, pips: lookup, permissionsFail: len(mappingDeclFaults(tree.PIPs)) > 0, scopePIP: scopePIPOf(tree.PIPs),
 		ix: newGroupIndex(g.groups), readsRoles: g.readsRoles}
 	if m.ix != nil {
 		m.groupSets = []*groupSet{m.ix.whole()}
@@ -715,7 +714,7 @@ func (g *gen) newModule() *Module {
 		decls = append(decls, g.filterPIPs...)
 	}
 	for _, decl := range decls {
-		for _, k := range pipPlaceholders(decl, g.plan(decl), lookup) {
+		for _, k := range pipPlaceholders(decl, g.plan(decl)) {
 			if !slices.Contains(m.placeholders, k) {
 				m.placeholders = append(m.placeholders, k)
 			}
@@ -739,11 +738,11 @@ func (g *gen) newModule() *Module {
 
 // readsPermissions reports whether a request of m may read
 // subject.permissions, which [Module.permissions] gives from the mapping
-// index: an operand of m or a placeholder of a call it makes reads it, or a
+// index: an operand of m reads it, or a
 // place of check/filter read the mapping tables at the load
 // ([gen.readMappings]), as a placeholder of a filter predicate does.
 func (g *gen) readsPermissions(m *Module) bool {
-	return slices.Contains(m.placeholders, keySubjPermissions) || g.filter && g.mapFit != nil ||
+	return g.filter && g.mapFit != nil ||
 		slices.ContainsFunc(m.Refs, func(r Read) bool { return r.Kind == spectables.KindSubjPermissions })
 }
 

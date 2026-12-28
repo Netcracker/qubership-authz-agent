@@ -425,7 +425,7 @@ func addAll(set *map[string]bool, values []string) {
 func (b *readSetBuilder) build(m *Module) *readSet {
 	for r := range b.refs {
 		if r.pip != nil {
-			addAll(&b.placeholders, pipPlaceholders(r.pip, r.plan, m.pips))
+			addAll(&b.placeholders, pipPlaceholders(r.pip, r.plan))
 		}
 	}
 	s := &readSet{access: slices.Sorted(maps.Keys(b.access)), placeholders: slices.Sorted(maps.Keys(b.placeholders)),
@@ -535,7 +535,7 @@ func (g *gen) readIndex(m *Module, tops []*node) *readIndex {
 			return
 		}
 		for _, p := range g.predicateCalls[id] {
-			addAll(&dst.placeholders, pipPlaceholders(p, g.plan(p), m.pips))
+			addAll(&dst.placeholders, pipPlaceholders(p, g.plan(p)))
 		}
 	}
 	// visit files what n and the nodes below it read, and returns the keys

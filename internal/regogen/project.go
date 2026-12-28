@@ -54,17 +54,12 @@ type Resolved struct {
 }
 
 // readRefusal is why the agent could not read a value: a limit, or a
-// declaration it cannot use. It names at most a declaration or a key of one,
-// and no value of the caller.
+// declaration it cannot use. It names no value of the caller.
 type readRefusal struct {
 	kind refusalKind
-	// words says which limit a defaultValue or the permissions are over, after
-	// the name of the value, or why no declaration gives the value; "" for
-	// refusedWork.
+	// words says which limit a defaultValue is over, after the name of the
+	// value, or why no declaration gives the value; "" for refusedWork.
 	words string
-	// key is the mapping key whose value was refused, "" where the value was
-	// not read as one.
-	key string
 }
 
 // refusalKind is the kind of a [readRefusal], "" for no refusal.
@@ -77,31 +72,21 @@ const (
 	refusedWork refusalKind = "jsonpath_work"
 	// refusedDefault is a defaultValue over a value limit.
 	refusedDefault refusalKind = "default_value"
-	// refusedPermissions is a list of granted permissions over a value limit.
-	refusedPermissions refusalKind = "permissions"
 	// refusedDeclaration is a value that the declarations of the tenant fail on
-	// every request: of an isolated PIP, of a PIP of a type that
-	// requestAttributes or the key of a mapping table do not read, or of
-	// subject.permissions without a MAPPING PIP.
+	// every request: of an isolated PIP, or of a placeholder that
+	// requestAttributes do not read ([bodySource]).
 	refusedDeclaration refusalKind = "declaration"
 )
 
-// text says why r refused the value. Only the key is cut, so the text names
-// the kind however long the key is.
+// text says why r refused the value.
 func (r readRefusal) text() policyir.Text {
-	why := policyir.Textf("its jsonPath selection stopped at the work limit")
 	switch r.kind {
 	case refusedDefault:
-		why = policyir.Textf("its defaultValue %s", policyir.Excerpt(r.words))
-	case refusedPermissions:
-		why = policyir.Textf("the list the MAPPING tables grant %s", policyir.Excerpt(r.words))
+		return policyir.Textf("its defaultValue %s", policyir.Excerpt(r.words))
 	case refusedDeclaration:
-		why = policyir.Excerpt(r.words)
+		return policyir.Excerpt(r.words)
 	}
-	if r.key != "" {
-		return policyir.Textf("the mapping key %s: %s", r.key, why)
-	}
-	return why
+	return policyir.Textf("its jsonPath selection stopped at the work limit")
 }
 
 // Request is what the projection reads of a check/resource request: the
