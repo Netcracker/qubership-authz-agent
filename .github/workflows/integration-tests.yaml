@@ -4,10 +4,11 @@
 # Everything the Build workflow (go-build.yaml) does not cover:
 #   rego                 Rego policy tests with the OPA CLI
 #   chart                helm lint of the three charts, the chart-render
-#                        assertions, and TestChart_RendersWhatTheAgentReads,
-#                        on Helm 3 and on Helm 4; hadolint over the
-#                        Dockerfiles, kubeconform over the rendered charts, and
-#                        trivy config over the rendered product charts
+#                        assertions, TestChart_RendersWhatTheAgentReads, and
+#                        kind-vs-Docker stand parity, on Helm 3 and on Helm 4;
+#                        hadolint over the Dockerfiles, kubeconform over the
+#                        rendered charts, and trivy config over the rendered
+#                        product charts
 #   integration-compile  go vet with -tags integration, so a broken integration
 #                        test file fails here instead of after a cluster boot
 #   jsonpath-jayway      internal/jsonpath against Jayway JsonPath on the JVM,
@@ -113,6 +114,7 @@ jobs:
         run: |
           bash test/scripts/lint-images-and-charts.sh --lint-only
           bash test/scripts/test-chart-render.sh
+          bash test/scripts/test-docker-stand-parity.sh
 
       - name: Check the agent's chart against the agent with Helm 3
         run: go test -count=1 -tags charttest -run TestChart ./components/authz-agent/
@@ -126,6 +128,7 @@ jobs:
         run: |
           bash test/scripts/lint-images-and-charts.sh --lint-only
           bash test/scripts/test-chart-render.sh
+          bash test/scripts/test-docker-stand-parity.sh
 
       - name: Check the agent's chart against the agent with Helm 4
         run: go test -count=1 -tags charttest -run TestChart ./components/authz-agent/

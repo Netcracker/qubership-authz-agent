@@ -105,7 +105,14 @@ suite:
   # no higher than the `helm test --timeout` (E2E_SUITE_TIMEOUT or
   # PARITY_SUITE_TIMEOUT on kind, 15m).
   activeDeadlineSeconds: 900
-  # Plain variables, by name.
+  # Optional dotenv text (unquoted KEY=VALUE lines without inline '#' comments;
+  # full-line '#' comments and blank lines are ignored), typically passed with
+  # --set-file suite.envFile=<path>. Keys in suite.env override keys from
+  # suite.envFile, and a null value in suite.env removes a key from
+  # suite.envFile. A non-comment line without '=' or with an empty key fails
+  # the render.
+  envFile: ''
+  # Plain variables, by name. Overrides matching keys from envFile.
   env: {}
   # Variables read from a Secret key, by name: {secret: <name>, key: <key>}.
   secretEnv: {}

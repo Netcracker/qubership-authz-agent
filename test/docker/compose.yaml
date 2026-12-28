@@ -35,20 +35,24 @@ services:
         condition: service_healthy
       tenant-manager:
         condition: service_healthy
-    # The values that the chart sets on kind from test/k8s/values.yaml.
-    # test/docker/authz/trusted-providers.json is the providers file that the
-    # chart builds there from IDENTITY_PROVIDER_URL and AUTHZ_IDP_REALMS, and
-    # with such a generated list the chart turns strict mode off. Here it has
-    # to be off: the keys of unregistered never load, as tenant-manager does
-    # not know that tenant, and the required marker on cloud-common keeps the
-    # agent unready until that realm's keys load.
+    # The values that the chart sets on kind from test/k8s/values.yaml
+    # (checked against the rendered chart by
+    # test/scripts/test-docker-stand-parity.sh).
+    # test/docker/authz/trusted-providers.json matches the providers file that
+    # the chart generates from IDENTITY_PROVIDER_URL and AUTHZ_IDP_REALMS, and
+    # with such a generated list the chart turns strict mode off. Here it also
+    # has to be off because unregistered never loads (tenant-manager does not
+    # know that tenant), while required on cloud-common keeps the agent unready
+    # until cloud-common loads. This leaves the shipped
+    # AUTHZ_JWKS_BOOTSTRAP_REQUIRED=true of deploy/docker/agent.env unexercised
+    # in CI until ADR-0091 R64 and ADR-0104 readinessRealms land (#232).
     environment:
       AUTHZ_JWKS_BOOTSTRAP_REQUIRED: "false"
       AUTHZ_TENANT_MANAGER_URL: http://tenant-manager:8080
       AUTHZ_PAP_CLIENT_SOURCE_URL: http://authz-policy-admin:18090
       AUTHZ_PAP_CLIENT_PULL_INTERVAL: "2"
       AUTHZ_ENTITLEMENTS_URL: http://entitlements-mock:8090
-      AUTHZ_M2M_TOKEN_URL: http://keycloak:8080/auth/realms/cloud-common/protocol/openid-connect/token
+      AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL: http://keycloak:8080/auth/realms/cloud-common/protocol/openid-connect/token
     volumes:
       - ../../test/docker/authz:/etc/authz:ro
       # make docker-e2e-up writes the credentials of the M2M client of the
@@ -114,33 +118,14 @@ services:
   # make docker-e2e-suite runs it with --no-deps against the running stand; up
   # does not start it. It depends on no service, so no form of run starts or
   # recreates one, and the suite's own setup steps wait for Keycloak and the
-  # agent. -test.v prints the line --- PASS: TestRuntimeSuite, which the target
-  # requires.
+  # agent. Shared suite variables come from test/runtime-suite.env (shared with
+  # the kind stand); only BASE_URL stays here.
   runtime-suite:
     image: local/authz-runtime-suite:ci
     pull_policy: never
     profiles: ["suite"]
     command: ["./runtime.test", "-test.v", "-test.timeout", "600s", "-test.run", "^TestRuntimeSuite$$"]
+    env_file:
+      - ../../test/runtime-suite.env
     environment:
-      FULL_RUNTIME_SUITE: "true"
-      M2M_KEYCLOAK_PROFILE: "true"
       BASE_URL: http://authz-agent:8080
-      OPA_DIRECT_URL: http://authz-agent:8181
-      AGENT_PULL_URL: http://authz-agent:8181/internal/v1/pull
-      AUTHZ_POLICY_ADMIN_URL: http://authz-policy-admin:18090
-      AUTHZ_PAP_CLIENT_PULL_INTERVAL: "2"
-      KC_BASE_URL: http://keycloak:8080/auth/realms/authz-test
-      KC_CLIENT_ID: authz-agent
-      KC_CLIENT_SECRET: authz-agent-secret
-      KC_EXPIRED_CLIENT_ID: authz-agent-expired
-      KC_EXPIRED_CLIENT_SECRET: authz-agent-expired-secret
-      KC_USERNAME: order-reader
-      KC_ADMIN_USERNAME: admin
-      KC_PASSWORD: password
-      KC_TENANT_BASE_URL: http://keycloak:8080/auth/realms/6f1c2a9e-3b4d-4e8f-9a1b-2c3d4e5f6a7b
-      KC_UNREGISTERED_TENANT_BASE_URL: http://keycloak:8080/auth/realms/0d9e8f7a-6b5c-4d3e-2f1a-0b9c8d7e6f5a
-      KC_TOKEN_SCOPE: openid
-      KC_EXPIRED_WAIT_SECONDS: "6"
-      PIP_STUB_URL: http://pip-stub:8090
-      PIP_STUB_INTERNAL_URL: http://pip-stub:8090
-      ENTITLEMENTS_MOCK_URL: http://entitlements-mock:8090

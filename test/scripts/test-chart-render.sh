@@ -1255,6 +1255,103 @@ for row in \
   fi
 done
 
+# -- Test-stand suite.envFile parsing, overrides, and guards ---------------
+decoded_suite_env() {
+  local d out s=0
+  d="$(mktemp -d)"
+  mkdir "${d}/templates"
+  helm template t "${TEST_STAND_CHART_DIR}" --set TAG=test --set suite.enabled=true \
+    --show-only templates/suite.yaml "$@" >"${d}/render.yaml" 2>"${d}/err" || s=$?
+  if [[ "${s}" -ne 0 ]]; then
+    cat "${d}/err" >&2
+    rm -rf "${d}"
+    return "${s}"
+  fi
+  printf 'apiVersion: v2\nname: decoder\nversion: 0.0.0\n' >"${d}/Chart.yaml"
+  cat >"${d}/templates/decoded.yaml" <<'EOF'
+{{- $docs := list }}
+{{- range regexSplit "(?m)^---$" (.Files.Get "render.yaml") -1 }}
+{{- if trim . }}{{ $docs = append $docs (fromYaml .) }}{{ end }}
+{{- end }}
+{{- toJson (dict "docs" $docs) }}
+EOF
+  out="$(helm template d "${d}" 2>"${d}/err")" || s=$?
+  if [[ "${s}" -ne 0 ]]; then
+    cat "${d}/err" >&2
+    rm -rf "${d}"
+    return "${s}"
+  fi
+  rm -rf "${d}"
+  if ! printf '%s\n' "${out##*$'\n'}" | jq -e 'all(.docs[]; has("Error") | not)' >/dev/null; then
+    printf 'YAML decode failed for suite.yaml\n' >&2
+    return 1
+  fi
+  printf '%s\n' "${out##*$'\n'}" \
+    | jq -c '[.docs[] | select(.kind == "Job") | .spec.template.spec.containers[0].env[] | {key: .name, value: .value}] | from_entries'
+}
+
+suite_env_fixture="$(mktemp)"
+cat >"${suite_env_fixture}" <<'EOF'
+# comment line
+
+SHARED=from-file
+WITH_EQ=a=b=c
+EMPTY_IN_FILE=
+SPECIAL=a'b"c\d: #e
+DROP_ME=remove
+OVERRIDE_ME=old
+CLEAR_ME=keep-until-cleared
+EOF
+
+if suite_env_json="$(decoded_suite_env \
+  --set-file "suite.envFile=${suite_env_fixture}" \
+  --set suite.env.OVERRIDE_ME=new \
+  --set suite.env.CLEAR_ME= \
+  --set suite.env.DROP_ME=null \
+  --set suite.env.ONLY_ENV=extra)" \
+  && jq -e '
+    .SHARED == "from-file" and
+    .WITH_EQ == "a=b=c" and
+    .EMPTY_IN_FILE == "" and
+    .SPECIAL == "a'\''b\"c\\d: #e" and
+    .OVERRIDE_ME == "new" and
+    .CLEAR_ME == "" and
+    (has("DROP_ME") | not) and
+    .ONLY_ENV == "extra"
+  ' >/dev/null <<<"${suite_env_json}"; then
+  pass "test-stand suite.envFile parses dotenv entries, preserves YAML-special values, and honors suite.env override/empty/null"
+else
+  fail "test-stand suite.envFile decoded env mismatch: ${suite_env_json:-render failed}"
+fi
+
+# Negative control: omitting suite.envFile keeps suite.env intact.
+if suite_env_only="$(decoded_suite_env --set suite.env.BASE_URL=http://authz-agent:8080)" \
+  && jq -e '. == {"BASE_URL": "http://authz-agent:8080"}' >/dev/null <<<"${suite_env_only}"; then
+  pass "test-stand suite renders suite.env intact when suite.envFile is omitted"
+else
+  fail "test-stand suite without suite.envFile decoded env mismatch: ${suite_env_only:-render failed}"
+fi
+
+# Fail guards on malformed suite.envFile lines.
+if err="$(helm template t "${TEST_STAND_CHART_DIR}" --set TAG=test --set suite.enabled=true \
+  --set 'suite.envFile=BADLINE' 2>&1)"; then
+  fail "test-stand suite.envFile accepted a line without '=': ${err}"
+elif grep -q "has no '='" <<<"${err}"; then
+  pass "test-stand suite.envFile refuses a line without '='"
+else
+  fail "test-stand suite.envFile error for line without '=' lacked expected text: ${err}"
+fi
+
+if err="$(helm template t "${TEST_STAND_CHART_DIR}" --set TAG=test --set suite.enabled=true \
+  --set 'suite.envFile==val' 2>&1)"; then
+  fail "test-stand suite.envFile accepted an empty variable name: ${err}"
+elif grep -q "has an empty variable name" <<<"${err}"; then
+  pass "test-stand suite.envFile refuses an empty variable name"
+else
+  fail "test-stand suite.envFile error for empty variable name lacked expected text: ${err}"
+fi
+rm -f "${suite_env_fixture}"
+
 echo
 if (( failures > 0 )); then
   echo "chart render checks: ${failures} failure(s)"

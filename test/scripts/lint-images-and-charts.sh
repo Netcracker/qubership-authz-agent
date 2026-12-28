@@ -57,7 +57,8 @@ for_each_chart() {
     -f helm-templates/authz-agent/resource-profiles/dev.yaml -f test/k8s/values.yaml
   "$@" authz-policy-admin product/authz-policy-admin.yaml \
     -f helm-templates/authz-policy-admin/resource-profiles/dev.yaml -f test/k8s/policy-admin-values.yaml
-  "$@" authz-test-stand test-stand/e2e.yaml -f test/k8s/test-stand-values.yaml
+  "$@" authz-test-stand test-stand/e2e.yaml -f test/k8s/test-stand-values.yaml \
+    --set-file suite.envFile=test/runtime-suite.env
   "$@" authz-test-stand test-stand/parity.yaml -f test/k8s/parity/test-stand-values.yaml
 }
 

@@ -102,9 +102,9 @@ func fullRunErrors(results []stepResult, catalog []StepEntry) []string {
 			errs = append(errs, fmt.Sprintf("catalog step %q was never executed", e.Name))
 		}
 	}
-	const where = "where that is an environment variable of the suite, set it in suite.env of " +
-		"test/k8s/test-stand-values.yaml on kind, or on the runtime-suite service of " +
-		"test/docker/compose.yaml under Docker"
+	const where = "where that is an environment variable of the suite, set it in test/runtime-suite.env " +
+		"(shared by kind and Docker), or in suite.env of test/k8s/test-stand-values.yaml on kind / " +
+		"the runtime-suite service of test/docker/compose.yaml under Docker for stand-specific settings"
 	for _, r := range results {
 		if r.Status != "SKIP" {
 			continue

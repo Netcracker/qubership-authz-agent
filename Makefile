@@ -253,7 +253,7 @@ endef
 # the runtime suite Job, which e2e-suite runs.
 e2e-harness: test-stand-files
 	$(call restricted-namespace,$(E2E_NAMESPACE))
-	$(call upgrade-test-stand,$(E2E_KUBECTL),$(E2E_HELM),keycloak,--install -f test/k8s/test-stand-values.yaml --set suite.env.BASE_URL=$(E2E_BASE_URL) $(E2E_PULL_URL_ARGS) $(TEST_STAND_HELM_ARGS))
+	$(call upgrade-test-stand,$(E2E_KUBECTL),$(E2E_HELM),keycloak,--install -f test/k8s/test-stand-values.yaml --set-file suite.envFile=test/runtime-suite.env --set suite.env.BASE_URL=$(E2E_BASE_URL) $(E2E_PULL_URL_ARGS) $(TEST_STAND_HELM_ARGS))
 
 # The stub first: the agent reports Ready only once it has pulled its policies,
 # so its --wait would run out with no policy source to pull from. Each chart

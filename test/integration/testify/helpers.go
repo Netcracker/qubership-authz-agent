@@ -81,12 +81,12 @@ type RuntimeConfig struct {
 	M2MKeycloakProfile bool
 }
 
-// LoadConfig builds RuntimeConfig from environment variables. The kind Job
-// sets every address to a Service name (suite.env in
-// test/k8s/test-stand-values.yaml), and the Docker stand to a service name of
-// test/docker/compose.yaml. The defaults only keep the config well-formed:
-// the suite runs on the network of its stand, where every target is reachable
-// by name.
+// LoadConfig builds RuntimeConfig from environment variables. Both the kind
+// Job and the Docker stand read shared service addresses from
+// test/runtime-suite.env and set stand-specific BASE_URL in
+// test/k8s/test-stand-values.yaml (suite.env) and test/docker/compose.yaml
+// (runtime-suite). The defaults only keep the config well-formed: the suite
+// runs on the network of its stand, where every target is reachable by name.
 func LoadConfig() RuntimeConfig {
 	waitSec := 6
 	if v := os.Getenv("KC_EXPIRED_WAIT_SECONDS"); v != "" {
