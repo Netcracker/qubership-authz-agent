@@ -78,14 +78,24 @@ bounded hold duration, as R1 to R5 and R7 to R16 state.
 
 - **R1** (`policy-admin`). A collection route returns the elements of every tenant. A route that returns policy sets
   returns the top-level policy sets with the status `ACTIVE`, each with every policy set, policy, and rule it contains,
-  whatever the status of a contained policy set. A route that returns PIP declarations merges each tenant's `MAPPING`
-  declarations into one `subject.permissions` declaration with `pipType` `MAPPING`, `type` `UUID`, `cacheable` `true`,
-  and no `domain`. It merges `productMapping` and `customMapping` separately, combining nested `(attribute, value)`
-  entries across all `MAPPING` declarations of the tenant by taking the deduplicated union of their permission lists in
-  a deterministic order independent of declaration order, so no declaration replaces another's mappings. It includes
-  `productMapping` when at least one `MAPPING` declaration of the tenant has a non-empty `productMapping`, includes
-  `customMapping` when at least one has a non-null `customMapping` (preserving an empty `{}` map rather than omitting
-  it), and omits the merged declaration when neither field is included.
+  whatever the status of a contained policy set. On a route that returns PIP declarations, `MAPPING` declarations of a
+  tenant are projected as follows:
+  - When a tenant has a single `MAPPING` declaration whose name is `subject.permissions`, the route serves that
+    declaration with `pipType` `MAPPING`, `type` `UUID`, its stored `cacheable` flag (defaulting to `true` when absent
+    or `null`), its stored `domain` when set, and whichever of `productMapping` and `customMapping` it carries
+    (preserving an empty `{}` map when present and omitting an absent field). That lone `subject.permissions`
+    declaration is served even when both `productMapping` and `customMapping` are absent or `null` (for example, after
+    an empty permission assignment creates a bare `subject.permissions` declaration).
+  - When a tenant has more than one `MAPPING` declaration, or a single `MAPPING` declaration with another name
+    (`subject.permissions.*`), the route merges all `MAPPING` declarations of that tenant into one `subject.permissions`
+    declaration with `pipType` `MAPPING`, `type` `UUID`, `cacheable` `true`, and no `domain`. It merges `productMapping`
+    and `customMapping` separately, combining nested `(attribute, value)` entries across all `MAPPING` declarations of
+    the tenant by taking the deduplicated union of their permission lists in a deterministic order independent of
+    declaration order, so no declaration replaces another's mappings. If no merged declaration has either a non-empty
+    `productMapping` or a non-null `customMapping`, the merged declaration is omitted. Otherwise, the merged declaration
+    always includes `productMapping` (as `{}` when no merged declaration has non-empty `productMapping` entries) and
+    includes `customMapping` when at least one merged declaration has a non-null `customMapping` (preserving an empty
+    `{}` map rather than omitting it).
 - **R2** (`policy-admin`). On `GET /access/v3/config/policySets`, `GET /access/v4/config/policySets`,
   `GET /access/v1/config/export/all/active`, and `GET /access/v3/config/obligations`, the `resource_types` query
   parameter is parsed across all occurrences as comma-separated values trimmed of surrounding white space, ignoring
