@@ -39,7 +39,7 @@ external subjects from internal ones is left to policies and roles.
 {{- $base := .Values.IDENTITY_PROVIDER_URL | default "" | toString | trimSuffix "/" -}}
 {{- $providers := list -}}
 {{- range .Values.AUTHZ_IDP_REALMS -}}
-{{- $entry := dict "id" . "issuer" (printf "%s/auth/realms/%s" $base .) -}}
+{{- $entry := dict "id" . "issuer" (printf "%v/auth/realms/%v" $base .) -}}
 {{- if eq . "cloud-common" -}}
 {{- $_ := set $entry "required" true -}}
 {{- end -}}
@@ -139,14 +139,14 @@ sets it.
 {{- fail "HPA_ENABLED=true requires HPA_MAX_REPLICAS: maxReplicas has no default in the platform's HorizontalPodAutoscaler template, and the API server rejects an autoscaler without it. The resource profiles set it." -}}
 {{- end -}}
 {{/*
-The template renders a scaling policy whenever its *_VALUE is set and takes
-the period as 0 when *_PERIOD_SECONDS is not, which leaves periodSeconds empty
-in the render. The API server rejects that, with the autoscaler enabled or
-not, since the policies render either way.
+The template renders a scaling policy whenever its *_VALUE is set and casts
+*_PERIOD_SECONDS through int, which renders periodSeconds: 0 when
+*_PERIOD_SECONDS is unset. The API server rejects periodSeconds < 1, with the
+autoscaler enabled or not, since the policies render either way.
 */}}
 {{- range list "HPA_SCALING_UP_PODS" "HPA_SCALING_UP_PERCENT" "HPA_SCALING_DOWN_PODS" "HPA_SCALING_DOWN_PERCENT" -}}
-{{- if and (index $.Values (printf "%s_VALUE" .)) (not (hasKey $.Values (printf "%s_PERIOD_SECONDS" .))) -}}
-{{- fail (printf "%s_VALUE is set without %s_PERIOD_SECONDS: the platform's HorizontalPodAutoscaler template then renders the policy with an empty periodSeconds, which the API server rejects." . .) -}}
+{{- if and (index $.Values (printf "%v_VALUE" .)) (not (hasKey $.Values (printf "%v_PERIOD_SECONDS" .))) -}}
+{{- fail (printf "%v_VALUE is set without %v_PERIOD_SECONDS: the platform's HorizontalPodAutoscaler template then renders the policy with periodSeconds: 0, which the API server rejects." . .) -}}
 {{- end -}}
 {{- end -}}
 {{/*
@@ -201,7 +201,7 @@ a newline, fails.
 {{- $problem = "has no host" -}}
 {{- end -}}
 {{- if $problem -}}
-{{- fail (printf "IDENTITY_PROVIDER_URL %s. %s Set it to an http or https URL with a host: the base URL of the platform identity provider, without a realm, such as http://identity-provider:8080." $problem (join " " $uses)) -}}
+{{- fail (printf "IDENTITY_PROVIDER_URL %v. %v Set it to an http or https URL with a host: the base URL of the platform identity provider, without a realm, such as http://identity-provider:8080." $problem (join " " $uses)) -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}

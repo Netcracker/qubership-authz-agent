@@ -8,13 +8,13 @@
 apiVersion: v1
 kind: ConfigMap
 metadata:
-  name: '{{ .Values.SERVICE_NAME }}-trusted-providers'
+  name: {{ printf "%v-trusted-providers" .Values.SERVICE_NAME | quote }}
   labels:
-    app.kubernetes.io/name: '{{ .Values.SERVICE_NAME }}'
-    app.kubernetes.io/part-of: '{{ .Values.APPLICATION_NAME }}'
-    app.kubernetes.io/managed-by: '{{ .Values.MANAGED_BY }}'
+    app.kubernetes.io/name: {{ .Values.SERVICE_NAME | quote }}
+    app.kubernetes.io/part-of: {{ .Values.APPLICATION_NAME | quote }}
+    app.kubernetes.io/managed-by: {{ .Values.MANAGED_BY | quote }}
     {{- if .Values.DEPLOYMENT_SESSION_ID }}
-    deployment.netcracker.com/sessionId: '{{ .Values.DEPLOYMENT_SESSION_ID }}'
+    deployment.netcracker.com/sessionId: {{ .Values.DEPLOYMENT_SESSION_ID | quote }}
     {{- end }}
 data:
   trusted-providers.json: |-
@@ -27,12 +27,12 @@ data:
 apiVersion: v1
 kind: ServiceAccount
 metadata:
-  name: '{{ .Values.SERVICE_NAME }}'
-  namespace: '{{ .Values.NAMESPACE }}'
+  name: {{ .Values.SERVICE_NAME | quote }}
+  namespace: {{ .Values.NAMESPACE | default "" | quote }}
   labels:
-    app.kubernetes.io/name: '{{ .Values.SERVICE_NAME }}'
-    app.kubernetes.io/part-of: '{{ .Values.APPLICATION_NAME }}'
-    app.kubernetes.io/managed-by: '{{ .Values.MANAGED_BY }}'
+    app.kubernetes.io/name: {{ .Values.SERVICE_NAME | quote }}
+    app.kubernetes.io/part-of: {{ .Values.APPLICATION_NAME | quote }}
+    app.kubernetes.io/managed-by: {{ .Values.MANAGED_BY | quote }}
     {{- if .Values.DEPLOYMENT_SESSION_ID }}
-    deployment.netcracker.com/sessionId: '{{ .Values.DEPLOYMENT_SESSION_ID }}'
+    deployment.netcracker.com/sessionId: {{ .Values.DEPLOYMENT_SESSION_ID | quote }}
     {{- end }}

@@ -8,15 +8,15 @@
 apiVersion: monitoring.coreos.com/v1
 kind: PodMonitor
 metadata:
-  name: '{{ .Values.SERVICE_NAME }}-pod-monitor'
+  name: {{ printf "%v-pod-monitor" .Values.SERVICE_NAME | quote }}
   labels:
-    app.kubernetes.io/name: '{{ .Values.SERVICE_NAME }}-pod-monitor'
+    app.kubernetes.io/name: {{ printf "%v-pod-monitor" .Values.SERVICE_NAME | quote }}
     app.kubernetes.io/component: monitoring
-    app.kubernetes.io/part-of: '{{ .Values.APPLICATION_NAME }}'
-    app.kubernetes.io/managed-by: '{{ .Values.MANAGED_BY }}'
+    app.kubernetes.io/part-of: {{ .Values.APPLICATION_NAME | quote }}
+    app.kubernetes.io/managed-by: {{ .Values.MANAGED_BY | quote }}
     app.kubernetes.io/processed-by-operator: victoriametrics-operator
     {{- if .Values.DEPLOYMENT_SESSION_ID }}
-    deployment.netcracker.com/sessionId: '{{ .Values.DEPLOYMENT_SESSION_ID }}'
+    deployment.netcracker.com/sessionId: {{ .Values.DEPLOYMENT_SESSION_ID | quote }}
     {{- end }}
 spec:
   podMetricsEndpoints:
@@ -26,8 +26,8 @@ spec:
       path: /prometheus
   namespaceSelector:
     matchNames:
-      - '{{ .Values.NAMESPACE }}'
+      - {{ .Values.NAMESPACE | default "" | quote }}
   selector:
     matchLabels:
-      name: '{{ .Values.SERVICE_NAME }}'
+      name: {{ .Values.SERVICE_NAME | quote }}
 {{- end }}
