@@ -71,11 +71,84 @@ decode_yaml() {
   fi
 }
 
+# Extract container environment variables from a single-container Kubernetes
+# workload (initContainers are not compared) and normalize them to the values
+# kubelet passes to the container. Rejects envFrom, valueFrom, missing or
+# non-string values, duplicate names, and unescaped $(...) references (which
+# kubelet expands).
+extract_k8s_env() {
+  local chart_json="$1"
+  local kind="$2"
+  local out_json="$3"
+
+  jq -S --arg kind "${kind}" '
+    [.docs[] | select(.kind == $kind)] as $workloads |
+    if ($workloads | length) != 1 then
+      error("expected 1 \($kind) in rendered chart, got \($workloads | length)")
+    else . end |
+    ($workloads[0].spec.template.spec.containers // []) as $containers |
+    if ($containers | length) != 1 then
+      error("expected 1 container in \($kind), got \($containers | length)")
+    else . end |
+    $containers[0] |
+    if ((.envFrom // []) | length) > 0 then
+      error("\($kind) container \(.name) uses unsupported envFrom")
+    else . end |
+    (.env // []) as $env |
+    ([$env | group_by(.name)[] | select(length > 1) | .[0].name]) as $dups |
+    if ($dups | length) > 0 then
+      error("\($kind) container \(.name) defines duplicate env variable(s): \($dups | join(", "))")
+    else . end |
+    [
+      $env[] |
+      if has("valueFrom") then
+        error("\($kind) env variable \(.name) uses unsupported valueFrom")
+      elif (has("value") | not) or (.value | type != "string") then
+        error("\($kind) env variable \(.name) must have a string value")
+      elif (.value | test("(^|[^$])(\\$\\$)*\\$\\(")) then
+        error("\($kind) env variable \(.name) contains an unescaped $(...) reference")
+      else
+        # Kubelet reduces $$ to $ in EnvVar.Value (expansion.Expand).
+        {key: .name, value: (.value | gsub("\\$\\$"; "$"))}
+      end
+    ] | from_entries
+  ' "${chart_json}" > "${out_json}"
+}
+
+# Extract a service environment from `docker compose config --format json` as
+# the literal container values. Rejects null entries (in Compose, null clears
+# any image ENV, while omitting a variable on kind keeps it) and reverses
+# Compose config doubling of literal $ to $$.
+extract_compose_env() {
+  local compose_json="$1"
+  local service="$2"
+  local out_json="$3"
+
+  jq -S --arg service "${service}" '
+    if ((.services // {}) | has($service) | not) then
+      error("docker compose config has no service \($service)")
+    else . end |
+    (.services[$service].environment // {}) |
+    if type != "object" then
+      error("docker compose service \($service) environment must be an object")
+    else . end |
+    with_entries(
+      if .value == null then
+        error("docker compose service \($service) env variable \(.key) is unset (null); set a value or remove the entry")
+      else
+        .value |= (tostring | gsub("\\$\\$"; "$"))
+      end
+    )
+  ' "${compose_json}" > "${out_json}"
+}
+
 compare_env() {
   local label="$1"
-  local chart_env="$2"
-  local docker_env="$3"
-  local allowed_json="$4"
+  local kind_sources="$2"
+  local docker_sources="$3"
+  local chart_env="$4"
+  local docker_env="$5"
+  local allowed_json="$6"
   local env_diff
 
   if ! jq -e 'type == "object" and length > 0' "${chart_env}" >/dev/null; then
@@ -106,7 +179,7 @@ compare_env() {
     ')"
 
   if [[ -n "${env_diff}" ]]; then
-    echo "FAIL: ${label} environment differs between kind and Docker:" >&2
+    echo "FAIL: ${label} environment differs between kind (${kind_sources}) and Docker (${docker_sources}):" >&2
     printf '%s\n' "${env_diff}" >&2
     failures=$((failures + 1))
   fi
@@ -116,9 +189,7 @@ helm template authz-agent helm-templates/authz-agent \
   -f helm-templates/authz-agent/resource-profiles/dev.yaml \
   -f test/k8s/values.yaml > "${work}/agent-render.yaml"
 decode_yaml "${work}/agent-render.yaml" "${work}/agent-chart.json"
-
-jq -S '[.docs[] | select(.kind == "Deployment") | .spec.template.spec.containers[0].env[] | {key: .name, value: (.value // "")}] | from_entries' \
-  "${work}/agent-chart.json" > "${work}/agent-chart-env.json"
+extract_k8s_env "${work}/agent-chart.json" "Deployment" "${work}/agent-chart-env.json"
 
 jq -r '.docs[] | select(.kind == "ConfigMap") | .data["trusted-providers.json"] // empty' \
   "${work}/agent-chart.json" | jq -S '.' > "${work}/chart-providers.json"
@@ -136,18 +207,12 @@ helm template authz-test-stand helm-templates/authz-test-stand \
   --set idp.enabled=false \
   --show-only templates/suite.yaml > "${work}/suite-render.yaml"
 decode_yaml "${work}/suite-render.yaml" "${work}/suite-chart.json"
-
-jq -S '[.docs[] | select(.kind == "Job") | .spec.template.spec.containers[0].env[] | {key: .name, value: (.value // "")}] | from_entries' \
-  "${work}/suite-chart.json" > "${work}/suite-chart-env.json"
+extract_k8s_env "${work}/suite-chart.json" "Job" "${work}/suite-chart-env.json"
 
 docker compose --profile suite -f deploy/docker/compose.yaml -f test/docker/compose.yaml config --format json \
   > "${work}/compose.json"
-
-jq -S '.services["authz-agent"].environment | with_entries(.value |= (if . == null then "" else tostring end))' \
-  "${work}/compose.json" > "${work}/agent-docker-env.json"
-
-jq -S '.services["runtime-suite"].environment | with_entries(.value |= (if . == null then "" else tostring end))' \
-  "${work}/compose.json" > "${work}/suite-docker-env.json"
+extract_compose_env "${work}/compose.json" "authz-agent" "${work}/agent-docker-env.json"
+extract_compose_env "${work}/compose.json" "runtime-suite" "${work}/suite-docker-env.json"
 
 jq -S '.' test/docker/authz/trusted-providers.json > "${work}/docker-providers.json"
 
@@ -165,6 +230,8 @@ echo "[stand-parity] comparing authz-agent environment (chart vs docker compose 
 #   Helm chart leaves it unset so Kubernetes Pods wait the base entrypoint's
 #   default 10 seconds during rollouts.
 compare_env "authz-agent" \
+  "test/k8s/values.yaml" \
+  "deploy/docker/agent.env, test/docker/compose.yaml" \
   "${work}/agent-chart-env.json" \
   "${work}/agent-docker-env.json" \
   '{"SIGTERM_EXIT_DELAY": {"chart": null, "docker": "0"}}'
@@ -176,6 +243,8 @@ echo "[stand-parity] comparing runtime-suite environment (chart vs docker compos
 #   passes `-test.run ^TestRuntimeSuite$` (escaped as `$$` in YAML) directly in
 #   runtime-suite's command.
 compare_env "runtime-suite" \
+  "test/k8s/test-stand-values.yaml, test/runtime-suite.env" \
+  "test/docker/compose.yaml, test/runtime-suite.env" \
   "${work}/suite-chart-env.json" \
   "${work}/suite-docker-env.json" \
   '{"RUNTIME_SUITE_RUN": {"chart": "^TestRuntimeSuite$", "docker": null}}'
@@ -184,4 +253,4 @@ if [[ "${failures}" -gt 0 ]]; then
   exit 1
 fi
 
-echo "[stand-parity] ok: kind and Docker authz-agent and runtime-suite stands match"
+echo "[stand-parity] ok: kind and Docker authz-agent and runtime-suite env and trusted-providers.json match"
