@@ -18,6 +18,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -90,6 +91,25 @@ type quiet struct{}
 
 func (quiet) Infof(string, ...any) {}
 func (quiet) Warnf(string, ...any) {}
+
+type recordingLogger struct {
+	mu    sync.Mutex
+	warns []string
+}
+
+func (l *recordingLogger) Infof(string, ...any) {}
+
+func (l *recordingLogger) Warnf(format string, args ...any) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.warns = append(l.warns, fmt.Sprintf(format, args...))
+}
+
+func (l *recordingLogger) warnings() []string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return append([]string(nil), l.warns...)
+}
 
 // idp serves OIDC discovery and a JWKS for the realms it knows: realm a
 // with its signing key k1, and realm b with k2. Realm a also lists a key
@@ -487,14 +507,14 @@ func TestBootstrap_NamesTheEmptyTenantManagerURLInTheDiscoveryFailure(t *testing
 		name, issuer, address, want string
 	}{
 		{"no address", srv.URL + "/realms/default", "",
-			"unable to fetch OIDC discovery document for provider 'p' from " + srv.URL + "/realms/default/.well-known/openid-configuration" +
+			"unable to fetch OIDC discovery document for provider 'p' from " + srv.URL + "/realms/default/.well-known/openid-configuration: HTTP 404" +
 				"; if 'default' is a tenant display name, set AUTHZ_TENANT_MANAGER_URL to the address of tenant-manager so that the agent can look up its realm name"},
 		{"an address", srv.URL + "/realms/default", tenantManager.URL,
-			"unable to fetch OIDC discovery document for provider 'p' from " + srv.URL + "/realms/default/.well-known/openid-configuration"},
+			"unable to fetch OIDC discovery document for provider 'p' from " + srv.URL + "/realms/default/.well-known/openid-configuration: HTTP 404"},
 		{"no address and a last segment that is no realm name", srv.URL + "/realms/de fault", "",
-			"unable to fetch OIDC discovery document for provider 'p' from " + srv.URL + "/realms/de fault/.well-known/openid-configuration"},
+			"unable to fetch OIDC discovery document for provider 'p' from " + srv.URL + "/realms/de fault/.well-known/openid-configuration: HTTP 404"},
 		{"no address and an issuer with no slash", "idp", "",
-			"unable to fetch OIDC discovery document for provider 'p' from idp/.well-known/openid-configuration"},
+			`unable to fetch OIDC discovery document for provider 'p' from idp/.well-known/openid-configuration: Get "idp/.well-known/openid-configuration": unsupported protocol scheme ""`},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			m, _ := newManager(t, providersFile(t, fmt.Sprintf(`{"providers":[{"id":"p","issuer":%q}]}`, tt.issuer)), false, tt.address)
@@ -507,6 +527,153 @@ func TestBootstrap_NamesTheEmptyTenantManagerURLInTheDiscoveryFailure(t *testing
 			}
 		})
 	}
+}
+
+// TestBootstrap_LogsTheFetchErrorWithoutTheResponseBody: failed discovery and
+// JWKS fetches include the provider, fetch address, and error of the last
+// attempt (HTTP status, connection error, TLS verification error, or file read
+// error) in both the warning log and FailureReason, without quoting response
+// body text.
+func TestBootstrap_LogsTheFetchErrorWithoutTheResponseBody(t *testing.T) {
+	const secretBody = "RESPONSE-BODY-SENTINEL"
+	notFound := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = w.Write([]byte(secretBody))
+	}))
+	defer notFound.Close()
+
+	untrustedTLS := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"keys":[]}`))
+	}))
+	defer untrustedTLS.Close()
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	closedAddr := ln.Addr().String()
+	_ = ln.Close()
+
+	missingJWKSFile := filepath.Join(t.TempDir(), "missing-jwks.json")
+
+	file := providersFile(t, fmt.Sprintf(`{"providers":[
+		{"id":"not-found","jwksUri":"%s/certs"},
+		{"id":"down","jwksUri":"http://%s/certs"},
+		{"id":"private-ca","jwksUri":"%s/certs"},
+		{"id":"private-ca-issuer","issuer":"%s/realms/a"},
+		{"id":"not-found-issuer","issuer":"%s/realms/a"},
+		{"id":"missing-file","jwksUri":"file://%s"}
+	]}`, notFound.URL, closedAddr, untrustedTLS.URL, untrustedTLS.URL, notFound.URL, missingJWKSFile))
+
+	log := &recordingLogger{}
+	m := New(Config{File: file, Required: false, HTTPTimeout: 2 * time.Second, HTTPRetries: 1}, &store{}, log)
+	status := m.Bootstrap(context.Background())
+
+	if status.FailureCount != 6 || len(status.Providers) != 6 {
+		t.Fatalf("Bootstrap() = %+v, want 6 failures", status)
+	}
+	warns := log.warnings()
+	if len(warns) != 6 {
+		t.Fatalf("warnings = %q (len %d), want 6", warns, len(warns))
+	}
+
+	wantSubstrings := []struct {
+		id   string
+		want []string
+	}{
+		{"not-found", []string{"unable to fetch JWKS", "provider 'not-found'", notFound.URL + "/certs", "HTTP 404"}},
+		{"down", []string{"unable to fetch JWKS", "provider 'down'", "http://" + closedAddr + "/certs", "connection refused"}},
+		{"private-ca", []string{"unable to fetch JWKS", "provider 'private-ca'", untrustedTLS.URL + "/certs", "certificate signed by unknown authority"}},
+		{"private-ca-issuer", []string{"unable to fetch OIDC discovery document", "provider 'private-ca-issuer'", untrustedTLS.URL + "/realms/a/.well-known/openid-configuration", "certificate signed by unknown authority", "AUTHZ_TENANT_MANAGER_URL"}},
+		{"not-found-issuer", []string{"unable to fetch OIDC discovery document", "provider 'not-found-issuer'", notFound.URL + "/realms/a/.well-known/openid-configuration", "HTTP 404", "AUTHZ_TENANT_MANAGER_URL"}},
+		{"missing-file", []string{"unable to fetch JWKS", "provider 'missing-file'", "file://" + missingJWKSFile, "no such file or directory"}},
+	}
+	for i, tc := range wantSubstrings {
+		reason := status.Providers[i].FailureReason
+		warn := warns[i]
+		for _, sub := range tc.want {
+			if !strings.Contains(reason, sub) {
+				t.Errorf("provider %s FailureReason = %q, want it to contain %q", tc.id, reason, sub)
+			}
+			if !strings.Contains(warn, sub) {
+				t.Errorf("provider %s warning = %q, want it to contain %q", tc.id, warn, sub)
+			}
+		}
+		if strings.Contains(reason, secretBody) || strings.Contains(warn, secretBody) {
+			t.Errorf("provider %s leaked response body %q into reason=%q or warn=%q", tc.id, secretBody, reason, warn)
+		}
+	}
+
+	t.Run("logs error of last retry attempt", func(t *testing.T) {
+		var attempts int
+		flaky := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			attempts++
+			if attempts == 1 {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(secretBody))
+		}))
+		defer flaky.Close()
+
+		retryFile := providersFile(t, fmt.Sprintf(`{"providers":[{"id":"retry-jwks","jwksUri":"%s/certs"}]}`, flaky.URL))
+		retryLog := &recordingLogger{}
+		rm := New(Config{File: retryFile, Required: false, HTTPTimeout: 2 * time.Second, HTTPRetries: 2}, &store{}, retryLog)
+		rs := rm.Bootstrap(context.Background())
+
+		if attempts != 2 || len(rs.Providers) != 1 || len(retryLog.warnings()) != 1 {
+			t.Fatalf("attempts=%d status=%+v warnings=%q, want 2 attempts and 1 failure", attempts, rs, retryLog.warnings())
+		}
+		reason := rs.Providers[0].FailureReason
+		warn := retryLog.warnings()[0]
+		for _, got := range []string{reason, warn} {
+			if !strings.Contains(got, flaky.URL+"/certs") || !strings.Contains(got, "HTTP 404") {
+				t.Errorf("got %q, want address %q and last attempt error %q", got, flaky.URL+"/certs", "HTTP 404")
+			}
+			if strings.Contains(got, "HTTP 503") || strings.Contains(got, secretBody) {
+				t.Errorf("got %q, must not include first attempt error or response body", got)
+			}
+		}
+	})
+
+	t.Run("logs resolved discovery URL and retry error after tenant-manager resolution", func(t *testing.T) {
+		idpSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if strings.Contains(r.URL.Path, "/realms/resolved-realm/") {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				_, _ = w.Write([]byte(secretBody))
+				return
+			}
+			http.NotFound(w, r)
+		}))
+		defer idpSrv.Close()
+		tm := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == tenantLookupPath && r.URL.Query().Get("dns") == "display-name" {
+				_, _ = w.Write([]byte("resolved-realm\n"))
+				return
+			}
+			http.NotFound(w, r)
+		}))
+		defer tm.Close()
+
+		tmFile := providersFile(t, fmt.Sprintf(`{"providers":[{"id":"tenant-p","issuer":"%s/realms/display-name"}]}`, idpSrv.URL))
+		tmLog := &recordingLogger{}
+		tmMgr := New(Config{File: tmFile, Required: false, HTTPTimeout: 2 * time.Second, HTTPRetries: 1, TenantManagerURL: tm.URL}, &store{}, tmLog)
+		ts := tmMgr.Bootstrap(context.Background())
+
+		if len(ts.Providers) != 1 || len(tmLog.warnings()) != 1 {
+			t.Fatalf("status=%+v warnings=%q, want 1 failure", ts, tmLog.warnings())
+		}
+		resolvedDiscovery := idpSrv.URL + "/realms/resolved-realm/.well-known/openid-configuration"
+		for _, got := range []string{ts.Providers[0].FailureReason, tmLog.warnings()[0]} {
+			if !strings.Contains(got, resolvedDiscovery) || !strings.Contains(got, "HTTP 503") {
+				t.Errorf("got %q, want resolved discovery URL %q and retry error %q", got, resolvedDiscovery, "HTTP 503")
+			}
+			if strings.Contains(got, "HTTP 404") || strings.Contains(got, secretBody) {
+				t.Errorf("got %q, must not report stale display-name 404 or response body", got)
+			}
+		}
+	})
 }
 
 // TestReload: an unchanged file publishes nothing; a change that meets the

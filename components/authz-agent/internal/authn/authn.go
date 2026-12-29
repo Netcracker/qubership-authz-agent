@@ -408,13 +408,17 @@ func (m *Manager) fetchProvider(p Provider, idx int) (ProviderResult, []indexedK
 			// resolver is asked only once discovery under the written name
 			// failed, so a working configuration is never second-guessed.
 			if resolved, ok := m.resolver.resolveIssuer(p.Issuer); ok {
-				if retried, retryErr := fetchWithRetry(m.client, strings.TrimRight(resolved, "/")+"/.well-known/openid-configuration", m.cfg.HTTPRetries); retryErr == nil {
+				resolvedURL := strings.TrimRight(resolved, "/") + "/.well-known/openid-configuration"
+				retried, retryErr := fetchWithRetry(m.client, resolvedURL, m.cfg.HTTPRetries)
+				if retryErr == nil {
 					body, err = retried, nil
+				} else {
+					discoveryURL, err = resolvedURL, retryErr
 				}
 			}
 		}
 		if err != nil {
-			reason := fmt.Sprintf("unable to fetch OIDC discovery document for provider '%s' from %s", p.ID, discoveryURL)
+			reason := fmt.Sprintf("unable to fetch OIDC discovery document for provider '%s' from %s: %v", p.ID, discoveryURL, err)
 			if _, segment, ok := issuerRealm(p.Issuer); ok && m.resolver == nil {
 				reason += fmt.Sprintf("; if '%s' is a tenant display name, set AUTHZ_TENANT_MANAGER_URL to the address of tenant-manager so that the agent can look up its realm name", segment)
 			}
@@ -433,7 +437,7 @@ func (m *Manager) fetchProvider(p Provider, idx int) (ProviderResult, []indexedK
 	}
 	body, err := fetchWithRetry(m.client, jwksURI, m.cfg.HTTPRetries)
 	if err != nil {
-		return fail(fmt.Sprintf("unable to fetch JWKS for provider '%s' from %s", p.ID, jwksURI))
+		return fail(fmt.Sprintf("unable to fetch JWKS for provider '%s' from %s: %v", p.ID, jwksURI, err))
 	}
 	var jwks struct {
 		Keys []map[string]any `json:"keys"`
