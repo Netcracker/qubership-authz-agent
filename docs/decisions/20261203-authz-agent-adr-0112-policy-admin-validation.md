@@ -67,7 +67,11 @@ and R6 to R21 state.
 - **blank string**: a string that is empty or holds only Unicode white-space characters.
 - **built-in subject attribute**: one of `subject.id`, `subject.name`, `subject.type`, `subject.serviceAccount`,
   `subject.roles`, `subject.scopes`, `subject.permissions`, or `subject.isM2M` (`subject.permissionScope` and
-  `subject.permissionScope.*` are not in this set).
+  `subject.permissionScope.*` are not in this set). Applies to policy expressions (targets, conditions, and predicates).
+- **built-in PIP subject attribute**: one of `subject.id`, `subject.name`, `subject.type`, `subject.serviceAccount`,
+  `subject.roles`, `subject.scopes`, or `subject.isM2M` (`subject.permissions`, `subject.permissionScope`, and
+  `subject.permissionScope.*` are not in this set). Applies to `requestAttributes` on `GENERAL` and `FILTERED` PIP
+  declarations and to `productMapping` and `customMapping` keys on `MAPPING` PIP declarations.
 - **written element**: a top-level policy set that a write adds or changes, or a PIP declaration that a write adds or
   replaces. A write changes a top-level policy set when it replaces the set, changes its own fields or its status, or
   adds, changes, or removes an element the set contains. A policy set or a PIP declaration that the write removes is not
@@ -110,9 +114,20 @@ and R6 to R21 state.
 - **R4** (`policy-admin`). A write is refused when its body holds two policy sets, two policies, or two rules with one
   id, or two PIP declarations with one name; when, in the tenant configuration it would leave, a PIP name that the write
   declares is declared in two domains; or when, in that configuration, two policy sets, two policies, or two rules have
-  one id and at least one of the two is a written element or is contained in one. Ids are compared at every depth of the
-  configuration, and a policy set, a policy, and a rule may share an id with one another. Top-level policy set ids are
-  stored as 128-bit UUIDs of any version (ADR-0109 R4); input UUID validation, trimming, and server-side generation
+  one id and at least one of the two is a written element or is contained in one. Request-local duplicate PIP names in
+  one request body are refused with `400 DUPLICATE_ELEMENT` on every PIP write route (`PUT` and `POST`
+  `/access/v1/simplifiedPolicies/domainPIPs/{domain}`, `PUT /access/v1/simplifiedPolicies/allDomains`,
+  `POST /access/v1/pip/import`, and `PUT /access/v1/pip/replaceAll`). Cross-domain stored PIP name collisions are
+  refused with `400 DUPLICATE_ELEMENT` on `PUT /access/v1/simplifiedPolicies/domainPIPs/{domain}`, with
+  `400 DUPLICATE_ELEMENT` on `POST /access/v1/simplifiedPolicies/domainPIPs/{domain}` when the destination domain
+  currently has no declarations (an already-populated destination domain returns an empty `409` before checking names),
+  and with `409 DUPLICATE_ELEMENT` on `PUT /access/v1/simplifiedPolicies/allDomains` when colliding with an untouched
+  domain or domainless PIP; `POST /access/v1/pip/import` replaces an existing declaration by name across domains, and
+  `PUT /access/v1/pip/replaceAll` replaces the tenant's entire PIP collection. Returning `400 DUPLICATE_ELEMENT` for
+  request-local duplicates and for `domainPIPs` cross-domain collisions departs from access-control 6.1.6, which returns
+  `409` on duplicate PIP names; this departure does not widen access (ADR-0114 R2). Ids are compared at every depth of
+  the configuration, and a policy set, a policy, and a rule may share an id with one another. Top-level policy set ids
+  are stored as 128-bit UUIDs of any version (ADR-0109 R4); input UUID validation, trimming, and server-side generation
   belong to the OpenAPI document (ADR-0108 R10). R17 limits this rule.
 - **R6** (`policy-admin`). A member of the body of a write that its request format does not know is dropped after R18's
   raw-body checks, is not stored, and does not refuse the write. Keys within free-form JSON maps are data rather than
@@ -125,7 +140,16 @@ and R6 to R21 state.
   On those routes, `resourceType` equal to `ALL` is allowed only when `component` is explicitly `ALL`. When `component`
   is `ALL`, `resourceType` and `operation` must both be `ALL` and `condition`, `rsqlPredicate`, and `predicates` must
   be absent or `null` (refusing empty strings), while `operation` equal to `ALL` remains allowed for any concrete
-  `resourceType`.
+  `resourceType`. Enforcing strict JSON member types without scalar coercion (such as refusing numbers or booleans in
+  string fields and strings in boolean, integer, or object fields), refusing control characters in `{domain}`,
+  `tenant_id`, PIP `name`, and `role`, and refusing empty or whitespace-only values in required string fields
+  (`component`, `resourceType`, `operation`, `roles[*]`, `serviceAccounts[*]`, `role`, `permission`, `pipNames[*]`,
+  obligation `fields[*]`, and policy-set `target` on `PATCH /access/v1/policySets/{id}`) depart from access-control
+  6.1.6, which coerces scalars and accepts those strings; these departures can widen access when a refused write would
+  have added a `DENY` rule or narrowed an existing policy, while refusing control characters on read path parameters
+  does not widen access (ADR-0114 R2). Answering `400`, `405`, or `415` on malformed JSON, wrong element shapes,
+  missing required fields, unsupported HTTP methods, or non-JSON `Content-Type` departs from access-control 6.1.6 where
+  it answers `500` without changing state; this departure does not widen access (ADR-0114 R2).
 - **R18** (`policy-admin`). A write is refused when its body holds invalid UTF-8, an object with two members that decode
   to one key (including escapes such as `\uXXXX`), `U+0000`, or an unpaired surrogate anywhere in the body, including
   names and unknown members. A write is also refused when any stored value remaining after R6 holds a number outside
@@ -142,9 +166,12 @@ and R6 to R21 state.
   Except as R17 states, a write is refused when `internal/policyir`'s strict write-time PIP validator reports a
   single-declaration schema or structural violation on a written PIP declaration, or when a written policy expression
   references `subject.isM2M` or `subject.serviceAccount` in a form that has no equivalent role form under ADR-0110 R13
-  (`FORM_NOT_EXECUTABLE`). Refusing non-projectable M2M expressions departs from access-control 6.1.6, which accepts
-  such writes; this departure can widen access when a refused write would have added a `DENY` rule or narrowed an
-  existing policy (ADR-0114 R2).
+  (`FORM_NOT_EXECUTABLE`). Refusing written PIP declarations that fail `internal/policyir`'s single-declaration
+  structural checks (such as blank `claim` on `TOKEN`, blank `header` on `HEADER`, blank `resourceType` on `FILTERED`
+  with a non-blank `url`, missing `url` and `beanName` on `GENERAL` or `FILTERED`, or blank `jsonPath` on `GENERAL`
+  `type: JSON`) and refusing non-projectable M2M expressions depart from access-control 6.1.6, which accepts those
+  writes; these departures can widen access when a refused write would have added a `DENY` rule or narrowed an existing
+  policy (ADR-0114 R2).
 - **R20** (`policy-admin`, `client`, `policy`). Request-body defaults and normalization for PIP writes belong to the
   OpenAPI document (ADR-0108 R10), and shared single-declaration PIP schema and structural checks belong to
   `internal/policyir` without duplication (R8). Except as R17 states, authz-policy-admin enforces the first four
@@ -167,15 +194,23 @@ and R6 to R21 state.
     tenant and treats a `beanName`-only PIP as an unavailable source at evaluation time rather than skipping rules that
     read it. When a `GENERAL` or `FILTERED` declaration carries both a non-blank `url` and a non-blank `beanName`, the
     prohibited-header and URL syntax checks of this rule apply and `authz-agent` evaluates it using `url`.
-  - Cross-element PIP references: every non-built-in `subject.*` PIP referenced in `requestAttributes` or `MAPPING` keys
-    of any PIP declaration in the resulting tenant must resolve to a `HEADER` or `TOKEN` declaration in the resulting
+  - Cross-element PIP references: every `subject.*` reference other than a built-in PIP subject attribute in
+    `requestAttributes` on `GENERAL` or `FILTERED` declarations or in `productMapping` or `customMapping` keys on
+    `MAPPING` declarations in the resulting tenant must resolve to a `HEADER` or `TOKEN` declaration in the resulting
     tenant (otherwise `PIP_NOT_DECLARED` when missing or `FORMAT_INVALID` when of another `pipType`; syntax and format
-    errors take precedence over `PIP_NOT_DECLARED`). This also refuses a write that removes or re-types a `HEADER` or
-    `TOKEN` declaration still referenced by another remaining PIP, unless that reference was already broken before the
-    write and the write touches neither the referencing PIP nor the referenced name. Refusing removal or re-typing of a
-    referenced `HEADER` or `TOKEN` declaration departs from access-control 6.1.6, which accepts those writes; this
-    departure can widen access when a refused write would have added a `DENY` rule or narrowed an existing policy
-    (ADR-0114 R2).
+    errors take precedence over `PIP_NOT_DECLARED`). Because `subject.permissions` is not a built-in PIP subject
+    attribute and `subject.permissions*` names are reserved for `MAPPING` declarations, referencing `subject.permissions`
+    from those fields fails with `PIP_NOT_DECLARED` when undeclared or `FORMAT_INVALID` when declared as `MAPPING`. This
+    rule also refuses a write that removes or re-types a `HEADER` or `TOKEN` declaration still referenced by another
+    remaining PIP, unless that reference was already broken before the write and the write touches neither the
+    referencing PIP nor the referenced name. Removing an already-invalid referenced declaration whose prior `pipType`
+    was neither `HEADER` nor `TOKEN` does not refuse an untouched referencing declaration whose reference was already
+    broken before the write (including in mixed writes that also add or update unrelated declarations), whereas adding,
+    updating, or re-typing a referenced declaration in the resulting state checks every referencing declaration.
+    Refusing prohibited `authorization` and `tenant` headers, invalid `jsonPath` syntax, invalid `url` syntax
+    (including white space or non-printable characters), and removal or re-typing of a referenced `HEADER` or `TOKEN`
+    declaration departs from access-control 6.1.6, which accepts those writes; these departures can widen access when a
+    refused write would have added a `DENY` rule or narrowed an existing policy (ADR-0114 R2).
 - **R17** (`policy-admin`). A write whose every change removes a whole element of the tenant configuration or sets only
   a top-level policy set's status to a value other than `ACTIVE` is not refused by R1, R2, R4, R8, R10, R12, R16, or
   single-declaration checks of R20 on the removed or newly inactive content. This exemption never covers newly effective
@@ -216,8 +251,11 @@ and R6 to R21 state.
 
 #### Refusal
 
-- **R14** (`policy-admin`). A write that a rule of this record refuses changes nothing and gets 400, except as R9
-  states. The checks of this record read the tenant configuration that the previous write to the tenant committed
+- **R14** (`policy-admin`). A write that a rule of this record refuses changes nothing and gets 400, except as R4
+  (`409 DUPLICATE_ELEMENT` on `PUT /access/v1/simplifiedPolicies/allDomains` cross-domain collisions, and empty `409` on
+  `POST /access/v1/simplifiedPolicies/domainPIPs/{domain}` when the destination domain already has declarations), R7
+  (`415` on non-JSON `Content-Type`; unsupported HTTP methods `405` remain governed by ADR-0108 R5), and R9 (`413`)
+  state. The checks of this record read the tenant configuration that the previous write to the tenant committed
   (ADR-0109 R8).
 - **R15** (`policy-admin`). The body of a refusal under R1, R2, R4, R7, R8, R9 to R13, R16, R18, R20, or R21 is JSON
   with a `message` and a list of every error that the checks of this record report, with at least one for each written
