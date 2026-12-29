@@ -612,6 +612,13 @@ a key; write subject.permissionScope.<key>, such as subject.permissionScope.regi
 accepts the operand on upload, as the PAP of legacy does. Legacy then answers 400 to every check of the tenant, where
 the agent lets the other policies decide.
 
+An operand that names a PERMISSION_SCOPE PIP the tenant declares under another name, such as `subject.grants`, is such
+an operand as well, since the PIP gives no value by its name. Its reason reads `operand subject.grants names a
+PERMISSION_SCOPE PIP, which gives no value by its name; write subject.permissionScope.<key> inside a set with iterate,
+such as subject.permissionScope.region CONTAINS resource.region`. The admin does not read the PIP declarations when it
+checks a policy, so it accepts the operand. Where two declarations of that name differ, the operand reads a failed PIP
+instead.
+
 A comparison with `subject.isM2M`, such as `subject.isM2M == true`, is never true. The condition `subject.isM2M` alone
 tests whether the token is M2M. The internal `/health` lists each such comparison under the tenant's `warnings`. The
 load that finds it logs it once, and a later load logs it again only where a policy or a rule with no ID is inserted

@@ -125,7 +125,8 @@ func (e *ElementError) Unwrap() error { return e.Err }
 // PIP name the tenant declares more than once becomes one declaration with
 // [PIP.Isolated], unless every declaration of it is identical, which is then
 // read once. A MATCH or NOT MATCH pattern whose [Pattern.Regexp] package regexp
-// does not compile, and a [RefusedSubject] operand, isolate the node they stand
+// does not compile, and a [RefusedSubject] operand, which an operand that names a
+// usable PERMISSION_SCOPE PIP becomes, isolate the node they stand
 // in: a policy, by its target or a rule, becomes [Policy.Isolated]; a set, by
 // its target, and a set of simplified policies, by a condition, become
 // [PolicySet.Isolated]. A text field of a set, a policy, or a rule (its type,
@@ -199,8 +200,12 @@ func FromRegular(policySets, pips []byte) (*Export, error) {
 		simplified []*SimplifiedGroup
 		sets       []*PolicySet
 		pips       []*PIP
-		// pipCount counts the declarations of each PIP name.
-		pipCount map[string]int
+		// scopes holds the names of pips that a comparison cannot read.
+		scopes scopePIPs
+		// pipErr is the first error of a declaration, and pipNotes the notes
+		// on the declarations, which follow those on the sets.
+		pipErr   error
+		pipNotes []Element
 		// setCount counts the top-level sets of each policySetId that
 		// apply, except that it is 1 for sets that are read once as
 		// identical.
@@ -219,7 +224,7 @@ func FromRegular(policySets, pips []byte) (*Export, error) {
 		}
 		t, ok := tenants[*head.TenantID]
 		if !ok {
-			t = &tenant{pipCount: map[string]int{}, setCount: map[string]int{}}
+			t = &tenant{setCount: map[string]int{}}
 			tenants[*head.TenantID] = t
 			order = append(order, *head.TenantID)
 		}
@@ -257,6 +262,31 @@ func FromRegular(policySets, pips []byte) (*Export, error) {
 			tenants[k.tenant].setCount[k.id] = 1
 		}
 	}
+	// The declarations are read before the conditions, which read a name by
+	// the type of its declaration. An error or a note of a declaration still
+	// comes after those of the sets.
+	for i, raw := range *pipsDoc.PIPs {
+		head := readHead(raw)
+		t := get("pip", i, head.Name, head)
+		if t == nil || t.pipErr != nil {
+			continue
+		}
+		p, unknown, err := readPIP(raw)
+		if err != nil {
+			t.pipErr = elementError("pip", i, head.Name, err)
+			continue
+		}
+		for _, key := range unknown {
+			t.pipNotes = append(t.pipNotes, Element{Kind: "pip", Index: i, ID: p.Name, Reason: "unknown key " + key})
+		}
+		t.pips = append(t.pips, p)
+	}
+	for _, t := range tenants {
+		var notes []Element
+		t.pips, notes = mergePIPs(t.pips)
+		t.pipNotes = append(t.pipNotes, notes...)
+		t.scopes = scopePIPsOf(t.pips)
+	}
 	for i, raw := range *setsDoc.PolicySets {
 		head := heads[i]
 		if head.TenantID == nil || *head.TenantID == "" {
@@ -289,7 +319,7 @@ func FromRegular(policySets, pips []byte) (*Export, error) {
 		}
 		if reason != "" {
 			id := *head.TenantID
-			ps, err := isolatedSet(raw, reason)
+			ps, err := isolatedSet(raw, reason, t.scopes)
 			if err != nil {
 				t.err = elementError("policy set", i, head.ID, err)
 				continue
@@ -309,7 +339,7 @@ func FromRegular(policySets, pips []byte) (*Export, error) {
 			id := *head.TenantID
 			out.Dropped[id] = append(out.Dropped[id], setElement(i, head, "unknown key "+key))
 		}
-		g, ok := simplifiedGroup(&s)
+		g, ok := simplifiedGroup(&s, t.scopes)
 		if ok {
 			why := groupBlank(&s)
 			if why == "" {
@@ -320,7 +350,7 @@ func FromRegular(policySets, pips []byte) (*Export, error) {
 				out.Dropped[id] = append(out.Dropped[id], setElement(i, head, "isolated: "+why))
 				t.sets = append(t.sets, &PolicySet{
 					ID: s.PolicySetID, Name: s.Name, Domain: s.Domain, ExternalID: s.ExternalID,
-					Target: isolatedTarget(condition(s.Target, PlaceSetTarget, ""), PlaceSetTarget), Isolated: why,
+					Target: isolatedTarget(t.scopes.condition(s.Target, PlaceSetTarget, ""), PlaceSetTarget), Isolated: why,
 				})
 				continue
 			}
@@ -332,7 +362,7 @@ func FromRegular(policySets, pips []byte) (*Export, error) {
 			}
 		}
 		var notes []string
-		b := setBuilder{vars: &t.vars, notes: &notes}
+		b := setBuilder{vars: &t.vars, notes: &notes, scopes: t.scopes}
 		ps, err := b.set(&s, "")
 		if err != nil {
 			t.err = elementError("policy set", i, head.ID, err)
@@ -344,65 +374,20 @@ func FromRegular(policySets, pips []byte) (*Export, error) {
 		}
 		t.sets = append(t.sets, ps)
 	}
-	for i, raw := range *pipsDoc.PIPs {
-		head := readHead(raw)
-		t := get("pip", i, head.Name, head)
-		if t == nil || t.err != nil {
-			continue
-		}
-		p, unknown, err := readPIP(raw)
-		if err != nil {
-			t.err = elementError("pip", i, head.Name, err)
-			continue
-		}
-		for _, key := range unknown {
-			id := *head.TenantID
-			out.Dropped[id] = append(out.Dropped[id], Element{Kind: "pip", Index: i, ID: p.Name, Reason: "unknown key " + key})
-		}
-		t.pips = append(t.pips, p)
-		t.pipCount[p.Name]++
-	}
 	for _, id := range order {
 		t := tenants[id]
+		if t.err == nil {
+			t.err = t.pipErr
+		}
 		if t.err != nil {
 			out.Failed[id] = t.err
 			delete(out.Dropped, id)
 			continue
 		}
-		// identical maps a name the tenant declares more than once to whether
-		// every declaration of it equals the first, as [samePIP] compares them:
-		// the tenant's own declaration is then one of them, whichever it is.
-		identical := map[string]bool{}
-		firstPIP := map[string]*PIP{}
-		types := map[string][]PIPType{}
-		for _, p := range t.pips {
-			if !slices.Contains(types[p.Name], p.Type) {
-				types[p.Name] = append(types[p.Name], p.Type)
-			}
-			if f, ok := firstPIP[p.Name]; !ok {
-				firstPIP[p.Name], identical[p.Name] = p, true
-			} else if !samePIP(f, p) {
-				identical[p.Name] = false
-			}
+		if len(t.pipNotes) > 0 {
+			out.Dropped[id] = append(out.Dropped[id], t.pipNotes...)
 		}
-		pips := t.pips[:0:0]
-		for _, p := range t.pips {
-			switch n := t.pipCount[p.Name]; {
-			case n == 1:
-				pips = append(pips, p)
-			case n > 1 && identical[p.Name]:
-				out.Dropped[id] = append(out.Dropped[id],
-					Element{Kind: "pip", Index: -1, ID: p.Name, Reason: fmt.Sprintf("declared %d times identically, read once", n)})
-				pips = append(pips, p)
-				t.pipCount[p.Name] = 0
-			case n > 1:
-				reason := fmt.Sprintf("declared %d times", n)
-				out.Dropped[id] = append(out.Dropped[id], Element{Kind: "pip", Index: -1, ID: p.Name, Reason: "isolated: " + reason})
-				pips = append(pips, &PIP{Name: p.Name, Isolated: reason, IsolatedTypes: types[p.Name]})
-				t.pipCount[p.Name] = 0
-			}
-		}
-		tree, err := NewTree(t.simplified, t.sets, pips)
+		tree, err := NewTree(t.simplified, t.sets, t.pips)
 		if err != nil {
 			out.Failed[id] = err
 			delete(out.Dropped, id)
@@ -467,6 +452,44 @@ func (s *exportSet) takeParams(params []map[string]json.RawMessage) []map[string
 		params = s.PolicySets[i].takeParams(params)
 	}
 	return params
+}
+
+// mergePIPs returns one declaration for each name of decls, in the order of
+// first use, and the notes on the names declared more than once. Declarations
+// that are all the same, as [samePIP] compares them, become the first of them:
+// the tenant's own is one of them, whichever it is. Others become one with
+// [PIP.Isolated].
+func mergePIPs(decls []*PIP) (merged []*PIP, notes []Element) {
+	byName := map[string][]*PIP{}
+	for _, p := range decls {
+		byName[p.Name] = append(byName[p.Name], p)
+	}
+	for _, p := range decls {
+		same := byName[p.Name]
+		if same[0] != p {
+			continue
+		}
+		note := func(reason string) {
+			notes = append(notes, Element{Kind: "pip", Index: -1, ID: p.Name, Reason: reason})
+		}
+		switch differs := func(o *PIP) bool { return !samePIP(p, o) }; {
+		case len(same) == 1:
+		case slices.ContainsFunc(same[1:], differs):
+			var types []PIPType
+			for _, o := range same {
+				if !slices.Contains(types, o.Type) {
+					types = append(types, o.Type)
+				}
+			}
+			reason := fmt.Sprintf("declared %d times", len(same))
+			note("isolated: " + reason)
+			p = &PIP{Name: p.Name, Isolated: reason, IsolatedTypes: types}
+		default:
+			note(fmt.Sprintf("declared %d times identically, read once", len(same)))
+		}
+		merged = append(merged, p)
+	}
+	return merged, notes
 }
 
 // samePIP reports whether a and b are the same declaration: every field holds
@@ -643,12 +666,38 @@ type exportCustom struct {
 
 const ruleTypeFrontend = "APPLICABLE_FOR_FRONTEND"
 
+// scopePIPs holds the names of a tenant's usable PERMISSION_SCOPE
+// declarations.
+type scopePIPs map[string]bool
+
+// scopePIPsOf returns the scopePIPs of pips, which holds one declaration per
+// name.
+func scopePIPsOf(pips []*PIP) scopePIPs {
+	names := scopePIPs{}
+	for _, p := range pips {
+		if p.Type == PIPPermissionScope {
+			names[p.Name] = true
+		}
+	}
+	return names
+}
+
+// refuse returns o, or a [RefusedSubject] where o reads a PIP of s by its
+// name.
+func (s scopePIPs) refuse(o Operand) Operand {
+	if p, ok := o.(PIPRef); ok && s[p.Name] {
+		return RefusedSubject{Text: p.Name, ScopePIP: true}
+	}
+	return o
+}
+
 // condition parses text at place, and turns text the parser refuses into a
-// condition of one [Unsupported] atom of [FormSyntax]. [blankText] gives a
+// condition of one [Unsupported] atom of [FormSyntax]. An operand that reads a
+// PIP of s by its name becomes a [RefusedSubject]. [blankText] gives a
 // condition with no disjuncts, which [ConditionRefused] refuses and [NewTree]
 // rejects: the legacy service fails to parse such text, so it is never the
 // condition true.
-func condition(text *string, place Place, iterVar string) *Condition {
+func (s scopePIPs) condition(text *string, place Place, iterVar string) *Condition {
 	if text == nil {
 		return nil
 	}
@@ -658,6 +707,14 @@ func condition(text *string, place Place, iterVar string) *Condition {
 	c, err := ParseCondition(*text, place, iterVar)
 	if err != nil {
 		return &Condition{Place: place, Disjuncts: [][]Atom{{Unsupported{Form: FormSyntax, Text: *text}}}}
+	}
+	for _, d := range c.Disjuncts {
+		for i, a := range d {
+			if cmp, ok := a.(Compare); ok {
+				cmp.Left, cmp.Right = s.refuse(cmp.Left), s.refuse(cmp.Right)
+				d[i] = cmp
+			}
+		}
 	}
 	return c
 }
@@ -779,6 +836,9 @@ func algorithmOf(a string) (Algorithm, error) {
 
 type setBuilder struct {
 	vars *int
+	// scopes holds the names of the tenant's PIPs that a comparison cannot
+	// read.
+	scopes scopePIPs
 	// notes collects a line per policy or set the builder isolates, starting
 	// with the path from the top-level set.
 	notes *[]string
@@ -908,7 +968,7 @@ func foreignIn(v any, tenant string) string {
 // target. It reads them as it reads the fields of any set, so a value of the
 // wrong type among them is an error, and it ignores every other key of the
 // set, so none of them can fail the tenant.
-func isolatedSet(raw json.RawMessage, reason string) (*PolicySet, error) {
+func isolatedSet(raw json.RawMessage, reason string, scopes scopePIPs) (*PolicySet, error) {
 	var f struct {
 		PolicySetID string  `json:"policySetId"`
 		Name        string  `json:"name"`
@@ -924,7 +984,7 @@ func isolatedSet(raw json.RawMessage, reason string) (*PolicySet, error) {
 	}
 	return &PolicySet{
 		ID: f.PolicySetID, Name: f.Name, Domain: f.Domain, ExternalID: f.ExternalID,
-		Target: isolatedTarget(condition(f.Target, PlaceSetTarget, ""), PlaceSetTarget), Isolated: reason,
+		Target: isolatedTarget(scopes.condition(f.Target, PlaceSetTarget, ""), PlaceSetTarget), Isolated: reason,
 	}, nil
 }
 
@@ -936,7 +996,7 @@ func isolatedSet(raw json.RawMessage, reason string) (*PolicySet, error) {
 func (b setBuilder) set(s *exportSet, iterVar string) (*PolicySet, error) {
 	ps := &PolicySet{
 		ID: s.PolicySetID, Name: s.Name, Domain: s.Domain, ExternalID: s.ExternalID,
-		Target: condition(s.Target, PlaceSetTarget, iterVar),
+		Target: b.scopes.condition(s.Target, PlaceSetTarget, iterVar),
 	}
 	ps.Isolated = ConditionRefused(ps.Target)
 	if ps.Isolated == "" {
@@ -1046,7 +1106,7 @@ func within(label string, err error) error {
 // policy builds p, which stands at the node at. Of an isolated policy it reads
 // nothing but its names and its target, as [setBuilder.set] does of a set.
 func (b setBuilder) policy(at *node, p *exportPolicy, iterVar string) (*Policy, error) {
-	out := &Policy{ID: p.PolicyID, Name: p.Name, Target: condition(p.Target, PlacePolicyTarget, iterVar)}
+	out := &Policy{ID: p.PolicyID, Name: p.Name, Target: b.scopes.condition(p.Target, PlacePolicyTarget, iterVar)}
 	why := ConditionRefused(out.Target)
 	if why == "" {
 		why = blankOf(p)
@@ -1057,8 +1117,8 @@ func (b setBuilder) policy(at *node, p *exportPolicy, iterVar string) (*Policy, 
 		rules = append(rules, &Rule{
 			ID: r.RuleID, Name: r.Name, Effect: Effect(textOf(r.Effect)),
 			Frontend:   textOf(r.RuleType) == ruleTypeFrontend,
-			Target:     condition(r.Target, PlaceRuleTarget, iterVar),
-			Condition:  condition(r.Condition, PlaceRuleCondition, iterVar),
+			Target:     b.scopes.condition(r.Target, PlaceRuleTarget, iterVar),
+			Condition:  b.scopes.condition(r.Condition, PlaceRuleCondition, iterVar),
 			Predicates: predicates(r),
 		})
 	}
@@ -1140,7 +1200,7 @@ func compact(raw json.RawMessage) string {
 // field of a policy or a rule passes for the text the PAP writes there, so
 // that [groupRefused] isolates the whole set for it. The target true gives the
 // ResourceType ALL, as the target resourceType == 'ALL' does.
-func simplifiedGroup(s *exportSet) (*SimplifiedGroup, bool) {
+func simplifiedGroup(s *exportSet, scopes scopePIPs) (*SimplifiedGroup, bool) {
 	if textOf(s.Type) != "SIMPLIFIED" || s.Iterate != nil || len(s.PolicySets) > 0 || s.Target == nil ||
 		textOf(s.CombiningAlgorithm) != string(AlgorithmDenyUnlessPermit) {
 		return nil, false
@@ -1185,7 +1245,7 @@ func simplifiedGroup(s *exportSet) (*SimplifiedGroup, bool) {
 			preds := predicates(r)
 			g.Policies = append(g.Policies, &SimplifiedPolicy{
 				ID: r.RuleID, Frontend: textOf(r.RuleType) == ruleTypeFrontend, Operation: op, Roles: roles,
-				Condition: condition(r.Condition, PlaceSimplified, ""), Predicates: preds,
+				Condition: scopes.condition(r.Condition, PlaceSimplified, ""), Predicates: preds,
 			})
 		}
 	}

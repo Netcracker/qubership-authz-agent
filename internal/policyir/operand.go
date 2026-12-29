@@ -135,8 +135,14 @@ type Entitled struct {
 // subject.<name> operand from the subject and never from the resource, so a
 // frontend isolates the policy, the set, or the set of simplified policies that
 // holds one instead of evaluating it.
+//
+// ScopePIP marks an operand that names a PERMISSION_SCOPE PIP the tenant
+// declares, whose name Text then is. Such a PIP gives its grants to an iterate
+// and no value under its name. [ParseCondition], which knows no declaration,
+// reads the operand as a [PIPRef]; [FromRegular] refuses it.
 type RefusedSubject struct {
-	Text string
+	Text     string
+	ScopePIP bool
 }
 
 // bareScope is the permission scope written without a key.
@@ -145,6 +151,11 @@ const bareScope = "subject." + string(SubjectPermissionScope)
 // Reason is why a condition with r is refused, with the ways to write what
 // its author may have meant.
 func (r RefusedSubject) Reason() string {
+	if r.ScopePIP {
+		return fmt.Sprintf("operand %s names a PERMISSION_SCOPE PIP, which gives no value by its name; write "+
+			"subject.permissionScope.<key> inside a set with iterate, such as subject.permissionScope.region CONTAINS "+
+			"resource.region", clip(r.Text))
+	}
 	if name, _, _ := strings.Cut(r.Text, " "); name == bareScope {
 		return fmt.Sprintf("operand %s names nothing of the subject without a key; write subject.permissionScope.<key>, "+
 			"such as subject.permissionScope.region CONTAINS resource.region", clip(r.Text))

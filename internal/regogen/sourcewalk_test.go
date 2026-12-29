@@ -279,7 +279,6 @@ func TestEveryPlaceThatReadsASourceNamesItsFaultAtLoad(t *testing.T) {
 		{pathOut, param, refused("subject.x")},
 		{pathOut, keyCond, failed("subject.permissions")},
 
-		{scopeByName, condition, failed("subject.x")},
 		{scopeByName, predicate, failed("subject.x")},
 		{scopeByName, param, failed("subject.x")},
 		{scopeByName, attrs, failed("subject.g")},

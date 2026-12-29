@@ -975,6 +975,88 @@ func TestFromRegularIsolatesTheNodeThatReadsThePermissionScopeWithoutAKey(t *tes
 	}
 }
 
+func TestFromRegularIsolatesTheNodeThatReadsAPermissionScopePIPByItsName(t *testing.T) {
+	t.Parallel()
+
+	const scope = `{"tenantId": "t", "name": "subject.grants", "pipType": "PERMISSION_SCOPE", "url": "http://scope"}`
+	const why = "operand subject.grants names a PERMISSION_SCOPE PIP, which gives no value by its name; " +
+		"write subject.permissionScope.<key> inside a set with iterate, such as subject.permissionScope.region CONTAINS resource.region"
+	rule := func(condition string) string {
+		return `{"tenantId": "t", "policySetId": "s", "policies": [{"policyId": "p",
+			"rules": [{"ruleId": "r", "effect": "ALLOW", "condition": "` + condition + `"}]}]}`
+	}
+	for _, tc := range []struct {
+		name, set, pips string
+		dropped         []string
+	}{
+		{"the condition of a rule", rule("resource.a == 'x' OR subject.grants == 'v'"), scope,
+			[]string{`policy set 0 "s": policy "p": isolated: rule "r": ` + why}},
+		{"the right operand", rule("resource.a IN subject.grants"), scope,
+			[]string{`policy set 0 "s": policy "p": isolated: rule "r": ` + why}},
+		{"the target of a rule", `{"tenantId": "t", "policySetId": "s", "policies": [{"policyId": "p",
+			"rules": [{"ruleId": "r", "effect": "ALLOW", "target": "subject.grants IS NOT NULL"}]}]}`, scope,
+			[]string{`policy set 0 "s": policy "p": isolated: rule "r": ` + why}},
+		{"the target of a policy", `{"tenantId": "t", "policySetId": "s", "policies": [{"policyId": "p",
+			"target": "subject.grants IS NOT NULL", "rules": [{"ruleId": "r", "effect": "ALLOW"}]}]}`, scope,
+			[]string{`policy set 0 "s": policy "p": isolated: ` + why}},
+		{"the target of a set", `{"tenantId": "t", "policySetId": "s", "target": "subject.grants IS NOT NULL"}`, scope,
+			[]string{`policy set 0 "s": isolated: ` + why}},
+		{"a condition inside an iterate", `{"tenantId": "t", "policySetId": "s",
+			"iterate": {"foreach": "subject.permissionScope", "combiningAlgorithm": "DENY_OVERRIDES"}, "policies": [{"policyId": "p",
+			"rules": [{"ruleId": "r", "effect": "ALLOW", "condition": "subject.grants IS NULL"}]}]}`, scope,
+			[]string{`policy set 0 "s": policy "p": isolated: rule "r": ` + why}},
+		{"the condition of a simplified policy", simplifiedSet("t", "R", `[{"combiningAlgorithm": "DENY_UNLESS_PERMIT",
+			"target": "true", "rules": [{"ruleId": "r", "effect": "ALLOW", "target": "subject.roles CONTAINS ANY 'A'",
+			"condition": "subject.grants == 'x'"}]}]`), scope, []string{`policy set 0 "s": isolated: rule "r": ` + why}},
+		{"an operand with FILTERED", rule("resource.a IN subject.grants FILTERED 'READ'"),
+			strings.Replace(scope, "subject.grants", "subject.grants.filtered", 1),
+			[]string{`policy set 0 "s": policy "p": isolated: rule "r": ` +
+				strings.Replace(why, "subject.grants", "subject.grants.filtered", 1)}},
+		{"a PIP declared twice identically", rule("subject.grants == 'v'"), scope + ", " + scope, []string{
+			`policy set 0 "s": policy "p": isolated: rule "r": ` + why, `pip "subject.grants": declared 2 times identically, read once`}},
+		{"a PIP declared twice differently", rule("subject.grants == 'v'"),
+			scope + ", " + strings.Replace(scope, "http://scope", "http://other", 1), []string{`pip "subject.grants": isolated: declared 2 times`}},
+		{"a PIP of another tenant", rule("subject.grants == 'v'"), strings.Replace(scope, `"t"`, `"t2"`, 1), nil},
+		{"a key of the permission scope whose PIP has the name of the operand", rule("subject.permissionScope.grants == 'v'"),
+			strings.Replace(scope, "subject.grants", "subject.permissionScope.grants", 1), nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			e := fromRegular(t, "["+tc.set+"]", "["+tc.pips+"]")
+
+			tr := tree(t, e, "t")
+			if got := droppedOf(e, "t"); !slices.Equal(got, tc.dropped) {
+				t.Errorf("Dropped[t] = %q, want %q; dump:\n%s", got, tc.dropped, tr.Dump())
+			}
+		})
+	}
+}
+
+// The target true of an isolated set or policy makes its unknown decision reach
+// every request.
+func TestFromRegularMakesTheTargetOfAnIsolatedNodeTrueWhereItReadsAPermissionScopePIP(t *testing.T) {
+	t.Parallel()
+
+	const target = `"target": "resourceType == 'R' AND subject.grants == 'v'"`
+	for _, tc := range []struct{ name, set, want string }{
+		{"a set", `{"tenantId": "t", "policySetId": "s", ` + target + `}`, "  target[set_target]: TRUE\n"},
+		{"a set that holds a policy of another tenant", `{"tenantId": "t", "policySetId": "s", ` + target + `,
+			"policies": [{"policyId": "p", "tenantId": "t2"}]}`, "  target[set_target]: TRUE\n"},
+		{"a policy", `{"tenantId": "t", "policySetId": "s", "policies": [{"policyId": "p", ` + target + `}]}`,
+			"    target[policy_target]: TRUE\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got := tree(t, fromRegular(t, "["+tc.set+"]", `[{"tenantId": "t", "name": "subject.grants",
+				"pipType": "PERMISSION_SCOPE", "url": "http://scope"}]`), "t").Dump()
+
+			if !strings.Contains(got, tc.want) {
+				t.Errorf("Dump() =\n%s\nwant the line %q", got, tc.want)
+			}
+		})
+	}
+}
+
 // A pattern that package regexp does not compile isolates a set whose target
 // holds it, top-level or nested, with the target true, and a set of
 // simplified policies whose condition holds it. The tenant keeps its other

@@ -363,11 +363,11 @@ func TestReadScope_CountsARefusedURL(t *testing.T) {
 }
 
 // A condition that reads a PERMISSION_SCOPE PIP by its name, whatever the
-// name, fails its leaf as a failed PIP does, and so does one that reads
-// subject.permissionScope where no PIP of that name is declared. An ALLOW rule
-// under PERMIT_UNLESS_DENY permits where its leaf is true or false, so only a
-// failed leaf makes allow false.
-func TestAConditionOverAPermissionScopePIPByItsNameFailsItsLeaf(t *testing.T) {
+// name, isolates its policy, and so does one that reads subject.permissionScope
+// where no PIP of that name is declared. An ALLOW rule under
+// PERMIT_UNLESS_DENY permits where its condition is true or false, so only an
+// unknown decision makes allow false.
+func TestAConditionOverAPermissionScopePIPByItsNameAllowsNothing(t *testing.T) {
 	const scope = `{"name": "subject.permissionScope", "pipType": "PERMISSION_SCOPE", "url": "http://scope"}`
 	for _, tc := range []struct {
 		name, condition, pips string
