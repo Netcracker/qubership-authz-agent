@@ -131,8 +131,9 @@ func (e *ElementError) Unwrap() error { return e.Err }
 // its target, becomes [PolicySet.Isolated]. A text field of a set, a policy, or
 // a rule (its type, status, ruleType, target, condition, combiningAlgorithm, or
 // effect) that is empty, or that holds only characters up to U+0020, isolates
-// its node the same way, whatever the type and the shape of the set: such a field of a rule or a policy isolates the policy, and one of a set
-// isolates the set. Legacy fails to parse a blank target or condition and
+// its node the same way, whatever the type and the shape of the set: such a
+// field of a rule or a policy isolates the policy, and one of a set isolates
+// the set. Legacy fails to parse a blank target or condition and
 // answers 400 to every check of the tenant, where the agent isolates the node
 // and the tenant's other nodes decide. The same field left out of the export is
 // not blank: an absent algorithm or effect is read as [AlgorithmAbsent] or
