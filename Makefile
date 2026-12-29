@@ -398,12 +398,12 @@ docker-e2e:
 # once it has pulled its policies. Every container is created anew, so Keycloak
 # imports the realm files as they are now and the agent loads the keys of that
 # Keycloak. Because deploy/docker/compose.yaml keeps `restart: unless-stopped`,
-# an agent that exits at start is restarted until DOCKER_E2E_WAIT_TIMEOUT
-# expires, when Compose fails and names the service that did not become
-# healthy. The credentials are those of the client of the cloud-common realm in
-# test/k8s/authn. The agent and Keycloak run as UIDs that own none of the
-# bind-mounted paths, so the target makes every bind-mounted host directory and
-# file readable by every UID.
+# an agent that exits at start is restarted, so DOCKER_E2E_WAIT_TIMEOUT bounds
+# the wait. The error at the timeout names no service; `make docker-e2e-logs`
+# writes the state of each container to ps.txt. The credentials are those of the
+# client of the cloud-common realm in test/k8s/authn. The agent and Keycloak run
+# as UIDs that own none of the bind-mounted paths, so the target makes every
+# bind-mounted host directory and file readable by every UID.
 docker-e2e-up:
 	mkdir -p test/docker/secret
 	printf test-app-client >test/docker/secret/username
