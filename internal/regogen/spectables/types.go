@@ -231,11 +231,11 @@ const (
 	RuleSubset ValueRule = "subset"
 	// RuleMatch is the pattern of MATCH.
 	RuleMatch ValueRule = "match"
-	// RuleRightListScalarOps is a list on the right of ==, !=, CONTAINS, or
-	// NOT CONTAINS.
+	// RuleRightListScalarOps is a list of two or more values on the right of
+	// CONTAINS or NOT CONTAINS.
 	RuleRightListScalarOps ValueRule = "right_list_scalar_ops"
-	// RuleSingleOdd is a one-element GENERAL list of null, a boolean, or an
-	// object, read as a value.
+	// RuleSingleOdd is a list of one element that is not a string, which a PIP
+	// gives, read as a value.
 	RuleSingleOdd ValueRule = "single_odd"
 )
 

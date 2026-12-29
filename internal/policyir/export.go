@@ -124,11 +124,12 @@ func (e *ElementError) Unwrap() error { return e.Err }
 // as the first of them, since whichever is the tenant's own decides alike. A
 // PIP name the tenant declares more than once becomes one declaration with
 // [PIP.Isolated], unless every declaration of it is identical, which is then
-// read once. A MATCH or NOT MATCH pattern whose [Pattern.Regexp] package regexp
-// does not compile, and a [RefusedSubject] operand, which an operand that names a
-// usable PERMISSION_SCOPE PIP becomes, isolate the node they stand
-// in: a policy, by its target or a rule, becomes [Policy.Isolated]; a set, by
-// its target, becomes [PolicySet.Isolated]. A text field of a set, a policy, or
+// read once. Two things isolate the node they stand in: a MATCH or NOT MATCH
+// pattern whose [Pattern.Regexp] package regexp does not compile, and a
+// [RefusedSubject] operand, as which an operand that names a usable
+// PERMISSION_SCOPE PIP is read. A policy that holds one in its target or in a
+// rule becomes [Policy.Isolated], and a set that holds one in its target
+// becomes [PolicySet.Isolated]. A text field of a set, a policy, or
 // a rule (its type, status, ruleType, target, condition, combiningAlgorithm, or
 // effect) that is empty, or that holds only characters up to U+0020, isolates
 // its node the same way, whatever the type and the shape of the set: such a

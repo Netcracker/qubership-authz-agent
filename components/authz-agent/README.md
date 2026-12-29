@@ -669,16 +669,18 @@ on the other operand:
 | --- | --- | --- |
 | `CONTAINS` | An attribute that is `null`, on the left | The right operand has no value |
 | `IN` | An attribute that is `null`, on the right | The left operand has no value |
-| `CONTAINS ANY` | An attribute that is `null`, on the left | The right operand is an attribute that is `null`, or an empty list |
-| `CONTAINS ANY` | On the right, a GENERAL or FILTERED PIP that gives `null`, or the roles or the scopes of a subject without any | None |
+| `CONTAINS ANY` | An attribute that is `null`, on the left | The right operand is an attribute that is `null`, an empty list, or a HEADER or TOKEN PIP that finds no header or claim |
+| `CONTAINS ANY` | On the right, a GENERAL or FILTERED PIP that gives `null`, or the roles or the scopes of a subject without roles or without scopes | None |
 
 An operand has no value where it is an attribute, `subject.id`, or `subject.name` that is `null`, or a PIP that gives
 `null` or `[]` or finds no header or claim. So for a resource with `owners: null`, `resource.tags NOT IN
 resource.owners` fails, also for `tags: []`.
 
-A subject without scopes, whose token has no `scope` claim or an empty one, is treated as a subject without roles:
-`subject.scopes IS EMPTY` and `subject.scopes IS NOT EMPTY` fail. A lookup in a `resource` that is `null` as a whole,
-such as `resource CONTAINS 'v'`, is false.
+A subject is without roles where its token has no `realm_access.roles` claim or `null` in it. A claim of `[]` is an
+empty list of roles instead, and `CONTAINS ANY` with it on the right is false. A subject is without scopes where the
+`scope` claim of its token is absent, `null`, or empty: `subject.scopes IS EMPTY` and `subject.scopes IS NOT EMPTY` then
+fail, as they do over the roles of a subject without roles. A lookup in a `resource` that is `null` as a whole, such as
+`resource CONTAINS 'v'`, is false.
 
 The word `null` in a comparison reads the attribute of the resource named `null`. Where the resource has no such
 attribute, or it is `null` or `[]`, `resource.x == null` and `resource.x != null` are both false. To test for a missing

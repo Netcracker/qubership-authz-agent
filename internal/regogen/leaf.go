@@ -654,8 +654,8 @@ func (g *gen) rails(op spectables.Operator, L, R *side, cells [][]spectables.Cel
 		return !slices.ContainsFunc(cells[i], func(c spectables.Cell) bool { return c.Outcome != spectables.OutcomeU })
 	}
 	// an operator of the CONTAINS family reads the elements of its left list, so
-	// a value of the left source, such as a null PIP body, ends it at
-	// some values of the right side and not at others
+	// a value of the left source, such as a subject.serviceAccount that is
+	// null, ends it at some values of the right side and not at others
 	endsL := false
 	switch op {
 	case spectables.OpContains, spectables.OpNotContains, spectables.OpContainsAny, spectables.OpNotContainsAny:
@@ -917,9 +917,9 @@ func (g *gen) byValue(rails *leafRails, op spectables.Operator, L, R *side, cell
 	lps, rps []point, i, j int) (string, error) {
 	lp, rp := lps[i], rps[j]
 	cell := cells[i][j]
-	// A one-element GENERAL list of null, a boolean, or an object
-	// (SINGLE_ODD) is a list to the collection operators: the templates of
-	// class list_with_null.
+	// A list of one element that is not a string, which a GENERAL, FILTERED,
+	// or TOKEN PIP gives (SINGLE_ODD, ADR-0083 R11), is a list to the
+	// collection operators: the templates of class list_with_null.
 	odd := func(p point) point {
 		if p.st == spectables.StateSingleOdd {
 			return point{spectables.StateValue, spectables.ClassNullElement}
@@ -1321,7 +1321,8 @@ func (g *gen) rightListScalarOps(tp *tpl, R *side, rp point) error {
 
 // rightListOp lists the operators that answer right_list_scalar_ops for a
 // list of two or more values of the subject or a PIP on the right. == and !=
-// compare such a list whole (ADR-0083 R16).
+// compare a list of the subject whole, and are false over several values of a
+// PIP (ADR-0083 R16).
 var rightListOp = map[spectables.Operator]bool{spectables.OpContains: true, spectables.OpNotContains: true}
 
 // rowSide builds the side of a resource operand of check/filter, named name

@@ -2046,8 +2046,8 @@ func TestARuleConditionOverAnUnknownDecisionUnderAFailedTargetMayPermit(t *testi
 // disjunct decides its node as its disjuncts give it with the failed value
 // read as true and as false (ADR-0099 R10, ADR-0098 R4). The other disjunct
 // is a comparison over subject.h, subject allowed over an unevaluated set,
-// which is unknown without a failure, or a list with a null element, which
-// lies outside its domain and so applies. Where that disjunct holds, or where
+// which is unknown without a failure, or a scalar as the permissions, which
+// lies outside their domain and so applies. Where that disjunct holds, or where
 // subject.h makes the disjunct over subject.g false, the failed value decides
 // nothing, and a node that may only deny gives deny. Where the disjunct over
 // subject.g may hold and no other disjunct holds, the failed value decides
@@ -2107,10 +2107,10 @@ func TestADisjunctOverAFailedPIPDecidesOnlyWhereTheOtherDisjunctsLeaveItTo(t *te
 			unknownWrite, denyOnly("DENY_OVERRIDES"), "z", `["x"]`, false, "deny"},
 		{"a set that may only deny, beside a disjunct outside its domain, subject.h not holding", [2]string{failedH,
 			"subject.h == 'z' AND subject.permissions IS SUBSET 'x', 'y'"}, denyWrite, denyOnly("DENY_UNLESS_PERMIT"),
-			"z", `["x", null]`, false, "deny"},
+			"z", `"x"`, false, "deny"},
 		{"a set that may only deny, beside a disjunct outside its domain, subject.h holding", [2]string{failedH,
 			"subject.h == 'z' AND subject.permissions IS SUBSET 'x', 'y'"}, denyWrite, denyOnly("DENY_UNLESS_PERMIT"),
-			"y", `["x", null]`, false, "unknown"},
+			"y", `"x"`, false, "unknown"},
 		{"a set that may only deny, beside a comparison that holds", [2]string{failed, "subject.h == 'y'"},
 			denyWrite, denyOnly("PERMIT_OVERRIDES"), "y", `["x"]`, false, "deny"},
 		{"a set that may only deny, beside a comparison that does not hold", [2]string{failed, "subject.h == 'y'"},

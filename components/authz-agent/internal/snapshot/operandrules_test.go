@@ -352,7 +352,7 @@ func TestDecideAndFilterApplyTheRuleOfAnOperand(t *testing.T) {
 		{"an answer that spells one number in two ways", user, "subject.onefraction == 0.3", "T", "T", "T or U", 1},
 		{"a claim of one number is a list", user, "subject.claim5 NOT IN '7', 'x'", "U", "U", "T or U", 0},
 		{"a claim of one number read as a list", user, "subject.claim5 CONTAINS 5", "T", "T", "T or U", 0},
-		{"a claim of one string", user, "subject.id NOT IN '7', 'x'", "T", "T", "T or U", 0},
+		{"the id of the subject", user, "subject.id NOT IN '7', 'x'", "T", "T", "T or U", 0},
 		{"a claim of nulls without the string", user, "subject.claimnulls NOT CONTAINS 'x'", "T", "T", "T or U", 0},
 		{"a claim of nulls holds no text null", user, "subject.claimnulls CONTAINS 'null'", "F", "F", "F", 0},
 		{"a null beside the string looked for", user, "subject.withnull CONTAINS 'v'", "T", "T", "T or U", 1},
