@@ -232,9 +232,7 @@ func outcomesInPass(t *testing.T, src *bulkSources, subject Subject, row string,
 }
 
 // outcomesInSet is operandOutcomes for a policy set with the further members
-// extra, over the PIPs pips. A single comparison is also asked in a request
-// that is not a bulk, which has to give the same outcome and whose calls src
-// does not count.
+// extra, over the PIPs pips.
 func outcomesInSet(t *testing.T, src *bulkSources, subject Subject, row string, cs []comparison, inTarget, filter bool, pips, extra string) []string {
 	t.Helper()
 	set := loadComparisons(t, src, cs, inTarget, pips, extra)
@@ -286,7 +284,9 @@ func (s comparisonSet) filtered(t *testing.T, subject Subject) []string {
 	return out
 }
 
-// checked returns the outcomes for the resource row in one bulk request.
+// checked returns the outcomes for the resource row in one bulk request. A
+// single comparison is also asked in a request that is not a bulk, which has to
+// give the same outcome and whose calls src does not count.
 func (s comparisonSet) checked(t *testing.T, subject Subject, row string) []string {
 	t.Helper()
 	r, src, cs := s.r, s.src, s.cs

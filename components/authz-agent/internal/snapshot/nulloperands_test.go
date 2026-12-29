@@ -91,6 +91,7 @@ func TestANullOperandFailsOnlyByTheTableOfADR0098(t *testing.T) {
 		{claimsNoLists, "resource.null", "CONTAINS ANY", "subject.header", "F", ""},
 		{claimsNoLists, "resource.null", "CONTAINS ANY", "subject.token", "F", ""},
 		{claimsNoRoles, "resource.null", "CONTAINS ANY", "subject.roles", "F", ""},
+		{claimsNoLists, "resource.null", "CONTAINS ANY", "subject.tokenempties", "F", "T or U"},
 		{claimsNoLists, "subject.serviceAccount", "CONTAINS ANY", "subject.strings", "U", ""},
 		{claimsNoLists, "subject.serviceAccount", "CONTAINS ANY", "subject.emptylist", "F", ""},
 
@@ -121,6 +122,7 @@ func TestANullOperandFailsOnlyByTheTableOfADR0098(t *testing.T) {
 		{claimsNullLists, "subject.scopes", "IS EMPTY", "", "U", ""},
 		{claimsNullLists, "subject.roles", "IS EMPTY", "", "U", ""},
 		{claimsNoRoles, "subject.roles", "IS EMPTY", "", "T", ""},
+		{claimsNoLists, "subject.tokenempties", "IS EMPTY", "", "T", ""},
 	} {
 		not := map[string]string{"T": "F", "F": "T", "U": "U"}[tc.want]
 		for _, form := range []struct{ op, want string }{{tc.op, tc.want}, {negated[tc.op], not}} {

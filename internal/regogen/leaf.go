@@ -906,6 +906,29 @@ func rightAt(R *side, p point) clause {
 	return R.at(p)
 }
 
+// isEmptyList reports whether an operand in state st is the empty list.
+func isEmptyList(st spectables.State) bool {
+	return st == spectables.StateEmptyColl || st == spectables.StateEmptySel
+}
+
+// equalsEmptyList returns the rows where s, a value of class cl, equals the
+// empty list and where it does not. A list equals it where it has no element,
+// and a string where it is the list's text (ADR-0083).
+func equalsEmptyList(s *side, cl spectables.Class) (t, f dnf) {
+	switch {
+	case s.ref == nil && s.lit.text == "[]":
+		return dnfTrue, dnfFalse
+	case s.ref == nil:
+		return dnfFalse, dnfTrue
+	case isListClass(cl):
+		return dnf{conj(s.bind(), clause{s.check(fieldLength, "%s == 0", vfact(s), nil)})},
+			dnf{conj(s.bind(), clause{s.check(fieldLength, "%s > 0", vfact(s), nil)})}
+	default:
+		return dnf{conj(s.bind(), clause{s.check(fieldKey, `%s == "[]"`, vfact(s), nil)})},
+			dnf{conj(s.bind(), clause{s.check(fieldKey, `%s != "[]"`, vfact(s), nil)})}
+	}
+}
+
 // byValue adds the template rows of the value-dependent cell (i, j) and
 // returns how it answered the cell, as [CellReport.Template] names it. A true
 // row leaves out the class check of a side when the cell of every class whose
@@ -928,48 +951,23 @@ func (g *gen) byValue(rails *leafRails, op spectables.Operator, L, R *side, cell
 	}
 	oddL, oddR := lp.st == spectables.StateSingleOdd, rp.st == spectables.StateSingleOdd
 	lp, rp = odd(lp), odd(rp)
-	if (op == spectables.OpEQ || op == spectables.OpNE) && lp.st == spectables.StateValue &&
-		lp.cl == spectables.ClassString && L.ref != nil && R != nil && rp.st != spectables.StateValue &&
-		len(cell.ValueRule) == 1 && cell.ValueRule[0] == spectables.RuleEq {
-		// a right operand in a special state whose cell evaluates the values
-		// is read as an empty list, and a string equals it by the text []
-		eq := conj(L.bind(), clause{L.check(fieldKey, `%s == "[]"`, vfact(L), nil)})
-		ne := conj(L.bind(), clause{L.check(fieldKey, `%s != "[]"`, vfact(L), nil)})
-		if op == spectables.OpNE {
-			eq, ne = ne, eq
+	if op == spectables.OpEQ || op == spectables.OpNE {
+		// the cell of an empty list beside a value is read by value
+		value, empty := L, rp
+		vp := lp
+		if lp.st != spectables.StateValue {
+			value, empty, vp = R, lp, rp
 		}
-		at := conj(L.at(lps[i]), rightAt(R, rps[j]))
-		rails.t = union(rails.t, prod(dnf{at}, dnf{eq}))
-		rails.f = union(rails.f, prod(dnf{at}, dnf{ne}))
-		return "eq with the right side read as []", nil
-	}
-	if (op == spectables.OpEQ || op == spectables.OpNE) && lp.st == spectables.StateValue &&
-		lp.cl == spectables.ClassList && L.ref != nil && R != nil && rp.st != spectables.StateValue &&
-		len(cell.ValueRule) == 1 && cell.ValueRule[0] == spectables.RuleListEq {
-		// the same reading with a list on the left, which equals the empty
-		// list as a set only when it has no element
-		eq := conj(L.bind(), clause{L.check(fieldLength, "%s == 0", vfact(L), nil)})
-		ne := conj(L.bind(), clause{L.check(fieldLength, "%s > 0", vfact(L), nil)})
-		if op == spectables.OpNE {
-			eq, ne = ne, eq
+		if vp.st == spectables.StateValue && (vp.cl == spectables.ClassString || isListClass(vp.cl)) && isEmptyList(empty.st) {
+			at := conj(L.at(lps[i]), rightAt(R, rps[j]))
+			t, f := equalsEmptyList(value, vp.cl)
+			if op == spectables.OpNE {
+				t, f = f, t
+			}
+			rails.t = union(rails.t, prod(dnf{at}, t))
+			rails.f = union(rails.f, prod(dnf{at}, f))
+			return "a value beside an empty list", nil
 		}
-		at := conj(L.at(lps[i]), rightAt(R, rps[j]))
-		rails.t = union(rails.t, prod(dnf{at}, dnf{eq}))
-		rails.f = union(rails.f, prod(dnf{at}, dnf{ne}))
-		return "list_eq with the right side read as []", nil
-	}
-	if (op == spectables.OpEQ || op == spectables.OpNE) && lp.st == spectables.StateValue &&
-		lp.cl == spectables.ClassString && L.ref == nil && L.lit != nil && R != nil && R.ref != nil &&
-		rp.st != spectables.StateValue && len(cell.ValueRule) == 1 && cell.ValueRule[0] == spectables.RuleEq {
-		// the same reading with a string literal on the left, whose text is
-		// known at generation
-		at := conj(L.at(lps[i]), rightAt(R, rps[j]))
-		if (L.lit.text == "[]") == (op == spectables.OpEQ) {
-			rails.t = union(rails.t, dnf{at})
-		} else {
-			rails.f = union(rails.f, dnf{at})
-		}
-		return "eq of a literal with the right side read as []", nil
 	}
 	if lp.st != spectables.StateValue && R != nil && R.ref != nil && rp.st == spectables.StateValue &&
 		isListClass(rp.cl) && slices.Equal(cell.ValueRule, []spectables.ValueRule{spectables.RuleEmpty}) &&

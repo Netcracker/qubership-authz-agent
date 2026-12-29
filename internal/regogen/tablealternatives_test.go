@@ -418,18 +418,18 @@ func TestContainsWithoutTheRuleForALongListOnTheRightFailsGeneration(t *testing.
 // edited is EQ of a string resource attribute and a string literal in every
 // context.
 func TestACellTheSpecificationRefusesRejectsTheRule(t *testing.T) {
-	const cell = `"EQ res:path lit:str a a d d d a A F F E"`
+	const cell = `"EQ res:path lit:str a a d d d a A F d E"`
 	for _, tc := range []struct {
 		name string
 		tab  func(t *testing.T) *spectables.Table
 	}{
 		{"unsupported", func(t *testing.T) *spectables.Table {
-			return editedTable(t, cell, `"EQ res:path lit:str X a d d d a A F F E"`)
+			return editedTable(t, cell, `"EQ res:path lit:str X a d d d a A F d E"`)
 		}},
 		{"bad_request", func(t *testing.T) *spectables.Table {
 			return editedTableAll(t, `"X": {"outcome": "unsupported"}`,
 				`"X": {"outcome": "unsupported"}, "Y": {"outcome": "bad_request"}`,
-				cell, `"EQ res:path lit:str Y a d d d a A F F E"`)
+				cell, `"EQ res:path lit:str Y a d d d a A F d E"`)
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

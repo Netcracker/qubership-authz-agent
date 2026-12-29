@@ -612,6 +612,9 @@ func specByValue(op spectables.Operator, l specOperand, r *specOperand) spectabl
 	ll, lIsList := list(l.value)
 	switch op {
 	case spectables.OpEQ:
+		if isEmptyList(l.State) {
+			ll, lIsList, l.value = nil, true, []jsonvalue.Value{}
+		}
 		if lIsList && rIsList {
 			// two lists compare as Set.equals
 			in := func(xs, ys []jsonvalue.Value) bool {

@@ -576,49 +576,36 @@ func TestADenyFiresOnAStructureByItsText(t *testing.T) {
 	}
 }
 
-// A string compared under == with a right operand in state NULL equals it
-// only as the text [], since the profile reads that operand as an empty list.
-func TestAStringEqualsANullOperandOnlyAsAnEmptyList(t *testing.T) {
+func TestAnEmptyListEqualsAnEmptyListAndItsTextAndNullEqualsNothing(t *testing.T) {
+	empty, null := resolved(t, "EMPTY_COLL", ""), resolved(t, "NULL", "")
 	for _, tc := range []struct {
-		name, op, b string
-		want        bool
+		name, left, value string
+		a                 Resolved
+		want              bool
 	}{
-		{"[] equals it", "==", `"[]"`, true},
-		{"another string does not", "==", `"x"`, false},
-		{"another string differs from it", "!=", `"x"`, true},
+		{"the text of an empty list and an empty list", "resource.b", `"[]"`, empty, true},
+		{"another string and an empty list", "resource.b", `"x"`, empty, false},
+		{"the text of an empty list and null", "resource.b", `"[]"`, null, false},
+		{"an empty resource and an empty list", "resource", `[]`, empty, true},
+		{"a resource with an element and an empty list", "resource", `["x"]`, empty, false},
+		{"an empty resource and null", "resource", `[]`, null, false},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			tree := tenantWithSet(t, "DENY_UNLESS_PERMIT", "ALLOW", "resource.b "+tc.op+" resource.a")
-			values := map[string]Resolved{keyA: resolved(t, "NULL", ""), `["res",".b"]`: resolved(t, "VALUE", tc.b)}
-			if got := decideValues(t, tree, DefaultOptions(), values); got != tc.want {
-				t.Errorf("allow(resource.b %s resource.a, resource.b = %s, resource.a in NULL) = %v, want %v", tc.op,
-					tc.b, got, tc.want)
+		for _, operands := range [][2]string{{tc.left, "resource.a"}, {"resource.a", tc.left}} {
+			for op, want := range map[string]bool{"==": tc.want, "!=": !tc.want} {
+				condition := operands[0] + " " + op + " " + operands[1]
+				t.Run(tc.name+"/"+condition, func(t *testing.T) {
+					tree := tenantWithSet(t, "DENY_UNLESS_PERMIT", "ALLOW", condition)
+					key := `["res",".b"]`
+					if tc.left == "resource" {
+						key = `["res",""]`
+					}
+					values := map[string]Resolved{keyA: tc.a, key: resolved(t, "VALUE", tc.value)}
+					if got := decideValues(t, tree, DefaultOptions(), values); got != want {
+						t.Errorf("allow(%s, %s = %s, resource.a = %s) = %v, want %v", condition, tc.left, tc.value, tc.a.State, got, want)
+					}
+				})
 			}
-		})
-	}
-}
-
-// A whole resource that is a list, compared under == with a right operand in
-// state NULL, equals it only when the list is empty, since the profile reads
-// that operand as an empty list and compares two lists as sets.
-func TestAListEqualsANullOperandOnlyWhenEmpty(t *testing.T) {
-	for _, tc := range []struct {
-		name, op, resource string
-		want               bool
-	}{
-		{"an empty list equals it", "==", `[]`, true},
-		{"a list with an element does not", "==", `["x"]`, false},
-		{"an empty list does not differ from it", "!=", `[]`, false},
-		{"a list with an element differs from it", "!=", `["x"]`, true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			tree := tenantWithSet(t, "DENY_UNLESS_PERMIT", "ALLOW", "resource "+tc.op+" resource.a")
-			values := map[string]Resolved{keyA: resolved(t, "NULL", ""), `["res",""]`: resolved(t, "VALUE", tc.resource)}
-			if got := decideValues(t, tree, DefaultOptions(), values); got != tc.want {
-				t.Errorf("allow(resource %s resource.a, resource = %s, resource.a in NULL) = %v, want %v", tc.op,
-					tc.resource, got, tc.want)
-			}
-		})
+		}
 	}
 }
 

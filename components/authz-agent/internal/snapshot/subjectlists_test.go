@@ -17,38 +17,60 @@ package snapshot
 import (
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 )
 
-// outcomesOver returns the outcome of each comparison for the user u1, whose
-// roles, permissions, and entitlements of the type pair hold values, the
-// elements of a JSON list. The user has the further claims of extra, and the
-// PIP subject.scalar gives the member k of body. The scopes, which are texts, hold values without
-// their quotation marks.
-func outcomesOver(t *testing.T, values, extra, body, row string, cs []comparison, inTarget, filter bool) []string {
+// loadListsOf loads cs with a subject per element of lists: the roles,
+// permissions, and entitlements of the type pair of subject i hold lists[i],
+// the elements of a JSON list, and its scopes, which are texts, hold them
+// without their quotation marks. The PIP subject.scalar gives the first
+// element alone.
+func loadListsOf(t *testing.T, lists []string, cs []comparison, inTarget bool) (comparisonSet, []Subject) {
 	t.Helper()
+	granted, scalars, permissions := map[string]string{}, map[string]string{}, []string{}
+	var subjects []Subject
+	for i, values := range lists {
+		id := "u" + strconv.Itoa(i)
+		first, _, _ := strings.Cut(values, ", ")
+		granted[id], scalars[id] = grantOf(values), `{"k": `+first+`}`
+		permissions = append(permissions, fmt.Sprintf(`%q: [%s]`, id, values))
+		scopes := strings.NewReplacer(`"`, "", ",", "").Replace(values)
+		subjects = append(subjects, subjectOfClaims(t, fmt.Sprintf(
+			`{"sub": %q, "scope": %q, "realm_access": {"roles": [%s]}, "token": ["x", "5"]}`, id, scopes, values)))
+	}
 	answer := func(path, _ string) (int, string) {
-		switch {
-		case strings.HasPrefix(path, "/ent/"):
-			return http.StatusOK, grantOf(values)
-		case path == "/p":
+		bodies := scalars
+		if strings.HasPrefix(path, "/ent/") {
+			bodies = granted
+		}
+		if body, ok := bodies[path[strings.LastIndex(path, "/")+1:]]; ok {
 			return http.StatusOK, body
 		}
 		return answerOfOperand(path, "")
 	}
-	scopes := strings.NewReplacer(`"`, "", ",", "").Replace(values)
-	subject := subjectOfClaims(t, `{"sub": "u1", "scope": `+strconv.Quote(scopes)+`, "realm_access": {"roles": [`+values+`]}`+extra+`}`)
-	return outcomesInSet(t, &bulkSources{answer: answer}, subject, row, cs, inTarget, filter, `
-		{"tenantId": "a", "name": "subject.scalar", "pipType": "GENERAL", "url": "http://pip/p", "httpMethod": "GET", "type": "JSON", "jsonPath": "$.k"},
+	return loadComparisons(t, &bulkSources{answer: answer}, cs, inTarget, `
+		{"tenantId": "a", "name": "subject.scalar", "pipType": "GENERAL", "url": "http://pip/scalar/${subject.id}", "httpMethod": "GET", "type": "JSON", "jsonPath": "$.k"},
 		{"tenantId": "a", "name": "subject.strings", "pipType": "GENERAL", "url": "http://pip/strings", "httpMethod": "GET"},
 		{"tenantId": "a", "name": "subject.string", "pipType": "GENERAL", "url": "http://pip/string", "httpMethod": "GET"},
 		{"tenantId": "a", "name": "subject.failed", "pipType": "GENERAL", "url": "http://pip/failed", "httpMethod": "GET"},
 		{"tenantId": "a", "name": "subject.none", "pipType": "GENERAL", "url": "http://pip/none", "httpMethod": "GET"},
 		{"tenantId": "a", "name": "subject.oddobject", "pipType": "GENERAL", "url": "http://pip/oddobject", "httpMethod": "GET"},
 		{"tenantId": "a", "name": "subject.token", "pipType": "TOKEN", "claim": "token"},
-		{"tenantId": "a", "name": "subject.permissions", "pipType": "MAPPING", "customMapping": {"subject.id": {"u1": [`+values+`]}}}`, "")
+		{"tenantId": "a", "name": "subject.permissions", "pipType": "MAPPING", "customMapping": {"subject.id": {`+strings.Join(permissions, ",")+`}}}`, ""), subjects
+}
+
+// outcomesOver returns the outcome of each comparison for one subject of
+// [loadListsOf], whose lists hold values.
+func outcomesOver(t *testing.T, values, row string, cs []comparison, inTarget, filter bool) []string {
+	t.Helper()
+	set, subjects := loadListsOf(t, []string{values}, cs, inTarget)
+	if filter {
+		return set.filtered(t, subjects[0])
+	}
+	return set.checked(t, subjects[0], row)
 }
 
 var outcomePlaces = []struct {
@@ -65,34 +87,40 @@ func TestContainsReadsTheOneValueOfAListOfTheSubjectAsThatValue(t *testing.T) {
 		"resource.onlynull", "resource.null", "resource.empty", "resource.object", "resource.objects", "resource.nested",
 		"resource.blank", "resource.absent", "resource", "subject.id", "subject.string", "subject.strings", "subject.failed",
 		"subject.none", "subject.oddobject", "subject.token", "subject.nosuch"}
-	for _, tc := range []struct {
-		value string
-		lists []operand
-	}{
-		{`"x"`, subjectLists},
-		{`"{k=v}"`, subjectLists},
-		{`"5"`, subjectLists},
-		{`5`, subjectLists[2:]},
-		{`true`, subjectLists[2:]},
-	} {
-		for _, values := range []string{tc.value, tc.value + ", " + tc.value} {
-			var got, want []comparison
-			for _, left := range lefts {
-				for _, op := range []string{"CONTAINS", "NOT CONTAINS"} {
-					for _, list := range tc.lists {
-						got = append(got, comparison{operand{text: left}, op, list})
-						want = append(want, comparison{operand{text: left}, op, operand{text: "subject.scalar"}})
-					}
-				}
+	rights := append([]operand{{text: "subject.scalar"}}, subjectLists...)
+	var cs []comparison
+	for _, left := range lefts {
+		for _, op := range []string{"CONTAINS", "NOT CONTAINS"} {
+			for _, right := range rights {
+				cs = append(cs, comparison{operand{text: left}, op, right})
 			}
-			for _, place := range outcomePlaces {
+		}
+	}
+	var lists []string
+	for _, value := range []string{`"x"`, `"{k=v}"`, `"5"`, `5`, `true`} {
+		lists = append(lists, value, value+", "+value)
+	}
+	for _, inTarget := range []bool{false, true} {
+		set, subjects := loadListsOf(t, lists, cs, inTarget)
+		for _, place := range outcomePlaces {
+			if place.inTarget != inTarget {
+				continue
+			}
+			for i, values := range lists {
 				t.Run("["+values+"]/"+place.name, func(t *testing.T) {
 					t.Parallel()
-					const claims = `, "token": ["x", "5"]`
-					scalar := outcomesOver(t, values, claims, `{"k": `+tc.value+`}`, row, want, place.inTarget, place.filter)
-					for i, g := range outcomesOver(t, values, claims, `{"k": `+tc.value+`}`, row, got, place.inTarget, place.filter) {
-						if g != scalar[i] {
-							t.Errorf("%s = %s, want %s as beside the value %s", got[i], g, scalar[i], tc.value)
+					var got []string
+					if place.filter {
+						got = set.filtered(t, subjects[i])
+					} else {
+						got = set.checked(t, subjects[i], row)
+					}
+					for j, c := range cs {
+						if !strings.HasPrefix(values, `"`) && slices.Contains(subjectLists[:2], c.right) {
+							continue // a role and a scope are texts
+						}
+						if want := got[j-j%len(rights)]; got[j] != want {
+							t.Errorf("%s = %s, want %s as beside the value alone", c, got[j], want)
 						}
 					}
 				})
@@ -106,7 +134,7 @@ func TestAnObjectContainsTheOneRoleThatIsItsText(t *testing.T) {
 		for _, tc := range []struct{ op, want string }{{"CONTAINS", "T"}, {"NOT CONTAINS", "F"}} {
 			for _, list := range subjectLists {
 				c := comparison{operand{text: "resource.object"}, tc.op, list}
-				if got := outcomesOver(t, values, "", `{}`, `{"object": {"k": "v"}}`, []comparison{c}, false, false)[0]; got != tc.want {
+				if got := outcomesOver(t, values, `{"object": {"k": "v"}}`, []comparison{c}, false, false)[0]; got != tc.want {
 					t.Errorf("%s with the values [%s] = %s, want %s", c, values, got, tc.want)
 				}
 			}
@@ -147,7 +175,7 @@ func TestEqualityReadsAListOfTheSubjectAsAListOnEitherSide(t *testing.T) {
 									want = "F"
 								}
 							}
-							if got := outcomesOver(t, tc.values, "", `{}`, row, []comparison{c}, place.inTarget, place.filter)[0]; got != want {
+							if got := outcomesOver(t, tc.values, row, []comparison{c}, place.inTarget, place.filter)[0]; got != want {
 								t.Errorf("%s = %s, want %s", place.name, got, want)
 							}
 						}

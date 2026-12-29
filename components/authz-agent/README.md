@@ -656,6 +656,21 @@ compares as that role. To compare with each role, write `resource.tags CONTAINS 
 operators the four are lists however many values they hold, so `resource.tags == subject.roles` compares two whole lists
 on either side of `==`.
 
+Under `==`, an empty list equals an empty list and the string `'[]'`, on either side. An empty list is one of these:
+
+- an attribute of the resource that is `[]`;
+- a path with a filter, a wildcard, a slice, or `..key` that selects nothing from a list or an object that exists;
+- `subject.roles`, `subject.permissions`, or `subject.entitledResources.of(...).as(...)` with no element;
+- a key of the permission scope with an empty list.
+
+An attribute that the resource does not have is not an empty list: `==` and `!=` over it are both false.
+
+An operand that has no value equals nothing, also not `[]`, `'[]'`, or another operand without a value: an attribute,
+`subject.id`, or `subject.name` that is `null`, the roles or the scopes of a subject without any, or a PIP that gives
+`null` or `[]` or finds no header or claim. `!=` is the reverse, so `resource.tags != subject.roles` is true for
+`tags: []` where the token has no list of roles, and false where that list is empty. A PIP with several values on the
+other side makes both `==` and `!=` false.
+
 A comparison with a failed value fails also beside an empty list or a `null`. For a tenant without a MAPPING PIP
 `subject.permissions` has no value, so `resource.tags NOT CONTAINS subject.permissions` fails for a resource with `tags:
 []`: an `ALLOW` rule with this condition does not allow the resource, and a `DENY` rule denies it.
