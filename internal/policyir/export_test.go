@@ -277,40 +277,38 @@ func TestFromRegularReadsAGlobalPolicyAsARegularSet(t *testing.T) {
 	}
 }
 
-// Blank text in a policy or a rule isolates the whole set where the set, but
-// for that text, has the shape the PAP writes for simplified policies, those
-// of resourceType ALL included, and isolates the policy in a set of type
-// SIMPLIFIED of any other shape (ADR-0100 R13).
-func TestFromRegularIsolatesTheSetOfSimplifiedPoliciesForBlankText(t *testing.T) {
+// Blank text in a policy or a rule isolates that policy, and blank text in a
+// field of the set isolates the set, whatever shape the set has (ADR-0100 R13).
+func TestFromRegularIsolatesTheNodeOfASimplifiedSetThatHoldsBlankText(t *testing.T) {
 	t.Parallel()
 
 	for _, tc := range []struct{ name, set, dropped string }{
 		{"a global policy with a blank policy target", resourceTypeAllSet("ALL", `[{"policyId": "p", "combiningAlgorithm": "DENY_UNLESS_PERMIT",
 			"target": " ", "rules": [{"ruleId": "r1", "effect": "ALLOW", "target": "subject.roles CONTAINS ANY 'A'"}]}]`),
-			`policy set 0 "s": isolated: policy "p": the target is blank`},
+			`policy set 0 "s": policy "p": isolated: the target is blank`},
 		{"a global policy with a blank policy combiningAlgorithm", resourceTypeAllSet("ALL", `[{"policyId": "p", "combiningAlgorithm": "",
 			"target": "true", "rules": [{"ruleId": "r1", "effect": "ALLOW", "target": "subject.roles CONTAINS ANY 'A'"}]}]`),
-			`policy set 0 "s": isolated: policy "p": the combiningAlgorithm is blank`},
+			`policy set 0 "s": policy "p": isolated: the combiningAlgorithm is blank`},
 		{"a global policy with a blank rule condition", resourceTypeAllSet("ALL", `[{"policyId": "p", "combiningAlgorithm": "DENY_UNLESS_PERMIT",
 			"target": "true", "rules": [{"ruleId": "r1", "effect": "ALLOW", "target": "subject.roles CONTAINS ANY 'A'", "condition": " "}]}]`),
-			`policy set 0 "s": isolated: rule "r1": the condition is blank`},
+			`policy set 0 "s": policy "p": isolated: rule "r1": the condition is blank`},
 		{"a global policy with a blank rule target", resourceTypeAllSet("ALL", `[{"policyId": "p", "combiningAlgorithm": "DENY_UNLESS_PERMIT",
 			"target": "true", "rules": [{"ruleId": "r1", "effect": "ALLOW", "target": ""}]}]`),
-			`policy set 0 "s": isolated: rule "r1": the target is blank`},
+			`policy set 0 "s": policy "p": isolated: rule "r1": the target is blank`},
 		{"a global policy with a blank rule effect", resourceTypeAllSet("ALL", `[{"policyId": "p", "combiningAlgorithm": "DENY_UNLESS_PERMIT",
 			"target": "true", "rules": [{"ruleId": "r1", "effect": " ", "target": "subject.roles CONTAINS ANY 'A'"}]}]`),
-			`policy set 0 "s": isolated: rule "r1": the effect is blank`},
+			`policy set 0 "s": policy "p": isolated: rule "r1": the effect is blank`},
 		{"a policy of resourceType ALL with a condition in a set with a blank status", strings.Replace(
 			globalPolicyWith(`"condition": "resource.a == 'y'"`), `"status": "ACTIVE"`, `"status": " "`, 1),
 			`policy set 0 "s": isolated: the status is blank`},
 		{"a policy of resourceType ALL and another component with a blank rule target", resourceTypeAllSet("C", `[{"policyId": "p",
 			"combiningAlgorithm": "DENY_UNLESS_PERMIT", "target": "true", "rules": [{"ruleId": "r1", "effect": "ALLOW", "target": " "}]}]`),
-			`policy set 0 "s": isolated: rule "r1": the target is blank`},
+			`policy set 0 "s": policy "p": isolated: rule "r1": the target is blank`},
 		{"a policy of resourceType ALL with a pattern that does not compile before a blank rule target", resourceTypeAllSet("ALL", `[
 			{"policyId": "p", "combiningAlgorithm": "DENY_UNLESS_PERMIT", "target": "true", "rules": [
 				{"ruleId": "r1", "effect": "ALLOW", "target": "subject.roles CONTAINS ANY 'A'", "condition": "resource.a MATCH a)|(b"},
 				{"ruleId": "r2", "effect": "ALLOW", "target": " "}]}]`),
-			`policy set 0 "s": isolated: rule "r2": the target is blank`},
+			`policy set 0 "s": policy "p": isolated: rule "r1": ` + refusedPattern},
 		{"a set of another shape, with the target true, an iterate, a condition, and a blank status", strings.Replace(
 			globalPolicyWith(`"condition": "resource.a == 'y'"`), `"status": "ACTIVE"`,
 			`"status": " ", "iterate": {"foreach": "subject.permissionScope", "combiningAlgorithm": "DENY_OVERRIDES"}`, 1),
@@ -320,17 +318,17 @@ func TestFromRegularIsolatesTheSetOfSimplifiedPoliciesForBlankText(t *testing.T)
 				"rules": [{"ruleId": "r1", "effect": "ALLOW", "target": "subject.roles CONTAINS ANY 'A'"}]},
 			{"policyId": "p2", "combiningAlgorithm": "DENY_UNLESS_PERMIT", "target": " ",
 				"rules": [{"ruleId": "r2", "effect": "ALLOW", "target": "subject.roles CONTAINS ANY 'A'"}]}]`),
-			`policy set 0 "s": isolated: policy "p2": the target is blank`},
+			`policy set 0 "s": policy "p2": isolated: the target is blank`},
 		{"a policy that holds no rule", simplifiedSet("t", "R", `[{"policyId": "p", "combiningAlgorithm": "DENY_UNLESS_PERMIT", "target": " ", "rules": []}]`),
-			`policy set 0 "s": isolated: policy "p": the target is blank`},
+			`policy set 0 "s": policy "p": isolated: the target is blank`},
 		{"a pattern that does not compile beside a blank rule target", simplifiedSet("t", "R", `[{"policyId": "p", "combiningAlgorithm": "DENY_UNLESS_PERMIT",
 			"target": "true", "rules": [
 				{"ruleId": "r1", "effect": "ALLOW", "target": " "},
 				{"ruleId": "r2", "effect": "ALLOW", "target": "subject.roles CONTAINS ANY 'A'", "condition": "resource.a MATCH a)|(b"}]}]`),
-			`policy set 0 "s": isolated: rule "r1": the target is blank`},
+			`policy set 0 "s": policy "p": isolated: rule "r1": the target is blank`},
 		{"a resource type with an empty name", simplifiedSet("t", "", `[{"policyId": "p", "combiningAlgorithm": "DENY_UNLESS_PERMIT",
 			"target": " ", "rules": [{"ruleId": "r1", "effect": "ALLOW", "target": "subject.roles CONTAINS ANY 'A'"}]}]`),
-			`policy set 0 "s": isolated: policy "p": the target is blank`},
+			`policy set 0 "s": policy "p": isolated: the target is blank`},
 		{"a set of another shape, with a DENY rule", simplifiedSet("t", "R", `[{"policyId": "p", "combiningAlgorithm": "DENY_UNLESS_PERMIT",
 			"target": "true", "rules": [{"ruleId": "r1", "effect": "DENY", "target": " "}]}]`),
 			`policy set 0 "s": policy "p": isolated: rule "r1": the target is blank`},
@@ -958,9 +956,9 @@ func TestFromRegularIsolatesTheNodeThatReadsThePermissionScopeWithoutAKey(t *tes
 			`policy set 0 "s": policy "p": isolated: rule "r": ` + why},
 		{"the condition of a simplified policy", simplifiedSet("t", "R", `[{"combiningAlgorithm": "DENY_UNLESS_PERMIT",
 			"target": "true", "rules": [{"ruleId": "r", "effect": "ALLOW", "target": "subject.roles CONTAINS ANY 'A'",
-			"condition": "subject.permissionScope == 'x'"}]}]`), `policy set 0 "s": isolated: rule "r": ` + why},
+			"condition": "subject.permissionScope == 'x'"}]}]`), `policy set 0 "s": policy "": isolated: rule "r": ` + why},
 		{"the condition of a simplified policy of resourceType ALL", globalPolicyWith(`"condition": "subject.permissionScope == 'x'"`),
-			`policy set 0 "s": isolated: rule "r1": ` + why},
+			`policy set 0 "s": policy "p": isolated: rule "r1": ` + why},
 		{"an operand with FILTERED", `{"tenantId": "t", "policySetId": "s", "policies": [{"policyId": "p",
 			"rules": [{"ruleId": "r", "effect": "ALLOW", "condition": "resource.a IN subject.permissionScope FILTERED 'READ'"}]}]}`,
 			`policy set 0 "s": policy "p": isolated: rule "r": ` +
@@ -1011,7 +1009,7 @@ func TestFromRegularIsolatesTheNodeThatReadsAPermissionScopePIPByItsName(t *test
 			[]string{`policy set 0 "s": policy "p": isolated: rule "r": ` + why}},
 		{"the condition of a simplified policy", simplifiedSet("t", "R", `[{"combiningAlgorithm": "DENY_UNLESS_PERMIT",
 			"target": "true", "rules": [{"ruleId": "r", "effect": "ALLOW", "target": "subject.roles CONTAINS ANY 'A'",
-			"condition": "subject.grants == 'x'"}]}]`), scope, []string{`policy set 0 "s": isolated: rule "r": ` + why}},
+			"condition": "subject.grants == 'x'"}]}]`), scope, []string{`policy set 0 "s": policy "": isolated: rule "r": ` + why}},
 		{"an operand with FILTERED", rule("resource.a IN subject.grants FILTERED 'READ'"),
 			strings.Replace(scope, "subject.grants", "subject.grants.filtered", 1),
 			[]string{`policy set 0 "s": policy "p": isolated: rule "r": ` +
@@ -1062,9 +1060,9 @@ func TestFromRegularMakesTheTargetOfAnIsolatedNodeTrueWhereItReadsAPermissionSco
 }
 
 // A pattern that package regexp does not compile isolates a set whose target
-// holds it, top-level or nested, with the target true, and a set of
-// simplified policies whose condition holds it. The tenant keeps its other
-// set, whose pattern /api/*/items compiles.
+// holds it, top-level or nested, with the target true, and only the policy
+// whose condition holds it in a set of simplified policies. The tenant keeps
+// its other set, whose pattern /api/*/items compiles.
 func TestFromRegularIsolatesASetWithAPatternRegexpRefuses(t *testing.T) {
 	t.Parallel()
 
@@ -1095,10 +1093,12 @@ func TestFromRegularIsolatesASetWithAPatternRegexpRefuses(t *testing.T) {
 		{"a condition of a simplified set", strings.Replace(simplifiedSet("t", "R", `[{"combiningAlgorithm": "DENY_UNLESS_PERMIT",
 			"target": "true", "rules": [{"ruleId": "r", "effect": "ALLOW", "target": "subject.roles CONTAINS ANY 'A'",
 			"condition": "resource.uri MATCH a)|(b"}]}]`), `"domain": "D",`, `"domain": "D", "name": "N", "externalId": "X",`, 1),
-			"set \"s\" name=\"N\" domain=\"D\" algorithm=absent externalId=\"X\"\n" +
-				fmt.Sprintf("  isolated: %q\n", `rule "r": `+refusedPattern) +
-				"  target[set_target]: resourceType EQ \"R\"\n",
-			`policy set 0 "s": isolated: rule "r": ` + refusedPattern},
+			"set \"s\" name=\"N\" domain=\"D\" algorithm=DENY_UNLESS_PERMIT externalId=\"X\"\n" +
+				"  target[set_target]: resourceType EQ \"R\"\n" +
+				"  policy \"\" name=\"\" algorithm=absent\n" +
+				fmt.Sprintf("    isolated: %q\n", `rule "r": `+refusedPattern) +
+				"    target[policy_target]: TRUE\n",
+			`policy set 0 "s": policy "": isolated: rule "r": ` + refusedPattern},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1183,9 +1183,9 @@ func TestFromRegularIsolatesAPolicyWithBlankText(t *testing.T) {
 }
 
 // A set target or a set combiningAlgorithm that the cut leaves empty isolates
-// its set, top-level or nested, and so does a blank condition of a simplified
-// policy. A blank target becomes true; a set isolated by its algorithm keeps
-// its target. The tenant keeps its other set, which omits its algorithm.
+// its set, top-level or nested, and a blank condition of a simplified policy
+// isolates that policy alone. A blank target becomes true; a set isolated by
+// its algorithm keeps its target. The tenant keeps its other set, which omits its algorithm.
 func TestFromRegularIsolatesASetWithBlankText(t *testing.T) {
 	t.Parallel()
 
@@ -1230,10 +1230,12 @@ func TestFromRegularIsolatesASetWithBlankText(t *testing.T) {
 		{"a condition of spaces of a simplified policy", simplifiedSet("t", "R", `[{"combiningAlgorithm": "DENY_UNLESS_PERMIT",
 			"target": "true", "rules": [{"ruleId": "r", "effect": "ALLOW", "target": "subject.roles CONTAINS ANY 'A'",
 			"condition": "   "}]}]`),
-			"set \"s\" name=\"\" domain=\"D\" algorithm=absent\n" +
-				"  isolated: \"rule \\\"r\\\": the condition is blank\"\n" +
-				"  target[set_target]: resourceType EQ \"R\"\n",
-			`policy set 0 "s": isolated: rule "r": the condition is blank`},
+			"set \"s\" name=\"\" domain=\"D\" algorithm=DENY_UNLESS_PERMIT\n" +
+				"  target[set_target]: resourceType EQ \"R\"\n" +
+				"  policy \"\" name=\"\" algorithm=absent\n" +
+				"    isolated: \"rule \\\"r\\\": the condition is blank\"\n" +
+				"    target[policy_target]: TRUE\n",
+			`policy set 0 "s": policy "": isolated: rule "r": the condition is blank`},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

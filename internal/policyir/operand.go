@@ -133,8 +133,8 @@ type Entitled struct {
 // subject.roles[0] is .subject.roles[0] of the resource, except that it answers
 // 400 for a permission scope without a key. The agent reads every
 // subject.<name> operand from the subject and never from the resource, so a
-// frontend isolates the policy, the set, or the set of simplified policies that
-// holds one instead of evaluating it.
+// frontend isolates the policy that holds one, or the set whose target does,
+// instead of evaluating it.
 //
 // ScopePIP marks an operand that names a PERMISSION_SCOPE PIP the tenant
 // declares, whose name Text then is. Such a PIP gives its grants to an iterate

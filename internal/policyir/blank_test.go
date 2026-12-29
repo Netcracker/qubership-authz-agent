@@ -62,8 +62,7 @@ func jsonObject(t *testing.T, text string) map[string]any {
 
 // Every text field of a set, a policy, or a rule that is empty or holds only
 // characters up to U+0020 isolates the node it stands in: the set, or the
-// policy for a field of the policy or of a rule, which the reason names. In a
-// set of simplified policies, each of them isolates the set. The
+// policy for a field of the policy or of a rule, which the reason names. The
 // node with the field left out, and with the field valid, loads with nothing
 // dropped. The fields are the ones the node types tag text, so a field added
 // to them is covered here too.
@@ -108,10 +107,12 @@ func TestFromRegularIsolatesANodeForEachBlankTextField(t *testing.T) {
 			func(key string) string { return `policy set 0 "s": isolated: the ` + key + ` is blank` }},
 		{"policy of a simplified set", policyType,
 			func() (map[string]any, map[string]any) { s := jsonObject(t, simplified); return s, policyOf(s) },
-			func(key string) string { return `policy set 0 "s": isolated: policy "p": the ` + key + ` is blank` }},
+			func(key string) string { return `policy set 0 "s": policy "p": isolated: the ` + key + ` is blank` }},
 		{"rule of a simplified set", ruleType,
 			func() (map[string]any, map[string]any) { s := jsonObject(t, simplified); return s, ruleOf(s) },
-			func(key string) string { return `policy set 0 "s": isolated: rule "r": the ` + key + ` is blank` }},
+			func(key string) string {
+				return `policy set 0 "s": policy "p": isolated: rule "r": the ` + key + ` is blank`
+			}},
 	}
 	load := func(t *testing.T, set map[string]any) *Export {
 		t.Helper()

@@ -170,10 +170,9 @@ type PolicySet struct {
 	AlwaysFails string
 	// Isolated is the reason the agent does not evaluate this set: the export
 	// shows it damaged, and which of its elements belong to it cannot be told,
-	// or its target, or for a set of simplified policies one of their
-	// conditions, is blank or holds a MATCH pattern or a [RefusedSubject]
-	// operand the agent refuses. Empty for a set
-	// the agent evaluates. Like a set with AlwaysFails, an isolated set has a
+	// or one of its own fields is blank, or its target holds a MATCH pattern or a
+	// [RefusedSubject] operand the agent refuses. Empty for a set the agent
+	// evaluates. Like a set with AlwaysFails, an isolated set has a
 	// decision that is an unknown value under its target, holds no policies,
 	// no sets, and no iterate, and fails no other set of the tenant.
 	Isolated string

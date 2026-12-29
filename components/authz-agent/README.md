@@ -456,12 +456,10 @@ one whose condition is unknown, and the combining algorithms combine it with its
 
 A `target`, `condition`, `combiningAlgorithm`, `effect`, `status`, `type`, or `ruleType` that is empty or holds only
 characters up to U+0020 isolates its node: a field of a rule or a policy isolates the policy, and a field of a set
-isolates the set. In a set of simplified policies, one of `type` `SIMPLIFIED` as the PAP writes it for one resource type
-or for `resourceType: ALL`, a field of a rule or a policy isolates the whole set. The node is a part the agent cannot
-evaluate ([Parts the agent cannot evaluate](#parts-the-agent-cannot-evaluate)), and `/health` lists it with the reason
+isolates the set. The node is a part the agent cannot evaluate
+([Parts the agent cannot evaluate](#parts-the-agent-cannot-evaluate)), and `/health` lists it with the reason
 `the <field> is blank`, after the rule that holds it where a rule does, as in
-`isolated: rule "r1": the condition is blank`, and after the policy that holds it where the set is isolated for it, as in
-`isolated: policy "p1": the target is blank`. Leave the field out instead to get its default. Issue
+`isolated: rule "r1": the condition is blank`. Leave the field out instead to get its default. Issue
 [#406](https://github.com/Netcracker/qubership-authz-agent/issues/406) asks for goldens of legacy's answer.
 
 An isolated node, and a set the legacy service never evaluates, such as one with an `iterate` over anything but
@@ -593,18 +591,17 @@ holds none of `*`, `?`, `.`, and the pair `()`, which match more than themselves
 The regular expression a pattern stands for follows the RE2 syntax of the Go `regexp` package, not that of Java. A
 pattern that this syntax refuses, such as `a)|(b` or the backreference `(a)\1`, leaves its policy out of
 the evaluation: the decision of the policy, or of the set whose target holds the pattern, is unknown under its target,
-and the tenant's other policies are evaluated as usual. A set of simplified policies with such a pattern in a condition
-is a part the agent cannot evaluate as a whole ([Parts the agent cannot evaluate](#parts-the-agent-cannot-evaluate)).
-The tenant then counts as `failing`. The internal `/health` lists the isolated node under both `dropped` and `failures`.
+and the tenant's other policies are evaluated as usual. The tenant then counts as `failing`. The internal `/health`
+lists the isolated node under both `dropped` and `failures`.
 
 An operand written `subject.<name>` reads the subject: a built-in attribute such as `subject.roles`, a key such as
 `subject.permissionScope.region`, or a PIP of that name. An operand that is none of these, such as `subject.roles[0]`,
-`subject.x-y`, or `subject.a.`, leaves its policy, the set whose target holds it, or its set of simplified policies out
-of the evaluation in the same way. In both `dropped` and `failures` the reason starts with `isolated:` followed by the
-rule name if the operand occurs in a rule, as in `isolated: rule "r1": operand subject.roles[0] names no subject
-attribute, subject.permissionScope.<key>, or PIP`. To read the resource, write `resource.subject.roles[0]`. To check
-a role, write `subject.roles CONTAINS 'admin'`. The admin refuses an invalid operand on upload. A `MATCH` pattern
-written `subject.x-y` is the text of the pattern.
+`subject.x-y`, or `subject.a.`, leaves its policy, or the set whose target holds it, out of the evaluation in the same
+way. In both `dropped` and `failures` the reason starts with `isolated:` followed by the rule name if the operand occurs
+in a rule, as in `isolated: rule "r1": operand subject.roles[0] names no subject attribute,
+subject.permissionScope.<key>, or PIP`. To read the resource, write `resource.subject.roles[0]`. To check a role, write
+`subject.roles CONTAINS 'admin'`. The admin refuses an invalid operand on upload. A `MATCH` pattern written
+`subject.x-y` is the text of the pattern.
 
 `subject.permissionScope` without a key is such an operand too, even where the tenant declares a PIP of that name, and
 even inside a set with `iterate`. Its reason reads `operand subject.permissionScope names nothing of the subject without
