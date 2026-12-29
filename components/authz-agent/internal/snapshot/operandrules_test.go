@@ -237,11 +237,26 @@ func outcomesInPass(t *testing.T, src *bulkSources, subject Subject, row string,
 // does not count.
 func outcomesInSet(t *testing.T, src *bulkSources, subject Subject, row string, cs []comparison, inTarget, filter bool, pips, extra string) []string {
 	t.Helper()
+	set := loadComparisons(t, src, cs, inTarget, pips, extra)
+	if filter {
+		return set.filtered(t, subject)
+	}
+	return set.checked(t, subject, row)
+}
+
+// comparisonSet is a policy set with a DENY rule per comparison of cs, each
+// under an operation of its own.
+type comparisonSet struct {
+	r   *Registry
+	src *bulkSources
+	cs  []comparison
+}
+
+func loadComparisons(t *testing.T, src *bulkSources, cs []comparison, inTarget bool, pips, extra string) comparisonSet {
+	t.Helper()
 	policies := []string{`{"policyId": "allow", "tenantId": "a", "target": "true", "combiningAlgorithm": "DENY_OVERRIDES",
 		"rules": [{"ruleId": "allow", "tenantId": "a", "target": "true", "effect": "ALLOW"}]}`}
-	ops := make([]*regogen.Key, len(cs))
 	for i, c := range cs {
-		ops[i] = regogen.NewKey(fmt.Sprintf("op%d", i))
 		target, condition := fmt.Sprintf("operation == 'op%d'", i), c.String()
 		if inTarget {
 			target, condition = target+" AND "+condition, "true"
@@ -253,20 +268,34 @@ func outcomesInSet(t *testing.T, src *bulkSources, subject Subject, row string, 
 	r := bulkRegistry(t, src, 4, pips, `{"policySetId": "s", "name": "s",
 		"status": "ACTIVE", "tenantId": "a", "target": "resourceType == 'doc'", "combiningAlgorithm": "DENY_OVERRIDES"`+extra+`,
 		"policies": [`+strings.Join(policies, ",")+`]}`)
-	out := make([]string, len(cs))
-	if filter {
-		for i := range cs {
-			op := fmt.Sprintf("op%d", i)
-			got, err := r.Filter(context.Background(), FilterRequest{Subject: subject, ResourceType: "doc", Operation: &op})
-			if err != nil {
-				t.Fatalf("Filter(%s): %v", cs[i], err)
-			}
-			out[i] = map[string]string{regogen.FilterAllow: "F", regogen.FilterDeny: "T or U"}[got.Result]
+	return comparisonSet{r: r, src: src, cs: cs}
+}
+
+// filtered returns the outcomes that check/filter tells ([operandOutcomes]).
+func (s comparisonSet) filtered(t *testing.T, subject Subject) []string {
+	t.Helper()
+	out := make([]string, len(s.cs))
+	for i := range s.cs {
+		op := fmt.Sprintf("op%d", i)
+		got, err := s.r.Filter(context.Background(), FilterRequest{Subject: subject, ResourceType: "doc", Operation: &op})
+		if err != nil {
+			t.Fatalf("Filter(%s): %v", s.cs[i], err)
 		}
-		return out
+		out[i] = map[string]string{regogen.FilterAllow: "F", regogen.FilterDeny: "T or U"}[got.Result]
 	}
+	return out
+}
+
+// checked returns the outcomes for the resource row in one bulk request.
+func (s comparisonSet) checked(t *testing.T, subject Subject, row string) []string {
+	t.Helper()
+	r, src, cs := s.r, s.src, s.cs
+	out := make([]string, len(cs))
 	entry := readEntry(t, row)
-	entry.Ops = ops
+	entry.Ops = make([]*regogen.Key, len(cs))
+	for i := range cs {
+		entry.Ops[i] = regogen.NewKey(fmt.Sprintf("op%d", i))
+	}
 	outcome := func(i int, got Result) string {
 		switch {
 		case got.Allowed:
@@ -555,78 +584,94 @@ func TestAnOperandSettlesItsComparisonByRule(t *testing.T) {
 		row     string
 		// each of settling stands on either side of each of others
 		settling, others []operand
-		outcomes         func(*testing.T, *bulkSources, Subject, string, []comparison, bool, bool) []string
+		pips, extra      string
 	}{
 		{"a key that the grant lacks", severalValuesUser(t), operandRow(),
 			[]operand{{text: "subject.permissionScope.nokey", missing: true}},
 			slices.Concat(attributes, absent, severalValues, answering, odd,
-				[]operand{literal, {text: "subject.none"}, {text: "subject.permissionScope.k"}}), outcomesInPass},
+				[]operand{literal, {text: "subject.none"}, {text: "subject.permissionScope.k"}}), operandPIPs() + "," + scopePIP, iterateScope},
 		{"a user", severalValuesUser(t), operandRow(),
 			slices.Concat(absent, severalValues, []operand{scope}, odd, []operand{literal}),
-			slices.Concat(attributes, absent, severalValues, []operand{scope}, answering, odd, []operand{literal}), operandOutcomes},
+			slices.Concat(attributes, absent, severalValues, []operand{scope}, answering, odd, []operand{literal}), operandPIPs(), ""},
 		{"a list of the subject", severalValuesUser(t), operandRow(), subjectLists,
 			slices.Concat(attributes, absent, severalValues, []operand{scope}, answering, odd, subjectLists,
-				[]operand{literal, {text: "subject.none"}}), operandOutcomes},
+				[]operand{literal, {text: "subject.none"}}), operandPIPs(), ""},
 		{"a failed value", subjectOfClaims(t, `{"sub": "u500", "preferred_username": "alice", "operand": ["x", "5"]}`), operandRow(),
 			append([]operand{{text: "subject.permissions", failed: true}, {text: entitledDocs, failed: true}}, failedPIPs...),
 			slices.Concat(attributes, absent, failedPIPs, odd[:4], []operand{scope, literal, {text: "resource"},
 				{text: "resource.nulls"}, {text: "subject.none"}, {text: "subject.emptylist"},
 				{text: "subject.roles"}, {text: "subject.name"}, {text: "subject.withnull", several: true}, {text: "subject.strings", several: true},
 				{text: "subject.token", several: true}}),
-			func(t *testing.T, src *bulkSources, subject Subject, row string, cs []comparison, inTarget, filter bool) []string {
-				pips := strings.Replace(operandPIPs(), `"customMapping": {"subject.id"`, `"customMapping": {"subject.failed"`, 1)
-				return outcomesInSet(t, src, subject, row, cs, inTarget, filter, pips, "")
-			}},
+			strings.Replace(operandPIPs(), `"customMapping": {"subject.id"`, `"customMapping": {"subject.failed"`, 1), ""},
 		{"the literal null over a resource without null", severalValuesUser(t), withoutNull,
-			[]operand{literal}, slices.Concat(absent, severalValues, []operand{scope, {text: "resource.text"}, literal}, answering, odd), operandOutcomes},
+			[]operand{literal}, slices.Concat(absent, severalValues, []operand{scope, {text: "resource.text"}, literal}, answering, odd), operandPIPs(), ""},
 		{"the literal null over a resource whose null is an empty list", severalValuesUser(t), emptyNull,
 			[]operand{literal}, slices.Concat(absent, severalValues,
-				[]operand{scope, {text: "resource.text"}, {text: "resource.empty"}, literal}, answering, odd), operandOutcomes},
+				[]operand{scope, {text: "resource.text"}, {text: "resource.empty"}, literal}, answering, odd), operandPIPs(), ""},
 		{"an anonymous subject", Subject{Tenant: "a", Anonymous: true, Headers: map[string]string{}}, operandRow(),
 			[]operand{{text: "subject.string", missing: true}, {text: "subject.pathfive", missing: true},
 				{text: "subject.filteredfive", missing: true}},
-			slices.Concat(attributes, absent, []operand{scope}, answering[1:]), operandOutcomes},
+			slices.Concat(attributes, absent, []operand{scope}, answering[1:]), operandPIPs(), ""},
 	} {
+		// inFilter is the outcome that check/filter tells for c, where an
+		// attribute of the row is unknown and not absent.
+		inFilter := func(c comparison) string {
+			c.left.missing = c.left.missing && !c.left.readsRow()
+			c.right.missing = c.right.missing && !c.right.readsRow()
+			c.left.literal, c.right.literal = false, false
+			w := settled(c, false)
+			if w == "T" || w == "U" {
+				return "T or U"
+			}
+			return w
+		}
 		var cs []comparison
+		seen := map[string]bool{}
+		add := func(c comparison) {
+			// two operands that both settle a comparison meet twice
+			if seen[c.String()] {
+				return
+			}
+			seen[c.String()] = true
+			if settled(c, false) != "" || settled(c, true) != "" || inFilter(c) != "" {
+				cs = append(cs, c)
+			}
+		}
 		for _, o := range tc.settling {
 			for _, op := range unaryOperators {
-				cs = append(cs, comparison{left: o, op: op})
+				add(comparison{left: o, op: op})
 			}
 			for _, other := range tc.others {
 				for _, op := range binaryOperators {
-					cs = append(cs, comparison{o, op, other}, comparison{other, op, o})
+					add(comparison{o, op, other})
+					add(comparison{other, op, o})
 				}
 			}
 		}
-		for _, place := range []struct {
-			name             string
-			inTarget, filter bool
-		}{{"condition", false, false}, {"target", true, false}, {"filter", false, true}} {
-			t.Run(tc.name+"/"+place.name, func(t *testing.T) {
-				t.Parallel()
-				var asked []comparison
-				var want []string
-				for _, c := range cs {
-					w := settled(c, place.inTarget)
-					if place.filter {
-						// an attribute of the row is unknown, not absent
-						c.left.missing = c.left.missing && !c.left.readsRow()
-						c.right.missing = c.right.missing && !c.right.readsRow()
-						c.left.literal, c.right.literal = false, false
-						if w = settled(c, false); w == "T" || w == "U" {
-							w = "T or U"
-						}
-					}
-					if w != "" {
-						asked, want = append(asked, c), append(want, w)
-					}
+		verify := func(t *testing.T, where string, asked []comparison, got []string, want func(comparison) string) {
+			t.Helper()
+			for i, c := range asked {
+				if w := want(c); w != "" && got[i] != w {
+					t.Errorf("%s = %s in %s, want %s", c, got[i], where, w)
 				}
-				for i, got := range tc.outcomes(t, &bulkSources{answer: answerOfOperand}, tc.subject, tc.row, asked, place.inTarget, place.filter) {
-					if got != want[i] {
-						t.Errorf("%s = %s, want %s", asked[i], got, want[i])
+			}
+		}
+		// a set of all the comparisons takes several times the memory
+		for asked := range slices.Chunk(cs, 1000) {
+			for _, place := range []struct {
+				name     string
+				inTarget bool
+			}{{"condition and filter", false}, {"target", true}} {
+				t.Run(tc.name+"/"+place.name, func(t *testing.T) {
+					t.Parallel()
+					set := loadComparisons(t, &bulkSources{answer: answerOfOperand}, asked, place.inTarget, tc.pips, tc.extra)
+					verify(t, "a "+strings.Fields(place.name)[0], asked, set.checked(t, tc.subject, tc.row),
+						func(c comparison) string { return settled(c, place.inTarget) })
+					if !place.inTarget {
+						verify(t, "check/filter", asked, set.filtered(t, tc.subject), inFilter)
 					}
-				}
-			})
+				})
+			}
 		}
 	}
 }
@@ -715,33 +760,28 @@ func TestAScalarOfAPIPComparesAsTheAttributeThatHoldsIt(t *testing.T) {
 	for _, place := range []struct {
 		name     string
 		inTarget bool
-	}{{"condition", false}, {"target", true}} {
+	}{{"condition and filter", false}, {"target", true}} {
 		t.Run(place.name, func(t *testing.T) {
 			t.Parallel()
-			got := operandOutcomes(t, &bulkSources{answer: answerOfOperand}, user, operandRow(), fromPIP, place.inTarget, false)
+			set := loadComparisons(t, &bulkSources{answer: answerOfOperand}, fromPIP, place.inTarget, operandPIPs(), "")
+			got := set.checked(t, user, operandRow())
 			want := operandOutcomes(t, &bulkSources{answer: answerOfOperand}, user, operandRow(), fromResource, place.inTarget, false)
 			for i := range got {
 				if got[i] != want[i] {
 					t.Errorf("%s = %s, want %s as %s gives", fromPIP[i], got[i], want[i], fromResource[i])
 				}
 			}
+			if place.inTarget {
+				return
+			}
+			for i, filtered := range set.filtered(t, user) {
+				c := fromPIP[i]
+				if !c.left.readsRow() && !c.right.readsRow() && (filtered == "F") != (got[i] == "F") {
+					t.Errorf("%s = %s in check/filter, want %s as in check/resource", c, filtered, got[i])
+				}
+			}
 		})
 	}
-	t.Run("filter", func(t *testing.T) {
-		t.Parallel()
-		var asked []comparison
-		for _, c := range fromPIP {
-			if !c.left.readsRow() && !c.right.readsRow() {
-				asked = append(asked, c)
-			}
-		}
-		check := operandOutcomes(t, &bulkSources{answer: answerOfOperand}, user, operandRow(), asked, false, false)
-		for i, got := range operandOutcomes(t, &bulkSources{answer: answerOfOperand}, user, operandRow(), asked, false, true) {
-			if (got == "F") != (check[i] == "F") {
-				t.Errorf("%s = %s in check/filter, want %s as in check/resource", asked[i], got, check[i])
-			}
-		}
-	})
 }
 
 func TestEqualityGivesOneOutcomeInBothOrdersOfItsOperands(t *testing.T) {
