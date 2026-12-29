@@ -85,7 +85,7 @@ it, answer 200, and read each value from its source at most once per request and
 - **Source**: a PIP, the permission scope service, User Management, or the entitlements service.
 - **Source failure**: an outgoing call to a source that ends in a transport error, in the expiry of its timeout, at an
   open circuit breaker, or without a current agent token to present, a response that R5, R6, R15, R17, R19, or R20 reads
-  as a failure, or a call that the agent does not make because R16, R18, R20, or R24 makes it a source failure.
+  as a failure, or a call that the agent does not make because R16, R18, R20, R22, or R24 makes it a source failure.
 - **Unknown value**: a value that is one of these:
   1. the value of a source whose call ended in a source failure, or of a PIP that the agent does not call for a
      subject of the type `SERVICE` (R28);
@@ -97,22 +97,35 @@ it, answer 200, and read each value from its source at most once per request and
   5. the decision of a policy set that legacy never evaluates, as ADR-0100 defines it;
   6. a value of a PIP that ADR-0090 R2 isolates, or `subject.permissions` where it isolates a MAPPING PIP;
   7. the decision of a policy set that ADR-0090 R2 isolates, or of a policy or a policy set that ADR-0100 R10,
-     ADR-0100 R13, ADR-0100 R16, or ADR-0100 R17 isolates;
+     ADR-0100 R13, or ADR-0100 R16 isolates;
   8. the result of one of these comparisons, on which legacy fails with an exception that drops its decision for the
      resource, although every value was read normally:
 
      - `IS EMPTY` or `IS NOT EMPTY` over a PIP body `null`, or over the `subject.roles` of a subject without roles;
-     - `CONTAINS`, `NOT CONTAINS`, `CONTAINS ANY`, or `NOT CONTAINS ANY` with an attribute of the resource that is
-       `null` or `[null]` on the left, or `IN` or `NOT IN` with such an attribute on the right, where the other operand
-       has a value and holds no `null`;
-     - `CONTAINS ANY` or `NOT CONTAINS ANY` with a PIP body `null` on the right, where the other operand has a value and
-       holds no `null`;
+     - a comparison in a row of the table, where the exception of the row does not hold. A negated operator fails where
+       the operator itself does. An attribute is one of the resource. A **null attribute** is an attribute of the
+       resource, or `subject.serviceAccount`, that is `null`. A **list with `null`** is a list with a `null` element,
+       alone or beside other elements, and **no roles** are the `subject.roles` of a subject without roles:
+
+       | Operator | Failing operand | Exception: the other operand is |
+       | --- | --- | --- |
+       | `CONTAINS` | on the left, an attribute that is `null` | a null attribute |
+       | `CONTAINS` | on the left, an attribute that is a list with `null` | a null attribute, a PIP body `null`, no roles, or two or more values that do not come from the resource |
+       | `CONTAINS ANY` | on the left, an attribute that is `null` | a null attribute |
+       | `CONTAINS ANY` | on the left, an attribute that is a list with `null` | a null attribute, an empty list, or a list with `null` |
+       | `CONTAINS ANY` | on the right, a PIP body `null` or no roles | `null`, no roles, or an empty list |
+       | `IN` | on the right, an attribute that is `null` or a list with `null` | `null`, no roles, or an empty list |
+
+       A comparison that two rows describe fails where either row makes it fail. Under an exception the comparison is
+       false and the negated one is true, with two differences. `CONTAINS ANY` over two lists with `null` compares their
+       other elements. Beside two or more values, such as the `subject.roles` of a subject with two roles,
+       `NOT CONTAINS` is false too;
      - a comparison whose result ADR-0083 R11 or ADR-0098 R21 makes a failed value.
 
-     The list is closed, subject to O1. A number or a boolean that a PIP returned does not by itself make the result
-     such a value, because ADR-0083 R12 compares it as an attribute of the resource. The result of a comparison that one
-     of these rules decides is not such a value either: ADR-0083 R14, ADR-0083 R15, ADR-0083 R16, ADR-0083 R17,
-     ADR-0083 R18, ADR-0098 R18, or ADR-0098 R27;
+     The list is closed. A number or a boolean that a PIP returned does not by itself make the result such a value,
+     because ADR-0083 R12 compares it as an attribute of the resource. The result of a comparison that one of these
+     rules decides is not such a value either: ADR-0083 R14, ADR-0083 R15, ADR-0083 R16, ADR-0083 R17, ADR-0083 R18,
+     ADR-0098 R18, ADR-0098 R27, or, in a target, ADR-0098 R21;
   9. a value over a limit of R20, or a list that ADR-0083 R13 refuses, which a source other than the permission scope
      service returned, the tenant's MAPPING tables grant as the subject's permissions, or the `defaultValue` of a HEADER
      or TOKEN PIP gives;
@@ -171,9 +184,13 @@ it, answer 200, and read each value from its source at most once per request and
      an `OR` with another true operand, gives no such denial.
   2. in `check/filter`, the answer as a whole, which is `DENY`, also where an attribute of the resource leaves the
      condition unknown too: `subject.x == 'v' OR resource.a == 'y'` with a failed `subject.x` gives `DENY`. A comparison
-     whose result is a failed value only for some values of an attribute, such as `resource.tags CONTAINS 'public'` for
-     `tags` equal to `null` (item 8 of the unknown values), is unknown through the attribute in `check/filter` and gives
-     no such denial, so the filter can admit a row that `check/resource` denies, as the filter of legacy does.
+     of an attribute of the resource is unknown through a failed value in `check/filter` where its result is a failed
+     value for some value of the attribute other than `null` and a list with a `null` element, also where the comparison
+     is false on a row without the attribute: `resource.a CONTAINS ANY subject.roles` for a subject without roles gives
+     `DENY`. A comparison whose result is a failed value only where the attribute is `null` or a list with a `null`
+     element, such as `resource.tags CONTAINS 'public'` (item 8 of the unknown values), is unknown through the attribute
+     alone and gives no such denial, so the filter can admit a row that `check/resource` denies, as the filter of legacy
+     does.
 - **R4** (`translate`). A resource, or an answer of `check/filter`, denied under ADR-0098 R2 because of an unknown
   value, under ADR-0098 R11, under ADR-0098 R23, or under ADR-0099 R10 because a target is an unknown target through a
   failed value, gets the denial reason `PIP resolution failed`, with the names of the sources that failed, of the PIPs
@@ -234,13 +251,13 @@ it, answer 200, and read each value from its source at most once per request and
 - **R14** (`client`, `translate`). The agent counts the calls to sources by the tenant, the source, and the outcome,
   where the outcome is success or the kind of failure, one outcome per call. A call that the agent does not make because
   its URL, or a value put into it, does not meet R16 counts too, with a kind of failure of its own, and so does a call
-  that R20 keeps the agent from making because of its `requestAttributes`. The exceptions are the calls that R18 keeps
-  the agent from making because `subject.id` is `null` or absent, or because no URL of the entitlements service is set.
-  A second counter counts, by the tenant, the source, and the reason, the values that the agent read from a successful
-  call, or that the tenant's MAPPING tables grant under the source `subject.permissions`, and then refused: a record
-  over the limit of R19 item 2, a value over a limit of R20, or a list that ADR-0083 R13 refuses. The rate of failed
-  calls of a source is computable from the first counter, and the share of its successful calls whose value was refused
-  from the two together. Together they answer how often a source fails.
+  that R20 or R22 keeps the agent from making because of a value it would send. The exceptions are the calls that R18
+  keeps the agent from making because `subject.id` is `null` or absent, or because no URL of the entitlements service is
+  set. A second counter counts, by the tenant, the source, and the reason, the values that the agent read from a
+  successful call, or that the tenant's MAPPING tables grant under the source `subject.permissions`, and then refused: a
+  record over the limit of R19 item 2, a value over a limit of R20, or a list that ADR-0083 R13 refuses. The rate of
+  failed calls of a source is computable from the first counter, and the share of its successful calls whose value was
+  refused from the two together. Together they answer how often a source fails.
 
 #### Reading a source
 
@@ -333,14 +350,15 @@ it, answer 200, and read each value from its source at most once per request and
   of legacy to `check/filter` for one (`r78c-rcell-bare-name-eq-bare`, `r78c-rcell-bare-name-eq-or`) fit only a PIP
   whose value legacy read.
 - **R31** (`client`, `translate`). During `check/filter` the agent does not call a GENERAL or FILTERED PIP where the
-  `requestAttributes` that the call would send read an attribute of the resource, such as `${resource.id}`, and the
-  value of the PIP is unknown (item 11 of the unknown values). `resourceType` is not an attribute of the resource. A
-  call with the `httpMethod` `GET` sends no `requestAttributes`, as in legacy (`r29fields-pip-method-get`), so the agent
-  makes it. The rule covers only a call that the agent would otherwise make: R16, R20, R27, and R28 still decide a PIP
-  for which one of them rules the call out. This is not a source failure, so R13 writes no line for it and R14 counts no
-  call. Legacy calls the PIP with `null` in place of the attribute and decides by the answer. Where the call succeeds
-  and legacy fails at no comparison over the answer, the answer is one of the values that the unknown value could take,
-  so this is a narrowing departure. R12 item 10 names the cases in which the agent allows more.
+  whole value of one of the `requestAttributes` that the call would send is a placeholder of the resource, such as
+  `${resource}` or `${resource.id}`, and the value of the PIP is unknown (item 11 of the unknown values).
+  `${resourceType}` is not a placeholder of the resource, and R20 decides a placeholder of the resource inside a longer
+  text. A call with the `httpMethod` `GET` sends no `requestAttributes`, as in legacy (`r29fields-pip-method-get`), so
+  the agent makes it. The rule covers only a call that the agent would otherwise make: R16, R20, R27, and R28 still
+  decide a PIP for which one of them rules the call out. This is not a source failure, so R13 writes no line for it and
+  R14 counts no call. Legacy calls the PIP with `null` in place of the placeholder and decides by the answer. Where the
+  call succeeds and legacy fails at no comparison over the answer, the answer is one of the values that the unknown
+  value could take, so this is a narrowing departure. R12 item 10 names the cases in which the agent allows more.
 - **R30** (`translate`). A subject has the type `SERVICE` when the token that gives the subject is an M2M token under
   ADR-0092 R6, ADR-0092 R7, or ADR-0092 R21, or an identity-provider token whose claim `level` has the value `external`,
   compared without regard to case. The exception is a request with `Authorization-Type: anonymous`, without
@@ -398,20 +416,23 @@ it, answer 200, and read each value from its source at most once per request and
   call, and sends no `null` in place of the value. Such a value is one of item 1, 6, 9, or 10 of the unknown values,
   such as `subject.id` where the User Management lookup failed or a `defaultValue` over one of these limits. Where the
   User Management lookup fails, legacy answers the whole request with an error (`r63ob-failures`), so no decision reads
-  the PIP. A value the agent does not have, such as a claim that the token lacks, goes in as `null`. The exception is an
-  attribute of the resource during `check/filter`, which R31 decides. A PIP also has a source failure, without a call,
-  where the whole value of one of its `requestAttributes` is a placeholder that starts with `${subject.` and names
-  neither one of the attributes `subject.id`, `subject.name`, `subject.type`, `subject.roles`, `subject.scopes`,
-  `subject.serviceAccount`, and `subject.isM2M` nor a HEADER or TOKEN PIP that the tenant declares, such as
-  `{"a": "${subject.inner}"}` over a GENERAL PIP `subject.inner`. It does not matter whether the agent could read the
-  value. The tenant still loads, and the internal `/health` names the PIP and the reason among the failures of the load.
-  The PAP of legacy refuses the upload of such a PIP with 400, whether the placeholder names a remote PIP
-  (`r29pipfield-ra-general`, `r30open-ra-filtered`), a MAPPING PIP (`r29pipfield-ra-mapping`), the permissions
-  (`r36gaps-ra-empty-permissions`), the entitlements (`r37open-ra-entitled-resources`), the permission scope
-  (`r37open-ra-permission-scope`), or a PIP that the tenant does not declare (`r35gaps-request-attribute-undeclared`). A
-  placeholder of the subject inside a longer text is not such a value and reads none: the agent sends the text as
-  written, as legacy does (`r37open-ra-id-in-text`, `r37open-ra-permissions-in-text`,
-  `r36gaps-ra-undeclared-inside-a-text`).
+  the PIP. A value the agent does not have, such as a claim that the token lacks, goes in as `null`, and so does a value
+  that is, as a whole, the placeholder `${resource}` where the resource is an object (`ra-resource-object`). The
+  exception is a placeholder of the resource during `check/filter`, which R31 decides. A PIP also has a source failure,
+  without a call, where the whole value of one of its `requestAttributes` is a placeholder that starts with `${subject.`
+  and names neither one of the attributes `subject.id`, `subject.name`, `subject.type`, `subject.roles`,
+  `subject.scopes`, `subject.serviceAccount`, and `subject.isM2M` nor a HEADER or TOKEN PIP that the tenant declares,
+  such as `{"a": "${subject.inner}"}` over a GENERAL PIP `subject.inner`. It does not matter whether the agent could
+  read the value. A placeholder with the name of one of these attributes means the attribute also where the tenant
+  declares a PIP of that name, so such a PIP does not prevent the call. The tenant still loads, and the internal
+  `/health` names the PIP and the reason among the failures of the load. The PAP of legacy refuses the upload of such a
+  PIP with 400, whether the placeholder names a remote PIP (`r29pipfield-ra-general`, `r30open-ra-filtered`), a MAPPING
+  PIP (`r29pipfield-ra-mapping`), the permissions (`r36gaps-ra-empty-permissions`), the entitlements
+  (`r37open-ra-entitled-resources`), the permission scope (`r37open-ra-permission-scope`), or a PIP that the tenant does
+  not declare (`r35gaps-request-attribute-undeclared`). A placeholder of the subject or of the resource inside a longer
+  text, such as `id-${resource.id}`, is not such a value and reads none, in `check/filter` too: the agent sends the text
+  as written. Legacy does so for the subject (`r37open-ra-id-in-text`, `r37open-ra-permissions-in-text`,
+  `r36gaps-ra-undeclared-inside-a-text`), and for the resource it is an inference from these goldens.
 
   Both causes of a source failure through `requestAttributes` cover only a call that sends them, which a call with the
   `httpMethod` `GET` does not, and not a PIP that R27 or R28 leaves uncalled for the subject.
@@ -452,6 +473,10 @@ it, answer 200, and read each value from its source at most once per request and
      what the nested decision reads under these items, for the operation and the resource of that decision.
   5. A request with a `userId` whose requester does not pass the check of R29 reads the values of that check alone, and
      nothing of the decision for the user.
+
+  A value that only a predicate needs, itself or through the call of a PIP, is not read under these items, so it does
+  not refuse the request (R25). Where such a value of the request is over a limit of R20, the agent could not read it: a
+  PIP whose call would send it has a source failure without a call, and ADR-0099 R6 decides the answer.
 
   A condition does not exclude its rule: a rule with the target `true` and the condition
   `resourceType == 'doc' AND resource.b == 'z'` reads `resource.b` in a request for the type `user` too, so the agent
@@ -499,7 +524,20 @@ on that decision.
 Legacy drops the decision of the resource at some comparisons, such as `IS EMPTY` over a PIP body `null`, as it does for
 a failed PIP, although the source answered normally. Reading such a comparison as `false` would make a DENY rule over it
 inapplicable and open access that legacy denies, so the owner decided on 2026-11-10 that its result is a failed value
-(item 8), and R11 denies through it.
+(item 8), and R11 denies through it. The goldens record that legacy fails at an attribute that is `null`
+(`o44-cell-null-contains-c0-deny`, `o44-cell-null-contains-any-c0-deny`, `q15-null-on-the-right-of-in-in-a-deny-rule`)
+or `[null]` (`q19-null-element-in-an-attribute-list-in-a-deny-rule`, `v17-in-000`, `v17-contains-002`,
+`v17-contains-any-003`), also beside another `[null]` under `CONTAINS` and `IN` but not under `CONTAINS ANY`
+(`v16-contains-053`, `v16-not-in-001`, `v16-not-contains-any-005`), and at a PIP body `null` on the right of `CONTAINS
+ANY` (`q15-null-body-on-the-right-of-contains-any-in-a-deny-rule`). An attribute `null` on both sides fails under none
+of the operators (`v17-contains-002`, `v17-contains-any-003`, `v17-in-000`), and neither does a `subject.serviceAccount`
+that is `null` on the right of `CONTAINS` or on the left of `IN` (`p15-contains-res-path-subj-serviceaccount`,
+`p15-not-contains-res-path-subj-serviceaccount`, `p15-in-subj-serviceaccount-res-path`). Every other answer of the table
+is an inference, such as the failure at a list with a `null` beside other elements, the failure with no roles on the
+right, and the failure under `CONTAINS` of an attribute with a `null` element beside an empty list, where the golden has
+a PIP list `[null]` (`g16-contains-049`). Under `IS NOT SUBSET` legacy compares a list `[null]` as any other
+(`v16-is-not-subset-003`). By inference it does so under `IS SUBSET` and for a list with other elements too, so these
+operators are not in the list.
 
 Legacy throws on a read of the permission scope before any `iterate` has loaded it, and in a target the exception makes
 the node not applicable, as the golden `r14-scope-outside-iterate-in-a-rule-target-deny` and its neighbors record.
@@ -688,15 +726,10 @@ Negative:
   without a condition on roles allows it, while the same request without `obligations=true` is decided by the policies
   (`r36gaps-ra-no-roles`). A Kubernetes token has no claim `realm_access.roles`, so its subject is denied in every such
   request (R3).
+- A resource whose attribute is a list with a `null` element is denied under `CONTAINS` also where the list holds the
+  element that the condition looks for, such as `["v", null]` under `resource.tags CONTAINS 'v'` (item 8 of the unknown
+  values, R11).
 - A resource that one rule allows is denied when the condition of another applicable rule depends on a failed source
   (R11), as in legacy under `PERMIT_UNLESS_DENY` and `DENY_OVERRIDES`. At `MATCH` and `NOT MATCH` over a failed PIP
   legacy ends only the rule, so a deny list such as `subject.segment MATCH blocked*` denies every resource during an
   outage of the PIP, where legacy allows them (ADR-0083 R15).
-
-## Open points
-
-- **O1.** Whether two comparisons are ordinary ones or belong to the list of item 8 of the unknown values: one with the
-  `subject.roles` of a subject without roles on the right, such as `resource.l NOT CONTAINS ANY subject.roles`, and one
-  that looks for an element in a list that holds `null` beside other elements, such as `resource.tags CONTAINS 'v'` with
-  `["v", null]`. The answers are a failed value and the result that the operator gives, with `subject.roles` read as a
-  list without elements. The owner of the policy decision code decides. It affects R11.

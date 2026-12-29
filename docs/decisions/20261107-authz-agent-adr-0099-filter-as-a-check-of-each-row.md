@@ -169,7 +169,8 @@ predicate of each rule as its condition on the row, and narrow that set where a 
     subject whose token has a `sub` has an id, and the agent substitutes it;
   - `subject.permissionScope.<key>` in a pass whose grant does not hold the key, although ADR-0083 R18 gives a
     comparison over that key a result (`r35gaps-filter-scope-key-the-grant-lacks`);
-  - a value of item 11 of the unknown values of ADR-0098.
+  - a value of item 11 of the unknown values of ADR-0098;
+  - a value that the request carries, such as a header or a claim, and that is over a limit of ADR-0098 R20.
 - **R12** (`translate`). The answer is `DENY`, with a denial reason that names the bound, when the filter passes either
   of two bounds:
   1. Depth: the filter evaluates the children of a set deeper than level 8, where a set at the root of the tree is at
@@ -419,9 +420,9 @@ Negative:
   resource type gets an empty list until the author gives the rule a predicate, and the load names the rule (R15).
 - An M2M token without the claim `client_id` lists rows wherever the policies allow them, where legacy answers `DENY` as
   soon as a rule contributes a predicate (R8 item 7).
-- A DENY rule whose condition reads a PIP with `${resource.id}` in its `requestAttributes` makes the answer `DENY` under
-  the same algorithms, also where the rule has a predicate, and an ALLOW rule with such a condition gives no rows
-  (ADR-0098 R31, ADR-0099 R3). Legacy decides by the answer of the PIP for `null`.
+- A DENY rule whose condition reads a PIP with `${resource.id}` as a value of its `requestAttributes` makes the answer
+  `DENY` under the same algorithms, also where the rule has a predicate, and an ALLOW rule with such a condition gives
+  no rows (ADR-0098 R31, ADR-0099 R3). Legacy decides by the answer of the PIP for `null`.
 - A tree whose allowed rows are all rows gets `ALLOW` where legacy answers `USE_FILTER_CONDITION` (R8).
 - A node that can deny and whose target reads the resource makes the answer `DENY` under a `DENY_OVERRIDES` or
   `PERMIT_UNLESS_DENY` parent (R9, R5), where legacy leaves the node out and returns the predicates of its siblings. In
@@ -455,8 +456,9 @@ Negative:
   (`${...:-d}`) answer the same in both.
 - A filter with a condition that a failed value leaves unknown answers `DENY` (ADR-0098 R11), also for the rows that
   `check/resource` allows there, such as the rows with `a` equal to `y` for `subject.x == 'v' OR resource.a == 'y'`. The
-  state lasts as long as the value is failed: during an outage of its source, and on every request of a subject of the
-  type `SERVICE` for a GENERAL or FILTERED PIP (ADR-0098 R28).
+  state lasts as long as the value is failed: during an outage of its source, on every request of a subject of the type
+  `SERVICE` for a GENERAL or FILTERED PIP (ADR-0098 R28), and on every request of a subject without roles, as
+  ADR-0098 defines it, where the condition has `subject.roles` on the right of `CONTAINS ANY`.
 
 Follow-ups:
 

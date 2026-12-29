@@ -17,12 +17,11 @@ vlsi
 
 #### Related ADRs
 
-- [authz-agent-ADR-0093: Take the tenant of a decision from the verified user token, then from the request](20261029-authz-agent-adr-0093-tenant-of-a-decision.md)
+- [authz-agent-ADR-0090: Read the legacy configuration export through one strict reader](20261025-authz-agent-adr-0090-one-strict-reader-for-the-legacy-export.md)
 - [authz-agent-ADR-0097: Answer as legacy access-control, and depart from it only to narrow access or by a recorded decision](20261107-authz-agent-adr-0097-departures-from-legacy.md)
 - [authz-agent-ADR-0098: Treat a value the agent could not read as unknown, and read each value once per request](20261107-authz-agent-adr-0098-unknown-values-and-source-calls.md)
 - [authz-agent-ADR-0099: Answer check/filter with exactly the rows that a check of each row would allow](20261107-authz-agent-adr-0099-filter-as-a-check-of-each-row.md)
 - [authz-agent-ADR-0100: Reject a tenant's candidate snapshot whole when it holds a form the agent cannot evaluate](20261107-authz-agent-adr-0100-forms-the-agent-cannot-evaluate.md)
-- [authz-agent-ADR-0103: Deny every request of a tenant without a published snapshot, and keep readiness on /ready](20261112-authz-agent-adr-0103-tenant-without-a-snapshot.md)
 
 ## Context
 
@@ -56,17 +55,16 @@ The agent on `main` takes a policy with `operation: ALL` or `resourceType: ALL` 
 of the load-testing plan of 2026-03-30, which grants its roles every operation without reading its condition or its
 predicates. Issue #89 reports the wrong allow: with `a` equal to `n`, legacy answers `false` and the agent answers
 `true`. The issue also names a policy set uploaded in the regular form and marked `"type": "SIMPLIFIED"`, whose rule
-target is `true` (golden `r29structure-type-simplified-top/read-a-n`). Such a set is not a set of simplified policies,
-so ADR-0100 R17 decides its answer, and this record does not cover it.
+target is `true` (golden `r29structure-type-simplified-top/read-a-n`).
 
 ## Decision
 
 We will evaluate a simplified policy whose operation is `ALL` as a policy that names each operation of its resource
-type, with its condition and its predicates, and grant nothing to its roles without them.
+type, with its condition and its predicates, and grant nothing to its roles without them. We will evaluate every policy
+set by its targets and its conditions, whatever its `type`.
 
 ### Terms
 
-- **Candidate snapshot**: as ADR-0100 defines it.
 - **Global policy**: a simplified policy whose `component`, `resourceType`, and `operation` are all `ALL`, and that has
   no condition and no predicate in any dialect. In the export, its set has the `component` `ALL`, the targets of the set
   and of the policy are `true`, and the condition of its rule is `true`, `null`, or left out.
@@ -82,30 +80,34 @@ type, with its condition and its predicates, and grant nothing to its roles with
 - **R3** (`translate`). A global policy applies to every operation on every resource type, and allows its roles there.
   ADR-0098 R11 and ADR-0098 R23 still deny a resource that it allows, and ADR-0099 R16 decides `check/filter` for the
   operation `ALL`.
-- **R4** (`translate`). A candidate snapshot is rejected, with an error that names the policy, where a set of simplified
-  policies, as ADR-0100 defines it, has the target `true` and holds a policy that is not a global policy. The exception
-  is a set that is isolated, for example because of a blank field or a repeated `policySetId`: ADR-0100 R15 decides it.
-  A set whose target is `resourceType == 'ALL'` names a resource type like any other, and does not reject the candidate.
+- **R5** (`translate`). The `type` of a policy set changes no answer: the agent evaluates a set of the type `SIMPLIFIED`,
+  whatever its form, by its targets, its algorithms, its conditions, and its predicates, as it evaluates a set of any
+  other type. So a set with the target `true` that holds a policy other than a global policy applies to every resource
+  type, and each of its policies decides by its own target and its conditions. ADR-0100 R13 decides a set whose `type`
+  is blank, and ADR-0090 R2 one whose `type` legacy does not know.
 
 ### Justification
 
 Projects wrote their policies with `operation: ALL` against legacy, and ADR-0097 R1 requires the legacy answer (R1, R2).
 A global policy has no condition to drop, and legacy grants it (R3).
 
-The PAP of legacy refuses `resourceType: ALL` outside the global form, so there is no legacy decision to reproduce, and
-rejecting the candidate keeps the agent from inventing a meaning for the data. Legacy accepts `resourceType: " ALL "`
-and evaluates it, so the agent does the same (R4).
+Legacy evaluates a set of the type `SIMPLIFIED` as any other (`r29structure-type-simplified-top`), so the owner decided
+on 2026-12-29 that the agent does the same (R5). The PAP of legacy refuses a simplified policy with `resourceType: ALL`
+outside the global form, but it stores a set with the target `true` that is uploaded in the regular form with this type.
+Its targets and its conditions say when it applies, so nothing in it is left for the agent to guess.
 
 ### Alternatives considered
 
 - **A1. Keep the wildcard access-role fast path, which grants the roles of a policy with `operation: ALL` or
   `resourceType: ALL` unconditionally.** Rejected by R1 and R2 for `operation: ALL`: the condition and the predicates
-  are dropped, and the agent allows where legacy denies, as issue #89 shows. Rejected by R4 for `resourceType: ALL`
-  outside the global form. The translator compiles a simplified policy into the general form, where the index of the
-  evaluator selects the policies of a subject's roles, so the fast path no longer saves time. This reverses the fast
-  path of the load-testing plan of 2026-03-30.
-- **A2. Read a policy with `resourceType: ALL` and a condition as a condition on every resource type.** Rejected by R4:
-  this meaning would be the agent's own.
+  are dropped, and the agent allows where legacy denies, as issue #89 shows. Rejected by R5 for `resourceType: ALL`
+  outside the global form, for the same reason. The translator compiles a simplified policy into the general form, where
+  the index of the evaluator selects the policies of a subject's roles, so the fast path no longer saves time. This
+  reverses the fast path of the load-testing plan of 2026-03-30.
+- **A3. Reject the candidate snapshot of a tenant with a set of the type `SIMPLIFIED` that has the target `true` and
+  holds a policy other than a global policy, or isolate a set of this type that does not have the form in which the PAP
+  writes simplified policies.** Rejected by R5: legacy evaluates such a set. The first answer would stop every update of
+  the tenant for it, and the second would allow nothing by it.
 
 ## Consequences
 
@@ -114,10 +116,6 @@ Negative:
 - A policy with `operation: ALL`, roles, and a condition or a predicate denies the resources and rows that its condition
   or its predicate excludes, which the wildcard fast path allows (R1, R2). The goldens
   `oa1-operation-all-with-a-condition/read-condition-false` and `delete-condition-false` record the denial.
-- An installation whose stored policy data holds `resourceType: ALL` outside the global form, as R4 describes it, has
-  its candidate snapshot rejected at the first pull after the upgrade. The tenant then has no snapshot, so ADR-0103 R1
-  denies its requests, and the agent stays not ready under ADR-0093 R19 (R4). A candidate rejected after the agent
-  became ready leaves the tenant in the state of ADR-0100 R7, with the grants the new data revokes.
 
 Follow-ups:
 
