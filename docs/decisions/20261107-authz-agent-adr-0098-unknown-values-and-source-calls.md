@@ -109,12 +109,12 @@ it, answer 200, and read each value from its source at most once per request and
 
        | Operator | Failing operand | Exception: the other operand is |
        | --- | --- | --- |
-       | `CONTAINS` | on the left, an attribute that is `null` | a null attribute |
+       | `CONTAINS` | on the left, a null attribute | a null attribute |
        | `CONTAINS` | on the left, an attribute that is a list with `null` | a null attribute, a PIP body `null`, no roles, or two or more values that do not come from the resource |
-       | `CONTAINS ANY` | on the left, an attribute that is `null` | a null attribute |
+       | `CONTAINS ANY` | on the left, a null attribute | a null attribute |
        | `CONTAINS ANY` | on the left, an attribute that is a list with `null` | a null attribute, an empty list, or a list with `null` |
        | `CONTAINS ANY` | on the right, a PIP body `null` or no roles | `null`, no roles, or an empty list |
-       | `IN` | on the right, an attribute that is `null` or a list with `null` | `null`, no roles, or an empty list |
+       | `IN` | on the right, a null attribute, or an attribute that is a list with `null` | `null`, no roles, or an empty list |
 
        A comparison that two rows describe fails where either row makes it fail. Under an exception the comparison is
        false and the negated one is true, with two differences. `CONTAINS ANY` over two lists with `null` compares their
@@ -350,15 +350,16 @@ it, answer 200, and read each value from its source at most once per request and
   of legacy to `check/filter` for one (`r78c-rcell-bare-name-eq-bare`, `r78c-rcell-bare-name-eq-or`) fit only a PIP
   whose value legacy read.
 - **R31** (`client`, `translate`). During `check/filter` the agent does not call a GENERAL or FILTERED PIP where the
-  whole value of one of the `requestAttributes` that the call would send is a placeholder of the resource, such as
-  `${resource}` or `${resource.id}`, and the value of the PIP is unknown (item 11 of the unknown values).
-  `${resourceType}` is not a placeholder of the resource, and R20 decides a placeholder of the resource inside a longer
-  text. A call with the `httpMethod` `GET` sends no `requestAttributes`, as in legacy (`r29fields-pip-method-get`), so
-  the agent makes it. The rule covers only a call that the agent would otherwise make: R16, R20, R27, and R28 still
-  decide a PIP for which one of them rules the call out. This is not a source failure, so R13 writes no line for it and
-  R14 counts no call. Legacy calls the PIP with `null` in place of the placeholder and decides by the answer. Where the
-  call succeeds and legacy fails at no comparison over the answer, the answer is one of the values that the unknown
-  value could take, so this is a narrowing departure. R12 item 10 names the cases in which the agent allows more.
+  whole value of one of the `requestAttributes` that the call would send, a string in a nested object included (R20), is
+  a placeholder of the resource, such as `${resource}` or `${resource.id}`, and the value of the PIP is unknown (item 11
+  of the unknown values). `${resourceType}` is not a placeholder of the resource, and the agent makes the call where a
+  placeholder of the resource stands only inside a longer text or a list, which R20 decides. A call with the
+  `httpMethod` `GET` sends no `requestAttributes`, as in legacy (`r29fields-pip-method-get`), so the agent makes it. The
+  rule covers only a call that the agent would otherwise make: R16, R20, R27, and R28 still decide a PIP for which one
+  of them rules the call out. This is not a source failure, so R13 writes no line for it and R14 counts no call. Legacy
+  calls the PIP with `null` in place of the placeholder and decides by the answer. Where the call succeeds and legacy
+  fails at no comparison over the answer, the answer is one of the values that the unknown value could take, so this is
+  a narrowing departure. R12 item 10 names the cases in which the agent allows more.
 - **R30** (`translate`). A subject has the type `SERVICE` when the token that gives the subject is an M2M token under
   ADR-0092 R6, ADR-0092 R7, or ADR-0092 R21, or an identity-provider token whose claim `level` has the value `external`,
   compared without regard to case. The exception is a request with `Authorization-Type: anonymous`, without
@@ -432,7 +433,10 @@ it, answer 200, and read each value from its source at most once per request and
   not declare (`r35gaps-request-attribute-undeclared`). A placeholder of the subject or of the resource inside a longer
   text, such as `id-${resource.id}`, is not such a value and reads none, in `check/filter` too: the agent sends the text
   as written. Legacy does so for the subject (`r37open-ra-id-in-text`, `r37open-ra-permissions-in-text`,
-  `r36gaps-ra-undeclared-inside-a-text`), and for the resource it is an inference from these goldens.
+  `r36gaps-ra-undeclared-inside-a-text`), and for the resource it is an inference from these goldens. The agent reads a
+  string at any depth of nested objects in `requestAttributes` as it reads a string at the top level, and that legacy
+  does so is an inference. A list goes as written, with the placeholders in it (`r35gaps-request-attribute-list`,
+  `r36gaps-ra-list-resource-placeholder`).
 
   Both causes of a source failure through `requestAttributes` cover only a call that sends them, which a call with the
   `httpMethod` `GET` does not, and not a PIP that R27 or R28 leaves uncalled for the subject.
@@ -528,16 +532,18 @@ inapplicable and open access that legacy denies, so the owner decided on 2026-11
 (`o44-cell-null-contains-c0-deny`, `o44-cell-null-contains-any-c0-deny`, `q15-null-on-the-right-of-in-in-a-deny-rule`)
 or `[null]` (`q19-null-element-in-an-attribute-list-in-a-deny-rule`, `v17-in-000`, `v17-contains-002`,
 `v17-contains-any-003`), also beside another `[null]` under `CONTAINS` and `IN` but not under `CONTAINS ANY`
-(`v16-contains-053`, `v16-not-in-001`, `v16-not-contains-any-005`), and at a PIP body `null` on the right of `CONTAINS
-ANY` (`q15-null-body-on-the-right-of-contains-any-in-a-deny-rule`). An attribute `null` on both sides fails under none
-of the operators (`v17-contains-002`, `v17-contains-any-003`, `v17-in-000`), and neither does a `subject.serviceAccount`
-that is `null` on the right of `CONTAINS` or on the left of `IN` (`p15-contains-res-path-subj-serviceaccount`,
-`p15-not-contains-res-path-subj-serviceaccount`, `p15-in-subj-serviceaccount-res-path`). Every other answer of the table
-is an inference, such as the failure at a list with a `null` beside other elements, the failure with no roles on the
-right, and the failure under `CONTAINS` of an attribute with a `null` element beside an empty list, where the golden has
-a PIP list `[null]` (`g16-contains-049`). Under `IS NOT SUBSET` legacy compares a list `[null]` as any other
-(`v16-is-not-subset-003`). By inference it does so under `IS SUBSET` and for a list with other elements too, so these
-operators are not in the list.
+(`v16-contains-053`, `v16-not-in-001`, `v16-not-contains-any-005`), and at a PIP body `null` on the right of
+`CONTAINS ANY` (`q15-null-body-on-the-right-of-contains-any-in-a-deny-rule`). An attribute `null` on both sides fails
+under none of the operators (`v17-contains-002`, `v17-contains-any-003`, `v17-in-000`), and neither does a
+`subject.serviceAccount` that is `null` on the right of `CONTAINS` or on the left of `IN`
+(`p15-contains-res-path-subj-serviceaccount`, `p15-not-contains-res-path-subj-serviceaccount`,
+`p15-in-subj-serviceaccount-res-path`). Every other answer of the table is an inference, such as the failure at a list
+with a `null` beside other elements, the failure with no roles on the right, and the failure under `CONTAINS` of an
+attribute with a `null` element beside an empty list, where the golden has a PIP list `[null]` (`g16-contains-049`). No
+golden can record some of them, because the grammar of legacy refuses the condition: `subject.serviceAccount` on the
+left of `CONTAINS` and `CONTAINS ANY` and on the right of `IN` and `CONTAINS ANY`, and `subject.roles` on the right of
+`CONTAINS`. Under `IS NOT SUBSET` legacy compares a list `[null]` as any other (`v16-is-not-subset-003`). By inference
+it does so under `IS SUBSET` and for a list with other elements too, so these operators are not in the list.
 
 Legacy throws on a read of the permission scope before any `iterate` has loaded it, and in a target the exception makes
 the node not applicable, as the golden `r14-scope-outside-iterate-in-a-rule-target-deny` and its neighbors record.

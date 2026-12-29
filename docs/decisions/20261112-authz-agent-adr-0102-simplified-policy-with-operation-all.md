@@ -80,21 +80,31 @@ set by its targets and its conditions, whatever its `type`.
 - **R3** (`translate`). A global policy applies to every operation on every resource type, and allows its roles there.
   ADR-0098 R11 and ADR-0098 R23 still deny a resource that it allows, and ADR-0099 R16 decides `check/filter` for the
   operation `ALL`.
-- **R5** (`translate`). The `type` of a policy set changes no answer: the agent evaluates a set of the type `SIMPLIFIED`,
-  whatever its form, by its targets, its algorithms, its conditions, and its predicates, as it evaluates a set of any
-  other type. So a set with the target `true` that holds a policy other than a global policy applies to every resource
-  type, and each of its policies decides by its own target and its conditions. ADR-0100 R13 decides a set whose `type`
-  is blank, and ADR-0090 R2 one whose `type` legacy does not know.
+- **R5** (`translate`). The `type` of a policy set changes no answer: the agent evaluates a set of the type
+  `SIMPLIFIED`, whatever its form, by its targets, its algorithms, its conditions, and its predicates, as it evaluates a
+  set of any other type. So a set with the target `true` that holds a policy other than a global policy applies to every
+  resource type, and each of its policies decides by its own target and its conditions. A nested set of the status DRAFT
+  in a set of the type `SIMPLIFIED` counts on every check route and in `check/filter`. Legacy counts it in
+  `check/resource` and `check/filter` (`op69-simplified-nested-draft`) and leaves it out of a bulk check
+  (`check-resource-bulk-v1-outcome/regular/rp67-010/after-q0`), so a bulk check of the agent can allow an item that
+  legacy denies, and this departure allows more under ADR-0097 R5. ADR-0100 R13 decides a set whose `type` is blank, and
+  ADR-0090 R2 one whose `type` legacy does not know.
 
 ### Justification
 
 Projects wrote their policies with `operation: ALL` against legacy, and ADR-0097 R1 requires the legacy answer (R1, R2).
 A global policy has no condition to drop, and legacy grants it (R3).
 
-Legacy evaluates a set of the type `SIMPLIFIED` as any other (`r29structure-type-simplified-top`), so the owner decided
-on 2026-12-29 that the agent does the same (R5). The PAP of legacy refuses a simplified policy with `resourceType: ALL`
-outside the global form, but it stores a set with the target `true` that is uploaded in the regular form with this type.
-Its targets and its conditions say when it applies, so nothing in it is left for the agent to guess.
+Legacy evaluates a set of the type `SIMPLIFIED` as any other outside a bulk check (`r29structure-type-simplified-top`),
+so the owner decided on 2026-12-29 that the agent does the same (R5). The PAP of legacy refuses a simplified policy with
+`resourceType: ALL` outside the global form, but it stores a set with the target `true` that is uploaded in the regular
+form with this type. Its targets and its conditions say when it applies, so nothing in it is left for the agent to
+guess.
+
+A bulk check of legacy leaves out a nested set of the status DRAFT
+(`check-resource-bulk-v1-outcome/regular/rp67-010/after-q0`) and counts an ACTIVE one
+(`check-resource-bulk-v1-outcome/regular/f72-nested-bulk/bulk`). That the status is the cause is an inference from the
+two. The agent does not reproduce the difference, so that a bulk check and `check/resource` agree on an item (R5).
 
 ### Alternatives considered
 
@@ -116,6 +126,8 @@ Negative:
 - A policy with `operation: ALL`, roles, and a condition or a predicate denies the resources and rows that its condition
   or its predicate excludes, which the wildcard fast path allows (R1, R2). The goldens
   `oa1-operation-all-with-a-condition/read-condition-false` and `delete-condition-false` record the denial.
+- A bulk check can allow an item that legacy denies, where a set of the type `SIMPLIFIED` holds a nested set of the
+  status DRAFT (R5).
 
 Follow-ups:
 
