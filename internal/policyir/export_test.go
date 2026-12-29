@@ -585,6 +585,10 @@ func TestFromRegularReadsThePIPsOfANameOnceOnlyWhenTheyAreEqual(t *testing.T) {
 			defaultValue(`{"a": 2}`), identical},
 		{"no pipType and GENERAL", `{"name": "subject.x", "url": "http://pip", "tenantId": "t"}`,
 			`{"name": "subject.x", "pipType": "GENERAL", "url": "http://pip", "tenantId": "t"}`, identical},
+		{"an empty pipType and GENERAL", `{"name": "subject.x", "pipType": "", "url": "http://pip", "tenantId": "t"}`,
+			`{"name": "subject.x", "pipType": "GENERAL", "url": "http://pip", "tenantId": "t"}`, identical},
+		{"a null pipType and GENERAL", `{"name": "subject.x", "pipType": null, "url": "http://pip", "tenantId": "t"}`,
+			`{"name": "subject.x", "pipType": "GENERAL", "url": "http://pip", "tenantId": "t"}`, identical},
 		{"nested default values 1 and 1.0", defaultValue(`{"n": [1]}`), defaultValue(`{"n": [1.0]}`), isolated},
 	}
 	for _, tc := range cases {
