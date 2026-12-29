@@ -439,6 +439,31 @@ func (s *store) assignPermissions(ctx context.Context, tenant string, req model.
 			afterPIPsMap[res.Changed[i].Name] = effectivePIPType(&res.Changed[i])
 		}
 		refused := validate.PIPs(tenant, res.Changed, afterPIPsMap)
+		if len(res.Changed) > 0 {
+			changedByName := make(map[string]model.PIP, len(res.Changed))
+			skip := make(map[string]struct{}, len(res.Changed))
+			for i := range res.Changed {
+				changedByName[res.Changed[i].Name] = res.Changed[i]
+				skip[res.Changed[i].Name] = struct{}{}
+			}
+			afterPIPs := make([]model.PIP, 0, len(decodedPIPs)+len(res.Changed))
+			seenAfter := make(map[string]struct{}, len(decodedPIPs)+len(res.Changed))
+			for i := range decodedPIPs {
+				name := decodedPIPs[i].Name
+				if repl, ok := changedByName[name]; ok {
+					afterPIPs = append(afterPIPs, repl)
+				} else {
+					afterPIPs = append(afterPIPs, decodedPIPs[i])
+				}
+				seenAfter[name] = struct{}{}
+			}
+			for i := range res.Changed {
+				if _, ok := seenAfter[res.Changed[i].Name]; !ok {
+					afterPIPs = append(afterPIPs, res.Changed[i])
+				}
+			}
+			refused = append(refused, validate.PIPDependencies(decodedPIPs, afterPIPs, skip)...)
+		}
 
 		deltaElem := int64(0)
 		if res.CreatedSubjectPerms {
@@ -531,7 +556,18 @@ func (s *store) assignPermissions(ctx context.Context, tenant string, req model.
 		}
 
 		// Step 8: bounded canonicalization of res.Changed.
-		remainingBuf := bufCap
+		// Bound buffered canonical documents by the monotonic measurement
+		// budget (bufCap - unchangedPIPsBytes) so valid grow-then-shrink
+		// multi-PIP writes and verbatim \b/\f/U+2028/U+2029/trailing-zero
+		// writes never trip anyPIPExceeded, while measurement overflows stop
+		// buffering early and guarantee an R12 refusal.
+		unchangedPIPsBytes := oldPIPsUsage.Bytes
+		for i := range res.Changed {
+			if oldRow, ok := rawByName[res.Changed[i].Name]; ok {
+				unchangedPIPsBytes -= oldRow.size
+			}
+		}
+		remainingMeasBuf := bufCap - unchangedPIPsBytes
 		anyPIPExceeded := false
 		changedDocs := make([][]byte, len(res.Changed))
 		changedByName := make(map[string][]byte, len(res.Changed))
@@ -544,33 +580,28 @@ func (s *store) assignPermissions(ctx context.Context, tenant string, req model.
 				return fmt.Errorf("encoding the PIP declaration %q: %w", p.Name, err)
 			}
 			var outDoc []byte
-			var totalBytes int64
+			var measBytes int64
 			var exceeded bool
-			if !anyPIPExceeded && remainingBuf > 0 {
-				outDoc, totalBytes, exceeded, err = model.CanonicalBounded(rawEnc, remainingBuf)
+			if !anyPIPExceeded && remainingMeasBuf > 0 {
+				outDoc, _, measBytes, exceeded, err = model.CanonicalBoundedMeasured(rawEnc, remainingMeasBuf)
 			} else {
-				outDoc, totalBytes, exceeded, err = model.CanonicalBounded(rawEnc, -1)
+				outDoc, _, measBytes, exceeded, err = model.CanonicalBoundedMeasured(rawEnc, -1)
 			}
 			if err != nil {
 				return fmt.Errorf("canonicalizing the PIP declaration %q: %w", p.Name, err)
 			}
-			var docSize int64
+			docSize := measBytes
 			if exceeded {
 				if !anyPIPExceeded {
 					clear(changedDocs)
 					clear(changedByName)
 				}
 				anyPIPExceeded = true
-				remainingBuf = 0
-				docSize = totalBytes
+				remainingMeasBuf = 0
 			} else {
 				changedDocs[i] = outDoc
 				changedByName[p.Name] = outDoc
-				remainingBuf -= totalBytes
-				docSize, err = model.MeasurementBytes(outDoc)
-				if err != nil {
-					return fmt.Errorf("measuring the PIP declaration %q: %w", p.Name, err)
-				}
+				remainingMeasBuf -= measBytes
 			}
 			if oldRow, existed := rawByName[p.Name]; existed {
 				changedBytesDelta += docSize - oldRow.size
@@ -588,6 +619,9 @@ func (s *store) assignPermissions(ctx context.Context, tenant string, req model.
 		refused = append(refused, validate.CheckLimits(beforeTenant, afterTenant, beforeTotalCheck, afterTotalCheck, s.limits, false)...)
 
 		if anyPIPExceeded {
+			if s.onAssignPIPExceeded != nil {
+				s.onAssignPIPExceeded()
+			}
 			v3Errs, err := checkBoundedMergedV3PIPs(ctx, tx, tenant, res.AfterTenantV3Bytes, res.AfterTenantV3Count, s.limits)
 			if err != nil {
 				return err

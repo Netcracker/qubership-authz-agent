@@ -49,11 +49,9 @@ var (
 // error it finds in the body, never both.
 //
 // A member matches only by exact case-sensitive JSON name; unknown members,
-// tenantId, and case-only mismatches such as Target or Status are dropped
-// (ADR-0112 R6). Member types are checked strictly without scalar conversion.
-// Every Unicode white-space character other than ASCII space is replaced by
-// ASCII space in string values (including string values inside
-// customPredicate.params), except in policySetId, policyId, and ruleId.
+// tenantId, externalId, and case-only mismatches such as Target or Status are
+// dropped (ADR-0112 R6). Member types are checked strictly without scalar
+// conversion, and string values keep their white space verbatim.
 //
 // Defaults when a member is absent or null:
 //   - policySetId, policyId, and ruleId receive a random lowercase UUID v4;
@@ -68,7 +66,10 @@ var (
 //     become "true", and ruleType becomes DEFAULT;
 //   - effect on a rule is required (ALLOW, DENY, NOT_APPLICABLE, or USE_FILTER_CONDITION).
 //
-// ReadPolicySets checks format only (ADR-0112 R7) and does not refuse
+// ReadPolicySets checks format only (ADR-0112 R7), including rejecting the
+// unsupported operation operand in rule condition expressions up to
+// [MaxExprCharsForSizing] (65536) runes at any nesting depth (while policy and
+// rule target expressions continue to support operation). It does not refuse
 // duplicate IDs; duplicate ID checks run in the store transaction after the
 // ADR-0112 R17 exemption is decided.
 func ReadPolicySets(body []byte) ([]PolicySet, []Error) {
@@ -184,18 +185,18 @@ func readPolicySet(raw json.RawMessage, s *PolicySet, record int, parentElement,
 
 	s.PolicySetID = readOptionalUUID(members, "policySetId", &e, usedIDs)
 	if name, ok := member(members, "name", &e, asString); ok {
-		s.Name = normalizeWhitespace(name)
+		s.Name = name
 	}
 	s.Type = readEnumOrDefault(members, "type", typeDefault, validSetTypes, &e)
 	if domain, ok := member(members, "domain", &e, asString); ok {
-		s.Domain = normalizeWhitespace(domain)
+		d := domain
+		s.Domain = &d
 	}
-	s.Component = normalizeStringPtr(pointer(members, "component", &e, asString))
+	s.Component = pointer(members, "component", &e, asString)
 	s.Status = readEnumOrDefault(members, "status", "", validStatuses, &e)
 	s.Target = readExprOrDefaultTrue(members, "target", &e)
 	s.CombiningAlgorithm = readEnumOrDefault(members, "combiningAlgorithm", denyUnlessPermit, validAlgs, &e)
-	s.ExternalID = normalizeStringPtr(pointer(members, "externalId", &e, asString))
-	s.Description = normalizeStringPtr(pointer(members, "description", &e, asString))
+	s.Description = pointer(members, "description", &e, asString)
 	s.Deprecated = pointer(members, "deprecated", &e, asBool)
 
 	if iterRaw, ok := members["iterate"]; ok && !isNull(iterRaw) {
@@ -229,10 +230,10 @@ func readIterate(raw json.RawMessage, e *recordErrors) *Iterate {
 	var it Iterate
 	var nested recordErrors
 	if f, ok := member(members, "foreach", &nested, asString); ok {
-		it.Foreach = normalizeWhitespace(f)
+		it.Foreach = f
 	}
 	if alg, ok := member(members, "combiningAlgorithm", &nested, asString); ok {
-		it.CombiningAlgorithm = normalizeWhitespace(alg)
+		it.CombiningAlgorithm = alg
 	}
 	for _, msg := range nested.texts {
 		e.add("iterate.%s", msg)
@@ -260,11 +261,11 @@ func readPolicy(raw json.RawMessage, p *Policy, record int, parentElement, pathP
 
 	p.PolicyID = readOptionalUUID(members, "policyId", &e, usedIDs)
 	if name, ok := member(members, "name", &e, asString); ok {
-		p.Name = normalizeWhitespace(name)
+		p.Name = name
 	}
 	p.Target = readExprOrDefaultTrue(members, "target", &e)
 	p.CombiningAlgorithm = readEnumOrDefault(members, "combiningAlgorithm", denyUnlessPermit, validAlgs, &e)
-	p.Description = normalizeStringPtr(pointer(members, "description", &e, asString))
+	p.Description = pointer(members, "description", &e, asString)
 	p.Deprecated = pointer(members, "deprecated", &e, asBool)
 
 	rulesRaw, hasRules := readObjectArray(members, "rules", &e)
@@ -297,10 +298,13 @@ func readRule(raw json.RawMessage, r *Rule, record int, parentElement, pathPrefi
 	e := recordErrors{record: record, element: elem}
 
 	r.RuleID = readOptionalUUID(members, "ruleId", &e, usedIDs)
-	r.Name = normalizeStringPtr(pointer(members, "name", &e, asString))
+	r.Name = pointer(members, "name", &e, asString)
 	r.RuleType = readEnumOrDefault(members, "ruleType", ruleTypeDefault, validRuleType, &e)
 	r.Target = readExprOrDefaultTrue(members, "target", &e)
 	r.Condition = readExprOrDefaultTrue(members, "condition", &e)
+	if r.Condition != nil && conditionUsesOperationOperand(trimBlanks(*r.Condition)) {
+		e.add("operation is not supported in condition")
+	}
 	if eff, ok := member(members, "effect", &e, asString); ok {
 		if !slices.Contains(validEffects, eff) {
 			e.add("effect %q must be one of %s", eff, strings.Join(validEffects, ", "))
@@ -310,11 +314,11 @@ func readRule(raw json.RawMessage, r *Rule, record int, parentElement, pathPrefi
 	} else if effRaw, present := members["effect"]; !present || isNull(effRaw) {
 		e.add("effect is required")
 	}
-	r.RSQLPredicate = normalizeStringPtr(pointer(members, "rsqlPredicate", &e, asString))
-	r.SQLPredicate = normalizeStringPtr(pointer(members, "sqlPredicate", &e, asString))
-	r.MongoDBPredicate = normalizeStringPtr(pointer(members, "mongodbPredicate", &e, asString))
-	r.Predicate = normalizeStringPtr(pointer(members, "predicate", &e, asString))
-	r.Description = normalizeStringPtr(pointer(members, "description", &e, asString))
+	r.RSQLPredicate = pointer(members, "rsqlPredicate", &e, asString)
+	r.SQLPredicate = pointer(members, "sqlPredicate", &e, asString)
+	r.MongoDBPredicate = pointer(members, "mongodbPredicate", &e, asString)
+	r.Predicate = pointer(members, "predicate", &e, asString)
+	r.Description = pointer(members, "description", &e, asString)
 	r.Deprecated = pointer(members, "deprecated", &e, asBool)
 
 	if cpRaw, ok := members["customPredicate"]; ok && !isNull(cpRaw) {
@@ -332,7 +336,7 @@ func readCustomPredicate(raw json.RawMessage, e *recordErrors) *CustomPredicate 
 	var cp CustomPredicate
 	var nested recordErrors
 	if pred, ok := member(members, "predicate", &nested, asString); ok {
-		cp.Predicate = normalizeWhitespace(pred)
+		cp.Predicate = pred
 	}
 	for _, msg := range nested.texts {
 		e.add("customPredicate.%s", msg)
@@ -341,7 +345,7 @@ func readCustomPredicate(raw json.RawMessage, e *recordErrors) *CustomPredicate 
 		if !decodesObject(paramsRaw) {
 			e.add("customPredicate.params must be a JSON object")
 		} else {
-			cp.Params = normalizeJSONStrings(paramsRaw)
+			cp.Params = compactJSON(paramsRaw)
 		}
 	}
 	return &cp
@@ -400,8 +404,7 @@ func readExprOrDefaultTrue(members map[string]json.RawMessage, key string, e *re
 	if !ok {
 		return nil
 	}
-	norm := normalizeWhitespace(v)
-	return &norm
+	return &v
 }
 
 func readObjectArray(members map[string]json.RawMessage, key string, e *recordErrors) ([]json.RawMessage, bool) {
@@ -428,7 +431,7 @@ func ClonePolicySet(s *PolicySet) PolicySet {
 		PolicySetID:        s.PolicySetID,
 		Name:               s.Name,
 		Type:               s.Type,
-		Domain:             s.Domain,
+		Domain:             cloneStringPtr(s.Domain),
 		Component:          cloneStringPtr(s.Component),
 		Status:             s.Status,
 		Target:             cloneStringPtr(s.Target),
@@ -734,11 +737,12 @@ func FindStoredSimplifiedSetIDs(incoming, stored []PolicySet) []Error {
 // policies or child policy sets. It returns the policy set or every format
 // error it finds, never both.
 //
-// Member lookup, whitespace normalization, and defaults match [ReadPolicySets],
-// except that:
+// Member lookup, verbatim string preservation (no whitespace normalization),
+// and defaults match [ReadPolicySets], except that:
 //   - status defaults to ACTIVE when absent or null;
 //   - type SIMPLIFIED is refused;
 //   - non-empty domain must satisfy [ValidDomain] verbatim;
+//   - externalId is read and stored (whereas [ReadPolicySets] ignores it);
 //   - non-empty policies or policySets arrays are refused without decoding
 //     their elements; empty arrays [] are preserved while absent or null leaves
 //     the slice nil.
@@ -754,25 +758,26 @@ func ReadPolicySetObject(body []byte) (PolicySet, []Error) {
 	var s PolicySet
 	s.PolicySetID = readOptionalUUID(members, "policySetId", &e, usedIDs)
 	if name, ok := member(members, "name", &e, asString); ok {
-		s.Name = normalizeWhitespace(name)
+		s.Name = name
 	}
 	s.Type = readEnumOrDefault(members, "type", typeDefault, validSetTypes, &e)
 	if s.Type == typeSimplified {
 		e.add("a SIMPLIFIED policy set is changed only through domainPolicies")
 	}
-	if domain, ok := member(members, "domain", &e, asString); ok && domain != "" {
-		if !ValidDomain(domain) {
+	if domain, ok := member(members, "domain", &e, asString); ok {
+		if domain != "" && !ValidDomain(domain) {
 			e.add("domain must be 1 to %d bytes of UTF-8 with no control characters or slashes, and not \".\" or \"..\"", MaxDomainBytes)
 		} else {
-			s.Domain = domain
+			d := domain
+			s.Domain = &d
 		}
 	}
-	s.Component = normalizeStringPtr(pointer(members, "component", &e, asString))
+	s.Component = pointer(members, "component", &e, asString)
 	s.Status = readEnumOrDefault(members, "status", statusActive, validStatuses, &e)
 	s.Target = readExprOrDefaultTrue(members, "target", &e)
 	s.CombiningAlgorithm = readEnumOrDefault(members, "combiningAlgorithm", denyUnlessPermit, validAlgs, &e)
-	s.ExternalID = normalizeStringPtr(pointer(members, "externalId", &e, asString))
-	s.Description = normalizeStringPtr(pointer(members, "description", &e, asString))
+	s.ExternalID = pointer(members, "externalId", &e, asString)
+	s.Description = pointer(members, "description", &e, asString)
 	s.Deprecated = pointer(members, "deprecated", &e, asBool)
 
 	if iterRaw, ok := members["iterate"]; ok && !isNull(iterRaw) {
@@ -835,16 +840,15 @@ func ReadPolicySetPatch(body []byte, targetID string) (PolicySetPatch, []Error) 
 	e := recordErrors{record: -1, element: targetID}
 	var p PolicySetPatch
 	if name, ok := member(members, "name", &e, asString); ok {
-		if norm := normalizeWhitespace(name); norm != "" {
-			p.Name = norm
+		if name != "" {
+			p.Name = name
 		}
 	}
 	if tgt, ok := member(members, "target", &e, asString); ok {
-		norm := normalizeWhitespace(tgt)
-		if strings.TrimSpace(norm) == "" {
+		if strings.TrimSpace(tgt) == "" {
 			e.add("target must not be blank")
 		} else {
-			p.Target = norm
+			p.Target = tgt
 		}
 	}
 	p.Status = readEnumOrDefault(members, "status", "", validStatuses, &e)

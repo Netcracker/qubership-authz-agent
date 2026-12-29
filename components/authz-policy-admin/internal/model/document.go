@@ -41,7 +41,7 @@ type PolicySet struct {
 	PolicySetID        string      `json:"policySetId"`
 	Name               string      `json:"name"`
 	Type               string      `json:"type"`
-	Domain             string      `json:"domain"`
+	Domain             *string     `json:"domain"`
 	Component          *string     `json:"component"`
 	Status             string      `json:"status"`
 	Target             *string     `json:"target"`
@@ -54,6 +54,22 @@ type PolicySet struct {
 	Deprecated         *bool       `json:"deprecated"`
 
 	Unknown map[string]json.RawMessage `json:"-"`
+}
+
+// PolicySetDomain returns the domain string of s, or "" when s or s.Domain is
+// nil.
+func PolicySetDomain(s *PolicySet) string {
+	if s == nil {
+		return ""
+	}
+	return derefString(s.Domain)
+}
+
+func derefString(p *string) string {
+	if p == nil {
+		return ""
+	}
+	return *p
 }
 
 // Iterate is the iterate object of a policy set.
@@ -717,17 +733,44 @@ func Canonical(raw []byte) ([]byte, error) {
 // buffering output or expanding numbers. When maxBytes is zero, buffering is
 // unbounded.
 func CanonicalBounded(raw []byte, maxBytes int64) (out []byte, totalBytes int64, exceeded bool, err error) {
+	out, totalBytes, _, exceeded, err = CanonicalBoundedDual(raw, maxBytes, 0)
+	return out, totalBytes, exceeded, err
+}
+
+// CanonicalBoundedMeasured canonicalizes raw like [Canonical] while bounding
+// buffered output by maxMeasBytes, the exact [MeasurementBytes] length of the
+// canonicalized JSON document. When maxMeasBytes is positive and measBytes
+// exceeds maxMeasBytes, it stops buffering output bytes, sets exceeded to true,
+// and continues counting exact canonical totalBytes and measBytes without
+// buffering canonical output or expanding numbers. When maxMeasBytes is
+// negative, it buffers nothing and counts only; when zero, buffering is
+// unbounded.
+func CanonicalBoundedMeasured(raw []byte, maxMeasBytes int64) (out []byte, totalBytes, measBytes int64, exceeded bool, err error) {
+	return CanonicalBoundedDual(raw, 0, maxMeasBytes)
+}
+
+// CanonicalBoundedDual canonicalizes raw like [Canonical] while independently
+// bounding buffered output by maxEncBytes (Go-encoded canonical length) and
+// maxMeasBytes (exact [MeasurementBytes] length). A positive limit bounds that
+// dimension, zero leaves it unbounded, and a negative value buffers nothing
+// and counts both dimensions without buffering canonical output or expanding
+// numbers.
+func CanonicalBoundedDual(raw []byte, maxEncBytes, maxMeasBytes int64) (out []byte, totalBytes, measBytes int64, exceeded bool, err error) {
 	if !json.Valid(raw) {
-		return nil, 0, false, fmt.Errorf("invalid JSON")
+		return nil, 0, 0, false, fmt.Errorf("invalid JSON")
 	}
-	w := boundedWriter{maxBytes: maxBytes, exceeded: maxBytes < 0}
+	w := boundedWriter{
+		maxBytes:     maxEncBytes,
+		maxMeasBytes: maxMeasBytes,
+		exceeded:     maxEncBytes < 0 || maxMeasBytes < 0,
+	}
 	if err := canonicalizeValue(raw, &w); err != nil {
-		return nil, 0, false, err
+		return nil, 0, 0, false, err
 	}
 	if w.exceeded {
-		return nil, w.total, true, nil
+		return nil, w.total, w.measTotal, true, nil
 	}
-	return w.buf.Bytes(), w.total, false, nil
+	return w.buf.Bytes(), w.total, w.measTotal, false, nil
 }
 
 // CanonicalEquals reports whether the canonical JSON form of raw equals target
@@ -745,17 +788,25 @@ func CanonicalEquals(raw, target []byte) (bool, error) {
 
 type canonicalWriter interface {
 	writeByte(b byte)
-	writeBytes(p []byte)
+	writeEncodedString(enc []byte, measLen int64)
 	writeString(s string)
-	canSkipNumber(n int) bool
-	addSkippedBytes(n int)
+	writeNumber(numText string, measLen int64)
+	canSkipNumber(encodedLen, measLen int) bool
+	addSkippedNumber(encodedLen, measLen int)
 }
 
 type boundedWriter struct {
-	buf      bytes.Buffer
-	maxBytes int64
-	total    int64
-	exceeded bool
+	buf          bytes.Buffer
+	maxBytes     int64
+	maxMeasBytes int64
+	total        int64
+	measTotal    int64
+	exceeded     bool
+}
+
+func (w *boundedWriter) limitExceeded() bool {
+	return (w.maxBytes > 0 && w.total > w.maxBytes) ||
+		(w.maxMeasBytes > 0 && w.measTotal > w.maxMeasBytes)
 }
 
 func (w *boundedWriter) markExceeded() {
@@ -767,7 +818,8 @@ func (w *boundedWriter) markExceeded() {
 
 func (w *boundedWriter) writeByte(b byte) {
 	w.total++
-	if w.maxBytes > 0 && w.total > w.maxBytes {
+	w.measTotal++
+	if w.limitExceeded() {
 		w.markExceeded()
 		return
 	}
@@ -776,20 +828,22 @@ func (w *boundedWriter) writeByte(b byte) {
 	}
 }
 
-func (w *boundedWriter) writeBytes(p []byte) {
-	w.total += int64(len(p))
-	if w.maxBytes > 0 && w.total > w.maxBytes {
+func (w *boundedWriter) writeEncodedString(enc []byte, measLen int64) {
+	w.total += int64(len(enc))
+	w.measTotal += measLen
+	if w.limitExceeded() {
 		w.markExceeded()
 		return
 	}
 	if !w.exceeded {
-		w.buf.Write(p)
+		w.buf.Write(enc)
 	}
 }
 
 func (w *boundedWriter) writeString(s string) {
 	w.total += int64(len(s))
-	if w.maxBytes > 0 && w.total > w.maxBytes {
+	w.measTotal += int64(len(s))
+	if w.limitExceeded() {
 		w.markExceeded()
 		return
 	}
@@ -798,12 +852,27 @@ func (w *boundedWriter) writeString(s string) {
 	}
 }
 
-func (w *boundedWriter) canSkipNumber(n int) bool {
-	return w.exceeded || (w.maxBytes > 0 && w.total+int64(n) > w.maxBytes)
+func (w *boundedWriter) writeNumber(numText string, measLen int64) {
+	w.total += int64(len(numText))
+	w.measTotal += measLen
+	if w.limitExceeded() {
+		w.markExceeded()
+		return
+	}
+	if !w.exceeded {
+		w.buf.WriteString(numText)
+	}
 }
 
-func (w *boundedWriter) addSkippedBytes(n int) {
-	w.total += int64(n)
+func (w *boundedWriter) canSkipNumber(encodedLen, measLen int) bool {
+	return w.exceeded ||
+		(w.maxBytes > 0 && w.total+int64(encodedLen) > w.maxBytes) ||
+		(w.maxMeasBytes > 0 && w.measTotal+int64(measLen) > w.maxMeasBytes)
+}
+
+func (w *boundedWriter) addSkippedNumber(encodedLen, measLen int) {
+	w.total += int64(encodedLen)
+	w.measTotal += int64(measLen)
 	w.markExceeded()
 }
 
@@ -824,7 +893,7 @@ func (w *matchWriter) writeByte(b byte) {
 	w.pos++
 }
 
-func (w *matchWriter) writeBytes(p []byte) {
+func (w *matchWriter) writeEncodedString(p []byte, _ int64) {
 	if !w.matched {
 		return
 	}
@@ -846,11 +915,15 @@ func (w *matchWriter) writeString(s string) {
 	w.pos += len(s)
 }
 
-func (w *matchWriter) canSkipNumber(int) bool {
+func (w *matchWriter) writeNumber(s string, _ int64) {
+	w.writeString(s)
+}
+
+func (w *matchWriter) canSkipNumber(int, int) bool {
 	return !w.matched
 }
 
-func (w *matchWriter) addSkippedBytes(int) {}
+func (w *matchWriter) addSkippedNumber(int, int) {}
 
 type jsonMemberSpan struct {
 	key      string
@@ -951,7 +1024,7 @@ func canonicalizeValue(raw []byte, w canonicalWriter) error {
 			if err != nil {
 				return err
 			}
-			w.writeBytes(keyBytes)
+			w.writeEncodedString(keyBytes, measurementStringLen(sp.key))
 			w.writeByte(':')
 			if err := canonicalizeValue(val[sp.valStart:sp.valEnd], w); err != nil {
 				return err
@@ -991,7 +1064,7 @@ func canonicalizeValue(raw []byte, w canonicalWriter) error {
 		if err != nil {
 			return err
 		}
-		w.writeBytes(enc)
+		w.writeEncodedString(enc, measurementStringLen(s))
 		return nil
 	case 't':
 		w.writeString("true")
@@ -1004,12 +1077,12 @@ func canonicalizeValue(raw []byte, w canonicalWriter) error {
 		return nil
 	default:
 		numStr := string(val)
-		if n, ok := numericLength(numStr); ok {
-			if w.canSkipNumber(n) {
-				w.addSkippedBytes(n)
+		if n, mLen, ok := numericAndMeasurementLengths(numStr); ok {
+			if w.canSkipNumber(n, mLen) {
+				w.addSkippedNumber(n, mLen)
 				return nil
 			}
-			w.writeString(NumericText(numStr))
+			w.writeNumber(NumericText(numStr), int64(mLen))
 			return nil
 		}
 		w.writeString(numStr)

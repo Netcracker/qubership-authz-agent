@@ -16,6 +16,8 @@ package validate
 
 import (
 	"encoding/json"
+	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -48,7 +50,7 @@ func TestPIPs_AcceptsValidDeclarations(t *testing.T) {
 			HTTPMethod: strPtr("POST"),
 			Headers:    json.RawMessage(`"X-One, X-Two"`),
 			RequestAttributes: json.RawMessage(
-				`{"u":"${subject.id}","n":"${subject.name}","ty":"${subject.type}","sa":"${subject.serviceAccount}","r0":"${subject.roles}","sc":"${subject.scopes}","pm":"${subject.permissions}","m2m":"${subject.isM2M}","h":"${subject.hdr}","t":"prefix-${subject.tok}","r":"${resource.owner.id}","rArr":"${resource.m[*]}","rIdx":"${resource.items[0].id}","ok1":"${subject_id}","ok2":"${resource_id}","$price":"10","a{b}":"ok","${unclosed":"ok"}`,
+				`{"u":"${subject.id}","n":"${subject.name}","ty":"${subject.type}","sa":"${subject.serviceAccount}","r0":"${subject.roles}","sc":"${subject.scopes}","m2m":"${subject.isM2M}","h":"${subject.hdr}","t":"prefix-${subject.tok}","r":"${resource.owner.id}","rArr":"${resource.m[*]}","rIdx":"${resource.items[0].id}","ok1":"${subject_id}","ok2":"${resource_id}","$price":"10","a{b}":"ok","${unclosed":"ok"}`,
 			),
 		},
 		{
@@ -631,23 +633,23 @@ func TestPIPs_BoundedDiagnosticsAndStreamingHeaders(t *testing.T) {
 			t.Errorf("PIPs(comma headers) = %d errors (%+v), want 3 (1 blank + 1 auth + 1 tenant)", len(got), got)
 		}
 
-		// Large empty-string array on GENERAL+URL via ReadAllDomains -> PIPs upload path.
-		var arr strings.Builder
-		arr.WriteString(`{"domainPIPs":[{"name":"subject.h2","pipType":"GENERAL","url":"http://svc/p","headers":[`)
+		// Large blank-segment comma string on GENERAL+URL via ReadAllDomains -> PIPs upload path.
+		var rawStr strings.Builder
+		rawStr.WriteString(`{"domainPIPs":[{"name":"subject.h2","pipType":"GENERAL","url":"http://svc/p","headers":"`)
 		for i := range 5000 {
 			if i > 0 {
-				arr.WriteByte(',')
+				rawStr.WriteByte(',')
 			}
-			arr.WriteString(`""`)
+			rawStr.WriteByte(' ')
 		}
-		arr.WriteString(`]}]}`)
-		up, rErrs := model.ReadAllDomains([]byte(arr.String()))
+		rawStr.WriteString(`"}]}`)
+		up, rErrs := model.ReadAllDomains([]byte(rawStr.String()))
 		if len(rErrs) > 0 || len(up.DomainPIPs) != 1 {
-			t.Fatalf("ReadAllDomains(5000 empty headers) = (%d, %+v)", len(up.DomainPIPs), rErrs)
+			t.Fatalf("ReadAllDomains(5000 blank headers) = (%d, %+v)", len(up.DomainPIPs), rErrs)
 		}
 		gotArr := PIPs("t1", up.DomainPIPs, map[string]string{"subject.h2": "GENERAL"})
 		if len(gotArr) != 1 || gotArr[0].Text != "headers must not contain a blank header name" {
-			t.Errorf("PIPs(5000 empty headers) = %+v, want 1 blank-header error", gotArr)
+			t.Errorf("PIPs(5000 blank headers) = %+v, want 1 blank-header error", gotArr)
 		}
 
 		// TOKEN and beanName-only PIPs with blank/prohibited header arrays remain accepted (openapi.yaml:1018-1022).
@@ -966,5 +968,492 @@ func TestPIPs_MappingCapsDiagnosticsAtLimit(t *testing.T) {
 	got := PIPs("t1", []model.PIP{p}, nil)
 	if len(got) != maxPIPDiagnosticsPerDeclaration {
 		t.Errorf("PIPs(80 missing mapping PIPs) error count = %d, want %d", len(got), maxPIPDiagnosticsPerDeclaration)
+	}
+}
+
+func TestPIPs_SubjectPermissionsIsNotBuiltInForPIPReferences(t *testing.T) {
+	pips := []model.PIP{
+		{
+			Name:              "subject.gen",
+			PipType:           strPtr("GENERAL"),
+			URL:               strPtr("http://svc/g"),
+			RequestAttributes: json.RawMessage(`{"p":"${subject.permissions}"}`),
+		},
+		{
+			Name:              "subject.filt",
+			PipType:           strPtr("FILTERED"),
+			URL:               strPtr("http://svc/f"),
+			ResourceType:      strPtr("Order"),
+			RequestAttributes: json.RawMessage(`{"p":"${subject.permissions}"}`),
+		},
+		{
+			Name:           "subject.permissions.m",
+			PipType:        strPtr("MAPPING"),
+			ProductMapping: json.RawMessage(`{"subject.permissions":{"v":["p1"]}}`),
+		},
+	}
+
+	t.Run("undeclared subject.permissions returns PIP_NOT_DECLARED", func(t *testing.T) {
+		for _, p := range pips {
+			got := PIPs("t1", []model.PIP{p}, map[string]string{p.Name: *p.PipType})
+			if len(got) != 1 || got[0].Code != model.PIPNotDeclared || !strings.Contains(got[0].Text, `"subject.permissions"`) {
+				t.Errorf("PIPs(%s, undeclared) = %+v, want 1 PIP_NOT_DECLARED", p.Name, got)
+			}
+		}
+	})
+
+	t.Run("declared MAPPING subject.permissions returns FORMAT_INVALID", func(t *testing.T) {
+		for _, p := range pips {
+			all := map[string]string{p.Name: *p.PipType, "subject.permissions": "MAPPING"}
+			got := PIPs("t1", []model.PIP{p}, all)
+			if len(got) != 1 || got[0].Code != model.FormatInvalid || !strings.Contains(got[0].Text, "got MAPPING") {
+				t.Errorf("PIPs(%s, MAPPING) = %+v, want 1 FORMAT_INVALID mentioning MAPPING", p.Name, got)
+			}
+		}
+	})
+}
+
+func TestPIPDependencies_TouchedInvalidTargetsAndBoundedUnknownType(t *testing.T) {
+	legacyRefPerms := model.PIP{
+		Name:              "subject.legacy",
+		PipType:           strPtr("GENERAL"),
+		URL:               strPtr("http://svc/l"),
+		RequestAttributes: json.RawMessage(`{"p":"${subject.permissions}"}`),
+	}
+	permsMapping := model.PIP{
+		Name:    "subject.permissions",
+		PipType: strPtr("MAPPING"),
+	}
+	permsUpdated := model.PIP{
+		Name:           "subject.permissions",
+		PipType:        strPtr("MAPPING"),
+		ProductMapping: json.RawMessage(`{"subject.roles":{"R":["p1"]}}`),
+	}
+
+	t.Run("adding subject.permissions MAPPING catches untouched referencing GENERAL PIP", func(t *testing.T) {
+		skip := map[string]struct{}{"subject.permissions": {}}
+		got := PIPDependencies([]model.PIP{legacyRefPerms}, []model.PIP{legacyRefPerms, permsMapping}, skip)
+		if len(got) != 1 || got[0].Code != model.FormatInvalid || got[0].Element != "subject.legacy" || !strings.Contains(got[0].Text, "got MAPPING") {
+			t.Errorf("PIPDependencies(add subject.permissions) = %+v, want FORMAT_INVALID on subject.legacy", got)
+		}
+	})
+
+	t.Run("updating existing subject.permissions MAPPING catches untouched referencing GENERAL PIP", func(t *testing.T) {
+		skip := map[string]struct{}{"subject.permissions": {}}
+		got := PIPDependencies([]model.PIP{legacyRefPerms, permsMapping}, []model.PIP{legacyRefPerms, permsUpdated}, skip)
+		if len(got) != 1 || got[0].Code != model.FormatInvalid || got[0].Element != "subject.legacy" || !strings.Contains(got[0].Text, "got MAPPING") {
+			t.Errorf("PIPDependencies(update subject.permissions) = %+v, want FORMAT_INVALID on subject.legacy", got)
+		}
+	})
+
+	t.Run("mixed write removing already-invalid non-HEADER/TOKEN PIP while adding unrelated TOKEN stays allowed", func(t *testing.T) {
+		alreadyGen := model.PIP{Name: "subject.alreadyGen", PipType: strPtr("GENERAL"), URL: strPtr("http://svc/ag")}
+		legacyBroken := model.PIP{
+			Name:              "subject.legacy",
+			PipType:           strPtr("GENERAL"),
+			URL:               strPtr("http://svc/l"),
+			RequestAttributes: json.RawMessage(`{"g":"${subject.alreadyGen}"}`),
+		}
+		unrelatedTok := model.PIP{Name: "subject.tok", PipType: strPtr("TOKEN"), Claim: strPtr("sub")}
+		skip := map[string]struct{}{"subject.tok": {}}
+		if got := PIPDependencies([]model.PIP{alreadyGen, legacyBroken}, []model.PIP{legacyBroken, unrelatedTok}, skip); len(got) != 0 {
+			t.Errorf("PIPDependencies(mixed removal + unrelated add) = %+v, want none", got)
+		}
+	})
+
+	t.Run("multiple referencing PIPs against one long unknown pipType stay bounded", func(t *testing.T) {
+		longType := strings.Repeat("UNKNOWN_TYPE_", 500)
+		badTarget := model.PIP{Name: "subject.bad", PipType: strPtr(longType)}
+		ref1 := model.PIP{
+			Name:              "subject.ref1",
+			PipType:           strPtr("GENERAL"),
+			URL:               strPtr("http://svc/1"),
+			RequestAttributes: json.RawMessage(`{"b":"${subject.bad}"}`),
+		}
+		ref2 := model.PIP{
+			Name:              "subject.ref2",
+			PipType:           strPtr("GENERAL"),
+			URL:               strPtr("http://svc/2"),
+			RequestAttributes: json.RawMessage(`{"b":"${subject.bad}"}`),
+		}
+		skip := map[string]struct{}{"subject.bad": {}}
+		got := PIPDependencies([]model.PIP{ref1, ref2}, []model.PIP{ref1, ref2, badTarget}, skip)
+		if len(got) != 2 {
+			t.Fatalf("PIPDependencies(long unknown type) = %+v, want 2 errors", got)
+		}
+		for _, e := range got {
+			if e.Code != model.FormatInvalid || !strings.Contains(e.Text, "got invalid pipType") || len(e.Text) > 256 {
+				t.Errorf("unbounded or unexpected error = %+v", e)
+			}
+		}
+	})
+}
+
+func TestPIPs_HeadersJavaWhitespaceAndProhibitedRules(t *testing.T) {
+	accepted := []struct {
+		name    string
+		headers string
+	}{
+		{"empty string", `""`},
+		{"single comma", `","`},
+		{"multiple commas", `",,,"`},
+		{"trailing comma", `"X-A,"`},
+		{"backspace U+0008", `"\u0008"`},
+		{"shift out U+000E", `"\u000e"`},
+		{"escape U+001B", `"\u001b"`},
+		{"non-breaking space U+00A0", `"\u00a0"`},
+		{"NEL U+0085", `"\u0085"`},
+		{"figure space U+2007", `"\u2007"`},
+		{"narrow NBSP U+202F", `"\u202f"`},
+	}
+	for _, tc := range accepted {
+		t.Run("accepts "+tc.name, func(t *testing.T) {
+			p := model.PIP{
+				Name:    "subject.hdrtest",
+				PipType: strPtr("GENERAL"),
+				URL:     strPtr("http://svc/h"),
+				Headers: json.RawMessage(tc.headers),
+			}
+			if got := PIPs("t1", []model.PIP{p}, map[string]string{p.Name: "GENERAL"}); len(got) != 0 {
+				t.Errorf("PIPs(headers=%s) = %+v, want none", tc.headers, got)
+			}
+		})
+	}
+
+	rejected := []struct {
+		name    string
+		headers string
+		wantSub string
+	}{
+		{"space", `" "`, "blank header name"},
+		{"tab", `"\t"`, "blank header name"},
+		{"cr", `"\r"`, "blank header name"},
+		{"lf", `"\n"`, "blank header name"},
+		{"ff", `"\f"`, "blank header name"},
+		{"vt", `"\u000b"`, "blank header name"},
+		{"file separator U+001C", `"\u001c"`, "blank header name"},
+		{"unit separator U+001F", `"\u001f"`, "blank header name"},
+		{"en quad U+2000 (Zs)", `"\u2000"`, "blank header name"},
+		{"ideographic space U+3000 (Zs)", `"\u3000"`, "blank header name"},
+		{"line separator U+2028 (Zl)", `"\u2028"`, "blank header name"},
+		{"paragraph separator U+2029 (Zp)", `"\u2029"`, "blank header name"},
+		{"empty middle segment", `"X-A, ,X-B"`, "blank header name"},
+		{"NBSP-padded authorization", `"\u00a0authorization\u00a0"`, "prohibited"},
+		{"figure-space-padded tenant", `"\u2007tenant\u2007"`, "prohibited"},
+		{"narrow-NBSP-padded authorization", `"\u202fauthorization\u202f"`, "prohibited"},
+	}
+	for _, tc := range rejected {
+		t.Run("rejects "+tc.name, func(t *testing.T) {
+			p := model.PIP{
+				Name:    "subject.hdrtest",
+				PipType: strPtr("GENERAL"),
+				URL:     strPtr("http://svc/h"),
+				Headers: json.RawMessage(tc.headers),
+			}
+			got := PIPs("t1", []model.PIP{p}, map[string]string{p.Name: "GENERAL"})
+			if len(got) != 1 || got[0].Code != model.FormatInvalid || !strings.Contains(got[0].Text, tc.wantSub) {
+				t.Errorf("PIPs(headers=%s) = %+v, want 1 FORMAT_INVALID containing %q", tc.headers, got, tc.wantSub)
+			}
+		})
+	}
+}
+
+func TestPIPs_EnumWhitespaceRefusalAndBeanScope(t *testing.T) {
+	refused := []struct {
+		name string
+		pip  model.PIP
+	}{
+		{"space-padded pipType", model.PIP{Name: "subject.p1", PipType: strPtr(" TOKEN "), Claim: strPtr("c")}},
+		{"tab-padded pipType", model.PIP{Name: "subject.p2", PipType: strPtr("\tGENERAL\t"), URL: strPtr("http://svc/p")}},
+		{"NBSP-padded pipType", model.PIP{Name: "subject.p3", PipType: strPtr("\u00a0GENERAL\u00a0"), URL: strPtr("http://svc/p")}},
+		{"NBSP-padded type", model.PIP{Name: "subject.t1", PipType: strPtr("HEADER"), Header: strPtr("X-A"), Type: strPtr("\u00a0UUID\u00a0")}},
+		{"LSEP-padded type", model.PIP{Name: "subject.t2", PipType: strPtr("HEADER"), Header: strPtr("X-A"), Type: strPtr("\u2028UUID\u2028")}},
+		{"space-padded httpMethod on URL-backed GENERAL", model.PIP{Name: "subject.m1", PipType: strPtr("GENERAL"), URL: strPtr("http://svc/p"), HTTPMethod: strPtr(" GET ")}},
+		{"tab-padded httpMethod on URL-backed GENERAL", model.PIP{Name: "subject.m2", PipType: strPtr("GENERAL"), URL: strPtr("http://svc/p"), HTTPMethod: strPtr("\tGET\t")}},
+		{"LSEP-padded httpMethod on URL-backed GENERAL", model.PIP{Name: "subject.m3", PipType: strPtr("GENERAL"), URL: strPtr("http://svc/p"), HTTPMethod: strPtr("\u2028GET\u2028")}},
+	}
+	for _, tc := range refused {
+		t.Run("rejects "+tc.name, func(t *testing.T) {
+			if got := PIPs("t1", []model.PIP{tc.pip}, map[string]string{tc.pip.Name: "GENERAL"}); len(got) == 0 {
+				t.Errorf("PIPs(%s) = none, want refusal", tc.name)
+			}
+		})
+	}
+
+	t.Run("bean-only GENERAL leaves padded httpMethod unvalidated", func(t *testing.T) {
+		p := model.PIP{
+			Name:       "subject.beanm",
+			PipType:    strPtr("GENERAL"),
+			BeanName:   strPtr("myBean"),
+			HTTPMethod: strPtr(" GET "),
+		}
+		if got := PIPs("t1", []model.PIP{p}, map[string]string{p.Name: "GENERAL"}); len(got) != 0 {
+			t.Errorf("PIPs(bean-only padded httpMethod) = %+v, want none", got)
+		}
+	})
+}
+
+func TestPIPDependencies_CanonicalKeyOrderTreatsUnchangedPIPAsUntouched(t *testing.T) {
+	beforeMapping := model.PIP{
+		Name:           "subject.permissions",
+		PipType:        strPtr("MAPPING"),
+		ProductMapping: json.RawMessage(`{"subject.roles":{"ADMIN":["p1"],"USER":["p2"]}}`),
+	}
+	legacyGeneral := model.PIP{
+		Name:              "subject.legacy",
+		PipType:           strPtr("GENERAL"),
+		URL:               strPtr("http://svc/legacy"),
+		RequestAttributes: json.RawMessage(`{"p":"${subject.permissions}"}`),
+	}
+	before := []model.PIP{beforeMapping, legacyGeneral}
+
+	// Re-submitting subject.permissions with reordered nested keys is canonical no-op:
+	// legacy GENERAL referencing ${subject.permissions} remains exempt under ADR-0112 R3.
+	reorderedMapping := model.PIP{
+		Name:           "subject.permissions",
+		PipType:        strPtr("MAPPING"),
+		ProductMapping: json.RawMessage(`{"subject.roles":{"USER":["p2"],"ADMIN":["p1"]}}`),
+	}
+	if errs := PIPDependencies(before, []model.PIP{reorderedMapping, legacyGeneral}, nil); len(errs) != 0 {
+		t.Errorf("PIPDependencies(reordered keys no-op) = %+v, want no errors", errs)
+	}
+
+	// Re-submitting subject.permissions with identical bytes in skip marks it touched
+	// via skip and refuses the legacy reference (exercises skip pre-seeding of touchedCache).
+	skipTarget := map[string]struct{}{
+		"subject.other":       {},
+		"subject.permissions": {},
+	}
+	if errs := PIPDependencies(before, []model.PIP{beforeMapping, legacyGeneral}, skipTarget); len(errs) != 1 || errs[0].Code != model.FormatInvalid {
+		t.Errorf("PIPDependencies(skip-touched identical mapping) = %+v, want 1 FORMAT_INVALID", errs)
+	}
+
+	// Actually modifying subject.permissions marks it touched and refuses the legacy reference.
+	modifiedMapping := model.PIP{
+		Name:           "subject.permissions",
+		PipType:        strPtr("MAPPING"),
+		ProductMapping: json.RawMessage(`{"subject.roles":{"USER":["p2"],"ADMIN":["p1","p3"]}}`),
+	}
+	if errs := PIPDependencies(before, []model.PIP{modifiedMapping, legacyGeneral}, nil); len(errs) != 1 || errs[0].Code != model.FormatInvalid {
+		t.Errorf("PIPDependencies(modified mapping) = %+v, want 1 FORMAT_INVALID", errs)
+	}
+}
+
+func TestPIPsEqual_MatchesCanonicalAndAvoidsReencodingLargeStrings(t *testing.T) {
+	// Ensure pipKnownJSONFields covers every JSON-tagged exported field of model.PIP
+	// so future fields cannot silently fall out of pipsEqual.
+	rt := reflect.TypeOf(model.PIP{})
+	jsonFieldCount := 0
+	for i := range rt.NumField() {
+		name, _, _ := strings.Cut(rt.Field(i).Tag.Get("json"), ",")
+		if name == "" || name == "-" {
+			continue
+		}
+		jsonFieldCount++
+		if !pipKnownJSONFields[name] {
+			t.Errorf("model.PIP JSON field %q is missing from pipKnownJSONFields", name)
+		}
+	}
+	if len(pipKnownJSONFields) != jsonFieldCount {
+		t.Errorf("pipKnownJSONFields has %d entries, want %d matching model.PIP JSON fields", len(pipKnownJSONFields), jsonFieldCount)
+	}
+
+	bTrue := true
+	bFalse := false
+	base := model.PIP{
+		Name:              "subject.p",
+		PipType:           strPtr("GENERAL"),
+		Type:              strPtr("UUID"),
+		Domain:            strPtr("d"),
+		URL:               strPtr("http://svc/p"),
+		HTTPMethod:        strPtr("GET"),
+		Header:            strPtr("X-A"),
+		Claim:             strPtr("c"),
+		BeanName:          strPtr("b"),
+		JSONPath:          strPtr("$.a"),
+		ResourceType:      strPtr("R"),
+		Description:       strPtr("desc"),
+		Deprecated:        &bFalse,
+		DefaultValue:      json.RawMessage(`"def"`),
+		Headers:           json.RawMessage(`"X-A"`),
+		RequestAttributes: json.RawMessage(`{"a":"1","b":"2"}`),
+		ProductMapping:    json.RawMessage(`{"subject.roles":{"A":["p1"],"B":["p2"]}}`),
+		CustomMapping:     json.RawMessage(`{"subject.roles":{"C":["p3"]}}`),
+		Cacheable:         json.RawMessage(`true`),
+		CachePeriod:       json.RawMessage(`60`),
+		Query:             json.RawMessage(`{"x":1,"y":2}`),
+		Body:              json.RawMessage(`{"k":"v"}`),
+		TimeoutSeconds:    json.RawMessage(`5`),
+		Response:          json.RawMessage(`{"r":1}`),
+		Unknown: map[string]json.RawMessage{
+			"extra":  json.RawMessage(`{"b":2,"a":1}`),
+			"url":    json.RawMessage(`"shadowed-known-key"`),
+			"name":   json.RawMessage(`"shadowed-1"`),
+			"domain": json.RawMessage(`"shadowed-2"`),
+			"claim":  json.RawMessage(`"shadowed-3"`),
+			"header": json.RawMessage(`"shadowed-4"`),
+		},
+	}
+
+	sameReordered := base
+	sameReordered.RequestAttributes = json.RawMessage(`{ "b": "2", "a": "1" }`)
+	sameReordered.ProductMapping = json.RawMessage(`{"subject.roles":{"B":["p2"],"A":["p1"]}}`)
+	sameReordered.Unknown = map[string]json.RawMessage{
+		"extra": json.RawMessage(`{"a":1,"b":2}`),
+	}
+	for range 16 {
+		if !pipsEqual(&base, &sameReordered) {
+			t.Fatalf("pipsEqual(reordered JSON + shadowed known keys) = false, want true")
+		}
+	}
+
+	// Exercise every field of model.PIP so no field comparison can silently drop out of pipsEqual.
+	mutate := func(fn func(*model.PIP)) *model.PIP {
+		cp := base
+		fn(&cp)
+		return &cp
+	}
+	badRaw := mutate(func(p *model.PIP) { p.Body = json.RawMessage(`{bad`) })
+	badRawCopy := mutate(func(p *model.PIP) { p.Body = json.RawMessage(`{bad`) })
+	validVsInvalid := mutate(func(p *model.PIP) { p.Body = json.RawMessage(`{bad`) })
+	invalidVsValidA := mutate(func(p *model.PIP) { p.Body = json.RawMessage(`{bad`) })
+	nilUnknownA := mutate(func(p *model.PIP) { p.Unknown = nil })
+	emptyUnknownB := mutate(func(p *model.PIP) { p.Unknown = map[string]json.RawMessage{} })
+	if !pipsEqual(nilUnknownA, emptyUnknownB) {
+		t.Errorf("pipsEqual(nil Unknown, empty Unknown) = false, want true")
+	}
+	shadowBoth := mutate(func(p *model.PIP) {
+		p.Unknown = map[string]json.RawMessage{
+			"extra": json.RawMessage(`{"a":1,"b":2}`),
+			"claim": json.RawMessage(`"shadowed-known-key-in-b"`),
+		}
+	})
+	if !pipsEqual(&base, shadowBoth) {
+		t.Errorf("pipsEqual(shadowed known key in b) = false, want true")
+	}
+	nilStrBoth := mutate(func(p *model.PIP) { p.Domain = nil; p.Deprecated = nil; p.Query = nil })
+	nilStrBothCopy := mutate(func(p *model.PIP) { p.Domain = nil; p.Deprecated = nil; p.Query = nil })
+	if !pipsEqual(nilStrBoth, nilStrBothCopy) {
+		t.Errorf("pipsEqual(both nil ptrs and raw) = false, want true")
+	}
+
+	for _, tc := range []struct {
+		name string
+		a, b *model.PIP
+	}{
+		{"name", &base, mutate(func(p *model.PIP) { p.Name = "subject.other" })},
+		{"pipType", &base, mutate(func(p *model.PIP) { p.PipType = strPtr("TOKEN") })},
+		{"type", &base, mutate(func(p *model.PIP) { p.Type = strPtr("JSON") })},
+		{"domain", &base, mutate(func(p *model.PIP) { p.Domain = strPtr("other") })},
+		{"domain nil in b", &base, mutate(func(p *model.PIP) { p.Domain = nil })},
+		{"domain nil in a", mutate(func(p *model.PIP) { p.Domain = nil }), &base},
+		{"url", &base, mutate(func(p *model.PIP) { p.URL = strPtr("http://svc/other") })},
+		{"httpMethod", &base, mutate(func(p *model.PIP) { p.HTTPMethod = strPtr("POST") })},
+		{"header", &base, mutate(func(p *model.PIP) { p.Header = strPtr("X-B") })},
+		{"claim", &base, mutate(func(p *model.PIP) { p.Claim = strPtr("other") })},
+		{"beanName", &base, mutate(func(p *model.PIP) { p.BeanName = strPtr("other") })},
+		{"jsonPath", &base, mutate(func(p *model.PIP) { p.JSONPath = strPtr("$.b") })},
+		{"resourceType", &base, mutate(func(p *model.PIP) { p.ResourceType = strPtr("OTHER") })},
+		{"description", &base, mutate(func(p *model.PIP) { p.Description = strPtr("other") })},
+		{"deprecated", &base, mutate(func(p *model.PIP) { p.Deprecated = &bTrue })},
+		{"deprecated nil in b", &base, mutate(func(p *model.PIP) { p.Deprecated = nil })},
+		{"deprecated nil in a", mutate(func(p *model.PIP) { p.Deprecated = nil }), &base},
+		{"defaultValue", &base, mutate(func(p *model.PIP) { p.DefaultValue = json.RawMessage(`"other"`) })},
+		{"headers", &base, mutate(func(p *model.PIP) { p.Headers = json.RawMessage(`"X-B"`) })},
+		{"requestAttributes", &base, mutate(func(p *model.PIP) { p.RequestAttributes = json.RawMessage(`{"a":"2"}`) })},
+		{"productMapping", &base, mutate(func(p *model.PIP) { p.ProductMapping = json.RawMessage(`{}`) })},
+		{"customMapping", &base, mutate(func(p *model.PIP) { p.CustomMapping = json.RawMessage(`{}`) })},
+		{"cacheable", &base, mutate(func(p *model.PIP) { p.Cacheable = json.RawMessage(`false`) })},
+		{"cachePeriod", &base, mutate(func(p *model.PIP) { p.CachePeriod = json.RawMessage(`30`) })},
+		{"query", &base, mutate(func(p *model.PIP) { p.Query = json.RawMessage(`{"x":9}`) })},
+		{"query nil in b", &base, mutate(func(p *model.PIP) { p.Query = nil })},
+		{"query nil in a", mutate(func(p *model.PIP) { p.Query = nil }), &base},
+		{"body", &base, mutate(func(p *model.PIP) { p.Body = json.RawMessage(`{"k":"other"}`) })},
+		{"timeoutSeconds", &base, mutate(func(p *model.PIP) { p.TimeoutSeconds = json.RawMessage(`10`) })},
+		{"response", &base, mutate(func(p *model.PIP) { p.Response = json.RawMessage(`{"r":2}`) })},
+		{"unknown value", &base, mutate(func(p *model.PIP) { p.Unknown = map[string]json.RawMessage{"extra": json.RawMessage(`{"a":1,"b":9}`)} })},
+		{"unknown missing in b", &base, nilUnknownA},
+		{"unknown missing in a", nilUnknownA, &base},
+		{"unknown extra key in b", &base, mutate(func(p *model.PIP) {
+			p.Unknown = map[string]json.RawMessage{"extra": json.RawMessage(`{"a":1,"b":2}`), "more": json.RawMessage(`1`)}
+		})},
+		{"invalid raw JSON even when identical bytes", badRaw, badRawCopy},
+		{"valid vs invalid raw JSON", &base, validVsInvalid},
+		{"invalid vs valid raw JSON", invalidVsValidA, &base},
+	} {
+		if pipsEqual(tc.a, tc.b) {
+			t.Errorf("pipsEqual(%s) = true, want false", tc.name)
+		}
+	}
+
+	// Large '<'-filled Description (2 MiB) + Body must NOT allocate multi-MiB HTML-escaped JSON copies
+	// when unchanged or when only a small sibling field has reordered keys.
+	bigAngles := strings.Repeat("<", 2<<20)
+	bigBody := json.RawMessage(`"` + bigAngles + `"`)
+	bigA := model.PIP{
+		Name:           "subject.big",
+		PipType:        strPtr("MAPPING"),
+		Description:    &bigAngles,
+		Body:           bigBody,
+		ProductMapping: json.RawMessage(`{"subject.roles":{"A":["p1"],"B":["p2"]}}`),
+	}
+	bigB := bigA
+	bigB.ProductMapping = json.RawMessage(`{"subject.roles":{"B":["p2"],"A":["p1"]}}`)
+
+	var mBefore, mAfter runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&mBefore)
+	if !pipsEqual(&bigA, &bigA) {
+		t.Fatalf("pipsEqual(identical big PIP) = false, want true")
+	}
+	if !pipsEqual(&bigA, &bigB) {
+		t.Fatalf("pipsEqual(big PIP with reordered small productMapping) = false, want true")
+	}
+	runtime.ReadMemStats(&mAfter)
+	allocated := mAfter.TotalAlloc - mBefore.TotalAlloc
+	if allocated > 1<<20 {
+		t.Errorf("pipsEqual allocated %d bytes on 2 MiB '<'-filled PIP, want < 1 MiB (must not JSON-marshal/HTML-escape unchanged fields)", allocated)
+	}
+}
+
+func TestPIPDependencies_LazyUnchangedComparison(t *testing.T) {
+	bigAngles := strings.Repeat("<", 2<<20)
+	bigUnrelated := model.PIP{
+		Name:        "subject.big_unrelated",
+		PipType:     strPtr("GENERAL"),
+		URL:         strPtr("http://svc/big"),
+		Description: &bigAngles,
+	}
+	bigInvalidTarget := model.PIP{
+		Name:        "subject.big_target",
+		PipType:     strPtr("GENERAL"),
+		URL:         strPtr("http://svc/target"),
+		Description: &bigAngles,
+	}
+	legacyRefBig := model.PIP{
+		Name:              "subject.legacy_ref",
+		PipType:           strPtr("GENERAL"),
+		URL:               strPtr("http://svc/legacy"),
+		RequestAttributes: json.RawMessage(`{"x":"${subject.big_target}"}`),
+	}
+	deleted := model.PIP{
+		Name:    "subject.deleted",
+		PipType: strPtr("HEADER"),
+		Header:  strPtr("X-Del"),
+	}
+
+	before := []model.PIP{bigUnrelated, bigInvalidTarget, legacyRefBig, deleted}
+	after := []model.PIP{bigUnrelated, bigInvalidTarget, legacyRefBig}
+
+	var mBefore, mAfter runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&mBefore)
+	errs := PIPDependencies(before, after, nil)
+	runtime.ReadMemStats(&mAfter)
+	if len(errs) != 0 {
+		t.Fatalf("PIPDependencies(DELETE unrelated with untouched legacy ref) = %+v, want none", errs)
+	}
+	if allocated := mAfter.TotalAlloc - mBefore.TotalAlloc; allocated > 1<<20 {
+		t.Errorf("PIPDependencies allocated %d bytes on DELETE with 2 MiB '<'-filled untouched PIPs, want < 1 MiB", allocated)
 	}
 }

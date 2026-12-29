@@ -34,15 +34,20 @@ type Limits struct {
 	MaxCollectionBytes int64
 }
 
+const (
+	defaultMaxExprChars       = 64 << 10
+	defaultMaxCollectionBytes = 24 << 20
+)
+
 // DefaultLimits holds the production write limits agreed for ADR-0112 O1.
 var DefaultLimits = Limits{
 	MaxSetDepth:        8,
-	MaxExprChars:       64 << 10,
+	MaxExprChars:       defaultMaxExprChars,
 	MaxTenantElements:  50_000,
 	MaxTenantBytes:     16 << 20,
 	MaxTotalElements:   150_000,
 	MaxTotalBytes:      64 << 20,
-	MaxCollectionBytes: 24 << 20,
+	MaxCollectionBytes: defaultMaxCollectionBytes,
 }
 
 // Usage is the stored byte size and element count of a tenant or of the whole

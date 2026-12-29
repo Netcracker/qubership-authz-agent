@@ -1660,7 +1660,7 @@ func TestV3PIPsUpgradeReconcilesCountersForOtherTenants(t *testing.T) {
 		oldBytes := int64(len(oldItems[0]))
 		execArgs(t, config, `INSERT INTO pips (tenant, name, domain, document) VALUES ('t1', $1, 'd1', $2::jsonb)`, sqlName, raw)
 		execArgs(t, config, `INSERT INTO tenant_collection_sizes (tenant, form, item_bytes, item_count) VALUES ('t1', 'v3_pips', $1, 1)`, oldBytes)
-		execArgs(t, config, `UPDATE collection_sizes SET item_bytes = $1, item_count = 1 WHERE form = 'v3_pips'`, oldBytes)
+		execV4AwareArgs(t, config, `UPDATE collection_sizes SET item_bytes = $1, item_count = 1 WHERE form = 'v3_pips'`, oldBytes)
 
 		// Apply upgrade migrations.
 		fence := &pgstart.Fence{}
@@ -1719,7 +1719,7 @@ func TestV3PIPsUpgradeReconcilesCountersForOtherTenants(t *testing.T) {
 		// Persist the old-replica counter update and then delete d1b back so t1 has just d1,
 		// verifying the old replica cannot drift collection_sizes off the SQL-aligned value.
 		execArgs(t, config, `UPDATE tenant_collection_sizes SET item_bytes = $1, item_count = 2 WHERE tenant = 't1' AND form = 'v3_pips'`, oldRepBytes)
-		execArgs(t, config, `UPDATE collection_sizes SET item_bytes = $1, item_count = 2 WHERE form = 'v3_pips'`, oldRepBytes)
+		execV4AwareArgs(t, config, `UPDATE collection_sizes SET item_bytes = $1, item_count = 2 WHERE form = 'v3_pips'`, oldRepBytes)
 		exec(t, config, `DELETE FROM pips WHERE tenant = 't1' AND domain = 'd1b'`)
 		oldRepBackItems, _, err := model.BuildTenantV3PIPs("t1", []model.TenantPIPInput{
 			{Name: "", Domain: "d1", HasDomain: true, Raw: persistedD1},
@@ -1729,7 +1729,7 @@ func TestV3PIPsUpgradeReconcilesCountersForOtherTenants(t *testing.T) {
 		}
 		oldRepBackBytes := int64(len(oldRepBackItems[0]))
 		execArgs(t, config, `UPDATE tenant_collection_sizes SET item_bytes = $1, item_count = 1 WHERE tenant = 't1' AND form = 'v3_pips'`, oldRepBackBytes)
-		execArgs(t, config, `UPDATE collection_sizes SET item_bytes = $1, item_count = 1 WHERE form = 'v3_pips'`, oldRepBackBytes)
+		execV4AwareArgs(t, config, `UPDATE collection_sizes SET item_bytes = $1, item_count = 1 WHERE form = 'v3_pips'`, oldRepBackBytes)
 
 		return config, oldBytes, int64(len(newItems[0]))
 	}

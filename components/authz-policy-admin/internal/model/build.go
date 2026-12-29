@@ -57,10 +57,11 @@ const (
 // target never has them.
 // Each record gives the policy one ALLOW rule: its target names the subject
 // in the form [roleform.ToStored] gives, its condition is the trimmed
-// condition, or true when that is empty or absent, its name is reason, and its
-// type is APPLICABLE_FOR_FRONTEND when applicableForFrontend is true and
-// DEFAULT otherwise. Trimming removes the characters up to U+0020 from both
-// ends, and ROLE_M2M among the trimmed roles stands for allowM2MAccess.
+// condition when non-nil (preserving an explicit empty string) and true when
+// absent, its name is reason, and its type is APPLICABLE_FOR_FRONTEND when
+// applicableForFrontend is true and DEFAULT otherwise. Trimming removes the
+// characters up to U+0020 from both ends, and ROLE_M2M among the trimmed roles
+// stands for allowM2MAccess.
 //
 // The ID of a set or a policy is derived from the record that creates it, and
 // the ID of a rule is the record's id, or derived when the record has none.
@@ -160,11 +161,16 @@ func buildDomain(domain string, records []Record, origIdx []int, label string, k
 			if r.Component != nil {
 				setName = domain + "_" + comp + "_" + r.ResourceType + "_PolicySet"
 			}
+			var domPtr *string
+			if domain != "" {
+				d := domain
+				domPtr = &d
+			}
 			set = &PolicySet{
 				PolicySetID:        setID,
 				Name:               setName,
 				Type:               typeSimplified,
-				Domain:             domain,
+				Domain:             domPtr,
 				Component:          compPtr,
 				Status:             statusActive,
 				Target:             target(resourceTypeTarget, r.ResourceType),
@@ -334,7 +340,7 @@ func rule(r *Record) Rule {
 		}
 	}
 	condition := targetTrue
-	if r.Condition != nil && trimBlanks(*r.Condition) != "" {
+	if r.Condition != nil {
 		condition = trimBlanks(*r.Condition)
 	}
 	ruleType := ruleTypeDefault

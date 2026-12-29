@@ -316,8 +316,9 @@ func TestAssignPermissions_EndToEndSemanticsLimitsAndEdgeCases(t *testing.T) {
 	}
 
 	// 3. Explicit-only assignment targeting subject.permissions.billing does NOT
-	// auto-create subject.permissions (verified via export and source_elements).
-	if rec := do(t, mux, http.MethodPost, permissionsAssignPath, `{"role":"ROLE_ADMIN","level":"","mapping":[{"permission":"p1"},{"permission":"p\u00a02","pipNames":["subject.permissions.billing"]}]}`); rec.Code != http.StatusOK {
+	// auto-create subject.permissions (verified via export and source_elements),
+	// and preserves U+00A0 verbatim in permission names.
+	if rec := do(t, mux, http.MethodPost, permissionsAssignPath, `{"role":"ROLE_ADMIN","level":null,"mapping":[{"permission":"p1"},{"permission":"p\u00a02","pipNames":["subject.permissions.billing"]}]}`); rec.Code != http.StatusOK {
 		t.Fatalf("explicit billing assign = %d %s", rec.Code, rec.Body)
 	}
 	exportRec := do(t, mux, http.MethodGet, pipExportPath, "")
@@ -325,16 +326,20 @@ func TestAssignPermissions_EndToEndSemanticsLimitsAndEdgeCases(t *testing.T) {
 		t.Errorf("subject.permissions was auto-created unexpectedly: %s", exportRec.Body)
 	}
 	roleRec := do(t, mux, http.MethodGet, permissionsByRoleBase+"ROLE_ADMIN", "")
-	if !strings.Contains(roleRec.Body.String(), `"p 2"`) || !strings.Contains(roleRec.Body.String(), `"p1"`) {
+	if !strings.Contains(roleRec.Body.String(), "\"p\u00a02\"") || !strings.Contains(roleRec.Body.String(), `"p1"`) {
 		t.Errorf("role permissions after explicit assign = %s", roleRec.Body)
 	}
 
-	// 4. Re-posting identical assignment is a no-op (revision unchanged).
+	// 4. Re-posting identical assignment (and empty level refusal) is a no-op.
 	beforeSame := stored(t, config)
-	if rec := do(t, mux, http.MethodPost, permissionsAssignPath, `{"role":"ROLE_ADMIN","mapping":[{"permission":"p1"},{"permission":"p 2"}]}`); rec.Code != http.StatusOK {
+	if rec := do(t, mux, http.MethodPost, permissionsAssignPath, `{"role":"ROLE_ADMIN","mapping":[{"permission":"p1"},{"permission":"p\u00a02"}]}`); rec.Code != http.StatusOK {
 		t.Fatalf("no-op assign = %d %s", rec.Code, rec.Body)
 	}
 	assertDBUnchanged(t, "no-op assign", stored(t, config), beforeSame)
+	if rec := do(t, mux, http.MethodPost, permissionsAssignPath, `{"role":"ROLE_ADMIN","level":"","mapping":[{"permission":"p1"}]}`); rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "Provided level '' is incorrect") {
+		t.Errorf("empty level = %d %s, want 400 Provided level '' is incorrect", rec.Code, rec.Body)
+	}
+	assertDBUnchanged(t, "refused empty level", stored(t, config), beforeSame)
 
 	// 5. Fallback entry for new permission auto-creates subject.permissions (+1 source_elements)
 	// and preserves U+00A0 in verbatim role round-trip.
@@ -367,9 +372,13 @@ func TestAssignPermissions_EndToEndSemanticsLimitsAndEdgeCases(t *testing.T) {
 		t.Errorf("v3/config/pips body len = %d, collection_sizes predicts %d", v3Rec.Body.Len(), want)
 	}
 
-	// 7. Normalized duplicate permission refused with DUPLICATE_ELEMENT.
-	if rec := do(t, mux, http.MethodPost, permissionsAssignPath, `{"role":"ROLE_ADMIN","mapping":[{"permission":"a\u00a0b"},{"permission":"a b"}]}`); rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "DUPLICATE_ELEMENT") {
-		t.Errorf("normalized dup permission = %d %s, want 400 DUPLICATE_ELEMENT", rec.Code, rec.Body)
+	// 7. NBSP vs ASCII space stay distinct permissions, and repeated identical permissions merge (C2, C6).
+	if rec := do(t, mux, http.MethodPost, permissionsAssignPath, `{"role":"ROLE_DUP","mapping":[{"permission":"a\u00a0b","pipNames":["subject.permissions.billing"]},{"permission":"a b","pipNames":["subject.permissions"]},{"permission":"a b","pipNames":["subject.permissions.billing"]}]}`); rec.Code != http.StatusOK {
+		t.Errorf("distinct NBSP + merged duplicate permission = %d %s, want 200", rec.Code, rec.Body)
+	}
+	dupRoleRec := do(t, mux, http.MethodGet, permissionsByRoleBase+"ROLE_DUP", "")
+	if !strings.Contains(dupRoleRec.Body.String(), "\"a\u00a0b\"") || !strings.Contains(dupRoleRec.Body.String(), `"a b"`) {
+		t.Errorf("ROLE_DUP permissions = %s, want both verbatim a\\u00a0b and merged a b", dupRoleRec.Body)
 	}
 
 	// 8. Combined CheckStorable + ReadAssignPermissionsWithBudget shared 64-diagnostic cap over HTTP.
@@ -452,9 +461,21 @@ func TestAssignPermissions_CorruptRowsAndOverflowPaths(t *testing.T) {
 			t.Errorf("corrupt subject.permissions = %d %s, want 500", rec.Code, rec.Body)
 		}
 
+		// Corrupt subject.permissions alone (totalMappingPIPs == 0) with empty mapping and explicit level must return 500
+		// without overwriting the corrupt row or corrupting source_elements/v3_pips counters.
+		exec(t, config, `DELETE FROM pips WHERE tenant = 'acme' AND name != 'subject.permissions'`)
+		beforeCorrupt := stored(t, config)
+		for _, lvl := range []string{"product", "custom"} {
+			rec := do(t, mux, http.MethodPost, permissionsAssignPath, `{"role":"R","level":"`+lvl+`","mapping":[]}`)
+			if rec.Code != http.StatusInternalServerError {
+				t.Errorf("empty mapping explicit level=%s against corrupt subject.permissions = %d %s, want 500", lvl, rec.Code, rec.Body)
+			}
+			assertDBUnchanged(t, "corrupt subject.permissions empty mapping "+lvl, stored(t, config), beforeCorrupt)
+		}
+
 		// Corrupt mapping confined to the unselected level returns 500 on POST /assign.
 		exec(t, config, `DELETE FROM pips WHERE tenant = 'acme' AND name = 'subject.permissions'`)
-		exec(t, config, `UPDATE pips SET document = '{"name":"subject.permissions.billing","domain":"billing","pipType":"MAPPING","type":"UUID","cacheable":true,"productMapping":{"subject.roles":{"R":["p1"]}},"customMapping":{"subject.roles":{"R":[123]}}}'::jsonb WHERE tenant = 'acme' AND name = 'subject.permissions.billing'`)
+		exec(t, config, `INSERT INTO pips (tenant, name, domain, document) VALUES ('acme', 'subject.permissions.billing', 'billing', '{"name":"subject.permissions.billing","domain":"billing","pipType":"MAPPING","type":"UUID","cacheable":true,"productMapping":{"subject.roles":{"R":["p1"]}},"customMapping":{"subject.roles":{"R":[123]}}}'::jsonb)`)
 		if rec := do(t, mux, http.MethodPost, permissionsAssignPath, `{"role":"R","level":"product","mapping":[{"permission":"p4","pipNames":["subject.permissions.billing"]}]}`); rec.Code != http.StatusInternalServerError {
 			t.Errorf("corrupt unselected customMapping on assign = %d %s, want 500", rec.Code, rec.Body)
 		}
@@ -572,7 +593,11 @@ func TestAssignPermissions_CorruptRowsAndOverflowPaths(t *testing.T) {
 			limits.MaxTenantBytes = 10000
 			limits.MaxTotalBytes = 10000
 			limits.MaxCollectionBytes = maxColBytes
-			mux := serverWithLimits(t, config, limits)
+			srv := newServer(t, poolOn(t, config), discardLog{}, "acme")
+			srv.st.limits = limits
+			exceededHit := false
+			srv.st.onAssignPIPExceeded = func() { exceededHit = true }
+			mux := handlerFor(t, srv.PublicPort())
 
 			// 2 MAPPING PIPs with 2,800-byte descriptions (~3,000 bytes each -> D = ~6,000)
 			// plus a corrupt non-permission sibling PIP (~50 bytes).
@@ -591,10 +616,7 @@ func TestAssignPermissions_CorruptRowsAndOverflowPaths(t *testing.T) {
 				`INSERT INTO pips (tenant, name, domain, document) VALUES ('acme', 'subject.bad', 'd', '{"name":123}'::jsonb)`); err != nil {
 				t.Fatalf("seed corrupt sibling: %v", err)
 			}
-			if _, err := conn.Exec(context.Background(),
-				`UPDATE collection_sizes SET item_bytes = $1, item_count = 1 WHERE form = 'v3_pips'`, seedColBytes); err != nil {
-				t.Fatalf("seed collection_sizes: %v", err)
-			}
+			execV4AwareArgs(t, config, `UPDATE collection_sizes SET item_bytes = $1, item_count = 1 WHERE form = 'v3_pips'`, seedColBytes)
 			if _, err := conn.Exec(context.Background(),
 				`INSERT INTO tenant_collection_sizes (tenant, form, item_bytes, item_count) VALUES ('acme', 'v3_pips', $1, 1)
 				 ON CONFLICT (tenant, form) DO UPDATE SET item_bytes = EXCLUDED.item_bytes, item_count = EXCLUDED.item_count`, seedColBytes); err != nil {
@@ -604,7 +626,8 @@ func TestAssignPermissions_CorruptRowsAndOverflowPaths(t *testing.T) {
 
 			// Adding one 2,500-byte permission to both PIPs:
 			// Preflight projectedDelta ~= 5,100 <= 10,001; mapping re-encode cumulativeEncoded ~= 5,100 <= 10,001;
-			// store full canonicalization ~= 11,100 > 10,001 -> enters anyPIPExceeded == true!
+			// store measurement canonicalization: unchangedPIPsBytes (~50) + doc_a (~5,550) + doc_b (~5,550)
+			// = ~11,150 > bufCap (10,001) -> enters anyPIPExceeded == true!
 			bigPerm := strings.Repeat("p", 2500)
 			bodyBytes, _ := json.Marshal(map[string]any{
 				"role":    "ROLE_ADMIN",
@@ -614,6 +637,9 @@ func TestAssignPermissions_CorruptRowsAndOverflowPaths(t *testing.T) {
 			rec := do(t, mux, http.MethodPost, permissionsAssignPath, string(bodyBytes))
 			if rec.Code != http.StatusBadRequest {
 				t.Fatalf("anyPIPExceeded assign = %d %s, want 400", rec.Code, rec.Body)
+			}
+			if !exceededHit {
+				t.Errorf("expected Step 8 anyPIPExceeded overflow branch to execute, but onAssignPIPExceeded did not fire")
 			}
 			bodyStr := rec.Body.String()
 			if !strings.Contains(bodyStr, "tenant stored size") || !strings.Contains(bodyStr, "installation stored size") {
@@ -632,6 +658,51 @@ func TestAssignPermissions_CorruptRowsAndOverflowPaths(t *testing.T) {
 		t.Run("real R13 fires alongside R12 and R16 when growing past MaxCollectionBytes", func(t *testing.T) {
 			runSubcase(t, 2000, 100, true)
 		})
+	})
+
+	t.Run("valid multi-PIP grow-then-shrink assignment does not trip anyPIPExceeded", func(t *testing.T) {
+		config := migratedDatabase(t)
+		limits := validate.DefaultLimits
+		limits.MaxTenantBytes = 10000
+		limits.MaxTotalBytes = 10000
+		limits.MaxCollectionBytes = 10000
+		srv := newServer(t, poolOn(t, config), discardLog{}, "acme")
+		srv.st.limits = limits
+		exceededHit := false
+		srv.st.onAssignPIPExceeded = func() { exceededHit = true }
+		mux := handlerFor(t, srv.PublicPort())
+
+		// Seed subject.permissions.a (~1,000 B) and subject.permissions.b (~6,000 B with 5,000 B for ROLE_A).
+		// beforeTenantBytes ~= 7,000, bufCap = 10,001.
+		seedPIPs := []map[string]any{
+			{"name": "subject.permissions.a", "pipType": "MAPPING", "description": strings.Repeat("a", 850)},
+			{
+				"name":           "subject.permissions.b",
+				"pipType":        "MAPPING",
+				"description":    strings.Repeat("b", 850),
+				"productMapping": map[string]any{"subject.roles": map[string]any{"ROLE_A": []string{strings.Repeat("p", 5000)}}},
+			},
+		}
+		rawSeed, _ := json.Marshal(seedPIPs)
+		if rec := do(t, mux, http.MethodPut, pipsPath+"d", string(rawSeed)); rec.Code != http.StatusCreated {
+			t.Fatalf("seed grow-then-shrink PIPs = %d %s", rec.Code, rec.Body)
+		}
+
+		// Reassign ROLE_A to one 4,000-byte permission on subject.permissions.a:
+		// a grows by ~4,000 (1,000 -> ~5,000) while b shrinks by ~5,000 (6,000 -> ~1,000).
+		// Final afterTenant.Bytes ~= 6,000 <= 10,000 -> must succeed 200 without tripping anyPIPExceeded.
+		assignBody, _ := json.Marshal(map[string]any{
+			"role":    "ROLE_A",
+			"level":   "product",
+			"mapping": []map[string]any{{"permission": strings.Repeat("q", 4000), "pipNames": []string{"subject.permissions.a"}}},
+		})
+		if rec := do(t, mux, http.MethodPost, permissionsAssignPath, string(assignBody)); rec.Code != http.StatusOK {
+			t.Fatalf("grow-then-shrink assign = %d %s, want 200 OK", rec.Code, rec.Body)
+		}
+		if exceededHit {
+			t.Errorf("grow-then-shrink valid assignment unexpectedly triggered anyPIPExceeded")
+		}
+		assertAdminCountersMatchStored(t, config)
 	})
 
 	t.Run("mapping re-encode budget abort reports R12 without false R16 and reports R16 when truly exceeded", func(t *testing.T) {
@@ -912,10 +983,7 @@ func TestAssignPermissions_CorruptRowsAndOverflowPaths(t *testing.T) {
 				`UPDATE admin_state SET source_bytes = $1, source_elements = 3 WHERE id = 1`, seededBytes); err != nil {
 				t.Fatalf("update admin_state: %v", err)
 			}
-			if _, err := conn.Exec(context.Background(),
-				`UPDATE collection_sizes SET item_bytes = $1, item_count = 1 WHERE form = 'v3_pips'`, seedColBytes); err != nil {
-				t.Fatalf("seed collection_sizes: %v", err)
-			}
+			execV4AwareArgs(t, config, `UPDATE collection_sizes SET item_bytes = $1, item_count = 1 WHERE form = 'v3_pips'`, seedColBytes)
 			if _, err := conn.Exec(context.Background(),
 				`INSERT INTO tenant_collection_sizes (tenant, form, item_bytes, item_count) VALUES ('acme', 'v3_pips', $1, 1)
 				 ON CONFLICT (tenant, form) DO UPDATE SET item_bytes = EXCLUDED.item_bytes, item_count = EXCLUDED.item_count`, seedColBytes); err != nil {
@@ -1013,15 +1081,21 @@ func TestAssignPermissions_CustomLevelAndPreservesUnrelatedMappings(t *testing.T
 			prod1["subject.roles"]["ROLE_A"], cust1["subject.roles"]["ROLE_A"])
 	}
 
-	// 2. Empty string level also resolves to custom and leaves productMapping untouched.
+	// 2. Empty string level is refused with 400 without mutating state, while null resolves to custom.
+	beforeEmpty := stored(t, config)
 	if rec := do(t, mux, http.MethodPost, permissionsAssignPath,
-		`{"role":"ROLE_A","level":"","mapping":[{"permission":"p_cust3","pipNames":["subject.permissions.app"]}]}`); rec.Code != http.StatusOK {
-		t.Fatalf("assign empty level = %d %s", rec.Code, rec.Body)
+		`{"role":"ROLE_A","level":"","mapping":[{"permission":"p_cust3","pipNames":["subject.permissions.app"]}]}`); rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "Provided level '' is incorrect") {
+		t.Fatalf("assign empty level = %d %s, want 400 Provided level '' is incorrect", rec.Code, rec.Body)
+	}
+	assertDBUnchanged(t, "refused empty level on custom tenant", stored(t, config), beforeEmpty)
+	if rec := do(t, mux, http.MethodPost, permissionsAssignPath,
+		`{"role":"ROLE_A","level":null,"mapping":[{"permission":"p_cust3","pipNames":["subject.permissions.app"]}]}`); rec.Code != http.StatusOK {
+		t.Fatalf("assign null level = %d %s", rec.Code, rec.Body)
 	}
 	prod2, cust2 := readExported(t)
 	if !slices.Equal(cust2["subject.roles"]["ROLE_A"], []string{"p_cust3"}) ||
 		!slices.Equal(prod2["subject.roles"]["ROLE_A"], []string{"p_prod"}) {
-		t.Errorf("after empty level: prod=%v cust=%v, want prod=[p_prod] cust=[p_cust3]",
+		t.Errorf("after null level: prod=%v cust=%v, want prod=[p_prod] cust=[p_cust3]",
 			prod2["subject.roles"]["ROLE_A"], cust2["subject.roles"]["ROLE_A"])
 	}
 
@@ -1504,6 +1578,217 @@ func TestAssignPermissions_ElementLimitOnAutoCreate(t *testing.T) {
 			!strings.Contains(recFan.Body.String(), "installation element count") ||
 			!strings.Contains(recFan.Body.String(), "tenant stored size") {
 			t.Errorf("fan-out auto-create at MaxTotalElements = %d %s, want installation element count + tenant stored size", recFan.Code, recFan.Body)
+		}
+	})
+}
+
+func TestAssignPermissions_EmptyMappingBareCreateAndReversePIPDependencies(t *testing.T) {
+	t.Run("empty mapping on empty tenant creates bare subject.permissions and retry is a no-op", func(t *testing.T) {
+		config := migratedDatabase(t)
+		mux := serverOn(t, config, discardLog{})
+
+		rec := do(t, mux, http.MethodPost, permissionsAssignPath, `{"role":"ROLE_EMPTY","mapping":[]}`)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("POST assign empty mapping on empty tenant = %d %s, want 200", rec.Code, rec.Body)
+		}
+		expRec := do(t, mux, http.MethodGet, pipExportPath, "")
+		wantExport := `[{"name":"subject.permissions","pipType":"MAPPING","type":"UUID","cacheable":true}]`
+		if expRec.Code != http.StatusOK || expRec.Body.String() != wantExport {
+			t.Errorf("GET pip/export = %d %s, want 200 %s", expRec.Code, expRec.Body, wantExport)
+		}
+		v3Rec := do(t, mux, http.MethodGet, v3PIPsPath, "")
+		wantV3Item := `{"name":"subject.permissions","pipType":"MAPPING","type":"UUID","cacheable":true,"tenantId":"acme"}`
+		if v3Rec.Code != http.StatusOK || !strings.Contains(v3Rec.Body.String(), `"pips":[`+wantV3Item+`]`) {
+			t.Errorf("GET v3/config/pips = %d %s, want 200 with pips [%s]", v3Rec.Code, v3Rec.Body, wantV3Item)
+		}
+		var v3B, v3C int64
+		if err := pgtest.Connect(t, config).QueryRow(context.Background(),
+			`SELECT item_bytes, item_count FROM collection_sizes WHERE form = 'v3_pips'`).Scan(&v3B, &v3C); err != nil ||
+			v3ResponseBytes(collectionPIPs, v3B, v3C) != int64(v3Rec.Body.Len()) {
+			t.Errorf("collection_sizes v3_pips = (%d, %d, err=%v), v3 len=%d", v3B, v3C, err, v3Rec.Body.Len())
+		}
+
+		// Identical retry is a true no-op.
+		beforeRetry := stored(t, config)
+		if rec := do(t, mux, http.MethodPost, permissionsAssignPath, `{"role":"ROLE_EMPTY","mapping":[]}`); rec.Code != http.StatusOK {
+			t.Fatalf("retry empty mapping = %d %s, want 200", rec.Code, rec.Body)
+		}
+		assertDBUnchanged(t, "retry bare create", stored(t, config), beforeRetry)
+	})
+
+	t.Run("empty mapping guards: non-MAPPING subject.permissions alone refused, legacy non-perm MAPPING no-op, mixed clears role", func(t *testing.T) {
+		// 1. Legacy non-MAPPING subject.permissions alone (totalMappingPIPs == 0) refuses with 400 FORMAT_INVALID.
+		cfg1 := migratedDatabase(t)
+		mux1 := serverOn(t, cfg1, discardLog{})
+		exec(t, cfg1, `INSERT INTO pips (tenant, name, domain, document) VALUES
+			('acme', 'subject.permissions', 'd', '{"cacheable":false,"claim":"p","domain":"d","name":"subject.permissions","pipType":"TOKEN","type":"UUID"}'::jsonb)`)
+		before1 := stored(t, cfg1)
+		rec1 := do(t, mux1, http.MethodPost, permissionsAssignPath, `{"role":"ROLE_A","mapping":[]}`)
+		if rec1.Code != http.StatusBadRequest || !strings.Contains(rec1.Body.String(), "FORMAT_INVALID") {
+			t.Errorf("empty mapping with non-MAPPING subject.permissions alone = %d %s, want 400 FORMAT_INVALID", rec1.Code, rec1.Body)
+		}
+		assertDBUnchanged(t, "refused bare create over TOKEN", stored(t, cfg1), before1)
+
+		// 2. Legacy subject.custom.nonperm MAPPING prevents bare creation (no-op).
+		cfg2 := migratedDatabase(t)
+		mux2 := serverOn(t, cfg2, discardLog{})
+		exec(t, cfg2, `INSERT INTO pips (tenant, name, domain, document) VALUES
+			('acme', 'subject.custom.nonperm', NULL, '{"cacheable":true,"name":"subject.custom.nonperm","pipType":"MAPPING","productMapping":{"subject.roles":{"R":["lp"]}},"type":"UUID"}'::jsonb)`)
+		before2 := stored(t, cfg2)
+		if rec := do(t, mux2, http.MethodPost, permissionsAssignPath, `{"role":"ROLE_A","mapping":[]}`); rec.Code != http.StatusOK {
+			t.Fatalf("empty mapping with legacy non-perm MAPPING = %d %s, want 200", rec.Code, rec.Body)
+		}
+		assertDBUnchanged(t, "legacy non-perm MAPPING no-op", stored(t, cfg2), before2)
+
+		// 3. Mixed legacy non-MAPPING subject.permissions + MAPPING subject.permissions.billing clears role.
+		cfg3 := migratedDatabase(t)
+		mux3 := serverOn(t, cfg3, discardLog{})
+		if rec := do(t, mux3, http.MethodPut, pipsPath+"d", `[
+			{"name":"subject.permissions.billing","pipType":"MAPPING","productMapping":{"subject.roles":{"ROLE_A":["p1"]}}}
+		]`); rec.Code != http.StatusCreated {
+			t.Fatalf("seed billing MAPPING = %d %s", rec.Code, rec.Body)
+		}
+		exec(t, cfg3, `INSERT INTO pips (tenant, name, domain, document) VALUES
+			('acme', 'subject.permissions', 'd', '{"cacheable":false,"claim":"p","domain":"d","name":"subject.permissions","pipType":"TOKEN","type":"UUID"}'::jsonb)`)
+		if rec := do(t, mux3, http.MethodPost, permissionsAssignPath, `{"role":"ROLE_A","mapping":[]}`); rec.Code != http.StatusOK {
+			t.Fatalf("empty mapping with mixed TOKEN+MAPPING = %d %s, want 200", rec.Code, rec.Body)
+		}
+		roleRec := do(t, mux3, http.MethodGet, permissionsByRoleBase+"ROLE_A", "")
+		if roleRec.Code != http.StatusOK || !strings.Contains(roleRec.Body.String(), `"permissions":[]`) {
+			t.Errorf("ROLE_A after clear = %d %s, want empty permissions", roleRec.Code, roleRec.Body)
+		}
+	})
+
+	t.Run("assignPermissions enforces reverse PIPDependencies on both creation and update/clear", func(t *testing.T) {
+		// 1. Creation path: untouched GENERAL PIP references ${subject.permissions}; assign tries to create subject.permissions (MAPPING).
+		cfgCreate := migratedDatabase(t)
+		muxCreate := serverOn(t, cfgCreate, discardLog{})
+		exec(t, cfgCreate, `INSERT INTO pips (tenant, name, domain, document) VALUES
+			('acme', 'subject.ref', 'domain-a', '{"cacheable":true,"domain":"domain-a","name":"subject.ref","pipType":"GENERAL","requestAttributes":{"p":"${subject.permissions}"},"type":"UUID","url":"http://pip/ref"}'::jsonb)`)
+		beforeCreate := stored(t, cfgCreate)
+		recCreate := do(t, muxCreate, http.MethodPost, permissionsAssignPath, `{"role":"ROLE_A","mapping":[{"permission":"p1"}]}`)
+		if recCreate.Code != http.StatusBadRequest || !strings.Contains(recCreate.Body.String(), "FORMAT_INVALID") || !strings.Contains(recCreate.Body.String(), "subject.ref") {
+			t.Errorf("assignPermissions creation with reverse dep = %d %s, want 400 FORMAT_INVALID naming subject.ref", recCreate.Code, recCreate.Body)
+		}
+		assertDBUnchanged(t, "refused assignPermissions creation reverse dep", stored(t, cfgCreate), beforeCreate)
+
+		// 2. Update/clear path: existing subject.permissions (MAPPING) + untouched GENERAL PIP referencing ${subject.permissions}.
+		cfgUpdate := migratedDatabase(t)
+		muxUpdate := serverOn(t, cfgUpdate, discardLog{})
+		exec(t, cfgUpdate, `INSERT INTO pips (tenant, name, domain, document) VALUES
+			('acme', 'subject.ref', 'domain-a', '{"cacheable":true,"domain":"domain-a","name":"subject.ref","pipType":"GENERAL","requestAttributes":{"p":"${subject.permissions}"},"type":"UUID","url":"http://pip/ref"}'::jsonb),
+			('acme', 'subject.permissions', NULL, '{"cacheable":true,"name":"subject.permissions","pipType":"MAPPING","productMapping":{"subject.roles":{"ROLE_A":["p1"]}},"type":"UUID"}'::jsonb)`)
+		beforeUpdate := stored(t, cfgUpdate)
+		recUpdate := do(t, muxUpdate, http.MethodPost, permissionsAssignPath, `{"role":"ROLE_A","mapping":[]}`)
+		if recUpdate.Code != http.StatusBadRequest || !strings.Contains(recUpdate.Body.String(), "FORMAT_INVALID") || !strings.Contains(recUpdate.Body.String(), "subject.ref") {
+			t.Errorf("assignPermissions clear with reverse dep = %d %s, want 400 FORMAT_INVALID naming subject.ref", recUpdate.Code, recUpdate.Body)
+		}
+		assertDBUnchanged(t, "refused assignPermissions update/clear reverse dep", stored(t, cfgUpdate), beforeUpdate)
+	})
+
+	t.Run("assignPermissions measures verbatim U+2028/U+2029 permissions and trailing-zero Unknown numbers accurately", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			sep  string
+		}{
+			{"U+2028 line separator", "\u2028"},
+			{"U+2029 paragraph separator", "\u2029"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				cfg := migratedDatabase(t)
+				limits := validate.DefaultLimits
+				limits.MaxTenantBytes = 10000
+				limits.MaxTotalBytes = 10000
+				limits.MaxCollectionBytes = 12000
+				mux := serverWithLimits(t, cfg, limits)
+
+				// Seed 3 suffixed MAPPING PIPs via HTTP so admin_state counters start exact,
+				// then attach a legacy Unknown trailing-zero decimal number to subject.permissions.a
+				// and update admin_state.source_bytes by its MeasurementBytes delta (len(`,"unknownNum":0`) = 15).
+				if rec := do(t, mux, http.MethodPut, pipsPath+"d", `[
+					{"name":"subject.permissions.a","pipType":"MAPPING"},
+					{"name":"subject.permissions.b","pipType":"MAPPING"},
+					{"name":"subject.permissions.c","pipType":"MAPPING"}
+				]`); rec.Code != http.StatusCreated {
+					t.Fatalf("seed 3 PIPs = %d %s", rec.Code, rec.Body)
+				}
+				exec(t, cfg, `UPDATE pips SET document = '{"cacheable":true,"domain":"d","name":"subject.permissions.a","pipType":"MAPPING","type":"UUID","unknownNum":0.0000000000}'::jsonb WHERE tenant = 'acme' AND name = 'subject.permissions.a'`)
+				exec(t, cfg, `SELECT set_config('authz.obligations_aware', '1', true); UPDATE admin_state SET source_bytes = source_bytes + 15 WHERE id = 1`)
+				assertAdminCountersMatchStored(t, cfg)
+				// Fan a 900-separator permission across 3 PIPs: stored MeasurementBytes ~8.6 KiB <= 10,000,
+				// merged v3_pips ~5.6 KiB <= 12,000, while Go-encoded JSON across 3 PIPs is ~16.6 KiB > 12,001.
+				perm := "p" + strings.Repeat(tc.sep, 900)
+				bodyBytes, _ := json.Marshal(map[string]any{
+					"role":  "ROLE_SEP",
+					"level": "product",
+					"mapping": []map[string]any{{
+						"permission": perm,
+						"pipNames":   []string{"subject.permissions.a", "subject.permissions.b", "subject.permissions.c"},
+					}},
+				})
+				if rec := do(t, mux, http.MethodPost, permissionsAssignPath, string(bodyBytes)); rec.Code != http.StatusOK {
+					t.Fatalf("assign %s within measurement limits = %d %s, want 200", tc.name, rec.Code, rec.Body)
+				}
+				assertAdminCountersMatchStored(t, cfg)
+
+				// Negative control: 1200 separators across 3 PIPs exceeds MaxTenantBytes=10000 (~11.3 KiB stored).
+				bigPerm := "p" + strings.Repeat(tc.sep, 1200)
+				bigBody, _ := json.Marshal(map[string]any{
+					"role":  "ROLE_SEP",
+					"level": "product",
+					"mapping": []map[string]any{{
+						"permission": bigPerm,
+						"pipNames":   []string{"subject.permissions.a", "subject.permissions.b", "subject.permissions.c"},
+					}},
+				})
+				if rec := do(t, mux, http.MethodPost, permissionsAssignPath, string(bigBody)); rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "LIMIT_EXCEEDED") {
+					t.Errorf("assign oversized %s = %d %s, want 400 LIMIT_EXCEEDED", tc.name, rec.Code, rec.Body)
+				}
+			})
+		}
+
+		// Overflow path: an ASCII assignment exceeding MaxTenantBytes and pushing installation past MaxTotalBytes
+		// reports BOTH tenant and installation LIMIT_EXCEEDED errors without undercounting.
+		cfgOver := migratedDatabase(t)
+		limitsOver := validate.DefaultLimits
+		limitsOver.MaxTenantBytes = 10000
+		limitsOver.MaxTotalBytes = 30000
+		limitsOver.MaxCollectionBytes = 12000
+		muxOver := serverWithLimits(t, cfgOver, limitsOver)
+		if rec := do(t, muxOver, http.MethodPut, pipsPath+"d", `[
+			{"name":"subject.permissions.a","pipType":"MAPPING"},
+			{"name":"subject.permissions.b","pipType":"MAPPING"},
+			{"name":"subject.permissions.c","pipType":"MAPPING"},
+			{"name":"subject.permissions.d","pipType":"MAPPING"}
+		]`); rec.Code != http.StatusCreated {
+			t.Fatalf("seed 4 PIPs = %d %s", rec.Code, rec.Body)
+		}
+		// Seed ~15,000 stored bytes in other tenants as DRAFT policy sets (counts toward MaxTotalBytes, 0 bytes in v3_pips).
+		if rec := do(t, muxOver, http.MethodPost, importPath+"?tenant_id=other-tenant",
+			`[{"policySetId":"11111111-1111-4111-8111-111111111111","name":"BigDraft1","status":"DRAFT","description":"`+strings.Repeat("x", 9000)+`"}]`); rec.Code != http.StatusOK {
+			t.Fatalf("seed other tenant 1 = %d %s", rec.Code, rec.Body)
+		}
+		if rec := do(t, muxOver, http.MethodPost, importPath+"?tenant_id=other-tenant-2",
+			`[{"policySetId":"22222222-2222-4222-8222-222222222222","name":"BigDraft2","status":"DRAFT","description":"`+strings.Repeat("x", 6000)+`"}]`); rec.Code != http.StatusOK {
+			t.Fatalf("seed other tenant 2 = %d %s", rec.Code, rec.Body)
+		}
+		// Fan a 9,500-byte ASCII permission across 4 PIPs -> projected delta ~38,000 > bufCap (12,001),
+		// exercising ApplyAssignPermissions's BudgetExceeded preflight and reporting both MaxTenantBytes
+		// (10,000) and MaxTotalBytes (30,000) LIMIT_EXCEEDED errors.
+		asciiBody, _ := json.Marshal(map[string]any{
+			"role":  "ROLE_OVER",
+			"level": "product",
+			"mapping": []map[string]any{{
+				"permission": strings.Repeat("a", 9500),
+				"pipNames":   []string{"subject.permissions.a", "subject.permissions.b", "subject.permissions.c", "subject.permissions.d"},
+			}},
+		})
+		recOver := do(t, muxOver, http.MethodPost, permissionsAssignPath, string(asciiBody))
+		if recOver.Code != http.StatusBadRequest ||
+			!strings.Contains(recOver.Body.String(), "tenant stored size") ||
+			!strings.Contains(recOver.Body.String(), "installation stored size") {
+			t.Errorf("ASCII overflow past tenant and installation limits = %d %s, want both tenant and installation LIMIT_EXCEEDED",
+				recOver.Code, recOver.Body)
 		}
 	})
 }

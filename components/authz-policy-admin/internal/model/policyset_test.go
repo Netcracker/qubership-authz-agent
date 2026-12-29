@@ -297,9 +297,9 @@ func TestReadPolicySets_FullFieldsNormalizationAndUnknownDropped(t *testing.T) {
 		t.Fatalf("ReadPolicySets(full) = %+v, errs %+v; want 1 set, no error", got, errs)
 	}
 	s := got[0]
-	if s.PolicySetID != "aaaaaaaa-0000-0000-0000-000000000001" || s.Name != "set name" || s.Domain != "dom 1" ||
-		*s.Component != "comp 1" || s.Status != "INACTIVE" || *s.Target != "resourceType == 'A'  " ||
-		*s.Description != "set desc" || !*s.Deprecated || s.Unknown != nil {
+	if s.PolicySetID != "aaaaaaaa-0000-0000-0000-000000000001" || s.Name != "set\tname" || s.Domain == nil || *s.Domain != "dom\u00a01" ||
+		*s.Component != "comp\n1" || s.Status != "INACTIVE" || *s.Target != "resourceType == 'A'\r\n" ||
+		s.ExternalID != nil || *s.Description != "set\ndesc" || !*s.Deprecated || s.Unknown != nil {
 		t.Errorf("parsed set = %+v", s)
 	}
 	if s.Iterate == nil || s.Iterate.Foreach != "subject.permissionScope" || s.Iterate.CombiningAlgorithm != "DENY_OVERRIDES" {
@@ -309,13 +309,13 @@ func TestReadPolicySets_FullFieldsNormalizationAndUnknownDropped(t *testing.T) {
 		t.Errorf("PolicySets = %#v, want empty non-nil slice", s.PolicySets)
 	}
 	r := s.Policies[0].Rules[0]
-	if r.RuleID != "cccccccc-0000-0000-0000-000000000003" || *r.RSQLPredicate != "a== 1" ||
-		*r.SQLPredicate != "a = 1" || *r.MongoDBPredicate != `{"a": 1}` || *r.Predicate != "p 1" ||
-		*r.Description != "rule desc" || !*r.Deprecated {
+	if r.RuleID != "cccccccc-0000-0000-0000-000000000003" || *r.RSQLPredicate != "a==\t1" ||
+		*r.SQLPredicate != "a =\n1" || *r.MongoDBPredicate != "{\"a\":\u00a01}" || *r.Predicate != "p\t1" ||
+		*r.Description != "rule\ndesc" || !*r.Deprecated {
 		t.Errorf("parsed rule = %+v", r)
 	}
-	if r.CustomPredicate == nil || r.CustomPredicate.Predicate != "cp 1" ||
-		string(r.CustomPredicate.Params) != `{"s":"v 1","n":1e2}` {
+	if r.CustomPredicate == nil || r.CustomPredicate.Predicate != "cp\t1" ||
+		string(r.CustomPredicate.Params) != `{"s":"v\t1","n":1e2}` {
 		t.Errorf("parsed customPredicate = %+v, params=%s", r.CustomPredicate, string(r.CustomPredicate.Params))
 	}
 	raw, err := json.Marshal(s)
@@ -326,19 +326,19 @@ func TestReadPolicySets_FullFieldsNormalizationAndUnknownDropped(t *testing.T) {
 	if err := json.Unmarshal(raw, &roundTrip); err != nil {
 		t.Fatalf("Unmarshal(PolicySet): %v", err)
 	}
-	if roundTrip.Description == nil || *roundTrip.Description != "set desc" ||
+	if roundTrip.Description == nil || *roundTrip.Description != "set\ndesc" ||
 		roundTrip.Deprecated == nil || !*roundTrip.Deprecated {
-		t.Errorf("roundTrip set description/deprecated = %v/%v, want set desc/true", roundTrip.Description, roundTrip.Deprecated)
+		t.Errorf("roundTrip set description/deprecated = %v/%v, want set\\ndesc/true", roundTrip.Description, roundTrip.Deprecated)
 	}
 	rtPol := roundTrip.Policies[0]
-	if rtPol.Description == nil || *rtPol.Description != "pol desc" ||
+	if rtPol.Description == nil || *rtPol.Description != "pol\tdesc" ||
 		rtPol.Deprecated == nil || *rtPol.Deprecated {
-		t.Errorf("roundTrip policy description/deprecated = %v/%v, want pol desc/false", rtPol.Description, rtPol.Deprecated)
+		t.Errorf("roundTrip policy description/deprecated = %v/%v, want pol\\tdesc/false", rtPol.Description, rtPol.Deprecated)
 	}
 	rtRule := rtPol.Rules[0]
-	if rtRule.Description == nil || *rtRule.Description != "rule desc" ||
+	if rtRule.Description == nil || *rtRule.Description != "rule\ndesc" ||
 		rtRule.Deprecated == nil || !*rtRule.Deprecated {
-		t.Errorf("roundTrip rule description/deprecated = %v/%v, want rule desc/true", rtRule.Description, rtRule.Deprecated)
+		t.Errorf("roundTrip rule description/deprecated = %v/%v, want rule\\ndesc/true", rtRule.Description, rtRule.Deprecated)
 	}
 }
 
@@ -545,16 +545,16 @@ func TestReadPolicySets_NullsPathsErrorsAndFullFields(t *testing.T) {
 			t.Fatalf("ReadPolicySets(nulls/fields) = %+v, errs %+v; want 1 set, no errs", got, errs)
 		}
 		s := got[0]
-		if s.ExternalID == nil || *s.ExternalID != "ext 1" || s.Iterate != nil || s.Status != "" {
-			t.Errorf("set = externalId %v iterate %v status %q, want 'ext 1', nil, ''", s.ExternalID, s.Iterate, s.Status)
+		if s.ExternalID != nil || s.Iterate != nil || s.Status != "" {
+			t.Errorf("set = externalId %v iterate %v status %q, want nil, nil, ''", s.ExternalID, s.Iterate, s.Status)
 		}
 		p := s.Policies[0]
-		if p.Name != "pol 1" || p.Description == nil || *p.Description != "pdesc 1" || p.Deprecated == nil || !*p.Deprecated {
-			t.Errorf("policy = name %q desc %v dep %v, want 'pol 1', 'pdesc 1', true", p.Name, p.Description, p.Deprecated)
+		if p.Name != "pol\n1" || p.Description == nil || *p.Description != "pdesc\t1" || p.Deprecated == nil || !*p.Deprecated {
+			t.Errorf("policy = name %q desc %v dep %v, want 'pol\\n1', 'pdesc\\t1', true", p.Name, p.Description, p.Deprecated)
 		}
 		r0, r1 := p.Rules[0], p.Rules[1]
-		if r0.Name == nil || *r0.Name != "rule 1" || r0.CustomPredicate == nil || r0.CustomPredicate.Params != nil {
-			t.Errorf("rule0 = name %v cp %+v, want 'rule 1' and nil params", r0.Name, r0.CustomPredicate)
+		if r0.Name == nil || *r0.Name != "rule\r1" || r0.CustomPredicate == nil || r0.CustomPredicate.Params != nil {
+			t.Errorf("rule0 = name %v cp %+v, want 'rule\\r1' and nil params", r0.Name, r0.CustomPredicate)
 		}
 		if r1.CustomPredicate != nil {
 			t.Errorf("rule1.CustomPredicate = %+v, want nil", r1.CustomPredicate)
@@ -637,7 +637,7 @@ func TestClonePolicySet_DeepCopiesEveryField(t *testing.T) {
 		PolicySetID:        "s1",
 		Name:               "Set",
 		Type:               "DEFAULT",
-		Domain:             "dom",
+		Domain:             str("dom"),
 		Component:          str("comp"),
 		Status:             "ACTIVE",
 		Target:             str("resourceType == 'A'"),
@@ -690,6 +690,7 @@ func TestClonePolicySet_DeepCopiesEveryField(t *testing.T) {
 		t.Fatalf("ClonePolicySet mismatch:\ngot  %+v\nwant %+v", cloned, orig)
 	}
 	// Mutate every pointer, slice, and map in orig and assert cloned is unchanged.
+	*orig.Domain = "mut"
 	*orig.Component = "mut"
 	*orig.Target = "mut"
 	*orig.ExternalID = "mut"
@@ -714,7 +715,7 @@ func TestClonePolicySet_DeepCopiesEveryField(t *testing.T) {
 	orig.Policies[0].Rules[0].Unknown["ru"][0] = '9'
 	orig.PolicySets[0].Name = "mut"
 
-	if *cloned.Component != "comp" || *cloned.Target != "resourceType == 'A'" ||
+	if *cloned.Domain != "dom" || *cloned.Component != "comp" || *cloned.Target != "resourceType == 'A'" ||
 		*cloned.ExternalID != "ext" || *cloned.Description != "s-desc" || !*cloned.Deprecated ||
 		cloned.Iterate.Foreach != "x" || string(cloned.Iterate.Unknown["iu"]) != `1` ||
 		string(cloned.Unknown["su"]) != `"a"` ||
@@ -845,8 +846,8 @@ func TestReadPolicySetObject(t *testing.T) {
 			t.Fatalf("ReadPolicySetObject(minimal) errs = %+v, want none", errs)
 		}
 		if !IsUUID(got.PolicySetID) || got.Status != "ACTIVE" || got.Type != "DEFAULT" ||
-			got.CombiningAlgorithm != "DENY_UNLESS_PERMIT" || got.Name != "root 1" ||
-			got.Target == nil || *got.Target != "true" {
+			got.CombiningAlgorithm != "DENY_UNLESS_PERMIT" || got.Name != "root\t1" ||
+			got.Target == nil || *got.Target != "true" || got.Domain != nil {
 			t.Errorf("ReadPolicySetObject(minimal) = %+v, unexpected defaults", got)
 		}
 		if got.Policies != nil || got.PolicySets != nil {
@@ -859,7 +860,7 @@ func TestReadPolicySetObject(t *testing.T) {
 		if len(errs) > 0 {
 			t.Fatalf("ReadPolicySetObject() errs = %+v, want none", errs)
 		}
-		if got.PolicySetID != "aaaaaaaa-0000-0000-0000-000000000001" || got.Status != "DRAFT" || got.Domain != "billing" {
+		if got.PolicySetID != "aaaaaaaa-0000-0000-0000-000000000001" || got.Status != "DRAFT" || got.Domain == nil || *got.Domain != "billing" {
 			t.Errorf("ReadPolicySetObject() = %+v", got)
 		}
 		if got.Policies == nil || len(got.Policies) != 0 || got.PolicySets != nil {
@@ -916,8 +917,14 @@ func TestReadPolicySetPatch(t *testing.T) {
 		if len(errs) > 0 {
 			t.Fatalf("ReadPolicySetPatch(spaces name) errs = %+v", errs)
 		}
-		if p2.Name != "   " || p2.Target != "x == 1" {
-			t.Errorf("ReadPolicySetPatch(spaces name) = %+v, want Name=\"   \" Target=\"x == 1\"", p2)
+		if p2.Name != " \t " || p2.Target != "x == 1" {
+			t.Errorf("ReadPolicySetPatch(spaces name) = %+v, want Name=\" \\t \" Target=\"x == 1\"", p2)
+		}
+		base := PolicySet{PolicySetID: tid, Name: "orig", Status: "ACTIVE", Type: "DEFAULT", Target: ptr("true"), CombiningAlgorithm: "DENY_UNLESS_PERMIT"}
+		_, patched, changed, _, transErr, found := ApplyPolicySetPatch(&base, tid, p2)
+		if !found || transErr != nil || !changed || patched.Name != " \t " || patched.Target == nil || *patched.Target != "x == 1" {
+			t.Errorf("ApplyPolicySetPatch(p2) = (target=%+v, changed=%t, err=%v, found=%t), want verbatim Name=\" \\t \" and Target=\"x == 1\"",
+				patched, changed, transErr, found)
 		}
 	})
 
@@ -1048,7 +1055,7 @@ func TestTreeHelpers_FindAppendPatchAndCaseInsensitiveNormalization(t *testing.T
 		Name:               "root",
 		Status:             "ACTIVE",
 		Type:               "DEFAULT",
-		Domain:             "dom",
+		Domain:             ptr("dom"),
 		Target:             &tgt,
 		CombiningAlgorithm: "DENY_UNLESS_PERMIT",
 		Unknown:            map[string]json.RawMessage{"k": json.RawMessage(`1`)},
@@ -1119,12 +1126,12 @@ func TestReadPolicySetObject_OptionalFieldsEmptyDomainAndSingleChildError(t *tes
 		if len(errs) > 0 {
 			t.Fatalf("ReadPolicySetObject(full) errs = %+v, want none", errs)
 		}
-		if got.Domain != "" ||
-			got.Component == nil || *got.Component != "comp 1" ||
-			got.ExternalID == nil || *got.ExternalID != "ext 1" ||
-			got.Description == nil || *got.Description != "desc 1" ||
+		if got.Domain == nil || *got.Domain != "" ||
+			got.Component == nil || *got.Component != "comp\t1" ||
+			got.ExternalID == nil || *got.ExternalID != "ext\t1" ||
+			got.Description == nil || *got.Description != "desc\t1" ||
 			got.Deprecated == nil || !*got.Deprecated ||
-			got.Iterate == nil || got.Iterate.Foreach != "item 1" || got.Iterate.CombiningAlgorithm != "PERMIT_OVERRIDES" ||
+			got.Iterate == nil || got.Iterate.Foreach != "item\t1" || got.Iterate.CombiningAlgorithm != "PERMIT_OVERRIDES" ||
 			got.PolicySets == nil || len(got.PolicySets) != 0 {
 			t.Errorf("ReadPolicySetObject(full) = %+v", got)
 		}
@@ -1428,4 +1435,79 @@ func TestCarryUnknownWithExcised_PreservesAncestorPaths(t *testing.T) {
 	if got := string(incoming[1].Unknown["origin"]); got != `"deep"` {
 		t.Errorf("promoted promID origin = %s, want %q", got, `"deep"`)
 	}
+}
+
+func TestReadPolicySets_ParityDomainExternalIDAndRuleOperationCondition(t *testing.T) {
+	t.Run("absent domain stays nil and omitted in JSON while explicit empty domain is preserved", func(t *testing.T) {
+		body := `[
+			{"policySetId":"11111111-1111-4111-8111-111111111111","name":"absent"},
+			{"policySetId":"11111111-1111-4111-8111-111111111112","name":"empty","domain":""}
+		]`
+		got, errs := ReadPolicySets([]byte(body))
+		if len(errs) != 0 || len(got) != 2 {
+			t.Fatalf("ReadPolicySets(domains) = (%+v, %+v)", got, errs)
+		}
+		if got[0].Domain != nil || got[1].Domain == nil || *got[1].Domain != "" {
+			t.Fatalf("domains = (%v, %v), want (nil, ptr(\"\"))", got[0].Domain, got[1].Domain)
+		}
+		raw0 := mustMarshal(t, got[0])
+		raw1 := mustMarshal(t, got[1])
+		if strings.Contains(raw0, `"domain"`) {
+			t.Errorf("absent domain marshaled with domain key: %s", raw0)
+		}
+		if !strings.Contains(raw1, `"domain":""`) {
+			t.Errorf("explicit empty domain marshaled without domain:\"\": %s", raw1)
+		}
+
+		objAbsent, errs := ReadPolicySetObject([]byte(`{"name":"obj-absent"}`))
+		if len(errs) != 0 || objAbsent.Domain != nil || strings.Contains(mustMarshal(t, objAbsent), `"domain"`) {
+			t.Errorf("ReadPolicySetObject(absent domain) = (%+v, %+v), want nil/omitted", objAbsent, errs)
+		}
+		objEmpty, errs := ReadPolicySetObject([]byte(`{"name":"obj-empty","domain":""}`))
+		if len(errs) != 0 || objEmpty.Domain == nil || *objEmpty.Domain != "" || !strings.Contains(mustMarshal(t, objEmpty), `"domain":""`) {
+			t.Errorf("ReadPolicySetObject(empty domain) = (%+v, %+v), want ptr(\"\")", objEmpty, errs)
+		}
+	})
+
+	t.Run("ReadPolicySets drops externalId even when non-string while ReadPolicySetObject preserves it", func(t *testing.T) {
+		got, errs := ReadPolicySets([]byte(`[{"policySetId":"11111111-1111-4111-8111-111111111111","externalId":{"nested":123}}]`))
+		if len(errs) != 0 || len(got) != 1 || got[0].ExternalID != nil {
+			t.Errorf("ReadPolicySets(non-string externalId) = (%+v, %+v), want accepted with nil ExternalID", got, errs)
+		}
+		obj, errs := ReadPolicySetObject([]byte(`{"name":"obj","externalId":"ext-keep"}`))
+		if len(errs) != 0 || obj.ExternalID == nil || *obj.ExternalID != "ext-keep" {
+			t.Errorf("ReadPolicySetObject(externalId) = (%+v, %+v), want ExternalID=ext-keep", obj, errs)
+		}
+	})
+
+	t.Run("ReadPolicySets refuses operation operand in top-level, nested, and boundary rule conditions", func(t *testing.T) {
+		exactPrefix := "resource.big == '"
+		exactSuffix := "' AND operation == 'READ'"
+		exactLimitCond := exactPrefix + strings.Repeat("a", MaxExprCharsForSizing-len(exactPrefix)-len(exactSuffix)) + exactSuffix
+
+		refused := []struct {
+			name string
+			body string
+		}{
+			{"top-level rule condition", `[{"policySetId":"11111111-1111-4111-8111-111111111111","policies":[{"policyId":"11111111-1111-4111-8111-111111111112","rules":[{"ruleId":"11111111-1111-4111-8111-111111111113","effect":"ALLOW","condition":"operation == 'READ'"}]}]}]`},
+			{"nested policySet rule condition", `[{"policySetId":"11111111-1111-4111-8111-111111111111","policySets":[{"policySetId":"11111111-1111-4111-8111-111111111114","policies":[{"policyId":"11111111-1111-4111-8111-111111111112","rules":[{"ruleId":"11111111-1111-4111-8111-111111111113","effect":"ALLOW","condition":"operation == 'READ#1' AND ']' == resource.x"}]}]}]}]`},
+			{"line-break after space in IN condition", `[{"policySetId":"11111111-1111-4111-8111-111111111111","policies":[{"policyId":"11111111-1111-4111-8111-111111111112","rules":[{"ruleId":"11111111-1111-4111-8111-111111111113","effect":"ALLOW","condition":"operation IN \n1,2,3"}]}]}]`},
+			{"exact MaxExprCharsForSizing boundary condition", `[{"policySetId":"11111111-1111-4111-8111-111111111111","policies":[{"policyId":"11111111-1111-4111-8111-111111111112","rules":[{"ruleId":"11111111-1111-4111-8111-111111111113","effect":"ALLOW","condition":"` + exactLimitCond + `"}]}]}]`},
+		}
+		for _, tc := range refused {
+			t.Run("refuses_"+tc.name, func(t *testing.T) {
+				got, errs := ReadPolicySets([]byte(tc.body))
+				if got != nil || len(errs) != 1 || errs[0].Code != FormatInvalid || !strings.Contains(errs[0].Text, "operation is not supported in condition") {
+					t.Errorf("ReadPolicySets(%s) = (%v, %+v), want FORMAT_INVALID referencing operation", tc.name, got, errs)
+				}
+			})
+		}
+
+		// Positive controls: operation == 'READ' in Policy.Target / Rule.Target and
+		// 'subject allowed' in Rule.Condition are accepted.
+		accepted := `[{"policySetId":"11111111-1111-4111-8111-111111111111","policies":[{"policyId":"11111111-1111-4111-8111-111111111112","target":"operation == 'READ'","rules":[{"ruleId":"11111111-1111-4111-8111-111111111113","effect":"ALLOW","target":"operation == 'READ'","condition":"subject allowed 'READ' on resource"}]}]}]`
+		if got, errs := ReadPolicySets([]byte(accepted)); len(errs) != 0 || len(got) != 1 {
+			t.Errorf("ReadPolicySets(operation in target + subject allowed in condition) = (%+v, %+v), want accepted", got, errs)
+		}
+	})
 }

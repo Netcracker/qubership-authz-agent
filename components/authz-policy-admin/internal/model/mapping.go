@@ -26,13 +26,21 @@ import (
 
 const subjectPermissionsName = "subject.permissions"
 
-// MergeMappingPIPs merges all MAPPING PIP declarations of one tenant into a
-// single subject.permissions declaration for the v3 pips export. Non-MAPPING
-// declarations keep their order; the merged declaration, when produced, is
-// inserted in byte order of its name and carries pipType MAPPING, type UUID,
-// cacheable true, no domain, and the merged productMapping and customMapping.
-// MAPPING declarations with neither a non-empty productMapping nor a
-// customMapping produce no entry.
+// MergeMappingPIPs projects all MAPPING PIP declarations of one tenant into at
+// most one subject.permissions declaration for the v3 pips export (ADR-0110
+// R1). Non-MAPPING declarations keep their order; the projected declaration,
+// when produced, is inserted in byte order of its name.
+//
+// When the tenant has a single MAPPING declaration named subject.permissions,
+// it preserves its domain (when set), cacheable (defaulting to true when
+// absent or null), and whichever of productMapping and customMapping it
+// carries (preserving empty {} maps and emitting the entry even when both are
+// absent). When the tenant has multiple MAPPING declarations or a single
+// suffixed MAPPING declaration, they are merged into one subject.permissions
+// with cacheable true, no domain, productMapping (as {} when no merged
+// declaration has a non-empty productMapping), and customMapping (when any
+// merged declaration has a non-null customMapping); if neither a non-empty
+// productMapping nor a non-null customMapping exists, no entry is emitted.
 func MergeMappingPIPs(pips []PIP) []PIP {
 	var nonMapping []PIP
 	var mapping []PIP
@@ -44,23 +52,7 @@ func MergeMappingPIPs(pips []PIP) []PIP {
 		}
 	}
 
-	product := map[string]map[string]map[string]struct{}{}
-	custom := map[string]map[string]map[string]struct{}{}
-	hasProduct := false
-	hasCustom := false
-
-	for _, p := range mapping {
-		if m, ok := parsePermissionMapping(p.ProductMapping); ok && len(m) > 0 {
-			hasProduct = true
-			mergePermissionMap(product, m)
-		}
-		if m, ok := parsePermissionMapping(p.CustomMapping); ok {
-			hasCustom = true
-			mergePermissionMap(custom, m)
-		}
-	}
-
-	if !hasProduct && !hasCustom {
+	if len(mapping) == 0 {
 		if nonMapping == nil {
 			return []PIP{}
 		}
@@ -69,32 +61,87 @@ func MergeMappingPIPs(pips []PIP) []PIP {
 
 	pipType := pipTypeMapping
 	returnType := pipReturnUUID
-	merged := PIP{
-		Name:      subjectPermissionsName,
-		PipType:   &pipType,
-		Type:      &returnType,
-		Cacheable: json.RawMessage("true"),
-	}
-	if hasProduct {
-		raw, _ := encode(sortPermissionMap(product))
-		merged.ProductMapping = raw
-	}
-	if hasCustom {
-		raw, _ := encode(sortPermissionMap(custom))
-		merged.CustomMapping = raw
+	var projected PIP
+
+	if len(mapping) == 1 && mapping[0].Name == subjectPermissionsName {
+		src := mapping[0]
+		cacheable := json.RawMessage("true")
+		if raw := bytes.TrimSpace(src.Cacheable); len(raw) > 0 && !bytes.Equal(raw, []byte("null")) {
+			cacheable = slices.Clone(raw)
+		}
+		var dom *string
+		if src.Domain != nil && *src.Domain != "" {
+			d := *src.Domain
+			dom = &d
+		}
+		projected = PIP{
+			Name:      subjectPermissionsName,
+			PipType:   &pipType,
+			Type:      &returnType,
+			Domain:    dom,
+			Cacheable: cacheable,
+		}
+		if m, ok := parsePermissionMapping(src.ProductMapping); ok {
+			raw, _ := encode(sortPermissionMap(m))
+			projected.ProductMapping = raw
+		}
+		if m, ok := parsePermissionMapping(src.CustomMapping); ok {
+			raw, _ := encode(sortPermissionMap(m))
+			projected.CustomMapping = raw
+		}
+	} else {
+		product := map[string]map[string]map[string]struct{}{}
+		custom := map[string]map[string]map[string]struct{}{}
+		hasProduct := false
+		hasCustom := false
+
+		for _, p := range mapping {
+			if m, ok := parsePermissionMapping(p.ProductMapping); ok && len(m) > 0 {
+				hasProduct = true
+				mergePermissionMap(product, m)
+			}
+			if m, ok := parsePermissionMapping(p.CustomMapping); ok {
+				hasCustom = true
+				mergePermissionMap(custom, m)
+			}
+		}
+
+		if !hasProduct && !hasCustom {
+			if nonMapping == nil {
+				return []PIP{}
+			}
+			return nonMapping
+		}
+
+		projected = PIP{
+			Name:      subjectPermissionsName,
+			PipType:   &pipType,
+			Type:      &returnType,
+			Cacheable: json.RawMessage("true"),
+		}
+		if hasProduct {
+			raw, _ := encode(sortPermissionMap(product))
+			projected.ProductMapping = raw
+		} else {
+			projected.ProductMapping = json.RawMessage("{}")
+		}
+		if hasCustom {
+			raw, _ := encode(sortPermissionMap(custom))
+			projected.CustomMapping = raw
+		}
 	}
 
 	out := make([]PIP, 0, len(nonMapping)+1)
 	inserted := false
 	for _, p := range nonMapping {
-		if !inserted && strings.Compare(merged.Name, p.Name) < 0 {
-			out = append(out, merged)
+		if !inserted && strings.Compare(projected.Name, p.Name) < 0 {
+			out = append(out, projected)
 			inserted = true
 		}
 		out = append(out, p)
 	}
 	if !inserted {
-		out = append(out, merged)
+		out = append(out, projected)
 	}
 	return out
 }

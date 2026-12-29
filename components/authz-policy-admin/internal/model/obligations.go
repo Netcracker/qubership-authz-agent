@@ -183,7 +183,7 @@ func ReadObligationsWithBudget(body []byte, domain string, maxErrs int) ([]Oblig
 		if remBudget() > 0 {
 			if rawReason, present := members["reason"]; present && !isNull(rawReason) {
 				if len(errs) == 0 && len(e.texts) == 0 {
-					o.Reason = normalizeStringPtr(pointer(members, "reason", &e, asString))
+					o.Reason = pointer(members, "reason", &e, asString)
 				} else if trimmed := bytes.TrimSpace(rawReason); len(trimmed) == 0 || trimmed[0] != '"' {
 					e.add("reason must be %s", asString.name)
 				}
@@ -340,7 +340,6 @@ func readObligationStringList(
 			hadErr = true
 			return remBudget() > 0
 		}
-		s = normalizeWhitespace(s)
 		switch {
 		case strings.TrimFunc(s, blankOrSpace) == "":
 			e.add("%s[%d] is blank", name, j)
@@ -569,4 +568,53 @@ func jsonEncodedLen(s string) int64 {
 		i += size
 	}
 	return n
+}
+
+// measurementStringLen returns the exact byte length that
+// writeMeasurementString produces for s (RFC 8259 measurement form: \b, \f,
+// \n, \r, \t, \", \\ are 2 bytes; other bytes < 0x20 are 6 bytes; all other
+// bytes including raw UTF-8 U+2028/U+2029 are counted verbatim).
+func measurementStringLen(s string) int64 {
+	n := int64(2) // opening and closing quotes
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c >= 0x20 && c != '"' && c != '\\' {
+			n++
+			continue
+		}
+		switch c {
+		case '"', '\\', '\b', '\f', '\n', '\r', '\t':
+			n += 2
+		default:
+			n += 6
+		}
+	}
+	return n
+}
+
+// measurementLenOfEncodedJSON returns the exact RFC 8259 measurement byte
+// length of compact Go-encoded JSON holding only string values and object/array
+// punctuation (such as permission mapping objects produced by encode or stored
+// canonically), adjusting for Go's 6-byte \u0008/\u000c (2-byte \b/\f) and
+// \u2028/\u2029 (3-byte UTF-8) escapes in O(N) time and O(1) memory.
+func measurementLenOfEncodedJSON(b []byte) int64 {
+	var diff int64
+	for i := 0; i < len(b); i++ {
+		if b[i] != '\\' || i+1 >= len(b) {
+			continue
+		}
+		if b[i+1] == 'u' && i+5 < len(b) {
+			b2, b3, b4, b5 := b[i+2], b[i+3], b[i+4], b[i+5]
+			switch {
+			case b2 == '0' && b3 == '0' && b4 == '0' && (b5 == '8' || b5 == 'c' || b5 == 'C'):
+				diff += 4
+			case b2 == '2' && b3 == '0' && b4 == '2' && (b5 == '8' || b5 == '9'):
+				diff += 3
+			}
+			i += 5
+			continue
+		}
+		i++ // skip escaped second byte (including \\, \", \n, \t)
+	}
+	return int64(len(b)) - diff
 }

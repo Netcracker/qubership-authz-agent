@@ -25,6 +25,8 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"authz-agent/internal/policyir"
 )
 
 // Code is the code of an [Error], as ADR-0112 R15 names it.
@@ -175,20 +177,24 @@ func IsUUID(s string) bool {
 
 // ReadPolicies reads the body of PUT domainPolicies: a JSON array of
 // simplified policies. It returns the records in body order, or every error it
-// finds in the body, never both. Each id is in lower case, and every Unicode
-// white-space character other than ASCII space in string fields is replaced by
-// ASCII space. A member is read only when its name matches exactly; a member
-// of another name, such as Component, is dropped (ADR-0112 R6), and a member
-// whose value is null counts as absent, except component, which may be omitted
-// but may not be null.
+// finds in the body, never both. Each id is in lower case, and string fields
+// keep their white space verbatim. A member is read only when its name matches
+// exactly; a member of another name, such as Component, is dropped (ADR-0112
+// R6), and a member whose value is null counts as absent, except required
+// string members (component, resourceType, and operation), which may not be
+// absent or null.
 //
-// A record is refused with [FormatInvalid] when resourceType or operation is
-// missing or blank; when component is present and null or blank; when a member
-// has another JSON type than its own; when id is not a UUID; when predicates
-// has no mongodbPredicate or an empty one; when roles, serviceAccounts, and
-// allowM2MAccess name no subject; or when a value of roles or serviceAccounts
-// is empty, holds only white space and the control characters up to U+001F, or
-// holds "'", " OR ", or a different number of "(" and ")".
+// A record is refused with [FormatInvalid] when component, resourceType, or
+// operation is missing or blank; when a member has another JSON type than its
+// own; when id is not a UUID; when a supplied non-null condition is blank,
+// contains non-space white space outside single-quoted literals after trimming
+// characters up to U+0020 at both ends, uses a mixed-case whole boolean
+// literal, or (for conditions up to [MaxExprCharsForSizing] runes) uses the
+// unsupported operation operand; when predicates has no mongodbPredicate or an empty one; when roles,
+// serviceAccounts, and allowM2MAccess name no subject; or when a value of
+// roles or serviceAccounts is empty, holds only white space and the control
+// characters up to U+001F, or holds "'", " OR ", or a different number of "("
+// and ")".
 //
 // A record is also refused with [FormatInvalid] when resourceType is "ALL"
 // and component is not "ALL" (ADR-0112 R7). When component is "ALL", it is
@@ -271,20 +277,9 @@ func readRecordMembers(members map[string]json.RawMessage, r *Record, e *recordE
 			e.add("id is not a UUID")
 		}
 	}
-	componentOK := true
-	if rawComp, present := members["component"]; present {
-		var comp string
-		switch {
-		case isNull(rawComp) || json.Unmarshal(rawComp, &comp) != nil:
-			e.add("component must be a string")
-			componentOK = false
-		case strings.TrimFunc(comp, blankOrSpace) == "":
-			e.add("component is blank")
-			componentOK = false
-		default:
-			comp = normalizeWhitespace(comp)
-			r.Component = &comp
-		}
+	comp, componentOK := required(members, "component", e)
+	if componentOK {
+		r.Component = &comp
 	}
 	var resourceTypeOK, operationOK bool
 	r.ResourceType, resourceTypeOK = required(members, "resourceType", e)
@@ -295,12 +290,15 @@ func readRecordMembers(members map[string]json.RawMessage, r *Record, e *recordE
 	r.ServiceAccounts, accountsOK = readSubjectList(members, "serviceAccounts", e)
 	r.AllowM2MAccess = pointer(members, "allowM2MAccess", e, asBool)
 	subjectRead := rolesOK && accountsOK && len(e.texts) == before
-	r.Condition = normalizeStringPtr(pointer(members, "condition", e, asString))
-	r.RSQLPredicate = normalizeStringPtr(pointer(members, "rsqlPredicate", e, asString))
-	r.Reason = normalizeStringPtr(pointer(members, "reason", e, asString))
+	r.Condition = pointer(members, "condition", e, asString)
+	r.RSQLPredicate = pointer(members, "rsqlPredicate", e, asString)
+	r.Reason = pointer(members, "reason", e, asString)
 	r.ApplicableForFrontend = pointer(members, "applicableForFrontend", e, asBool)
 	predicatesPresent := false
 	componentIsAll := r.Component != nil && *r.Component == all
+	if r.Condition != nil && !componentIsAll {
+		checkSimplifiedCondition(*r.Condition, e)
+	}
 	if raw, ok := members["predicates"]; ok && !isNull(raw) {
 		predicates, ok := object(raw)
 		var mongo string
@@ -317,7 +315,7 @@ func readRecordMembers(members map[string]json.RawMessage, r *Record, e *recordE
 		case mongo == "":
 			e.add("predicates.mongodbPredicate must be a non-empty string")
 		default:
-			r.Predicates = &Predicates{MongoDBPredicate: normalizeWhitespace(mongo)}
+			r.Predicates = &Predicates{MongoDBPredicate: mongo}
 		}
 	}
 	for _, text := range checkGlobalPolicy(r, componentOK, resourceTypeOK, operationOK, predicatesPresent) {
@@ -333,9 +331,8 @@ func readRecordMembers(members map[string]json.RawMessage, r *Record, e *recordE
 }
 
 // readSubjectList validates a roles or serviceAccounts JSON string array in
-// Pass 1 without allocating []string, applying whitespace normalization before
-// checking the subject rules, and materializes []string in Pass 2 only when
-// every element is valid.
+// Pass 1 without allocating []string and materializes []string in Pass 2 only
+// when every element is valid.
 func readSubjectList(members map[string]json.RawMessage, name string, e *recordErrors) ([]string, bool) {
 	raw, ok := members[name]
 	if !ok || isNull(raw) {
@@ -355,7 +352,7 @@ func readSubjectList(members map[string]json.RawMessage, name string, e *recordE
 			typeErr = true
 			return false
 		}
-		if msg := checkSubjectValue(name, count, normalizeWhitespace(s)); msg != "" {
+		if msg := checkSubjectValue(name, count, s); msg != "" {
 			valErr = msg
 			return false
 		}
@@ -374,7 +371,7 @@ func readSubjectList(members map[string]json.RawMessage, name string, e *recordE
 	scanJSONArrayElements(raw, func(elem []byte) bool {
 		var s string
 		_ = json.Unmarshal(bytes.TrimSpace(elem), &s)
-		out = append(out, normalizeWhitespace(s))
+		out = append(out, s)
 		return true
 	})
 	return out, true
@@ -618,14 +615,14 @@ const (
 // ReadPIPs reads the body of PUT or POST domainPIPs: a JSON array of PIP
 // declarations. It returns the declarations in body order, each with domain
 // set to domain, or every error it finds in the body, never both. Before
-// returning, it applies defaults and type-specific normalization and replaces
-// every Unicode white-space character other than ASCII space in string values
-// with ASCII space. A member is read only when its name matches exactly; a
-// member of another name is dropped, tenantId is known and dropped, and a null
-// value counts as absent for every optional member.
+// returning, it applies defaults and type-specific normalization while keeping
+// string values verbatim. A member is read only when its name matches exactly;
+// a member of another name is dropped, tenantId is known and dropped, and a
+// null value counts as absent for every optional member.
 //
 // Defaults and normalization: absent or null pipType becomes GENERAL; absent
-// or null type becomes UUID, and surrounding blanks on type are trimmed;
+// or null type becomes UUID, and surrounding blanks up to U+0020 on type are
+// trimmed; pipType and httpMethod are kept verbatim without trimming;
 // cacheable defaults to true for GENERAL, MAPPING, and FILTERED, is always
 // false for HEADER and TOKEN, and is always true for PERMISSION_SCOPE;
 // cachePeriod defaults to 60 for PERMISSION_SCOPE; httpMethod is dropped for
@@ -634,15 +631,15 @@ const (
 // A declaration is refused with [FormatInvalid] when name is missing, empty,
 // longer than 256 characters, or holds a control character, when pipType is
 // present as an empty or whitespace-only string, or when a member has a JSON
-// type outside its schema: query must be an object of strings,
-// headers a string, an array of strings, or an object of strings,
-// requestAttributes an object, productMapping and customMapping objects
-// mapping names to objects of string arrays, timeoutSeconds and cachePeriod a
-// JSON integer without a fraction or an exponent, cacheable and deprecated
-// booleans, and the other named members strings, except defaultValue, body,
-// and response, which may hold any JSON. A name two declarations share gives
-// [DuplicateElement]. The errors of a declaration whose name is a string of at
-// most 256 characters carry that name as their element.
+// type outside its schema: query must be an object of strings, headers and
+// defaultValue strings, requestAttributes an object, productMapping and
+// customMapping objects mapping names to objects of string arrays,
+// timeoutSeconds and cachePeriod a JSON integer without a fraction or an
+// exponent, cacheable and deprecated booleans, and the other named members
+// strings, except body and response, which may hold any JSON. A name two
+// declarations share gives [DuplicateElement]. The errors of a declaration
+// whose name is a string of at most 256 characters carry that name as their
+// element.
 func ReadPIPs(body []byte, domain string) ([]PIP, []Error) {
 	return readPIPs(body, pipDomainFromPath, domain)
 }
@@ -827,7 +824,7 @@ func readPIP(raw json.RawMessage, p *PIP, e *recordErrors, mode pipDomainMode, p
 		case strings.ContainsFunc(name, unicode.IsControl):
 			e.add("name holds a control character")
 		default:
-			p.Name = normalizeWhitespace(name)
+			p.Name = name
 		}
 	} else if _, present := members["name"]; !present || isNull(members["name"]) {
 		e.add("name is required")
@@ -840,7 +837,7 @@ func readPIP(raw json.RawMessage, p *PIP, e *recordErrors, mode pipDomainMode, p
 		{"header", &p.Header}, {"claim", &p.Claim}, {"beanName", &p.BeanName}, {"jsonPath", &p.JSONPath},
 		{"resourceType", &p.ResourceType}, {"description", &p.Description},
 	} {
-		*s.field = normalizeStringPtr(pointer(members, s.name, e, asString))
+		*s.field = pointer(members, s.name, e, asString)
 	}
 	if p.PipType != nil && strings.TrimSpace(*p.PipType) == "" {
 		e.add("pipType must not be blank")
@@ -879,8 +876,8 @@ func readPIP(raw json.RawMessage, p *PIP, e *recordErrors, mode pipDomainMode, p
 		{"timeoutSeconds", &p.TimeoutSeconds, decodes[int]},
 		{"cachePeriod", &p.CachePeriod, decodes[int]},
 		{"cacheable", &p.Cacheable, decodes[bool]},
-		{"defaultValue", &p.DefaultValue, nil},
-		{"headers", &p.Headers, validPIPHeaders},
+		{"defaultValue", &p.DefaultValue, decodes[string]},
+		{"headers", &p.Headers, decodes[string]},
 		{"body", &p.Body, nil},
 		{"response", &p.Response, nil},
 		{"productMapping", &p.ProductMapping, validPermissionMapping},
@@ -894,7 +891,7 @@ func readPIP(raw json.RawMessage, p *PIP, e *recordErrors, mode pipDomainMode, p
 			e.add("%s must be %s", a.name, pipKinds[a.name])
 			continue
 		}
-		*a.field = normalizeJSONStrings(raw)
+		*a.field = compactJSON(raw)
 	}
 }
 
@@ -948,7 +945,8 @@ var pipKinds = map[string]string{
 	"timeoutSeconds":    "a JSON integer without a fraction or an exponent",
 	"cachePeriod":       "a JSON integer without a fraction or an exponent",
 	"cacheable":         "a boolean",
-	"headers":           "a string, an array of strings, or a JSON object of strings",
+	"defaultValue":      "a string",
+	"headers":           "a string",
 	"productMapping":    "a JSON object mapping names to objects of string arrays",
 	"customMapping":     "a JSON object mapping names to objects of string arrays",
 }
@@ -1041,131 +1039,74 @@ func decodesStringMap(raw json.RawMessage) bool {
 	return true
 }
 
-// validStringArray reports whether raw is a JSON array whose every element is
-// a non-null JSON string, streaming tokens without allocating []string.
-func validStringArray(raw json.RawMessage) bool {
-	if len(raw) == 0 || !bytes.HasPrefix(bytes.TrimLeft(raw, " \t\r\n"), []byte("[")) {
-		return false
-	}
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	tok, err := dec.Token()
-	if err != nil || tok != json.Delim('[') {
-		return false
-	}
-	for dec.More() {
-		itemTok, err := dec.Token()
-		if err != nil {
-			return false
-		}
-		if _, ok := itemTok.(string); !ok {
-			return false
-		}
-	}
-	if endTok, err := dec.Token(); err != nil || endTok != json.Delim(']') {
-		return false
-	}
-	_, err = dec.Token()
-	return errors.Is(err, io.EOF)
-}
-
-// validPIPHeaders reports whether raw is a string, an array of non-null
-// strings, or a JSON object of non-null strings.
-func validPIPHeaders(raw json.RawMessage) bool {
-	return decodes[string](raw) ||
-		validStringArray(raw) ||
-		decodesStringMap(raw)
-}
-
-// normalizeWhitespace replaces every Unicode white-space character with an
-// ASCII space.
-func normalizeWhitespace(s string) string {
-	return strings.Map(func(r rune) rune {
-		if unicode.IsSpace(r) {
-			return ' '
-		}
-		return r
-	}, s)
-}
-
-func normalizeStringPtr(p *string) *string {
-	if p == nil {
-		return nil
-	}
-	s := normalizeWhitespace(*p)
-	return &s
-}
-
-func normalizeStrings(list []string) []string {
-	if list == nil {
-		return nil
-	}
-	out := make([]string, len(list))
-	for i, s := range list {
-		out[i] = normalizeWhitespace(s)
-	}
-	return out
-}
-
-// normalizeJSONStrings returns raw with every JSON string value (not object
-// keys) normalized by [normalizeWhitespace]. Numbers and other tokens keep
-// their exact bytes.
-func normalizeJSONStrings(raw json.RawMessage) json.RawMessage {
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.UseNumber()
+// compactJSON removes insignificant JSON whitespace from raw while leaving
+// string values and numbers verbatim.
+func compactJSON(raw json.RawMessage) json.RawMessage {
 	var out bytes.Buffer
-	if !writeNormalizedJSON(dec, &out) {
+	if json.Compact(&out, raw) != nil {
 		return raw
 	}
 	return out.Bytes()
 }
 
-func writeNormalizedJSON(dec *json.Decoder, out *bytes.Buffer) bool {
-	tok, err := dec.Token()
+// checkSimplifiedCondition checks write-time format rules on a non-null
+// simplified-policy condition: non-blank, no non-space white space outside
+// single-quoted literals after trimming characters up to U+0020 at both ends
+// (via [policyir.HasUnquotedNonSpaceWS]), no mixed-case whole boolean literals,
+// and (for conditions up to [MaxExprCharsForSizing] runes) no operation operand.
+func checkSimplifiedCondition(cond string, e *recordErrors) {
+	if strings.TrimFunc(cond, blankOrSpace) == "" {
+		e.add("condition must not be blank")
+		return
+	}
+	trimmed := trimBlanks(cond)
+	if (strings.EqualFold(trimmed, "true") || strings.EqualFold(trimmed, "false")) &&
+		trimmed != "true" && trimmed != "TRUE" && trimmed != "false" && trimmed != "FALSE" {
+		e.add("condition boolean literal must be lowercase or uppercase")
+	}
+	if policyir.HasUnquotedNonSpaceWS(trimmed) {
+		e.add("condition must not contain non-space whitespace outside quoted strings")
+	}
+	if conditionUsesOperationOperand(trimmed) {
+		e.add("operation is not supported in condition")
+	}
+}
+
+// conditionUsesOperationOperand reports whether trimmed uses an operation
+// operand in a comparison atom. Expressions within [MaxExprCharsForSizing]
+// runes are parsed verbatim with [policyir.ParseConditionSpans] so this package
+// keeps no copy of policyir's grammar (ADR-0112 R8). Expressions longer than
+// [MaxExprCharsForSizing] runes skip [policyir.ParseConditionSpans] to bound
+// parse-table memory (matching validate.PolicySets and
+// [ExportPolicySetV3Bytes]); validate.PolicySets refuses any added or modified
+// expression past MaxExprChars with LIMIT_EXCEEDED (ADR-0112 R10).
+func conditionUsesOperationOperand(trimmed string) bool {
+	if trimmed == "" || !strings.Contains(trimmed, "operation") || utf8.RuneCountInString(trimmed) > MaxExprCharsForSizing {
+		return false
+	}
+	spans, err := policyir.ParseConditionSpans(trimmed, policyir.PlaceRuleCondition, "")
 	if err != nil {
 		return false
 	}
-	switch v := tok.(type) {
-	case json.Delim:
-		out.WriteRune(rune(v))
-		first := true
-		for dec.More() {
-			if !first {
-				out.WriteByte(',')
+	return parsedConditionHasOperationSpans(spans)
+}
+
+func parsedConditionHasOperationSpans(spans [][]policyir.AtomSpan) bool {
+	for _, conj := range spans {
+		for _, sp := range conj {
+			cmp, ok := sp.Atom.(policyir.Compare)
+			if !ok {
+				continue
 			}
-			first = false
-			if v == '{' {
-				key, err := dec.Token()
-				if err != nil {
-					return false
-				}
-				enc, _ := encode(key)
-				out.Write(enc)
-				out.WriteByte(':')
+			if _, ok := cmp.Left.(policyir.Operation); ok {
+				return true
 			}
-			if !writeNormalizedJSON(dec, out) {
-				return false
+			if _, ok := cmp.Right.(policyir.Operation); ok {
+				return true
 			}
 		}
-		end, err := dec.Token()
-		if err != nil {
-			return false
-		}
-		out.WriteRune(rune(end.(json.Delim)))
-	case string:
-		enc, _ := encode(normalizeWhitespace(v))
-		out.Write(enc)
-	case json.Number:
-		out.WriteString(string(v))
-	case bool:
-		if v {
-			out.WriteString("true")
-		} else {
-			out.WriteString("false")
-		}
-	case nil:
-		out.WriteString("null")
 	}
-	return true
+	return false
 }
 
 // readObject checks the whole body and returns its top-level JSON object
@@ -1342,5 +1283,5 @@ func required(members map[string]json.RawMessage, name string, e *recordErrors) 
 		}
 		return "", false
 	}
-	return normalizeWhitespace(v), true
+	return v, true
 }

@@ -58,7 +58,7 @@ func TestAdminStateCounters_TrackWritesDeletesNoOpsAndUnicodeKeys(t *testing.T) 
 		t.Fatalf("initial admin_state = %+v, want zero", got)
 	}
 
-	pipBody := `[{"name":"subject.u","pipType":"TOKEN","claim":"sub","defaultValue":{"\u2028":0,"\u2029":1}}]`
+	pipBody := `[{"name":"subject.u","pipType":"TOKEN","claim":"sub","requestAttributes":{"\u2028":0,"\u2029":1}}]`
 	if rec := request(t, mux, http.MethodPut, pipsPath+"billing", pipBody); rec.Code != http.StatusCreated {
 		t.Fatalf("PUT PIP = %d %s, want 201", rec.Code, rec.Body)
 	}
@@ -94,7 +94,7 @@ func TestAdminStateCounters_TrackWritesDeletesNoOpsAndUnicodeKeys(t *testing.T) 
 	}
 
 	// Update PIP with U+2028/U+2029 keys, then delete both domains: counters return to 0.
-	updatedPIP := `[{"name":"subject.u","pipType":"TOKEN","claim":"email","defaultValue":{"\u2028":2,"\u2029":3}}]`
+	updatedPIP := `[{"name":"subject.u","pipType":"TOKEN","claim":"email","requestAttributes":{"\u2028":2,"\u2029":3}}]`
 	if rec := request(t, mux, http.MethodPut, pipsPath+"billing", updatedPIP); rec.Code != http.StatusCreated {
 		t.Fatalf("update PUT PIP = %d %s, want 201", rec.Code, rec.Body)
 	}
@@ -496,6 +496,6 @@ func TestValidation_R18NumbersCheckedAfterR6DropsUnknownMembers(t *testing.T) {
 	if rec := request(t, mux, http.MethodPut, pipsPath+"billing", unknownBigPIP); rec.Code != http.StatusCreated {
 		t.Errorf("PUT PIP with oversized number in unknown field = %d %s, want 201", rec.Code, rec.Body)
 	}
-	storedBigPIP := `[{"name":"subject.tok","pipType":"TOKEN","claim":"c","defaultValue":1e131072}]`
+	storedBigPIP := `[{"name":"subject.tok","pipType":"TOKEN","claim":"c","requestAttributes":{"n":1e131072}}]`
 	refusedWith(t, request(t, mux, http.MethodPut, pipsPath+"billing", storedBigPIP), "FORMAT_INVALID subject.tok")
 }

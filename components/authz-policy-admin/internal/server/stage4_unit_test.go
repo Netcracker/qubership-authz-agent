@@ -295,12 +295,12 @@ func TestModelStorePureHelpers(t *testing.T) {
 			PolicySetID: "11111111-1111-4111-8111-111111111111",
 			Status:      "ACTIVE",
 			Type:        "DEFAULT",
-			Domain:      "jsonDom",
+			Domain:      strPtr("jsonDom"),
 		},
 	})
-	if rWithJSON.Status != "DRAFT" || rWithJSON.Type != "SIMPLIFIED" || rWithJSON.Domain != "sqlDom" {
+	if rWithJSON.Status != "DRAFT" || rWithJSON.Type != "SIMPLIFIED" || model.PolicySetDomain(&rWithJSON) != "sqlDom" {
 		t.Errorf("resolveStoredRoot = (status=%q type=%q domain=%q), want (DRAFT SIMPLIFIED sqlDom)",
-			rWithJSON.Status, rWithJSON.Type, rWithJSON.Domain)
+			rWithJSON.Status, rWithJSON.Type, model.PolicySetDomain(&rWithJSON))
 	}
 	rUpperUUID := resolveStoredRoot(&storedSet{
 		id:     "aaaaaaaa-1111-4111-8111-111111111111",
@@ -325,9 +325,9 @@ func TestModelStorePureHelpers(t *testing.T) {
 		status: "ACTIVE",
 		typ:    "DEFAULT",
 		domain: sql.NullString{String: "ignored", Valid: false},
-		set:    model.PolicySet{Domain: "staleJsonDom"},
+		set:    model.PolicySet{Domain: strPtr("staleJsonDom")},
 	})
-	if rNullDomain.Domain != "" {
-		t.Errorf("resolveStoredRoot kept stale JSON domain when SQL domain is NULL: got %q, want empty", rNullDomain.Domain)
+	if rNullDomain.Domain != nil {
+		t.Errorf("resolveStoredRoot kept stale JSON domain when SQL domain is NULL: got %v, want nil", rNullDomain.Domain)
 	}
 }

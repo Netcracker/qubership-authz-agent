@@ -114,10 +114,11 @@ var (
 			"response":          anyMemberSpec,
 		},
 	}
-	policySetSpec   *memberSpec
-	policyItemSpec  *memberSpec
-	ruleItemSpec    *memberSpec
-	iterateItemSpec = &memberSpec{
+	policySetSpec       *memberSpec
+	importPolicySetSpec *memberSpec
+	policyItemSpec      *memberSpec
+	ruleItemSpec        *memberSpec
+	iterateItemSpec     = &memberSpec{
 		children: map[string]*memberSpec{
 			"foreach":            anyMemberSpec,
 			"combiningAlgorithm": anyMemberSpec,
@@ -178,6 +179,24 @@ func init() {
 		},
 	}
 	policySetSpec.children["policySets"] = &memberSpec{elem: policySetSpec}
+
+	importPolicySetSpec = &memberSpec{
+		children: map[string]*memberSpec{
+			"policySetId":        anyMemberSpec,
+			"name":               anyMemberSpec,
+			"type":               anyMemberSpec,
+			"domain":             anyMemberSpec,
+			"component":          anyMemberSpec,
+			"status":             anyMemberSpec,
+			"target":             anyMemberSpec,
+			"combiningAlgorithm": anyMemberSpec,
+			"iterate":            iterateItemSpec,
+			"policies":           {elem: policyItemSpec},
+			"description":        anyMemberSpec,
+			"deprecated":         anyMemberSpec,
+		},
+	}
+	importPolicySetSpec.children["policySets"] = &memberSpec{elem: importPolicySetSpec}
 }
 
 func specForBodyKind(kind BodyKind) *memberSpec {
@@ -185,7 +204,7 @@ func specForBodyKind(kind BodyKind) *memberSpec {
 	case PIPBody:
 		return pipSpec
 	case PolicySetBody:
-		return policySetSpec
+		return importPolicySetSpec
 	default:
 		return policySpec
 	}
@@ -986,9 +1005,17 @@ func readNumeric(text string) (numeric, bool) {
 // valid JSON number, without writing the form, and reports whether the
 // PostgreSQL type numeric holds the number.
 func numericLength(text string) (int, bool) {
+	canonLen, _, ok := numericAndMeasurementLengths(text)
+	return canonLen, ok
+}
+
+// numericAndMeasurementLengths returns the exact byte lengths of
+// [NumericText](text) and [MeasurementNumber](text) without allocating either
+// expanded string.
+func numericAndMeasurementLengths(text string) (canonLen, measLen int, ok bool) {
 	n, ok := readNumeric(text)
 	if !ok {
-		return 0, false
+		return 0, 0, false
 	}
 	length := max(1, n.point)
 	if n.zero {
@@ -1000,7 +1027,20 @@ func numericLength(text string) (int, bool) {
 	if n.scale > 0 {
 		length += 1 + n.scale
 	}
-	return int(length), true
+	if n.zero {
+		return int(length), 1, true
+	}
+	sig := strings.TrimRight(n.digits, "0")
+	intPart := max(int64(1), n.point)
+	fracPart := max(int64(0), int64(len(sig))-n.point)
+	mLen := intPart
+	if n.negative {
+		mLen++
+	}
+	if fracPart > 0 {
+		mLen += 1 + fracPart
+	}
+	return int(length), int(mLen), true
 }
 
 // NumericText returns the form in which PostgreSQL writes text, a valid JSON

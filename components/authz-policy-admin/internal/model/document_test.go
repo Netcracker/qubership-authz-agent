@@ -40,7 +40,7 @@ const fullSet = `{"policySetId":"s","name":"n","type":"REGULAR","domain":"d","co
 // fullPIP is a PIP declaration with every known key.
 const fullPIP = `{"name":"subject.x","pipType":"GENERAL","type":"t","domain":"d","url":"http://h","httpMethod":"GET",` +
 	`"header":"h","claim":"c","beanName":"b","jsonPath":"$.x","resourceType":"R","description":"desc","deprecated":false,` +
-	`"defaultValue":1,"headers":["H"],"requestAttributes":{"a":1},"productMapping":{},"customMapping":{},"cacheable":true,` +
+	`"defaultValue":"1","headers":"H","requestAttributes":{"a":1},"productMapping":{},"customMapping":{},"cacheable":true,` +
 	`"cachePeriod":5,"query":{"q":"v"},"body":{},"timeoutSeconds":3,"response":{}}`
 
 func TestStoredKeysAreTheKeysTheExportReaderKnows(t *testing.T) {
@@ -69,7 +69,7 @@ func TestDocumentKeepsUnknownKeysAfterTheKnownOnes(t *testing.T) {
 		`"tenantId":"other","rules":[{"ruleId":"r","tenantId":"other","big":9007199254740993,` +
 		`"customPredicate":{"predicate":"own","tenantId":"kept","params":{"n":9007199254740993}}}]}],` +
 		`"iterate":{"foreach":"x","tenantId":"kept"},"alpha":null,"name":"a < b & c"}`
-	want := `{"policySetId":"s","name":"a < b & c","type":"","domain":"","status":"",` +
+	want := `{"policySetId":"s","name":"a < b & c","type":"","status":"",` +
 		`"combiningAlgorithm":"","iterate":{"foreach":"x","combiningAlgorithm":"","tenantId":"kept"},` +
 		`"policies":[{"policyId":"p","name":"","combiningAlgorithm":"","rules":[{"ruleId":"r","ruleType":"",` +
 		`"effect":"","customPredicate":{"predicate":"own","params":{"n":9007199254740993},"tenantId":"kept"},` +
@@ -170,7 +170,7 @@ func TestDocumentReadKeepsNothingOfTheEarlierValue(t *testing.T) {
 func TestDocumentWritesUnknownKeysCompactAndOnce(t *testing.T) {
 	set := PolicySet{PolicySetID: "s", Target: ptr("x < 5"),
 		Unknown: map[string]json.RawMessage{"policySetId": []byte(`"other"`), "x": []byte(`[1, "<"]`)}}
-	want := `{"policySetId":"s","name":"","type":"","domain":"","status":"","target":"x < 5",` +
+	want := `{"policySetId":"s","name":"","type":"","status":"","target":"x < 5",` +
 		`"combiningAlgorithm":"","x":[1,"<"]}`
 	got, err := set.MarshalJSON()
 	if err != nil {
@@ -224,12 +224,12 @@ func TestCarryUnknownMovesKeysToTheObjectWithTheSameID(t *testing.T) {
 		`{"policyId":"p","rules":[{"ruleId":"r","customPredicate":{"predicate":"c"}},{"ruleId":"new"}]}],`+
 		`"policySets":[{"policySetId":"inner"}]},{"policySetId":"other"}]`)
 	CarryUnknown(stored, next)
-	want := `[{"policySetId":"s","name":"","type":"","domain":"","status":"","combiningAlgorithm":"",` +
+	want := `[{"policySetId":"s","name":"","type":"","status":"","combiningAlgorithm":"",` +
 		`"iterate":{"foreach":"f","combiningAlgorithm":"","y":2},"policies":[{"policyId":"p","name":"",` +
 		`"combiningAlgorithm":"","rules":[{"ruleId":"r","ruleType":"","effect":"",` +
 		`"customPredicate":{"predicate":"c","y":5},"x":4},{"ruleId":"new","ruleType":"","effect":""}],"x":3}],` +
-		`"policySets":[{"policySetId":"inner","name":"","type":"","domain":"","status":"",` +
-		`"combiningAlgorithm":"","x":7}],"x":"own"},{"policySetId":"other","name":"","type":"","domain":"",` +
+		`"policySets":[{"policySetId":"inner","name":"","type":"","status":"",` +
+		`"combiningAlgorithm":"","x":7}],"x":"own"},{"policySetId":"other","name":"","type":"",` +
 		`"status":"","combiningAlgorithm":""}]`
 	if got := mustMarshal(t, next); got != want {
 		t.Errorf("next after CarryUnknown =\n%s\nwant\n%s", got, want)
@@ -693,4 +693,107 @@ func withTenant(t *testing.T, doc string) string {
 		}
 	}
 	return mustMarshal(t, list)
+}
+
+func TestCanonicalBoundedMeasured_ExactMeasurementBytes(t *testing.T) {
+	cases := []struct {
+		name string
+		raw  string
+	}{
+		{"ASCII object", `{"b":"hello","a":[1,2,true,false,null]}`},
+		{"U+2028 and U+2029 in key and value", `{"k\u2028": "v\u2029\u2028"}`},
+		{"backspace and formfeed in key and value", `{"k\b\f": "v\b\f"}`},
+		{"trailing-zero decimal numbers", `{"z":0.00,"p":1.50,"n":-1.00,"tiny":0.0500,"longZero":0.` + strings.Repeat("0", 60) + `}`},
+		{"64x trailing-zero scientific zero 0e-62", `{"z":[0e-62,0e-62,0e-62]}`},
+		{"expanding 1e63 and mixed special chars", `{"big":1e63,"sep":"\u2028\u2029\b\f","zero":0.0000}`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			wantCanon, err := Canonical([]byte(tc.raw))
+			if err != nil {
+				t.Fatalf("Canonical: %v", err)
+			}
+			wantMeas, err := MeasurementBytes(wantCanon)
+			if err != nil {
+				t.Fatalf("MeasurementBytes: %v", err)
+			}
+
+			// Fitting path: unbounded (0) and exact measurement limit (wantMeas),
+			// even when encoded len(wantCanon) is much larger than wantMeas (e.g. \f, U+2028, 0e-62).
+			for _, limit := range []int64{0, wantMeas} {
+				out, encBytes, measBytes, exceeded, err := CanonicalBoundedMeasured([]byte(tc.raw), limit)
+				if err != nil || exceeded || !bytes.Equal(out, wantCanon) || encBytes != int64(len(wantCanon)) || measBytes != wantMeas {
+					t.Errorf("CanonicalBoundedMeasured(limit=%d) = (len=%d enc=%d meas=%d exceeded=%t err=%v), want (len=%d enc=%d meas=%d exceeded=false err=nil)",
+						limit, len(out), encBytes, measBytes, exceeded, err, len(wantCanon), len(wantCanon), wantMeas)
+				}
+			}
+
+			// Exceeded paths: count-only (-1), tight 1-byte cap, and exact wantMeas-1 boundary.
+			for _, limit := range []int64{-1, 1, wantMeas - 1} {
+				out, encBytes, measBytes, exceeded, err := CanonicalBoundedMeasured([]byte(tc.raw), limit)
+				if err != nil || !exceeded || out != nil || encBytes != int64(len(wantCanon)) || measBytes != wantMeas {
+					t.Errorf("CanonicalBoundedMeasured(limit=%d) = (len=%d enc=%d meas=%d exceeded=%t err=%v), want (nil enc=%d meas=%d exceeded=true err=nil)",
+						limit, len(out), encBytes, measBytes, exceeded, err, len(wantCanon), wantMeas)
+				}
+			}
+		})
+	}
+
+	// Verify CanonicalBoundedDual caps encoded bytes independently of measurement bytes,
+	// and verify non-MAPPING v3 wire byte formula matches BuildTenantV3PIPs across
+	// 0e-62, U+2028, \f, and unknown fields.
+	t.Run("CanonicalBoundedDual and non-MAPPING v3 wire size parity", func(t *testing.T) {
+		raw := []byte(`{"claim":"c","domain":"d1","name":"subject.tok","pipType":"TOKEN","requestAttributes":{"nums":[0e-62,0e-62,0e-62],"sep":"\u2028\f"},"type":"UUID","unknownObj":{"b":2,"a":1}}`)
+		canon, err := Canonical(raw)
+		if err != nil {
+			t.Fatalf("Canonical: %v", err)
+		}
+		wantMeas, err := MeasurementBytes(canon)
+		if err != nil {
+			t.Fatalf("MeasurementBytes: %v", err)
+		}
+		if int64(len(canon)) <= wantMeas {
+			t.Fatalf("expected encoded %d > measured %d for 0e-62+U+2028 fixture", len(canon), wantMeas)
+		}
+		// Tight encoded cap trips exceeded even though measurement fits.
+		out, encB, measB, exceeded, err := CanonicalBoundedDual(raw, wantMeas+5, wantMeas+1000)
+		if err != nil || !exceeded || out != nil || encB != int64(len(canon)) || measB != wantMeas {
+			t.Errorf("CanonicalBoundedDual(enc tight) = (len=%d enc=%d meas=%d ex=%t err=%v), want (nil enc=%d meas=%d ex=true err=nil)",
+				len(out), encB, measB, exceeded, err, len(canon), wantMeas)
+		}
+		// Exact fit on both caps succeeds.
+		out, encB, measB, exceeded, err = CanonicalBoundedDual(raw, int64(len(canon)), wantMeas)
+		if err != nil || exceeded || !bytes.Equal(out, canon) || encB != int64(len(canon)) || measB != wantMeas {
+			t.Errorf("CanonicalBoundedDual(exact fit) = (len=%d enc=%d meas=%d ex=%t err=%v), want exact fit",
+				len(out), encB, measB, exceeded, err)
+		}
+		// Verify BuildTenantV3PIPs item length == encB + len(`,"tenantId":`) + len(tenantJSON).
+		tid, err := TenantJSON("acme")
+		if err != nil {
+			t.Fatalf("TenantJSON: %v", err)
+		}
+		items, _, err := BuildTenantV3PIPs("acme", []TenantPIPInput{{
+			Name: "subject.tok", Domain: "d1", HasDomain: true, Raw: canon,
+		}}, false)
+		if err != nil || len(items) != 1 {
+			t.Fatalf("BuildTenantV3PIPs = (%d items, %v)", len(items), err)
+		}
+		wantItemBytes := encB + int64(len(`,"tenantId":`)) + int64(len(tid))
+		if int64(len(items[0])) != wantItemBytes {
+			t.Errorf("BuildTenantV3PIPs item len = %d, want encB+tenantIdSuffix = %d (item=%s)", len(items[0]), wantItemBytes, items[0])
+		}
+	})
+}
+
+func TestPolicySetDomain(t *testing.T) {
+	if got := PolicySetDomain(nil); got != "" {
+		t.Errorf("PolicySetDomain(nil) = %q, want empty", got)
+	}
+	if got := PolicySetDomain(&PolicySet{}); got != "" {
+		t.Errorf("PolicySetDomain(nil Domain) = %q, want empty", got)
+	}
+	d := "billing"
+	if got := PolicySetDomain(&PolicySet{Domain: &d}); got != "billing" {
+		t.Errorf("PolicySetDomain(billing) = %q, want billing", got)
+	}
 }

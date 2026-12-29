@@ -138,6 +138,11 @@ func reconcileV3PIPsIdentityTx(ctx context.Context, tx bun.Tx) error {
 	if err := tx.Tx.QueryRowContext(ctx, `SELECT id FROM admin_state WHERE id = 1 FOR UPDATE`).Scan(&lockID); err != nil {
 		return fmt.Errorf("locking admin_state: %w", err)
 	}
+	for _, setting := range []string{"authz.obligations_aware", "authz.v4_policysets_aware", "authz.parity_sizes_aware"} {
+		if _, err := tx.Tx.ExecContext(ctx, `SELECT set_config($1, '1', true)`, setting); err != nil {
+			return fmt.Errorf("setting %s: %w", setting, err)
+		}
+	}
 
 	var sourceBytesDelta int64
 	pipSourceDelta, pipsChanged, err := reconcilePIPIdentities(ctx, tx.Tx)
@@ -605,8 +610,339 @@ func v4PolicySetsSizeTx(ctx context.Context, tx bun.Tx) error {
 	return nil
 }
 
+const reconcileParityMigrationName = "20261228000001_reconcile_parity_collection_sizes"
+
+// reconcileParityCollectionSizes reconciles distributed collection_sizes and
+// tenant_collection_sizes for v3_pips, v3_policySets, and v4_policySets after
+// updating MergeMappingPIPs (ADR-0110 R1) and PolicySet.Domain omission, and
+// installs a fail-closed BEFORE UPDATE barrier on collection_sizes for those
+// three forms so pre-parity replicas cannot write stale deltas during a
+// rolling upgrade. Every DDL and DML statement runs inside fn after locking
+// admin_state FOR UPDATE.
+var reconcileParityCollectionSizes = migration{
+	name: reconcileParityMigrationName,
+	fn:   reconcileParityCollectionSizesTx,
+}
+
+func reconcileParityCollectionSizesTx(ctx context.Context, tx bun.Tx) error {
+	var lockID int
+	if err := tx.Tx.QueryRowContext(ctx, `SELECT id FROM admin_state WHERE id = 1 FOR UPDATE`).Scan(&lockID); err != nil {
+		return fmt.Errorf("locking admin_state: %w", err)
+	}
+	for _, setting := range []string{
+		`SELECT set_config('authz.obligations_aware', '1', true)`,
+		`SELECT set_config('authz.v4_policysets_aware', '1', true)`,
+		`SELECT set_config('authz.parity_sizes_aware', '1', true)`,
+	} {
+		if _, err := tx.Tx.ExecContext(ctx, setting); err != nil {
+			return fmt.Errorf("setting migration awareness flag: %w", err)
+		}
+	}
+	if _, err := tx.Tx.ExecContext(ctx,
+		`ALTER TABLE admin_state ADD COLUMN IF NOT EXISTS parity_sizes_reconciled boolean NOT NULL DEFAULT false`,
+	); err != nil {
+		return fmt.Errorf("adding admin_state.parity_sizes_reconciled: %w", err)
+	}
+
+	barrierStmts := []string{
+		`CREATE OR REPLACE FUNCTION reject_pre_parity_sizes_write()
+		RETURNS trigger LANGUAGE plpgsql AS $$
+		BEGIN
+			IF current_setting('authz.parity_sizes_aware', true) IS DISTINCT FROM '1' THEN
+				RAISE EXCEPTION 'cannot update distributed collection sizes from a pre-parity replica after migration 20261228000001_reconcile_parity_collection_sizes';
+			END IF;
+			RETURN NEW;
+		END $$`,
+		`DROP TRIGGER IF EXISTS reject_pre_parity_sizes_write ON collection_sizes`,
+		`CREATE TRIGGER reject_pre_parity_sizes_write
+			BEFORE UPDATE ON collection_sizes
+			FOR EACH ROW WHEN (NEW.form IN ('v3_pips', 'v3_policySets', 'v4_policySets'))
+			EXECUTE FUNCTION reject_pre_parity_sizes_write()`,
+	}
+	for _, stmt := range barrierStmts {
+		if _, err := tx.Tx.ExecContext(ctx, stmt); err != nil {
+			return fmt.Errorf("installing parity collection_sizes legacy-write barrier: %w", err)
+		}
+	}
+
+	var reconciled bool
+	if err := tx.Tx.QueryRowContext(ctx,
+		`SELECT parity_sizes_reconciled FROM admin_state WHERE id = 1`,
+	).Scan(&reconciled); err != nil {
+		return fmt.Errorf("checking admin_state.parity_sizes_reconciled: %w", err)
+	}
+	if reconciled {
+		return nil
+	}
+
+	pipsChanged, err := reconcileParityV3PIPsSizes(ctx, tx.Tx)
+	if err != nil {
+		return err
+	}
+	setsChanged, err := reconcileParityPolicySetsSizes(ctx, tx.Tx)
+	if err != nil {
+		return err
+	}
+
+	if pipsChanged {
+		if _, err := tx.Tx.ExecContext(ctx,
+			`UPDATE collection_state SET revision = revision + 1, last_modified = clock_timestamp() WHERE collection = 'pips'`,
+		); err != nil {
+			return fmt.Errorf("bumping pips collection_state revision: %w", err)
+		}
+	}
+	if setsChanged {
+		if _, err := tx.Tx.ExecContext(ctx,
+			`UPDATE collection_state SET revision = revision + 1, last_modified = clock_timestamp() WHERE collection = 'policySets'`,
+		); err != nil {
+			return fmt.Errorf("bumping policySets collection_state revision: %w", err)
+		}
+	}
+
+	if pipsChanged || setsChanged {
+		if _, err := tx.Tx.ExecContext(ctx,
+			`UPDATE admin_state SET parity_sizes_reconciled = true, snapshot_revision = snapshot_revision + 1 WHERE id = 1`,
+		); err != nil {
+			return fmt.Errorf("marking parity sizes reconciled with snapshot bump: %w", err)
+		}
+	} else {
+		if _, err := tx.Tx.ExecContext(ctx,
+			`UPDATE admin_state SET parity_sizes_reconciled = true WHERE id = 1`,
+		); err != nil {
+			return fmt.Errorf("marking parity sizes reconciled: %w", err)
+		}
+	}
+	return nil
+}
+
+func reconcileParityV3PIPsSizes(ctx context.Context, tx *sql.Tx) (bool, error) {
+	rows, err := tx.QueryContext(ctx,
+		`SELECT tenant FROM (
+			SELECT DISTINCT tenant FROM pips
+			UNION
+			SELECT DISTINCT tenant FROM tenant_collection_sizes WHERE form = 'v3_pips'
+		) t ORDER BY tenant COLLATE "C"`,
+	)
+	if err != nil {
+		return false, fmt.Errorf("listing tenants for parity v3_pips reconciliation: %w", err)
+	}
+	var tenants []string
+	for rows.Next() {
+		var tenant string
+		if err := rows.Scan(&tenant); err != nil {
+			_ = rows.Close()
+			return false, fmt.Errorf("scanning tenant for parity v3_pips reconciliation: %w", err)
+		}
+		tenants = append(tenants, tenant)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return false, fmt.Errorf("iterating tenants for parity v3_pips reconciliation: %w", err)
+	}
+	if err := rows.Close(); err != nil {
+		return false, fmt.Errorf("closing tenant list for parity v3_pips reconciliation: %w", err)
+	}
+
+	var totalBytes, totalCount int64
+	changed := false
+	for _, tenant := range tenants {
+		var beforeBytes, beforeCount int64
+		hasBefore := true
+		if err := tx.QueryRowContext(ctx,
+			`SELECT item_bytes, item_count FROM tenant_collection_sizes WHERE tenant = $1 AND form = 'v3_pips'`,
+			tenant,
+		).Scan(&beforeBytes, &beforeCount); err != nil {
+			if err != sql.ErrNoRows {
+				return false, fmt.Errorf("reading tenant_collection_sizes for %q: %w", tenant, err)
+			}
+			hasBefore = false
+		}
+
+		pipRows, err := tx.QueryContext(ctx,
+			`SELECT name, domain, document::text FROM pips WHERE tenant = $1 ORDER BY name COLLATE "C"`,
+			tenant,
+		)
+		if err != nil {
+			return false, fmt.Errorf("reading pips for %q: %w", tenant, err)
+		}
+		var inputs []model.TenantPIPInput
+		for pipRows.Next() {
+			var name string
+			var dom sql.NullString
+			var raw []byte
+			if err := pipRows.Scan(&name, &dom, &raw); err != nil {
+				_ = pipRows.Close()
+				return false, fmt.Errorf("scanning pip for %q: %w", tenant, err)
+			}
+			inputs = append(inputs, model.TenantPIPInput{
+				Name:      name,
+				Domain:    dom.String,
+				HasDomain: dom.Valid,
+				Raw:       raw,
+			})
+		}
+		if err := pipRows.Err(); err != nil {
+			_ = pipRows.Close()
+			return false, fmt.Errorf("iterating pips for %q: %w", tenant, err)
+		}
+		if err := pipRows.Close(); err != nil {
+			return false, fmt.Errorf("closing pips cursor for %q: %w", tenant, err)
+		}
+
+		items, _, err := model.BuildTenantV3PIPs(tenant, inputs, true)
+		if err != nil {
+			return false, fmt.Errorf("sizing v3 PIPs for %q: %w", tenant, err)
+		}
+		var afterBytes int64
+		for _, item := range items {
+			afterBytes += int64(len(item))
+		}
+		afterCount := int64(len(items))
+		totalBytes += afterBytes
+		totalCount += afterCount
+
+		if afterBytes == 0 && afterCount == 0 {
+			if hasBefore {
+				if _, err := tx.ExecContext(ctx,
+					`DELETE FROM tenant_collection_sizes WHERE tenant = $1 AND form = 'v3_pips'`,
+					tenant,
+				); err != nil {
+					return false, fmt.Errorf("clearing tenant_collection_sizes for %q: %w", tenant, err)
+				}
+				if beforeBytes != 0 || beforeCount != 0 {
+					changed = true
+				}
+			}
+			continue
+		}
+		if !hasBefore || afterBytes != beforeBytes || afterCount != beforeCount {
+			if _, err := tx.ExecContext(ctx,
+				`INSERT INTO tenant_collection_sizes (tenant, form, item_bytes, item_count)
+				 VALUES ($1, 'v3_pips', $2, $3)
+				 ON CONFLICT (tenant, form) DO UPDATE
+				 SET item_bytes = EXCLUDED.item_bytes, item_count = EXCLUDED.item_count`,
+				tenant, afterBytes, afterCount,
+			); err != nil {
+				return false, fmt.Errorf("updating tenant_collection_sizes for %q: %w", tenant, err)
+			}
+			changed = true
+		}
+	}
+
+	var curBytes, curCount int64
+	if err := tx.QueryRowContext(ctx,
+		`SELECT item_bytes, item_count FROM collection_sizes WHERE form = 'v3_pips'`,
+	).Scan(&curBytes, &curCount); err != nil {
+		return false, fmt.Errorf("reading collection_sizes for v3_pips: %w", err)
+	}
+	if totalBytes != curBytes || totalCount != curCount {
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE collection_sizes SET item_bytes = $1, item_count = $2 WHERE form = 'v3_pips'`,
+			totalBytes, totalCount,
+		); err != nil {
+			return false, fmt.Errorf("updating collection_sizes for v3_pips: %w", err)
+		}
+		changed = true
+	}
+	return changed, nil
+}
+
+func reconcileParityPolicySetsSizes(ctx context.Context, tx *sql.Tx) (bool, error) {
+	rows, err := tx.QueryContext(ctx,
+		`SELECT tenant, id::text, status, type, domain, document::text
+		 FROM policy_sets
+		 WHERE status = 'ACTIVE'
+		 ORDER BY tenant COLLATE "C", id`,
+	)
+	if err != nil {
+		return false, fmt.Errorf("reading active policy sets for parity reconciliation: %w", err)
+	}
+	var v3BytesTotal, v3CountTotal, v4BytesTotal, v4CountTotal int64
+	tenantJSONCache := make(map[string]json.RawMessage)
+	for rows.Next() {
+		var tenant, id, status, typ string
+		var domain sql.NullString
+		var raw []byte
+		if err := rows.Scan(&tenant, &id, &status, &typ, &domain, &raw); err != nil {
+			_ = rows.Close()
+			return false, fmt.Errorf("scanning active policy set for parity reconciliation: %w", err)
+		}
+		var check model.PolicySet
+		if json.Unmarshal(raw, &check) != nil {
+			continue
+		}
+		if field, runes, over := model.FirstOversizedExpr(&check); over {
+			_ = rows.Close()
+			return false, fmt.Errorf(
+				"active policy set %s in tenant %q has %s exceeding %d runes (%d runes); shorten or deactivate it before running migration %s",
+				id, tenant, field, model.MaxExprCharsForSizing, runes, reconcileParityMigrationName,
+			)
+		}
+		canonDoc, err := model.CanonicalPolicySetWithMetadata(raw, id, status, typ, domain.String, domain.Valid)
+		if err != nil {
+			continue
+		}
+		tid, ok := tenantJSONCache[tenant]
+		if !ok {
+			tid, err = model.TenantJSON(tenant)
+			if err != nil {
+				_ = rows.Close()
+				return false, fmt.Errorf("encoding tenant %q: %w", tenant, err)
+			}
+			tenantJSONCache[tenant] = tid
+		}
+		v4Encoded, err := model.ExportPolicySetV4Bytes(canonDoc, tid)
+		if err != nil {
+			continue
+		}
+		v3Encoded, err := model.ExportPolicySetV3BytesOrFallback(canonDoc, tid, false)
+		if err != nil {
+			continue
+		}
+		v3BytesTotal += int64(len(v3Encoded))
+		v3CountTotal++
+		v4BytesTotal += int64(len(v4Encoded))
+		v4CountTotal++
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return false, fmt.Errorf("iterating active policy sets for parity reconciliation: %w", err)
+	}
+	if err := rows.Close(); err != nil {
+		return false, fmt.Errorf("closing active policy sets cursor for parity reconciliation: %w", err)
+	}
+
+	changed := false
+	for _, form := range []struct {
+		name  string
+		bytes int64
+		count int64
+	}{
+		{"v3_policySets", v3BytesTotal, v3CountTotal},
+		{"v4_policySets", v4BytesTotal, v4CountTotal},
+	} {
+		var curBytes, curCount int64
+		if err := tx.QueryRowContext(ctx,
+			`SELECT item_bytes, item_count FROM collection_sizes WHERE form = $1`,
+			form.name,
+		).Scan(&curBytes, &curCount); err != nil {
+			return false, fmt.Errorf("reading collection_sizes for %s: %w", form.name, err)
+		}
+		if form.bytes != curBytes || form.count != curCount {
+			if _, err := tx.ExecContext(ctx,
+				`UPDATE collection_sizes SET item_bytes = $1, item_count = $2 WHERE form = $3`,
+				form.bytes, form.count, form.name,
+			); err != nil {
+				return false, fmt.Errorf("updating collection_sizes for %s: %w", form.name, err)
+			}
+			changed = true
+		}
+	}
+	return changed, nil
+}
+
 // all lists the migrations in the order they apply.
-var all = []migration{stubTables, modelTables, reconcileV3PIPsIdentity, obligationsTable, v4PolicySetsSize}
+var all = []migration{stubTables, modelTables, reconcileV3PIPsIdentity, obligationsTable, v4PolicySetsSize, reconcileParityCollectionSizes}
 
 // migration is one migration: its name, which the migrator records once the
 // migration has committed, its statements, and an optional Go step run in the

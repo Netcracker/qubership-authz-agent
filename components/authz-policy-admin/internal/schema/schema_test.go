@@ -55,7 +55,14 @@ func TestMigrations_RunAgainChangeNothing(t *testing.T) {
 		t.Fatalf("migrate: %v", err)
 	}
 	conn := pgtest.Connect(t, config)
+	tx, err := conn.Begin(context.Background())
+	if err != nil {
+		t.Fatalf("begin seed tx: %v", err)
+	}
 	for _, s := range []string{
+		`SELECT set_config('authz.obligations_aware', '1', true)`,
+		`SELECT set_config('authz.v4_policysets_aware', '1', true)`,
+		`SELECT set_config('authz.parity_sizes_aware', '1', true)`,
 		`UPDATE stub_state SET revision = 7`,
 		`INSERT INTO stub_domain_documents (kind, domain, body) VALUES ('policies', 'billing', '[]'), ('pips', 'orders', '[]')`,
 		`INSERT INTO policy_sets (tenant, id, status, type, domain, document)
@@ -69,9 +76,13 @@ func TestMigrations_RunAgainChangeNothing(t *testing.T) {
 		`UPDATE collection_sizes SET item_bytes = 64, item_count = 1 WHERE form = 'v3_obligations'`,
 		`INSERT INTO tenant_collection_sizes (tenant, form, item_bytes, item_count) VALUES ('t', 'v3_pips', 128, 2), ('t', 'v3_obligations', 64, 1)`,
 	} {
-		if _, err := conn.Exec(context.Background(), s); err != nil {
+		if _, err := tx.Exec(context.Background(), s); err != nil {
+			_ = tx.Rollback(context.Background())
 			t.Fatalf("%s: %v", s, err)
 		}
+	}
+	if err := tx.Commit(context.Background()); err != nil {
+		t.Fatalf("commit seed tx: %v", err)
 	}
 	before := state(t, conn)
 
@@ -303,10 +314,10 @@ func TestMigrations_ReconcileV3PIPsIdentity(t *testing.T) {
 		`SELECT jsonb_typeof(document->'domain') FROM policy_sets WHERE tenant = 't1' AND id = $1`, psBadMetaID).Scan(&psBadMetaDomType); err != nil || psBadMetaDomType != "number" {
 		t.Errorf("malformed-metadata policy_sets row was mutated: typeof(domain)=%q (%v), want number", psBadMetaDomType, err)
 	}
-	var psNullDomType, psNullDomVal string
+	var psNullDomHasDomain bool
 	if err := conn.QueryRow(context.Background(),
-		`SELECT jsonb_typeof(document->'domain'), document->>'domain' FROM policy_sets WHERE tenant = 't1' AND id = $1`, psNullDomID).Scan(&psNullDomType, &psNullDomVal); err != nil || psNullDomType != "string" || psNullDomVal != "" {
-		t.Errorf("reconciled psNullDom domain = (%q, %q, err=%v), want (string, \"\")", psNullDomType, psNullDomVal, err)
+		`SELECT document ? 'domain' FROM policy_sets WHERE tenant = 't1' AND id = $1`, psNullDomID).Scan(&psNullDomHasDomain); err != nil || psNullDomHasDomain {
+		t.Errorf("reconciled psNullDom has domain = (%t, err=%v), want (false, nil)", psNullDomHasDomain, err)
 	}
 
 	// Verify collection_state advanced for both pips and policySets.
@@ -387,10 +398,10 @@ func TestMigrations_ReconcileV3PIPsIdentity(t *testing.T) {
 		t.Fatalf("expected policy_sets growth and shrink: grow %d->%d, shrink %d->%d",
 			len(psGrowOldV3), len(psGrowNewV3), len(psShrinkOldV3), len(psShrinkNewV3))
 	}
-	var psShrinkDomOut string
+	var psShrinkHasDomain bool
 	if err := conn.QueryRow(context.Background(),
-		`SELECT document->>'domain' FROM policy_sets WHERE tenant = 't1' AND id = $1`, psShrinkID).Scan(&psShrinkDomOut); err != nil || psShrinkDomOut != "" {
-		t.Errorf("reconciled psShrink domain = %q (%v), want empty string", psShrinkDomOut, err)
+		`SELECT document ? 'domain' FROM policy_sets WHERE tenant = 't1' AND id = $1`, psShrinkID).Scan(&psShrinkHasDomain); err != nil || psShrinkHasDomain {
+		t.Errorf("reconciled psShrink has domain = (%t, err=%v), want (false, nil)", psShrinkHasDomain, err)
 	}
 	var psColB, psColC int64
 	if err := conn.QueryRow(context.Background(),
@@ -684,9 +695,9 @@ func TestMigrations_StartWithAnEmptyModel(t *testing.T) {
 		`SELECT count(*)::text FROM pips`:        "0",
 		`SELECT count(*)::text FROM obligations`: "0",
 		`SELECT string_agg(id || ':' || snapshot_revision || ':' || source_bytes || ':' || source_elements || ':' || obligations_count || ':' || obligations_bytes, ',') FROM admin_state`: "1:0:0:0:0:0",
-		`SELECT string_agg(collection || ':' || revision, ',' ORDER BY collection) FROM collection_state`:                                                                                "obligations:0,pips:0,policySets:0",
-		`SELECT string_agg(form || ':' || item_bytes || ':' || item_count, ',' ORDER BY form) FROM collection_sizes`:                                                                     "v3_obligations:0:0,v3_pips:0:0,v3_policySets:0:0,v4_policySets:0:0",
-		`SELECT count(*)::text FROM tenant_collection_sizes`:                                                                                                                             "0",
+		`SELECT string_agg(collection || ':' || revision, ',' ORDER BY collection) FROM collection_state`:                                                                                  "obligations:0,pips:0,policySets:0",
+		`SELECT string_agg(form || ':' || item_bytes || ':' || item_count, ',' ORDER BY form) FROM collection_sizes`:                                                                       "v3_obligations:0:0,v3_pips:0:0,v3_policySets:0:0,v4_policySets:0:0",
+		`SELECT count(*)::text FROM tenant_collection_sizes`:                                                                                                                               "0",
 	} {
 		var got string
 		if err := conn.QueryRow(context.Background(), query).Scan(&got); err != nil {

@@ -15,6 +15,7 @@
 package model
 
 import (
+	"bytes"
 	"encoding/json"
 	"strings"
 	"testing"
@@ -26,30 +27,36 @@ func TestApplyStoredPolicySetMetadata(t *testing.T) {
 			PolicySetID: "AAAAAAAA-1111-4111-8111-111111111111",
 			Status:      "DRAFT",
 			Type:        "DEFAULT",
-			Domain:      "old",
+			Domain:      ptr("old"),
 		}
 		ApplyStoredPolicySetMetadata(&ps, "aaaaaaaa-1111-4111-8111-111111111111", "ACTIVE", "SIMPLIFIED", "newDom", true)
-		if ps.PolicySetID != "AAAAAAAA-1111-4111-8111-111111111111" || ps.Status != "ACTIVE" || ps.Type != "SIMPLIFIED" || ps.Domain != "newDom" {
+		if ps.PolicySetID != "AAAAAAAA-1111-4111-8111-111111111111" || ps.Status != "ACTIVE" || ps.Type != "SIMPLIFIED" || ps.Domain == nil || *ps.Domain != "newDom" {
 			t.Errorf("got = %+v, want uppercase ID with ACTIVE/SIMPLIFIED/newDom", ps)
 		}
 	})
 
-	t.Run("overwrites missing or mismatched ID and clears domain when hasDomain is false", func(t *testing.T) {
-		missingID := PolicySet{PolicySetID: "", Domain: "stale"}
+	t.Run("overwrites missing or mismatched ID and clears non-empty domain when hasDomain is false while keeping explicit empty", func(t *testing.T) {
+		missingID := PolicySet{PolicySetID: "", Domain: ptr("stale")}
 		ApplyStoredPolicySetMetadata(&missingID, "aaaaaaaa-1111-4111-8111-111111111111", "", "", "ignored", false)
-		if missingID.PolicySetID != "aaaaaaaa-1111-4111-8111-111111111111" || missingID.Domain != "" {
-			t.Errorf("missing ID got = (id=%q domain=%q), want (aaaaaaaa-1111-4111-8111-111111111111, \"\")", missingID.PolicySetID, missingID.Domain)
+		if missingID.PolicySetID != "aaaaaaaa-1111-4111-8111-111111111111" || missingID.Domain != nil {
+			t.Errorf("missing ID got = (id=%q domain=%v), want (aaaaaaaa-1111-4111-8111-111111111111, nil)", missingID.PolicySetID, missingID.Domain)
 		}
 
-		mismatched := PolicySet{PolicySetID: "bbbbbbbb-1111-4111-8111-111111111111", Domain: "stale"}
+		mismatched := PolicySet{PolicySetID: "bbbbbbbb-1111-4111-8111-111111111111", Domain: ptr("stale")}
 		ApplyStoredPolicySetMetadata(&mismatched, "aaaaaaaa-1111-4111-8111-111111111111", "", "", "ignored", false)
-		if mismatched.PolicySetID != "aaaaaaaa-1111-4111-8111-111111111111" || mismatched.Domain != "" {
-			t.Errorf("mismatched ID got = (id=%q domain=%q), want (aaaaaaaa-1111-4111-8111-111111111111, \"\")", mismatched.PolicySetID, mismatched.Domain)
+		if mismatched.PolicySetID != "aaaaaaaa-1111-4111-8111-111111111111" || mismatched.Domain != nil {
+			t.Errorf("mismatched ID got = (id=%q domain=%v), want (aaaaaaaa-1111-4111-8111-111111111111, nil)", mismatched.PolicySetID, mismatched.Domain)
+		}
+
+		explicitEmpty := PolicySet{PolicySetID: "aaaaaaaa-1111-4111-8111-111111111111", Domain: ptr("")}
+		ApplyStoredPolicySetMetadata(&explicitEmpty, "aaaaaaaa-1111-4111-8111-111111111111", "", "", "ignored", false)
+		if explicitEmpty.Domain == nil || *explicitEmpty.Domain != "" {
+			t.Errorf("explicit empty domain got = %v, want ptr(\"\")", explicitEmpty.Domain)
 		}
 
 		empty := PolicySet{Status: "INACTIVE", Type: "DEFAULT"}
 		ApplyStoredPolicySetMetadata(&empty, "", "", "", "", false)
-		if empty.PolicySetID != "" || empty.Status != "INACTIVE" || empty.Type != "DEFAULT" {
+		if empty.PolicySetID != "" || empty.Status != "INACTIVE" || empty.Type != "DEFAULT" || empty.Domain != nil {
 			t.Errorf("empty SQL args altered struct: got %+v", empty)
 		}
 	})
@@ -218,4 +225,87 @@ func TestTenantJSONAndExportPolicySetV3Bytes(t *testing.T) {
 			t.Errorf("ExportPolicySetV3Bytes(invalid JSON) error = nil, want error")
 		}
 	})
+}
+
+func TestFirstOversizedExpr(t *testing.T) {
+	exact := "resource.x == '" + strings.Repeat("a", MaxExprCharsForSizing-16) + "'"
+	over := "resource.x == '" + strings.Repeat("a", MaxExprCharsForSizing-15) + "'"
+	// Multi-byte UTF-8: byte length > MaxExprCharsForSizing, rune count == MaxExprCharsForSizing.
+	exactUTF8 := "resource.x == '" + strings.Repeat("\u00e9", MaxExprCharsForSizing-16) + "'"
+	okExpr := "true"
+
+	if f, n, ok := FirstOversizedExpr(nil); ok || f != "" || n != 0 {
+		t.Errorf("FirstOversizedExpr(nil) = (%q, %d, %t), want (\"\", 0, false)", f, n, ok)
+	}
+	exactSet := &PolicySet{
+		PolicySetID: "ps-exact",
+		Target:      &exact,
+		Policies: []Policy{{
+			PolicyID: "p-1",
+			Target:   &exactUTF8,
+			Rules:    []Rule{{RuleID: "r-1", Target: &exact, Condition: &exactUTF8}},
+		}},
+	}
+	if f, n, ok := FirstOversizedExpr(exactSet); ok {
+		t.Errorf("FirstOversizedExpr(exact boundary) = (%q, %d, true), want false", f, n)
+	}
+
+	cases := []struct {
+		name      string
+		set       *PolicySet
+		wantField string
+	}{
+		{"root target", &PolicySet{PolicySetID: "ps-1", Target: &over}, "target"},
+		{"policy target", &PolicySet{PolicySetID: "ps-1", Target: &okExpr, Policies: []Policy{{PolicyID: "p-1", Target: &over}}}, "policy p-1 target"},
+		{"rule target", &PolicySet{PolicySetID: "ps-1", Policies: []Policy{{PolicyID: "p-1", Rules: []Rule{{RuleID: "r-1", Target: &over}}}}}, "rule r-1 target"},
+		{"rule condition", &PolicySet{PolicySetID: "ps-1", Policies: []Policy{{PolicyID: "p-1", Rules: []Rule{{RuleID: "r-1", Condition: &over}}}}}, "rule r-1 condition"},
+		{"nested policy set rule condition", &PolicySet{
+			PolicySetID: "ps-1",
+			PolicySets: []PolicySet{{
+				PolicySetID: "ps-child",
+				Policies:    []Policy{{PolicyID: "p-c", Rules: []Rule{{RuleID: "r-c", Condition: &over}}}},
+			}},
+		}, "policySet ps-child rule r-c condition"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f, n, ok := FirstOversizedExpr(tc.set)
+			if !ok || f != tc.wantField || n != MaxExprCharsForSizing+1 {
+				t.Errorf("FirstOversizedExpr(%s) = (%q, %d, %t), want (%q, %d, true)",
+					tc.name, f, n, ok, tc.wantField, MaxExprCharsForSizing+1)
+			}
+		})
+	}
+}
+
+func TestExportPolicySetV3BytesOrFallback(t *testing.T) {
+	tid, err := TenantJSON("acme")
+	if err != nil {
+		t.Fatalf("TenantJSON: %v", err)
+	}
+	projectable := []byte(`{"combiningAlgorithm":"DENY_OVERRIDES","name":"ps","policies":[{"combiningAlgorithm":"DENY_OVERRIDES","name":"p","policyId":"p1","rules":[{"condition":"subject.isM2M == true","effect":"ALLOW","name":"r","ruleId":"r1"}]}],"policySetId":"ps1","policySets":[],"status":"ACTIVE","type":"REGULAR"}`)
+	gotV3, err := ExportPolicySetV3BytesOrFallback(projectable, tid, false)
+	if err != nil {
+		t.Fatalf("ExportPolicySetV3BytesOrFallback(projectable): %v", err)
+	}
+	if !strings.Contains(string(gotV3), "ROLE_M2M") {
+		t.Errorf("ExportPolicySetV3BytesOrFallback(projectable) = %s, want ROLE_M2M rewrite", gotV3)
+	}
+
+	unprojectable := []byte(`{"combiningAlgorithm":"DENY_OVERRIDES","name":"ps","policies":[{"combiningAlgorithm":"DENY_OVERRIDES","name":"p","policyId":"p1","rules":[{"condition":"subject.isM2M == subject.serviceAccount","effect":"ALLOW","name":"r","ruleId":"r1"}]}],"policySetId":"ps1","policySets":[],"status":"ACTIVE","type":"REGULAR"}`)
+	gotFallback, err := ExportPolicySetV3BytesOrFallback(unprojectable, tid, false)
+	if err != nil {
+		t.Fatalf("ExportPolicySetV3BytesOrFallback(ErrNoRoleForm): %v", err)
+	}
+	wantV4, err := ExportPolicySetV4Bytes(unprojectable, tid)
+	if err != nil {
+		t.Fatalf("ExportPolicySetV4Bytes: %v", err)
+	}
+	if !bytes.Equal(gotFallback, wantV4) {
+		t.Errorf("ExportPolicySetV3BytesOrFallback(ErrNoRoleForm) = %s, want v4 fallback %s", gotFallback, wantV4)
+	}
+
+	if _, err := ExportPolicySetV3BytesOrFallback([]byte(`{bad`), tid, false); err == nil {
+		t.Errorf("ExportPolicySetV3BytesOrFallback(invalid JSON) = nil error, want non-nil error")
+	}
 }
