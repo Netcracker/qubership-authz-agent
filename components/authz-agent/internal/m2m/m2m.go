@@ -141,6 +141,10 @@ func New(cfg Config, store Putter, log Logger) *Source {
 	}
 }
 
+func noRedirect(*http.Request, []*http.Request) error {
+	return http.ErrUseLastResponse
+}
+
 // Token is the current token, "" before the first one arrived.
 func (s *Source) Token() string {
 	s.mu.RLock()
@@ -320,7 +324,12 @@ func fetchToken(ctx context.Context, client *http.Client, tokenURL, clientID, cl
 		return "", 0, err
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	resp, err := client.Do(req)
+	// net/http sends the POST body, which holds the client secret, to the
+	// Location of a 307 or 308 on any host, and follows 301, 302, and 303 as
+	// GET.
+	reqClient := *client
+	reqClient.CheckRedirect = noRedirect
+	resp, err := reqClient.Do(req)
 	if err != nil {
 		return "", 0, fmt.Errorf("POST %s: %w", tokenURL, err)
 	}
