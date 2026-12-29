@@ -149,10 +149,13 @@ jobs:
         with:
           persist-credentials: false
 
+      # Matches the Go 1.27 toolchain that the Dockerfiles and
+      # generic-go-build.yaml build and test with; go.mod keeps the 1.26.8
+      # minimum while tests assert Go 1.27 encoding/json error messages.
       - name: Set up Go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version-file: go.mod
+          go-version: '1.27.5'
 
       - name: Run Go tests with the race detector
         run: go test -race -count=1 ./...
