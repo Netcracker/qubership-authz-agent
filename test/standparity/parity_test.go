@@ -362,7 +362,7 @@ spec:
 			wantVar  string
 		}{
 			{name: "duplicate name", envItems: "            - {name: DUP, value: \"a\"}\n            - {name: DUP, value: \"b\"}\n", wantVar: "DUP"},
-			{name: "valueFrom", envItems: "            - name: SECRET_TOKEN\n              valueFrom: {secretKeyRef: {name: creds, key: pw}}\n", wantVar: "SECRET_TOKEN"},
+			{name: "valueFrom", envItems: "            - name: SECRET_TOKEN\n              value: \"\"\n              valueFrom: {secretKeyRef: {name: creds, key: pw}}\n", wantVar: "SECRET_TOKEN"},
 			{name: "missing value", envItems: "            - {name: BARE}\n", wantVar: "BARE"},
 			{name: "integer value", envItems: "            - {name: PORT, value: 8080}\n", wantVar: "PORT"},
 			{name: "unquoted YAML 1.1 bool", envItems: "            - {name: FLAG, value: yes}\n", wantVar: "FLAG"},
@@ -387,7 +387,7 @@ spec:
 			doc  string
 		}{
 			{name: "no matching workload", doc: "kind: ConfigMap\n"},
-			{name: "two matching workloads", doc: "kind: Job\n---\nkind: Job\n"},
+			{name: "two matching workloads", doc: string(jobEnvYAML("            - {name: A, value: \"1\"}\n")) + "---\n" + string(jobEnvYAML("            - {name: B, value: \"2\"}\n"))},
 			{name: "two containers", doc: "kind: Job\nspec:\n  template:\n    spec:\n      containers: [{name: a}, {name: b}]\n"},
 			{name: "envFrom", doc: "kind: Job\nspec:\n  template:\n    spec:\n      containers: [{name: suite, envFrom: [{configMapRef: {name: cm}}]}]\n"},
 			{name: "unnamed env entry", doc: string(jobEnvYAML("            - {value: \"x\"}\n"))},
@@ -403,7 +403,7 @@ spec:
 }
 
 func TestExtractComposeEnv(t *testing.T) {
-	t.Run("unescapes doubled dollars", func(t *testing.T) {
+	t.Run("returns literal container values", func(t *testing.T) {
 		raw := `{"services":{"suite":{"environment":{"EMPTY":"","REGEX":"^Test$$","ESCAPED":"pa$$word","QUAD":"pa$$$$word","NUM":2,"FLAG":true}}}}`
 		got, err := extractComposeEnv([]byte(raw), "suite")
 		if err != nil {
@@ -429,7 +429,7 @@ func TestExtractComposeEnv(t *testing.T) {
 			wantSubstr string
 		}{
 			{name: "missing service", raw: `{"services":{"other":{"environment":{"A":"1"}}}}`, wantSubstr: "suite"},
-			{name: "null entry", raw: `{"services":{"suite":{"environment":{"UNSET_TEST":null}}}}`, wantSubstr: "UNSET_TEST"},
+			{name: "null entry", raw: `{"services":{"suite":{"environment":{"UNSET_TEST":null}}}}`, wantSubstr: `"UNSET_TEST" is null`},
 			{name: "object value", raw: `{"services":{"suite":{"environment":{"BAD":{"k":1}}}}}`, wantSubstr: "BAD"},
 			{name: "trailing JSON", raw: `{"services":{"suite":{"environment":{"A":"1"}}}} {}`, wantSubstr: "trailing"},
 		}
