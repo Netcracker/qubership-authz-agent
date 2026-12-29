@@ -588,10 +588,9 @@ func specByValue(op spectables.Operator, l specOperand, r *specOperand) spectabl
 		return boolOutcome(m)
 	}
 	hasValue := r.State == spectables.StateValue || r.State == spectables.StateSingleOdd
-	if x, ok := list(l.value); ok && len(x) > 0 && !hasValue &&
-		(op == spectables.OpContainsAny && r.State == spectables.StatePIPNull || op == spectables.OpIn && r.State == spectables.StateNull) {
-		// a null on the right fails the comparison with any list on the left
-		// but an empty one (ADR-0098, item 8 of the unknown values)
+	if x, ok := list(r.value); ok && len(x) > 0 && op == spectables.OpContainsAny && l.State == spectables.StateNull {
+		// a null attribute on the left fails the comparison with any list on
+		// the right but an empty one (ADR-0098, item 8 of the unknown values)
 		return spectables.OutcomeU
 	}
 	// a state without a value compares as an empty list
@@ -602,7 +601,7 @@ func specByValue(op spectables.Operator, l specOperand, r *specOperand) spectabl
 	attribute := slices.Contains(specResourceKinds, r.Kind)
 	_, literal := specLiterals[r.Kind]
 	rl, rIsList := list(rv)
-	if (op == spectables.OpEQ || op == spectables.OpContains) && len(rl) > 1 && !literal && !attribute {
+	if op == spectables.OpContains && len(rl) > 1 && !literal && !attribute {
 		return specAborts
 	}
 	any2 := func(ls, rs []jsonvalue.Value) bool {
@@ -635,7 +634,12 @@ func specByValue(op spectables.Operator, l specOperand, r *specOperand) spectabl
 	case spectables.OpIn, spectables.OpContains:
 		_, object := l.value.(*jsonvalue.Object)
 		if object && op == spectables.OpContains && rIsList {
-			// an object contains its Java text or an equal object, never a list
+			// an object contains its Java text or an equal object, never a
+			// list; the one value of a list of the subject is no list
+			// (ADR-0083 R16)
+			if multiValuedSubject(r.Kind) {
+				return boolOutcome(any2([]jsonvalue.Value{l.value}, rl))
+			}
 			return spectables.OutcomeF
 		}
 		if object || op == spectables.OpIn {

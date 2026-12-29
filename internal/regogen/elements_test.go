@@ -553,10 +553,9 @@ func TestRolesOverTheLimitsFailARequestThatASimplifiedPolicyReads(t *testing.T) 
 }
 
 // A number of more than 64 KiB is not the repeat of a shorter spelling of
-// the same value, for either way of dropping repeats, so a list keeps it in
-// either order and its record is refused, nor are two long numbers of
-// different values one element. A spelling of 64 KiB is still the repeat of
-// a shorter one.
+// the same value, so a list keeps it in either order and its record is
+// refused, nor are two long numbers of different values one element. A spelling
+// of 64 KiB is still the repeat of a shorter one.
 func TestALongNumberIsNotTheRepeatOfAShortSpelling(t *testing.T) {
 	long := jsonvalue.Number("1." + strings.Repeat("0", 64<<10-1))
 	for _, l := range [][]jsonvalue.Value{{jsonvalue.Number("1"), long}, {long, jsonvalue.Number("1")}} {
@@ -564,15 +563,9 @@ func TestALongNumberIsNotTheRepeatOfAShortSpelling(t *testing.T) {
 			t.Errorf("dedupe([%.6s…, %.6s…]) kept %d elements, want 2", l[0], l[1], len(got))
 		}
 	}
-	if pyKey(jsonvalue.Number("1")) == pyKey(long) {
-		t.Errorf("pyKey(1) = pyKey(1.000…), want them to differ for a number of more than 65536 bytes")
-	}
 	other := jsonvalue.Number("2." + strings.Repeat("0", 64<<10-1))
 	if got := dedupe([]jsonvalue.Value{long, other}); len(got) != 2 {
 		t.Errorf("dedupe of two long numbers of different values kept %d elements, want 2", len(got))
-	}
-	if pyKey(long) == pyKey(other) {
-		t.Errorf("pyKey(1.000…) = pyKey(2.000…), want them to differ")
 	}
 	atLimit := jsonvalue.Number("1." + strings.Repeat("0", 64<<10-2))
 	for _, short := range [][]jsonvalue.Value{
@@ -582,10 +575,6 @@ func TestALongNumberIsNotTheRepeatOfAShortSpelling(t *testing.T) {
 		if got := dedupe(short); len(got) != 1 {
 			t.Errorf("dedupe([%.6s…, %.6s… of %d bytes]) kept %d elements, want 1", short[0], short[1],
 				len(short[1].(jsonvalue.Number)), len(got))
-		}
-		if pyKey(short[0]) != pyKey(short[1]) {
-			t.Errorf("pyKey(%.6s…) != pyKey(%.6s… of %d bytes), want one key", short[0], short[1],
-				len(short[1].(jsonvalue.Number)))
 		}
 	}
 }

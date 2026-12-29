@@ -331,17 +331,15 @@ func TestAValueDependentCellWithoutATemplateFailsGeneration(t *testing.T) {
 	}
 }
 
-// A subject list of two or more values on the right of == or != answers
-// with the profile's setting right_list_scalar_ops, false for the agent,
-// before the lists are compared; a list of one compares as a set, and !=
-// negates it.
-func TestALongListOnTheRightOfEqualityAnswersTheSetting(t *testing.T) {
+// Two lists of the subject compare under == as sets of their elements, in which
+// a string keeps its case, however many values the right one holds.
+func TestTwoListsOfTheSubjectAreEqualAsSets(t *testing.T) {
 	for _, tc := range []struct {
 		name, op, roles, scopes string
 		want                    bool
 	}{
-		{"== with two scopes is false however the lists compare", "==", `["x", "y"]`, `["y", "x"]`, false},
-		{"!= with two scopes is false too", "!=", `["x"]`, `["x", "y"]`, false},
+		{"== with two scopes in another order holds", "==", `["x", "y"]`, `["y", "x"]`, true},
+		{"!= with one scope more holds", "!=", `["x"]`, `["x", "y"]`, true},
 		{"== with one scope compares the lists", "==", `["x"]`, `["x"]`, true},
 		{"!= with one scope negates the comparison", "!=", `["x"]`, `["y"]`, true},
 		{"!= with one scope in another case is true", "!=", `["x"]`, `["X"]`, true},
@@ -951,9 +949,7 @@ func TestTheFormsOfTheModuleAnswerAlike(t *testing.T) {
 }
 
 // Under == a number, a boolean, or an object equals no list, whatever it
-// holds: only a string compares with a list's text. A subject list of two or
-// more values answers != with the setting right_list_scalar_ops, false for
-// the agent, before that.
+// holds: only a string compares with a list's text.
 func TestANumberOrAnObjectEqualsNoList(t *testing.T) {
 	const nested, id = `["res",".a.b"]`, `["subj","id"]`
 	for _, tc := range []struct {
@@ -963,7 +959,7 @@ func TestANumberOrAnObjectEqualsNoList(t *testing.T) {
 		{"a number is not a list that holds its text", "!=", `5`, `["5"]`, true},
 		{"a number equals no list", "==", `5`, `["5"]`, false},
 		{"an object is not a list that holds its text", "!=", `{"k": "v"}`, `["{k=v}"]`, true},
-		{"a list of two values answers the setting", "!=", `5`, `["5", "6"]`, false},
+		{"a number is not a list of two values", "!=", `5`, `["5", "6"]`, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			tree := tenantWithSet(t, "DENY_UNLESS_PERMIT", "ALLOW", "resource.a.b "+tc.op+" subject.id")
@@ -976,9 +972,6 @@ func TestANumberOrAnObjectEqualsNoList(t *testing.T) {
 	}
 }
 
-// Under == a null subject attribute equals no subject list, so != holds for a
-// list of one value; a list of two or more answers the setting
-// right_list_scalar_ops, false for the agent.
 func TestANullEqualsNoList(t *testing.T) {
 	const name, id = `["subj","name"]`, `["subj","id"]`
 	for _, tc := range []struct {
@@ -987,7 +980,7 @@ func TestANullEqualsNoList(t *testing.T) {
 	}{
 		{"a null equals no list", "==", `["x"]`, false},
 		{"a null is not a list of one value", "!=", `["x"]`, true},
-		{"a list of two values answers the setting", "!=", `["x", "y"]`, false},
+		{"a null is not a list of two values", "!=", `["x", "y"]`, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			tree := tenantWithSet(t, "DENY_UNLESS_PERMIT", "ALLOW", "subject.name "+tc.op+" subject.id")

@@ -276,7 +276,14 @@ func template(op spectables.Operator, L, R *side, cl, cr spectables.Class) (tpl,
 	if op == spectables.OpContains && cl == spectables.ClassObject && isListClass(cr) && lref && rref &&
 		!isRes(R.kind) {
 		// an object on the left of CONTAINS contains a string by its text or
-		// an equal object, never a list
+		// an equal object, never a list. A list of the subject is no list
+		// there but its one value (ADR-0083 R16)
+		if multiValuedSubject(R.kind) {
+			t, f := b.compare(compareAny, L, R, pairCls(L, R))
+			tp, _ := out(spectables.RuleStructureTextLeft, dnf{t}, append(dnf{f}, b.onlyNulls(R, L)...))
+			tp.rules[spectables.RuleObjectEq] = true
+			return tp, true
+		}
 		return out(spectables.RuleObjectEq, dnfFalse, dnf{conj(L.bind(), R.bind())})
 	}
 	if op == spectables.OpIn && lref && !rref && (isListClass(cl) || cl == spectables.ClassObject) {

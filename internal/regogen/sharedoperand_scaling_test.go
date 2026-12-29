@@ -35,13 +35,12 @@ import (
 // the bulk its items plus the list, whatever it is compared with and whichever
 // operator compares it. The modules of the cases call each kind of
 // compareKinds, as such and negated, with the growing list on either side; the
-// test fails on a combination no module calls. A growing list on the right of
-// == or != makes both false by its length, before the call. The cases over resource.a or a literal compare the
-// growing list with a value of the item or of the module, and the module of
-// some case, or of a condition in textOnly, looks each row of lookups up in an
-// index of the growing list; the test fails naming a row no module does. Each
-// item evaluates the true rail, in allow, and the false rail, in maybe. The
-// source of a list decides no cost here:
+// test fails on a combination no module calls. The cases over resource.a or a
+// literal compare the growing list with a value of the item or of the module,
+// and the module of some case, or of a condition in textOnly, looks each row of
+// lookups up in an index of the growing list; the test fails naming a row no
+// module does. Each item evaluates the true rail, in allow, and the false rail,
+// in maybe. The source of a list decides no cost here:
 // TestNoModuleWalksAListTheItemsOfABulkShare checks every source by the text
 // of its module.
 func TestBulkCostOfAComparisonWithASharedListIsLinear(t *testing.T) {
@@ -74,7 +73,7 @@ func TestBulkCostOfAComparisonWithASharedListIsLinear(t *testing.T) {
 		{"subject.roles == subject.permissions", "subject.roles", `"%s"`, 1, false, false},
 		{"subject.roles != subject.permissions", "subject.roles", `"%s"`, 1, false, true},
 		{"subject.permissions == subject.roles", "subject.roles", `"%s"`, 1, false, false},
-		{"subject.permissions != subject.roles", "subject.roles", `"%s"`, 1, false, false},
+		{"subject.permissions != subject.roles", "subject.roles", `"%s"`, 1, false, true},
 		{"subject.g CONTAINS resource.a", "subject.g", `"%s"`, 1, false, true},
 		{"resource.a IN subject.g", "subject.g", `"%s"`, 1, false, true},
 		{"resource.a IN subject.g", "subject.g", `"%s"`, 1, true, false},

@@ -264,11 +264,10 @@ func TestAnEffectCountsAsTheTablesEffects(t *testing.T) {
 	}
 }
 
-// The setting right_list_scalar_ops is the outcome of a comparison with a
-// list of two or more values on the right, and a shorter list compares by
-// value whatever the setting: the string "[x]" equals the list of x by its
-// text. ERR comes with the cells that name the rule listing ERR among their
-// outcomes, as a table exported with that setting has them.
+// The setting right_list_scalar_ops is the outcome of CONTAINS with a list of
+// two or more values on the right, and a shorter list compares by value whatever
+// the setting. ERR comes with the cells that name the rule listing ERR among
+// their outcomes, as a table exported with that setting has them.
 func TestRightListScalarOpsIsTheOutcomeOfALongListOnTheRight(t *testing.T) {
 	const setting = `"right_list_scalar_ops": "ABORT"`
 	tables := map[string]func(t *testing.T) *spectables.Table{
@@ -287,9 +286,9 @@ func TestRightListScalarOpsIsTheOutcomeOfALongListOnTheRight(t *testing.T) {
 		{"ABORT", `"x"`, `["x", "y"]`, "F"},
 		{"T", `"x"`, `["x", "y"]`, "T"},
 		{"ERR", `"x"`, `["x", "y"]`, "U"},
-		{"ABORT", `"[x]"`, `["x"]`, "T"},
-		{"T", `"[x]"`, `["x"]`, "T"},
-		{"ERR", `"[x]"`, `["x"]`, "T"},
+		{"ABORT", `"x"`, `["x"]`, "T"},
+		{"T", `"z"`, `["x"]`, "F"},
+		{"ERR", `"x"`, `["x"]`, "T"},
 	} {
 		t.Run(tc.setting+"/k "+tc.k, func(t *testing.T) {
 			tab := tables[tc.setting](t)
@@ -298,7 +297,7 @@ func TestRightListScalarOpsIsTheOutcomeOfALongListOnTheRight(t *testing.T) {
 				Scope: &Scope{Passes: []map[string]Resolved{
 					{`["subj","permissionScope.k"]`: resolved(t, "VALUE", tc.k)}}}}
 			outcome := func(algorithm, effect string) (bool, error) {
-				m, err := Generate(iterateTreeOf(t, algorithm, effect, "resource.a == subject.permissionScope.k", ""),
+				m, err := Generate(iterateTreeOf(t, algorithm, effect, "resource.a CONTAINS subject.permissionScope.k", ""),
 					tab, DefaultOptions())
 				if err != nil {
 					return false, err
@@ -314,7 +313,7 @@ func TestRightListScalarOpsIsTheOutcomeOfALongListOnTheRight(t *testing.T) {
 			case errors.Join(errT, errF) != nil:
 				failure = fmt.Sprintf("Generate: %v", errors.Join(errT, errF))
 			case got != tc.want:
-				failure = fmt.Sprintf("resource.a == subject.permissionScope.k with a = %s, k = %s under %s: %s, want %s",
+				failure = fmt.Sprintf("resource.a CONTAINS subject.permissionScope.k with a = %s, k = %s under %s: %s, want %s",
 					tc.a, tc.k, tc.setting, got, tc.want)
 			}
 			reportFailure(t, t.Name(), failure)
@@ -379,7 +378,7 @@ func TestAnUnknownValueOfASettingFailsGeneration(t *testing.T) {
 	for _, tc := range []struct {
 		setting, value, cond string
 	}{
-		{"right_list_scalar_ops", "ABORT", "resource.a == subject.roles"},
+		{"right_list_scalar_ops", "ABORT", "resource.a CONTAINS subject.roles"},
 		{"trailing_dot_path", "ERROR", "resource.a. == 'w'"},
 		{"string_list_split", "SPLIT_TRIM", "resource.a IN 'x', 'y'"},
 		{"idiom_list_item_trim", "java_trim", "resource.a IN 'x', 'y'"},
@@ -392,6 +391,22 @@ func TestAnUnknownValueOfASettingFailsGeneration(t *testing.T) {
 			if err == nil || errors.As(err, &rej) || !strings.Contains(err.Error(), tc.setting) {
 				failure = fmt.Sprintf("Generate(%s) with %s MAYBE: err = %v, want an error naming the setting that "+
 					"is not a *RejectedError", tc.cond, tc.setting, err)
+			}
+			reportFailure(t, t.Name(), failure)
+		})
+	}
+}
+
+func TestContainsWithoutTheRuleForALongListOnTheRightFailsGeneration(t *testing.T) {
+	tab := editedTableAll(t, `, "right_list_scalar_ops"]`, `]`, `, "right_list_scalar_ops", `, `, `)
+	for _, cond := range []string{"resource.a CONTAINS subject.roles", "resource.a NOT CONTAINS subject.roles"} {
+		t.Run(cond, func(t *testing.T) {
+			_, err := Generate(tenantWithSet(t, "DENY_UNLESS_PERMIT", "ALLOW", cond), tab, DefaultOptions())
+			var rej *RejectedError
+			failure := ""
+			if !errors.As(err, &rej) || !strings.Contains(err.Error(), string(spectables.RuleRightListScalarOps)) {
+				failure = fmt.Sprintf("Generate(%s) with cells that do not name %s: err = %v, want a *RejectedError "+
+					"naming the rule", cond, spectables.RuleRightListScalarOps, err)
 			}
 			reportFailure(t, t.Name(), failure)
 		})

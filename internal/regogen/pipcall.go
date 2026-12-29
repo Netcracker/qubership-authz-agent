@@ -1243,16 +1243,24 @@ func readPIPValue(v jsonvalue.Value, stop int) Resolved {
 	return Resolved{State: spectables.StateValue, Value: v}
 }
 
-// dedupe returns l without the repeats of an element, the first of each kept:
-// a number is one element by the value that == compares ([inputNumberValue]),
-// so 5 and 5.0 are one, as two fractions of one double are, and any other
-// element is one by [typedKey]. Legacy keys every element, a number included,
-// by its JSON type and text, so for it a GENERAL answer [5, 5.0] is two
-// values, where for the agent it is the one value 5. The value kept is the
-// first spelling as written, not a normalized number. A number longer than
-// maxTextBytes is one element by its text, so it is not dropped as the repeat
-// of a shorter spelling and its record is refused ([record]) whichever comes
-// first.
+// repeatKey returns a text that two elements of a list share exactly when the
+// second is a repeat of the first (ADR-0083 R11): a number is one element by the
+// value that == compares ([inputNumberValue]), so 5 and 5.0 are one, as two
+// fractions of one double are, and any other element is one by [typedKey], so 1
+// and true are two. Legacy keys every element, a number included, by its JSON
+// type and text, so for it a GENERAL answer [5, 5.0] is two values, where for
+// the agent it is the one value 5. A number longer than maxTextBytes is one
+// element by its text, so it is not dropped as the repeat of a shorter spelling
+// and its record is refused ([record]) whichever comes first.
+func repeatKey(e jsonvalue.Value) string {
+	if n, ok := e.(jsonvalue.Number); ok && len(n) <= maxTextBytes {
+		return "n" + inputNumberValue(n)
+	}
+	return typedKey(e)
+}
+
+// dedupe returns l without the repeats of an element ([repeatKey]), the first
+// of each kept as written, not as a normalized number.
 func dedupe(l []jsonvalue.Value) []jsonvalue.Value {
 	return dedupeUntil(l, 0)
 }
@@ -1264,22 +1272,17 @@ func dedupeUntil(l []jsonvalue.Value, stop int) []jsonvalue.Value {
 	seen := make(map[string]bool, size)
 	out := make([]jsonvalue.Value, 0, size)
 	for _, e := range l {
-		k := ""
-		if n, ok := e.(jsonvalue.Number); ok && len(n) <= maxTextBytes {
-			// Cache only the first spelling of each distinct number.
-			if seen["m"+string(n)] {
-				continue
-			}
-			k = "n" + inputNumberValue(n)
-			if !seen[k] {
+		n, number := e.(jsonvalue.Number)
+		number = number && len(n) <= maxTextBytes
+		if number && seen["m"+string(n)] {
+			continue
+		}
+		if k := repeatKey(e); !seen[k] {
+			seen[k] = true
+			if number {
+				// Cache only the first spelling of each distinct number.
 				seen["m"+string(n)] = true
 			}
-		}
-		if k == "" {
-			k = typedKey(e)
-		}
-		if !seen[k] {
-			seen[k] = true
 			out = append(out, e)
 			if len(out) == stop {
 				break

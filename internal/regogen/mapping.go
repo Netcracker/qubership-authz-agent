@@ -33,7 +33,7 @@ import (
 // attribute whose text equals a key of the table ignoring case
 // ([mappingIndex.match]) grants the permissions listed under it, in the order
 // the tables list them, where a permission is left out when an earlier one has
-// the same [pyKey]. productMapping counts only when no MAPPING PIP has a
+// the same [repeatKey]. productMapping counts only when no MAPPING PIP has a
 // customMapping that is an object, empty or not, or any other value Python
 // counts true; such a value grants nothing itself. A tenant without a MAPPING
 // PIP, or with an isolated one, gives ERROR ([mappingDeclFaults]), and one
@@ -106,7 +106,7 @@ type mappingIndex struct {
 	byAttr map[string]map[string][]mappingHit
 }
 
-// grant is one permission a mapping table lists. Two grants of one [pyKey]
+// grant is one permission a mapping table lists. Two grants of one [repeatKey]
 // have one id, so that a request drops repeats without building keys.
 type grant struct {
 	value jsonvalue.Value
@@ -136,7 +136,7 @@ func newMappingIndex(decls []*policyir.PIP) *mappingIndex {
 	ix := &mappingIndex{byAttr: map[string]map[string][]mappingHit{}}
 	// at finds the position of an attribute in attrs.
 	at := map[string]int{}
-	// ids gives each distinct [pyKey] of a permission a number.
+	// ids gives each distinct [repeatKey] of a permission a number.
 	ids := map[string]int{}
 	for d, s := range sources {
 		tables := s[:1]
@@ -169,7 +169,7 @@ func newMappingIndex(decls []*policyir.PIP) *mappingIndex {
 						list, _ := granted.([]jsonvalue.Value)
 						of := make([]grant, len(list))
 						for j, p := range list {
-							k := pyKey(p)
+							k := repeatKey(p)
 							id, ok := ids[k]
 							if !ok {
 								id = len(ids)

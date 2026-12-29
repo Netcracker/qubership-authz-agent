@@ -82,7 +82,7 @@ func entRecordFunction() func(*rego.Rego) {
 // [regobuiltins.ReadAnswer] reads as failed; otherwise the resourceId of each
 // resource under a reference named in as of an entitlement whose resourceType
 // equals typ ignoring case, in the order of the answer, where an id is left
-// out when an earlier id has the same [pyKey], or EMPTY_COLL for none. A body
+// out when an earlier id has the same [repeatKey], or EMPTY_COLL for none. A body
 // the specification cannot walk, such as a list where it reads an object, is
 // ERROR: the legacy service fails on it.
 func entResolve(bctx rego.BuiltinContext, resp *ast.Term, typ string, as []string) Resolved {
@@ -138,7 +138,7 @@ func entResolve(bctx rego.BuiltinContext, resp *ast.Term, typ string, as []strin
 					return errorState
 				}
 				id, _ := res.Get("resourceId")
-				if k := pyKey(id); !seen[k] {
+				if k := repeatKey(id); !seen[k] {
 					seen[k] = true
 					ids = append(ids, id)
 					if len(ids) > maxValueElements {

@@ -457,9 +457,9 @@ func TestAGeneralListOfSeveralValuesIsAPIPListWhateverItsElements(t *testing.T) 
 
 // A GENERAL list that an answer repeating one list gives ([["x"], ["x"]] is
 // the list ["x"]) holds that list's elements, none, one, or a repeat
-// included. == and CONTAINS with the PIP on the right compare a list of at
-// most one value by its element, a list or an object included, and a longer
-// list ends the rule. The outcomes are the specification's.
+// included. With the PIP on the right, CONTAINS compares a list of at most one
+// value by its element, a list or an object included, and is false for a longer
+// list; == compares the whole list. The outcomes are the specification's.
 func TestAGeneralListOfOneValueIsComparedOnTheRightOfEqAndContains(t *testing.T) {
 	const g = `["subj","g"]`
 	for _, tc := range []struct {
@@ -474,7 +474,7 @@ func TestAGeneralListOfOneValueIsComparedOnTheRightOfEqAndContains(t *testing.T)
 		{"resource.a CONTAINS subject.g", `["5"]`, `5`, "T"},
 		{"resource.a == subject.g", `["x"]`, `["x"]`, "T"},
 		{"resource.a == subject.g", `[["x"]]`, `[["x"]]`, "T"},
-		{"resource.a == subject.g", `["x", "y"]`, `["x", "y"]`, "F"},
+		{"resource.a == subject.g", `["x", "y"]`, `["x", "y"]`, "T"},
 		{"subject.g IS EMPTY", `[]`, `""`, "T"},
 		{"resource.a CONTAINS subject.g", `[]`, `"y"`, "F"},
 		{"resource.a == subject.g", `[]`, `[]`, "T"},

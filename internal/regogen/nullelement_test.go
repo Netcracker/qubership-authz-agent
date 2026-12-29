@@ -109,6 +109,10 @@ func TestAnOperandThatIsNullAsAWholeFailsALookupBesideAListWithANull(t *testing.
 		{"resource.a NOT CONTAINS ANY resource.b", `null, "b": [null]`, "U"},
 		{"resource.b IN resource.a", `null, "b": [null]`, "U"},
 		{"resource.b NOT IN resource.a", `null, "b": "v"`, "U"},
+		{"resource.b IN resource.a", `null, "b": []`, "U"},
+		{"resource.b NOT IN resource.a", `null, "b": []`, "U"},
+		{"resource.a CONTAINS ANY resource.b", `null, "b": []`, "F"},
+		{"resource.a NOT CONTAINS ANY resource.b", `null, "b": []`, "T"},
 		{"resource.a CONTAINS ANY resource.b", `null, "b": null`, "F"},
 		{"resource.a CONTAINS ANY resource.b", `[null], "b": null`, "F"},
 		{"resource.a IN resource.b", `null, "b": [null]`, "F"},
@@ -124,7 +128,7 @@ func TestAnOperandThatIsNullAsAWholeFailsALookupBesideAListWithANull(t *testing.
 	}
 }
 
-func TestMissingRolesFailContainsAnyOnItsRightAlone(t *testing.T) {
+func TestMissingRolesOrScopesFailContainsAnyOnItsRightAlone(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct{ condition, value, claims, want string }{
 		{"resource.a CONTAINS ANY subject.roles", `["v"]`, claimsNoRoles, "U"},
@@ -133,6 +137,11 @@ func TestMissingRolesFailContainsAnyOnItsRightAlone(t *testing.T) {
 		{"resource.a NOT CONTAINS ANY subject.roles", `["v"]`, claimsNoRoles, "U"},
 		{"resource.a NOT CONTAINS ANY subject.roles", `["v"]`, claimsNullRoles, "U"},
 		{"resource.a NOT CONTAINS ANY subject.roles", `["v"]`, claimsEmptyRoles, "T"},
+		{"resource.a CONTAINS ANY subject.roles", `[]`, claimsNoRoles, "U"},
+		{"resource.a NOT CONTAINS ANY subject.roles", `null`, claimsNoRoles, "U"},
+		{"resource.a CONTAINS ANY subject.scopes", `["v"]`, claimsNoRoles, "U"},
+		{"resource.a NOT CONTAINS ANY subject.scopes", `[]`, claimsNoRoles, "U"},
+		{"resource.a NOT IN subject.scopes", `"v"`, claimsNoRoles, "T"},
 		{"resource.a IS SUBSET subject.roles", `["v"]`, claimsNoRoles, "F"},
 		{"resource.a IS NOT SUBSET subject.roles", `["v"]`, claimsNoRoles, "T"},
 		{"resource.a IN subject.roles", `"v"`, claimsNoRoles, "F"},
@@ -165,9 +174,6 @@ func TestANullAttributeOfTheSubjectFailsALookupOnlyWhereItIsTheServiceAccount(t 
 		{"subject.name NOT CONTAINS 'v'", "T"},
 		{"subject.name NOT CONTAINS ANY 'v', 'w'", "T"},
 		{"resource.a NOT IN subject.name", "T"},
-		{"subject.scopes IS NULL", "T"},
-		{"resource.a CONTAINS ANY subject.scopes", "F"},
-		{"resource.a NOT CONTAINS ANY subject.scopes", "T"},
 		{"subject.serviceAccount IS NULL", "T"},
 		{"subject.serviceAccount CONTAINS 'v'", "U"},
 		{"subject.serviceAccount NOT CONTAINS 'v'", "U"},

@@ -384,10 +384,10 @@ func valueOutcomes(p Profile) []Outcome {
 // RequiredKnobs lists the specification settings a table carries, and no
 // other: a knob is added here and to
 // schema.json when a template of the generator starts to read it.
-// right_list_scalar_ops is the outcome of ==, !=, CONTAINS, and NOT CONTAINS
-// with a list of two or more values on the right that is not a literal list,
-// and right_list_attribute says whether a resource attribute there is
-// compared instead (EVAL). string_list_split says how a literal list of two
+// right_list_scalar_ops is the outcome of a cell whose value rules name it,
+// where the list on the right holds two or more values, and
+// right_list_attribute says whether a resource attribute there is compared
+// instead (EVAL). string_list_split says how a literal list of two
 // or more quoted strings is read (SPLIT_TRIM: from its token, split at every
 // comma), and idiom_list_item_trim how each part is trimmed.
 // trailing_dot_path is what a resource path that ends in one dot reads as:

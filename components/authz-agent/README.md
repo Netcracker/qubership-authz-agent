@@ -647,17 +647,38 @@ A PIP that returns several different values, such as the header `v,w`, equals no
 the left, and `CONTAINS` and `NOT CONTAINS` with it on the right. The rest of the condition or of the target keeps its
 value, also when the other operand failed. To test such a PIP, use an operator that reads a list, such as
 `subject.p CONTAINS 'v'`. A value that the PIP repeats, as in `v,v`, is that one value. Two numbers are one value where
-`==` between them holds, such as `5` and `5.0`.
+`==` between them holds, such as `5` and `5.0`. The number `1` and the boolean `true` are two values.
 
 `CONTAINS` and `NOT CONTAINS` treat `subject.roles`, `subject.scopes`, `subject.permissions`, and
 `subject.entitledResources.of(...).as(...)` on the right in the same way: over a subject with two or more different
 roles, `resource.tags CONTAINS subject.roles` and `resource.tags NOT CONTAINS subject.roles` are both false, and one role
 compares as that role. To compare with each role, write `resource.tags CONTAINS ANY subject.roles`. Under the other
-operators the four are lists however many values they hold.
+operators the four are lists however many values they hold, so `resource.tags == subject.roles` compares two whole lists
+on either side of `==`.
 
 A comparison with a failed value fails also beside an empty list or a `null`. For a tenant without a MAPPING PIP
 `subject.permissions` has no value, so `resource.tags NOT CONTAINS subject.permissions` fails for a resource with `tags:
 []`: an `ALLOW` rule with this condition does not allow the resource, and a `DENY` rule denies it.
+
+`CONTAINS`, `CONTAINS ANY`, and `IN` fail where the list they search is an attribute that is `null`: the left operand
+of the first two, and the right operand of `IN`. The attribute is one of the resource, or `subject.serviceAccount`.
+Their negations fail in the same cases. The exceptions, where the comparison is false and its negation is true, depend
+on the other operand:
+
+| Operator | Failed operand | Exception |
+| --- | --- | --- |
+| `CONTAINS` | An attribute that is `null`, on the left | The right operand has no value |
+| `IN` | An attribute that is `null`, on the right | The left operand has no value |
+| `CONTAINS ANY` | An attribute that is `null`, on the left | The right operand is an attribute that is `null`, or an empty list |
+| `CONTAINS ANY` | On the right, a GENERAL or FILTERED PIP that gives `null`, or the roles or the scopes of a subject without any | None |
+
+An operand has no value where it is an attribute, `subject.id`, or `subject.name` that is `null`, or a PIP that gives
+`null` or `[]` or finds no header or claim. So for a resource with `owners: null`, `resource.tags NOT IN
+resource.owners` fails, also for `tags: []`.
+
+A subject without scopes, whose token has no `scope` claim or an empty one, is treated as a subject without roles:
+`subject.scopes IS EMPTY` and `subject.scopes IS NOT EMPTY` fail. A lookup in a `resource` that is `null` as a whole,
+such as `resource CONTAINS 'v'`, is false.
 
 The word `null` in a comparison reads the attribute of the resource named `null`. Where the resource has no such
 attribute, or it is `null` or `[]`, `resource.x == null` and `resource.x != null` are both false. To test for a missing

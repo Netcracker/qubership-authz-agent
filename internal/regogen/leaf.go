@@ -971,21 +971,21 @@ func (g *gen) byValue(rails *leafRails, op spectables.Operator, L, R *side, cell
 		}
 		return "eq of a literal with the right side read as []", nil
 	}
-	if lp.st == spectables.StateValue && isListClass(lp.cl) && L.ref != nil && R != nil &&
-		rp.st != spectables.StateValue && slices.Equal(cell.ValueRule, []spectables.ValueRule{spectables.RuleEmpty}) &&
+	if lp.st != spectables.StateValue && R != nil && R.ref != nil && rp.st == spectables.StateValue &&
+		isListClass(rp.cl) && slices.Equal(cell.ValueRule, []spectables.ValueRule{spectables.RuleEmpty}) &&
 		slices.Contains(cell.Outcomes, spectables.OutcomeU) && len(cell.Outcomes) == 2 {
-		// a null on the right fails the comparison with any list on the left
-		// but an empty one (ADR-0098, item 8 of the unknown values)
+		// a null attribute on the left fails the comparison with any list on
+		// the right but an empty one (ADR-0098, item 8 of the unknown values)
 		rail := &rails.f
 		if slices.Contains(cell.Outcomes, spectables.OutcomeT) {
 			rail = &rails.t
 		}
 		at := conj(L.at(lps[i]), rightAt(R, rps[j]))
 		length := func(format string) dnf {
-			return dnf{conj(at, L.bind(), clause{L.check(fieldLength, format, vfact(L), nil)})}
+			return dnf{conj(at, R.bind(), clause{R.check(fieldLength, format, vfact(R), nil)})}
 		}
 		fails := length("%s > 0")
-		if L.row {
+		if R.row {
 			// a row of check/filter that holds a value holds no empty list
 			// ([side.valuePoints])
 			fails = dnf{at}
@@ -1320,9 +1320,9 @@ func (g *gen) rightListScalarOps(tp *tpl, R *side, rp point) error {
 }
 
 // rightListOp lists the operators that answer right_list_scalar_ops for a
-// list of two or more values of the subject or a PIP on the right.
-var rightListOp = map[spectables.Operator]bool{spectables.OpEQ: true, spectables.OpNE: true,
-	spectables.OpContains: true, spectables.OpNotContains: true}
+// list of two or more values of the subject or a PIP on the right. == and !=
+// compare such a list whole (ADR-0083 R16).
+var rightListOp = map[spectables.Operator]bool{spectables.OpContains: true, spectables.OpNotContains: true}
 
 // rowSide builds the side of a resource operand of check/filter, named name
 // among the sides of its comparison: the points the path can be at on a row,

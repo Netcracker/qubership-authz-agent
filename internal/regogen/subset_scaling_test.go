@@ -52,10 +52,8 @@ var listOperands = []struct {
 // list that differs per item once per item. The shared list has one more
 // element than the items, and an operand that differs per item holds two.
 // Where both operands are shared they hold lists of the shared length,
-// equal for == and IS SUBSET, and disjoint for CONTAINS ANY, so that IS
-// SUBSET and CONTAINS ANY need a pass over a whole list; == does not hold,
-// since a list of the subject or a PIP on its right is compared only where
-// it holds one value.
+// equal for == and IS SUBSET, and disjoint for CONTAINS ANY, so that each
+// operator needs a pass over a whole list.
 func TestBulkCostOfAListComparisonIsLinearInTheItemsAndASharedList(t *testing.T) {
 	for _, op := range []struct {
 		name, elem string
@@ -63,7 +61,7 @@ func TestBulkCostOfAListComparisonIsLinearInTheItemsAndASharedList(t *testing.T)
 		// differs per item, and of two shared lists
 		perItem, bothShared bool
 	}{
-		{"==", `["%s"]`, false, false},
+		{"==", `["%s"]`, false, true},
 		{"IS SUBSET", `"%s"`, false, true},
 		{"CONTAINS ANY", `"%s"`, false, false},
 	} {
