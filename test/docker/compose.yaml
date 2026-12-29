@@ -36,8 +36,8 @@ services:
       tenant-manager:
         condition: service_healthy
     # The values that the chart sets on kind from test/k8s/values.yaml
-    # (checked against the rendered chart by
-    # test/scripts/test-docker-stand-parity.sh).
+    # (checked against the rendered chart by TestDockerStandParity in
+    # test/standparity).
     # test/docker/authz/trusted-providers.json matches the providers file that
     # the chart generates from IDENTITY_PROVIDER_URL and AUTHZ_IDP_REALMS, and
     # with such a generated list the chart turns strict mode off. Here it also
