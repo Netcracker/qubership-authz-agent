@@ -194,22 +194,26 @@ func TestARequestIsDecidedWhereNoCallSendsItsValueOverALimit(t *testing.T) {
 }
 
 // A predicate is neither a condition nor a target, so a value over a limit that
-// the call of its PIP would send fails the PIP and not the request.
-func TestAFilterDeniesOverAValueOverALimitThatThePIPOfAPredicateTakes(t *testing.T) {
+// it takes, itself or through the call of its PIP, fails the filter and not the
+// request.
+func TestAFilterDeniesOverAValueOverALimitThatAPredicateTakes(t *testing.T) {
 	for _, tc := range []struct {
-		name  string
-		bytes int
-		want  string
-		calls int
+		name   string
+		source string
+		bytes  int
+		want   string
+		calls  int
 	}{
-		{"a claim of 65536 bytes", 65536, condition("rsqlFilterCondition", `a=in=("y")`), 1},
-		{"a claim of 65537 bytes", 65537, deny, 0},
+		{"a claim of 65536 bytes sent to a PIP", "subject.g", 65536, condition("rsqlFilterCondition", `a=in=("y")`), 1},
+		{"a claim of 65537 bytes sent to a PIP", "subject.g", 65537, deny, 0},
+		{"a claim of 65536 bytes", "subject.t", 65536, condition("rsqlFilterCondition", `a=in=("`+strings.Repeat("x", 65536)+`")`), 0},
+		{"a claim of 65537 bytes", "subject.t", 65537, deny, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			tr := &bodies{}
 			r := refusedRegistry(t, tr)
 			load(t, r, fmt.Sprintf(sends, `"${subject.t}"`)+claimT,
-				strings.Replace(set("a", "true"), `"effect": "ALLOW"`, `"effect": "ALLOW", "rsqlPredicate": "a=in=(${subject.g})"`, 1))
+				strings.Replace(set("a", "true"), `"effect": "ALLOW"`, `"effect": "ALLOW", "rsqlPredicate": "a=in=(${`+tc.source+`})"`, 1))
 			claims := mustObject(t, `{"sub": "u1", "t": "`+strings.Repeat("x", tc.bytes)+`"}`).(*jsonvalue.Object)
 
 			if got := filterOfClaims(t, r, claims, "a", "read"); got != tc.want {

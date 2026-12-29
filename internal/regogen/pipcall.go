@@ -1022,11 +1022,10 @@ func (ph bodyFit) resource(b Body) Resolved {
 // attrPIP returns the PIP that the placeholder expr of requestAttributes
 // names, and false where the tenant declares none under that name. The PIP may
 // be isolated ([policyir.PIP.Isolated]). A PIP named like one of [bodyAttrs] is
-// named only where a declaration of it is a HEADER PIP: otherwise the
-// placeholder reads the attribute (ADR-0098 R20).
+// never named: the placeholder reads the attribute (ADR-0098 R20).
 func attrPIP(expr string, pips func(string) (*policyir.PIP, bool)) (*policyir.PIP, bool) {
 	p, ok := pips(expr)
-	if !ok || bodyAttrs[expr] && !p.MayBe(policyir.PIPHeader) {
+	if !ok || bodyAttrs[expr] {
 		return nil, false
 	}
 	return p, true

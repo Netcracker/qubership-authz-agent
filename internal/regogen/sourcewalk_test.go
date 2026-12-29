@@ -134,8 +134,8 @@ func loadGives(t *testing.T, sets, rule, pips string, want loadOutcome) string {
 //     call is made and no source fails. For an isolated PIP, and for a PIP of
 //     any other type, the call is not made: the PIP of the call fails, and the
 //     load names the isolated one, or the PIP of the call where the type is at
-//     fault. A PIP named like a built-in attribute counts only where a
-//     declaration of it is a HEADER PIP;
+//     fault. A PIP named like a built-in attribute that a call carries does
+//     not count;
 //   - a mapping key fails subject.permissions where its value is an error
 //     (mapping_key_error=ERR), which a GENERAL or FILTERED PIP, a
 //     PERMISSION_SCOPE PIP, an isolated PIP, and a blank claim give whatever

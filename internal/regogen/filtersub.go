@@ -371,12 +371,21 @@ func (s *substituter) resolve(expr string, pass int) (sourceValue, error) {
 		return filterValue(nvScopeKey, s.req.Scope.key(pass, strings.TrimPrefix(expr, "subject.permissionScope.")),
 			kind, expr)
 	case nvHeader, nvToken:
-		return filterValue(fit.src, s.m.locals.read(fit.decl, s.req), kind, expr)
+		return carriedFilterValue(fit.src, s.m.locals.read(fit.decl, s.req), kind, expr)
 	case nvRemote:
 		return s.generalValue(fit.decl, expr)
 	}
 	// an attribute of the subject itself
-	return filterValue(fit.src, s.req.Values[specKey("subj", strings.TrimPrefix(expr, "subject."))], kind, expr)
+	return carriedFilterValue(fit.src, s.req.Values[specKey("subj", strings.TrimPrefix(expr, "subject."))], kind, expr)
+}
+
+// carriedFilterValue is [filterValue] of a value v that the request carries. A
+// value over a limit of recordLimits fails the filter (ADR-0099 R6).
+func carriedFilterValue(src nvSource, v Resolved, kind valueKind, expr string) (sourceValue, error) {
+	if overLimits(v.Value, recordLimits) != withinLimits {
+		return sourceValue{}, errDenyAll
+	}
+	return filterValue(src, v, kind, expr)
 }
 
 // filterValue is the value of the placeholder expr, whose source src the
