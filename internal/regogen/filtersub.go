@@ -48,7 +48,7 @@ import (
 //
 // The knobs of the agent profile this follows, the template idiom aside:
 // idiom_render_number_text=java, idiom_render_quote=none,
-// list_order=sorted, dedupe_lists=true,
+// list_order=sorted, dedupe_lists=true, list_null_placeholder=SKIP,
 // mongo_uuid_for_mapping=true, mongo_uuid_for_untyped=true,
 // mongo_uuid_for_regular=false, object_placeholder=EMPTY,
 // scalar_body_placeholder=KEEP, null_body_keeps_placeholder=true,
@@ -93,11 +93,21 @@ type sourceValue struct {
 	list *itemList // valList, valUUID
 }
 
-// itemList is the items of a list, without repeats.
+// itemList is the items of a list, without repeats and without null: a null
+// element equals nothing, so no text stands for it (list_null_placeholder=SKIP).
 type itemList struct {
 	vals []jsonvalue.Value
 	// unsorted marks a list that [itemList.items] has yet to order by text.
 	unsorted bool
+}
+
+// newItemList is the list of vals without its nulls. It does not modify vals.
+func newItemList(vals []jsonvalue.Value, unsorted bool) *itemList {
+	isNull := func(v jsonvalue.Value) bool { return v == nil }
+	if slices.ContainsFunc(vals, isNull) {
+		vals = slices.DeleteFunc(slices.Clone(vals), isNull)
+	}
+	return &itemList{vals: vals, unsorted: unsorted}
 }
 
 // items returns the items in the order they are written in, or errFilterTooLong
@@ -411,7 +421,7 @@ func filterValue(src nvSource, v Resolved, kind valueKind, expr string) (sourceV
 			l = d
 		}
 	}
-	return sourceValue{kind: kind, list: &itemList{vals: l}}, nil
+	return sourceValue{kind: kind, list: newItemList(l, false)}, nil
 }
 
 // filterForm is the value of the placeholder expr in the form f that
@@ -500,9 +510,9 @@ func (s *substituter) callGeneral(decl *policyir.PIP, expr string) (sourceValue,
 			// not those inside a list that is one value
 			x = dedupe(x)
 		}
-		return sourceValue{kind: kind, list: &itemList{vals: x, unsorted: true}}, nil
+		return sourceValue{kind: kind, list: newItemList(x, true)}, nil
 	}
-	return sourceValue{kind: kind, list: &itemList{vals: []jsonvalue.Value{r.Value}}}, nil
+	return sourceValue{kind: kind, list: newItemList([]jsonvalue.Value{r.Value}, false)}, nil
 }
 
 // param is the value of a customPredicate parameter that reads the placeholder

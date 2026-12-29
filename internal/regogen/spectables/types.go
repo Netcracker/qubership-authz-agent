@@ -176,8 +176,10 @@ const (
 	ClassList Class = "list"
 	// ClassPIPList is the list of a PIP with several values: two or more
 	// elements that differ, strings alone for a HEADER PIP and of any type for
-	// the others. An operator that reads one value treats it apart from
-	// [ClassList].
+	// the others. It is also a list of two or more different values of a
+	// multi-valued subject attribute: subject.roles, subject.scopes,
+	// subject.permissions, or subject.entitledResources. An operator that reads
+	// one value treats it apart from [ClassList].
 	ClassPIPList Class = "pip_list"
 	// ClassNullElement is a list with a null element.
 	ClassNullElement Class = "list_with_null"
@@ -229,10 +231,6 @@ const (
 	RuleSubset ValueRule = "subset"
 	// RuleMatch is the pattern of MATCH.
 	RuleMatch ValueRule = "match"
-	// RuleNullElementEnds is a null element of a list that fails the
-	// comparison before the values are compared; the name is the
-	// specification's.
-	RuleNullElementEnds ValueRule = "null_element_ends"
 	// RuleRightListScalarOps is a list on the right of ==, !=, CONTAINS, or
 	// NOT CONTAINS.
 	RuleRightListScalarOps ValueRule = "right_list_scalar_ops"
@@ -244,7 +242,7 @@ const (
 // ValueRules lists every value rule.
 var ValueRules = []ValueRule{RuleEq, RuleListEq, RuleStructureTextLeft, RuleArrayEq, RuleObjectEq, RuleRel,
 	RuleEmpty, RuleInAny, RuleContainsAny, RuleContainsRightAttributeList, RuleSubset, RuleMatch,
-	RuleNullElementEnds, RuleRightListScalarOps, RuleSingleOdd}
+	RuleRightListScalarOps, RuleSingleOdd}
 
 // NodeOutcome is the outcome of a node of the policy tree.
 type NodeOutcome string

@@ -458,21 +458,22 @@ func (m *inappModule) answer(t *testing.T, mode string, r inappRequest) inappSee
 
 // inappChanges names what differs from base, the request without the added
 // policies, in one, the request with one of them, and what differs from one in
-// five, with five of them. The answer, the calls, the input, and the memory
+// nine, with nine of them. The answer, the calls, the input, and the memory
 // have to stay as they are without the policy. The reads and the statuses have
-// to be the same for five policies as for nine: by five, the clauses that the
-// policies share are past [Options.SharedClauses], so the module holds them in
-// a rule, which a request evaluates once whatever the number of policies.
-func inappChanges(base, one, five, nine inappSeen) map[string]string {
+// to be the same for nine policies as for thirteen: nine policies give a rule
+// more clauses than [Options.SharedClauses], [Options.RefFanout], and
+// [Options.AliasClauses] allow, so the module already holds in rules of their
+// own what it would move there for more policies.
+func inappChanges(base, one, nine, thirteen inappSeen) map[string]string {
 	out := inappDiffer(base, one)
-	for k, v := range inappDiffer(one, five) {
-		out[k+" of five"] = v
+	for k, v := range inappDiffer(one, nine) {
+		out[k+" of nine"] = v
 	}
-	if nine.work.reads > five.work.reads {
-		out["reads"] = fmt.Sprintf("%d with nine added policies, want %d as with five", nine.work.reads, five.work.reads)
+	if thirteen.work.reads > nine.work.reads {
+		out["reads"] = fmt.Sprintf("%d with thirteen added policies, want %d as with nine", thirteen.work.reads, nine.work.reads)
 	}
-	if nine.statuses > five.statuses {
-		out["statuses"] = fmt.Sprintf("%d with nine added policies, want %d as with five", nine.statuses, five.statuses)
+	if thirteen.statuses > nine.statuses {
+		out["statuses"] = fmt.Sprintf("%d with thirteen added policies, want %d as with nine", thirteen.statuses, nine.statuses)
 	}
 	return out
 }
@@ -523,10 +524,10 @@ func inappCompare(t *testing.T, sets func(n int) []string, r inappRequest) (base
 
 func inappCompareWithBase(t *testing.T, base *inappModule, sets func(n int) []string, r inappRequest) (*inappModule, map[string]string) {
 	t.Helper()
-	one, five, nine := inappLoad(t, sets(1)), inappLoad(t, sets(5)), inappLoad(t, sets(9))
+	one, nine, thirteen := inappLoad(t, sets(1)), inappLoad(t, sets(9)), inappLoad(t, sets(13))
 	out := map[string]string{}
 	for _, mode := range inappModes {
-		for k, v := range inappChanges(base.answer(t, mode, r), one.answer(t, mode, r), five.answer(t, mode, r), nine.answer(t, mode, r)) {
+		for k, v := range inappChanges(base.answer(t, mode, r), one.answer(t, mode, r), nine.answer(t, mode, r), thirteen.answer(t, mode, r)) {
 			out[mode+" | "+k] = v
 		}
 	}

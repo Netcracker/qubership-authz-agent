@@ -187,70 +187,6 @@ var elementRule = map[spectables.Operator]spectables.ValueRule{
 	spectables.OpContainsAny: spectables.RuleContainsAny,
 }
 
-// endOnNull adds to t the ends a null element puts on a comparison under op,
-// the operator as the condition writes it, between classes cl and cr: where
-// that element ends it, the comparison is on neither rail and u holds.
-//
-// A list may hold a null element in class list_with_null, which a SINGLE_ODD
-// list is read as (oddL, oddR), and, under pipNulls, in class pip_list. Such an
-// element ends IN and NOT IN on the right and CONTAINS and NOT CONTAINS on the
-// left. It ends CONTAINS ANY and NOT CONTAINS ANY on the left where the right
-// holds none; with a null on both sides the values decide, and a null equals
-// nothing. A SINGLE_ODD null on the left ends CONTAINS ANY and NOT CONTAINS ANY
-// whatever the right holds.
-func (t *tpl) endOnNull(op spectables.Operator, L, R *side, cl, cr spectables.Class, oddL, oddR, pipNulls bool) {
-	nullable := func(c spectables.Class) bool {
-		return c == spectables.ClassNullElement || c == spectables.ClassPIPList && pipNulls
-	}
-	var ends, unlessNull *side
-	switch op {
-	case spectables.OpIn, spectables.OpNotIn:
-		if nullable(cr) {
-			ends = R
-		}
-	case spectables.OpContains, spectables.OpNotContains:
-		if nullable(cl) {
-			ends = L
-		}
-	case spectables.OpContainsAny, spectables.OpNotContainsAny:
-		switch {
-		case !nullable(cl):
-		case oddL:
-			ends = L
-		case cr == spectables.ClassNullElement && !oddR:
-			// list_with_null in state VALUE holds a null
-		case nullable(cr):
-			ends, unlessNull = L, R
-		default:
-			ends = L
-		}
-	}
-	if ends == nil || ends.ref == nil {
-		return
-	}
-	g := dnf{conj(ends.bind(), clause{ends.check(fieldHasNull, "not %s", vfact(ends),
-		refTest(ends, &test{kind: "non0"}))})}
-	u := hasNull(ends)
-	if unlessNull != nil && unlessNull.ref != nil {
-		g = append(g, hasNull(unlessNull))
-		u = conj(u, unlessNull.bind(), clause{unlessNull.check(fieldHasNull, "not %s", vfact(unlessNull), nil)})
-		markHasNull(*t, unlessNull)
-	}
-	t.t = prod(g, t.t)
-	t.f = prod(g, t.f)
-	t.u = union(prod(g, t.u), dnf{u})
-	markHasNull(*t, ends)
-	t.rules[spectables.RuleNullElementEnds] = true
-}
-
-// markHasNull records that the rows of t read has_null of s.
-func markHasNull(t tpl, s *side) {
-	if t.fields[s] == nil {
-		t.fields[s] = map[string]bool{}
-	}
-	t.fields[s][fieldHasNull] = true
-}
-
 // hasNull is the clause where list s holds a null element.
 func hasNull(s *side) clause {
 	return conj(s.bind(), clause{s.check(fieldHasNull, "%s", vfact(s), nil)})
@@ -259,9 +195,8 @@ func hasNull(s *side) clause {
 // template returns the rows of a comparison between a value of class cl on the
 // left and one of class cr on the right, and false when no template covers the
 // pair. The cells say where a template applies, and the templates say how
-// the values decide. A null element has no key, so the rows compare a list
-// that holds one as any other; [tpl.endOnNull] adds where it ends the
-// comparison.
+// the values decide. A null element has no key, so it equals nothing, and the
+// other elements of its list compare as those of any list.
 func template(op spectables.Operator, L, R *side, cl, cr spectables.Class) (tpl, bool) {
 	if pos, ok := negated[op]; ok {
 		t, ok := template(pos, L, R, cl, cr)
@@ -308,8 +243,7 @@ func template(op spectables.Operator, L, R *side, cl, cr spectables.Class) (tpl,
 	if rule, ok := elementRule[op]; ok && (cl == spectables.ClassNull && lref || cr == spectables.ClassNull && rref) {
 		// the rule compares the elements of the two sides, and a null holds
 		// no element and equals none, so a null on either side makes the
-		// comparison false; a null element on the side that ends the
-		// comparison fails it first, which [tpl.endOnNull] decides
+		// comparison false
 		return out(rule, dnfFalse, dnf{conj(L.bind(), R.bind())})
 	}
 	if op == spectables.OpEQ && (isStructureOrList(cl) && cr == spectables.ClassString && lref ||
@@ -426,7 +360,12 @@ func template(op spectables.Operator, L, R *side, cl, cr spectables.Class) (tpl,
 		t, f := b.eqLiteral(ref, lits.lit.keys, rc)
 		return out(spectables.RuleEq, t, dnf{f})
 	case spectables.OpIn:
-		if (cl == spectables.ClassList || isStructure(cl)) && lref && rref {
+		// noRow is where no row of check/filter is in the list on the right
+		noRow := dnfFalse
+		if cr == spectables.ClassNullElement && rref {
+			noRow = b.onlyNulls(R, L)
+		}
+		if (cl == spectables.ClassList || cl == spectables.ClassPIPList || isStructure(cl)) && lref && rref {
 			// a list or an object on the left is in the right when a string
 			// there equals its structure text; an element of the right that is
 			// a list or an object does not match it, whatever its text
@@ -436,7 +375,7 @@ func template(op spectables.Operator, L, R *side, cl, cr spectables.Class) (tpl,
 			holds, fails := lookupText(lookupTextKeyInStringKeys, L.field(fieldTextKey), b.stringKeys(R))
 			t := conj(bind, clause{{cls: c, text: holds, fact: vfact(L)}})
 			f := conj(bind, clause{{cls: c, text: fails, fact: vfact(L)}})
-			return out(spectables.RuleStructureTextLeft, dnf{t}, dnf{f})
+			return out(spectables.RuleStructureTextLeft, dnf{t}, append(dnf{f}, noRow...))
 		}
 		rightOK := isScalar(cr) || cr == spectables.ClassList || cr == spectables.ClassPIPList ||
 			isStructure(cr) && rref
@@ -482,7 +421,7 @@ func template(op spectables.Operator, L, R *side, cl, cr spectables.Class) (tpl,
 			t = append(t, conj(bind, clause{{cls: c, text: holds, fact: vfact(L), test: inref("inref")}}))
 			f = append(f, expr{cls: c, text: fails, fact: vfact(L), test: inref("notinref")})
 		}
-		return out(spectables.RuleInAny, t, dnf{conj(bind, f)})
+		return out(spectables.RuleInAny, t, append(dnf{conj(bind, f)}, noRow...))
 	case spectables.OpContains, spectables.OpContainsAny:
 		listy := func(c spectables.Class) bool {
 			return isScalar(c) || c == spectables.ClassList || c == spectables.ClassPIPList || isStructure(c)
@@ -506,7 +445,7 @@ func template(op spectables.Operator, L, R *side, cl, cr spectables.Class) (tpl,
 			// a literal beside a list of scalars alone takes the clauses below,
 			// which the OPA rule index files
 			t, f := b.compare(compareAny, L, R, c)
-			return out(spectables.RuleContainsAny, dnf{t}, append(dnf{f}, b.onlyNulls(L, R)...))
+			return out(spectables.RuleContainsAny, dnf{t}, slices.Concat(dnf{f}, b.onlyNulls(L, R), b.onlyNulls(R, L)))
 		}
 		// With literals on one side, each literal gets a clause of its own,
 		// "k" in element_keys, because the OPA rule index files such a clause

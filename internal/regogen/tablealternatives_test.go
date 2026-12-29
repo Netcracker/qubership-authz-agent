@@ -282,7 +282,7 @@ func TestRightListScalarOpsIsTheOutcomeOfALongListOnTheRight(t *testing.T) {
 		},
 	}
 	for _, tc := range []struct {
-		setting, a, roles, want string
+		setting, a, k, want string
 	}{
 		{"ABORT", `"x"`, `["x", "y"]`, "F"},
 		{"T", `"x"`, `["x", "y"]`, "T"},
@@ -291,16 +291,19 @@ func TestRightListScalarOpsIsTheOutcomeOfALongListOnTheRight(t *testing.T) {
 		{"T", `"[x]"`, `["x"]`, "T"},
 		{"ERR", `"[x]"`, `["x"]`, "T"},
 	} {
-		t.Run(tc.setting+"/roles "+tc.roles, func(t *testing.T) {
+		t.Run(tc.setting+"/k "+tc.k, func(t *testing.T) {
 			tab := tables[tc.setting](t)
-			values := map[string]Resolved{keyA: resolved(t, "VALUE", tc.a),
-				`["subj","roles"]`: resolved(t, "VALUE", tc.roles)}
+			request := Request{Body: Body{Operation: "read", ResourceType: "doc"},
+				Values: map[string]Resolved{keyA: resolved(t, "VALUE", tc.a)},
+				Scope: &Scope{Passes: []map[string]Resolved{
+					{`["subj","permissionScope.k"]`: resolved(t, "VALUE", tc.k)}}}}
 			outcome := func(algorithm, effect string) (bool, error) {
-				m, err := Generate(tenantWithSet(t, algorithm, effect, "resource.a == subject.roles"), tab, DefaultOptions())
+				m, err := Generate(iterateTreeOf(t, algorithm, effect, "resource.a == subject.permissionScope.k", ""),
+					tab, DefaultOptions())
 				if err != nil {
 					return false, err
 				}
-				return evalModule(t, m, Request{Body: Body{Operation: "read", ResourceType: "doc"}, Values: values}), nil
+				return evalModule(t, m, request), nil
 			}
 			failure := ""
 			onT, errT := outcome("DENY_UNLESS_PERMIT", "ALLOW")
@@ -311,8 +314,8 @@ func TestRightListScalarOpsIsTheOutcomeOfALongListOnTheRight(t *testing.T) {
 			case errors.Join(errT, errF) != nil:
 				failure = fmt.Sprintf("Generate: %v", errors.Join(errT, errF))
 			case got != tc.want:
-				failure = fmt.Sprintf("resource.a == subject.roles with a = %s, roles = %s under %s: %s, want %s",
-					tc.a, tc.roles, tc.setting, got, tc.want)
+				failure = fmt.Sprintf("resource.a == subject.permissionScope.k with a = %s, k = %s under %s: %s, want %s",
+					tc.a, tc.k, tc.setting, got, tc.want)
 			}
 			reportFailure(t, t.Name(), failure)
 		})

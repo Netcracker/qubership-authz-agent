@@ -411,14 +411,15 @@ const legend = `# Generated from the policies of one tenant; the comments name t
 # for eq, elements are equal by their exact shapes alone. The kind match is
 # MATCH of the regular expression <y>. A comparison is decided once for equal
 # arguments, so items of a bulk request that share both values share it.
-# A class is string, scalar (a number or a boolean), list, pip_list (the
-# list of a PIP with several values, two or more that differ),
-# list_with_null, nested_list (a list with a list or an object element),
-# object, or null. input.role_keys holds the keys of the roles, as
-# element_keys holds those of a list, input.subject_groups the subject groups
-# the request is in, input.m2m whether the subject is machine-to-machine,
-# input.scope_passes the passes of an iterate over the permission scope, and
-# input.scope_failed whether reading the scope failed.
+# A class is string, scalar (a number or a boolean), list, pip_list (two or
+# more different values of a PIP, or of the roles, the scopes, the
+# permissions, or the entitlements of the subject), list_with_null,
+# nested_list (a list with a list or an object element), object, or null.
+# input.role_keys holds the keys of the roles, as element_keys holds those of
+# a list, input.subject_groups the subject groups the request is in, input.m2m
+# whether the subject is machine-to-machine, input.scope_passes the passes of
+# an iterate over the permission scope, and input.scope_failed whether
+# reading the scope failed.
 #
 # A comment above rail_t_<hash> or rail_f_<hash> names the condition; a
 # comment above each clause of and_<hash> names the nodes it came from and the

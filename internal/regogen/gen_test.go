@@ -287,11 +287,7 @@ func TestARootBracketReadsTheMemberResource(t *testing.T) {
 	}
 }
 
-// A null element on the left of CONTAINS ends the rule in legacy, and the
-// agent reads the end as an undefined leaf. Under PERMIT_UNLESS_DENY a DENY
-// rule permits only when its condition is false, so the null element denies
-// where a list without the value permits.
-func TestANullElementLeavesContainsUndefined(t *testing.T) {
+func TestANullElementLeavesTheOtherElementsToContains(t *testing.T) {
 	tree := tenantWithSet(t, "PERMIT_UNLESS_DENY", "DENY", "resource.a CONTAINS 'v'")
 	for _, tc := range []struct {
 		name, value string
@@ -299,7 +295,8 @@ func TestANullElementLeavesContainsUndefined(t *testing.T) {
 	}{
 		{"a list without the value is false and permits", `["w"]`, true},
 		{"a list with the value is true and denies", `["v"]`, false},
-		{"a null element is undefined and denies", `[null, "w"]`, false},
+		{"a null element beside another value is false and permits", `[null, "w"]`, true},
+		{"a null element beside the value is true and denies", `[null, "v"]`, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := decide(t, tree, DefaultOptions(), keyA, resolved(t, "VALUE", tc.value)); got != tc.want {
@@ -731,10 +728,7 @@ func TestTheExportDecidesHowALiteralListIsRead(t *testing.T) {
 	}
 }
 
-// CONTAINS ANY with a null element on both sides compares the values, and a
-// null equals nothing; with a null on the left only, it ends the rule, which
-// the agent reads as undefined.
-func TestContainsAnyWithNullsOnBothSidesCompares(t *testing.T) {
+func TestContainsAnyComparesTheElementsBesideANull(t *testing.T) {
 	tree := tenantWithSet(t, "DENY_UNLESS_PERMIT", "ALLOW", "resource.a CONTAINS ANY resource.b")
 	for _, tc := range []struct {
 		name, a, b string
@@ -742,32 +736,12 @@ func TestContainsAnyWithNullsOnBothSidesCompares(t *testing.T) {
 	}{
 		{"a common value allows", `[null, "x"]`, `[null, "x"]`, true},
 		{"no common value but the nulls denies", `[null, "y"]`, `[null, "x"]`, false},
-		{"a null on the left only is undefined and denies", `[null, "x"]`, `["x"]`, false},
+		{"a common value beside a null on the left allows", `[null, "x"]`, `["x"]`, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			values := map[string]Resolved{keyA: resolved(t, "VALUE", tc.a), `["res",".b"]`: resolved(t, "VALUE", tc.b)}
 			if got := decideValues(t, tree, DefaultOptions(), values); got != tc.want {
 				t.Errorf("allow(resource.a = %s, resource.b = %s) = %v, want %v", tc.a, tc.b, got, tc.want)
-			}
-		})
-	}
-}
-
-// A null element that leaves CONTAINS undefined does not make an ALLOW rule
-// permit either: with the value in a list without a null, the same rule
-// permits.
-func TestANullElementDoesNotMakeContainsTrue(t *testing.T) {
-	tree := tenantWithSet(t, "DENY_UNLESS_PERMIT", "ALLOW", "resource.a CONTAINS 'v'")
-	for _, tc := range []struct {
-		name, value string
-		want        bool
-	}{
-		{"a list with the value is true and allows", `["v"]`, true},
-		{"a null element beside the value is undefined and denies", `[null, "v"]`, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := decide(t, tree, DefaultOptions(), keyA, resolved(t, "VALUE", tc.value)); got != tc.want {
-				t.Errorf("allow(resource.a = %s) = %v, want %v", tc.value, got, tc.want)
 			}
 		})
 	}
@@ -962,7 +936,7 @@ func TestTheFormsOfTheModuleAnswerAlike(t *testing.T) {
 		{"a guest reading a listed value is denied", `["guest"]`, `"y"`, false},
 		{"an admin reading an unlisted value is denied", `["admin"]`, `"w"`, false},
 		{"anyone reading a list with z is allowed", `["guest"]`, `["z"]`, true},
-		{"a null element beside z is denied", `["guest"]`, `[null, "z"]`, false},
+		{"anyone reading a list with a null and z is allowed", `["guest"]`, `[null, "z"]`, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			values := map[string]Resolved{roles: resolved(t, "VALUE", tc.roles), keyA: resolved(t, "VALUE", tc.value)}
@@ -1087,11 +1061,6 @@ func TestAnObjectOnTheRightIsOneCandidate(t *testing.T) {
 const generalPIPs = `{"name": "subject.g", "pipType": "GENERAL", "url": "http://g"},
 	{"name": "subject.h", "pipType": "GENERAL", "url": "http://h"}`
 
-// A one-element GENERAL list of null (SINGLE_ODD) fails the PIP on the left
-// of CONTAINS ANY, and the agent reads that as undefined; one of a boolean
-// is a list without a null. On the right the list of null is a value, so a
-// null element on the left fails the comparison only against the list of a
-// boolean.
 // Under PERMIT_UNLESS_DENY a DENY rule permits only when its condition is
 // false, which tells false from undefined.
 func TestASingleOddListUnderContainsAny(t *testing.T) {
@@ -1102,12 +1071,12 @@ func TestASingleOddListUnderContainsAny(t *testing.T) {
 		want                 bool
 	}{
 		{"a boolean against an empty PIP is false", "SINGLE_ODD", `[true]`, "PIP_EMPTY", "", true},
-		{"a null against an empty PIP is undefined", "SINGLE_ODD", `[null]`, "PIP_EMPTY", "", false},
+		{"a null against an empty PIP is false", "SINGLE_ODD", `[null]`, "PIP_EMPTY", "", true},
 		{"a boolean against a list with a null is false", "SINGLE_ODD", `[true]`, "VALUE", `[null, "x"]`, true},
-		{"a null on the left is undefined against a list with a null", "SINGLE_ODD", `[null]`, "VALUE",
-			`[null, "x"]`, false},
-		{"a null element against a boolean fails the comparison", "VALUE", `[null, "x"]`, "SINGLE_ODD", `[true]`, false},
-		{"a null element against a null compares the values", "VALUE", `[null, "x"]`, "SINGLE_ODD", `[null]`, true},
+		{"a null against a list with a null is false", "SINGLE_ODD", `[null]`, "VALUE", `[null, "x"]`, true},
+		{"a null element against a boolean is false", "VALUE", `[null, "x"]`, "SINGLE_ODD", `[true]`, true},
+		{"a null element against a null is false", "VALUE", `[null, "x"]`, "SINGLE_ODD", `[null]`, true},
+		{"a boolean beside a null against the boolean is true", "VALUE", `[null, true]`, "SINGLE_ODD", `[true]`, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			values := map[string]Resolved{`["subj","g"]`: resolved(t, tc.gState, tc.g),
@@ -1122,7 +1091,7 @@ func TestASingleOddListUnderContainsAny(t *testing.T) {
 
 // A null on the left of CONTAINS contains nothing, so NOT CONTAINS holds for
 // it, and with a subject list of two or more values on the right the
-// condition is false (right_list_scalar_ops). Under PERMIT_UNLESS_DENY a
+// condition is false (ADR-0083 R16). Under PERMIT_UNLESS_DENY a
 // DENY rule permits only when its condition is false, which tells false
 // from undefined.
 func TestNotContainsWithANullOnTheLeft(t *testing.T) {
@@ -1145,9 +1114,6 @@ func TestNotContainsWithANullOnTheLeft(t *testing.T) {
 	}
 }
 
-// A list contains no null on the right of CONTAINS, so NOT CONTAINS holds,
-// unless a null element of the list fails the comparison, which leaves the
-// ALLOW rule undefined.
 func TestNotContainsWithANullOnTheRight(t *testing.T) {
 	tree := tenantWithSetAndPIPs(t, "DENY_UNLESS_PERMIT", "ALLOW", "subject.g NOT CONTAINS subject.id", generalPIPs)
 	for _, tc := range []struct {
@@ -1155,7 +1121,7 @@ func TestNotContainsWithANullOnTheRight(t *testing.T) {
 		want    bool
 	}{
 		{"a list without a null holds", `["a", "b"]`, true},
-		{"a null element fails the comparison", `[null, "a"]`, false},
+		{"a list with a null holds", `[null, "a"]`, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			values := map[string]Resolved{`["subj","g"]`: resolved(t, "VALUE", tc.g),
@@ -1167,18 +1133,14 @@ func TestNotContainsWithANullOnTheRight(t *testing.T) {
 	}
 }
 
-// NOT CONTAINS ANY negates CONTAINS ANY and keeps its undefined cell: a null
-// element on the left fails the comparison against a one-element GENERAL list
-// (SINGLE_ODD) of a boolean, and against a list of null the values are
-// compared, so the null equals nothing and no element is common. ALLOW under
-// DENY_UNLESS_PERMIT tells true from the rest, and DENY under
+// ALLOW under DENY_UNLESS_PERMIT tells true from the rest, and DENY under
 // PERMIT_UNLESS_DENY tells false from the rest.
 func TestASingleOddListOnTheRightOfNotContainsAny(t *testing.T) {
 	for _, tc := range []struct {
 		name, alg, effect, a, g string
 		want                    bool
 	}{
-		{"a null element against a boolean is not true", "DENY_UNLESS_PERMIT", "ALLOW", `[null, "x"]`, `[true]`, false},
+		{"a null element against a boolean is true", "DENY_UNLESS_PERMIT", "ALLOW", `[null, "x"]`, `[true]`, true},
 		{"a null element against a boolean is not false", "PERMIT_UNLESS_DENY", "DENY", `[null, "x"]`, `[true]`, false},
 		{"a null element against a null is true", "DENY_UNLESS_PERMIT", "ALLOW", `[null, "x"]`, `[null]`, true},
 		{"a list without a null against a boolean is true", "DENY_UNLESS_PERMIT", "ALLOW", `["x"]`, `[true]`, true},
@@ -1195,14 +1157,13 @@ func TestASingleOddListOnTheRightOfNotContainsAny(t *testing.T) {
 }
 
 // Against an empty PIP a one-element GENERAL list on the left of NOT CONTAINS
-// ANY shares no element, so the condition is true, but [null] there is a
-// failed value (ADR-0083 R11).
+// ANY shares no element, so the condition is true.
 func TestASingleOddListOnTheLeftOfNotContainsAny(t *testing.T) {
 	tree := tenantWithSetAndPIPs(t, "DENY_UNLESS_PERMIT", "ALLOW", "subject.g NOT CONTAINS ANY subject.h", generalPIPs)
 	for _, tc := range []struct {
 		g    string
 		want bool
-	}{{`[true]`, true}, {`[null]`, false}} {
+	}{{`[true]`, true}, {`[null]`, true}} {
 		t.Run(tc.g, func(t *testing.T) {
 			values := map[string]Resolved{`["subj","g"]`: resolved(t, "SINGLE_ODD", tc.g),
 				`["subj","h"]`: resolved(t, "PIP_EMPTY", "")}
@@ -1213,17 +1174,14 @@ func TestASingleOddListOnTheLeftOfNotContainsAny(t *testing.T) {
 	}
 }
 
-// On the left of CONTAINS ANY and NOT CONTAINS ANY, a one-element GENERAL list
-// (SINGLE_ODD) of null is a failed value also against a list that holds a null
-// (ADR-0083 R11).
 func TestContainsAnyAndItsNegationOfASingleOddListAgainstAListWithANull(t *testing.T) {
 	const g, h, b = `["subj","g"]`, `["subj","h"]`, `["res",".b"]`
 	for _, tc := range []struct{ condition, g, rightKey, rightState, right, want string }{
-		{"subject.g CONTAINS ANY resource.b", `[null]`, b, "VALUE", `[null, "x"]`, "U"},
-		{"subject.g NOT CONTAINS ANY resource.b", `[null]`, b, "VALUE", `[null, "x"]`, "U"},
-		{"subject.g NOT CONTAINS ANY resource.b", `[null]`, b, "VALUE", `[true, null]`, "U"},
-		{"subject.g NOT CONTAINS ANY resource.b", `[null]`, b, "VALUE", `["x"]`, "U"},
-		{"subject.g NOT CONTAINS ANY subject.h", `[null]`, h, "SINGLE_ODD", `[null]`, "U"},
+		{"subject.g CONTAINS ANY resource.b", `[null]`, b, "VALUE", `[null, "x"]`, "F"},
+		{"subject.g NOT CONTAINS ANY resource.b", `[null]`, b, "VALUE", `[null, "x"]`, "T"},
+		{"subject.g NOT CONTAINS ANY resource.b", `[null]`, b, "VALUE", `[true, null]`, "T"},
+		{"subject.g NOT CONTAINS ANY resource.b", `[null]`, b, "VALUE", `["x"]`, "T"},
+		{"subject.g NOT CONTAINS ANY subject.h", `[null]`, h, "SINGLE_ODD", `[null]`, "T"},
 		{"subject.g CONTAINS ANY resource.b", `[true]`, b, "VALUE", `[true, null]`, "T"},
 		{"subject.g NOT CONTAINS ANY resource.b", `[true]`, b, "VALUE", `[true, null]`, "F"},
 		{"subject.g NOT CONTAINS ANY resource.b", `[true]`, b, "VALUE", `["x", null]`, "T"},
@@ -1348,8 +1306,6 @@ func TestMatchInASubjectGroupAnswersAsTheFlatModule(t *testing.T) {
 	}
 }
 
-// A null whole resource is in no list, and a one-element GENERAL list of null
-// on the right of IN fails the comparison, which the agent reads as undefined.
 func TestANullResourceIsInNoSingleOddList(t *testing.T) {
 	tree := tenantWithSetAndPIPs(t, "PERMIT_UNLESS_DENY", "DENY", "resource IN subject.g", generalPIPs)
 	for _, tc := range []struct {
@@ -1357,7 +1313,7 @@ func TestANullResourceIsInNoSingleOddList(t *testing.T) {
 		want    bool
 	}{
 		{"a list of a boolean is false and permits", `[true]`, true},
-		{"a list of null is undefined and denies", `[null]`, false},
+		{"a list of null is false and permits", `[null]`, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			values := map[string]Resolved{`["res",""]`: resolved(t, "VALUE", "null"),
@@ -1417,9 +1373,6 @@ func TestASingleOddObjectContainsAnEqualObject(t *testing.T) {
 	}
 }
 
-// A one-element GENERAL list (SINGLE_ODD) contains no element of an empty
-// resource list, which CONTAINS reads as one value; a list of null fails the
-// PIP, and the agent reads that as undefined.
 func TestASingleOddListContainsNoEmptyAttributeList(t *testing.T) {
 	tree := tenantWithSetAndPIPs(t, "PERMIT_UNLESS_DENY", "DENY", "subject.g CONTAINS resource.b", generalPIPs)
 	for _, tc := range []struct {
@@ -1427,7 +1380,7 @@ func TestASingleOddListContainsNoEmptyAttributeList(t *testing.T) {
 		want    bool
 	}{
 		{"a list of a boolean is false and permits", `[true]`, true},
-		{"a list of null is undefined and denies", `[null]`, false},
+		{"a list of null is false and permits", `[null]`, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			values := map[string]Resolved{`["subj","g"]`: resolved(t, "SINGLE_ODD", tc.g),
@@ -1443,8 +1396,8 @@ func TestASingleOddListContainsNoEmptyAttributeList(t *testing.T) {
 // contains a subject list of one value, or a list is a subset of another, when
 // two structure elements are exactly equal: an object by its members and a
 // list by its elements in order, a number equal only to a number of the same
-// value, a string with its case, a boolean only to the same boolean, and null
-// equal to null (ADR-0083 R6, R7).
+// value, a string with its case, a boolean only to the same boolean, and a
+// null inside the structure to a null (ADR-0083 R6, R7).
 func TestStructureElementsCompareExactly(t *testing.T) {
 	for _, tc := range []struct {
 		name, condition, a, b string
@@ -2348,9 +2301,7 @@ func TestTwoContainsAnyOfLiteralsShareAClause(t *testing.T) {
 }
 
 // The clauses CONTAINS ANY shares among attribute classes, on its true and
-// false rails, hold for a value of each class they join and for no list with
-// a null element, whose keys hold the literal too: a null element leaves
-// CONTAINS ANY undefined. A subject attribute joins a subject group, whose
+// false rails, hold for a value of each class they join. A subject attribute joins a subject group, whose
 // evaluator reads the shared class check in Go.
 func TestAJoinedClassCheckAdmitsOnlyTheClassesItJoins(t *testing.T) {
 	grouped := DefaultOptions()
@@ -2370,7 +2321,8 @@ func TestAJoinedClassCheckAdmitsOnlyTheClassesItJoins(t *testing.T) {
 			{"a number literal", `5`, "T"},
 			{"a list holding a literal", `["w", "x"]`, "T"},
 			{"a list holding no literal", `["w"]`, "F"},
-			{"a list holding a literal and a null element", `[null, "x"]`, "U"},
+			{"a list holding a literal and a null element", `[null, "x"]`, "T"},
+			{"a list holding no literal and a null element", `[null, "w"]`, "F"},
 		} {
 			t.Run(operand.name+"/"+tc.name, func(t *testing.T) {
 				values := map[string]Resolved{operand.key: resolved(t, "VALUE", tc.value)}
@@ -2894,8 +2846,8 @@ func TestARepeatedIDAndAnIterateSetHaveLabelsOfTheirOwn(t *testing.T) {
 }
 
 // A DENY rule over a subject list applies where the record of either operand
-// lies at no point of its domain, such as a list with a null element or a
-// scalar that a mapping table may grant, as it applies where the list failed,
+// lies at no point of its domain, such as a scalar, as it applies where the
+// list failed,
 // whether the rule reads where its condition is not false from the rails of
 // the leaf or as the negation of the false rail, and with the subject groups
 // or without.
@@ -2903,8 +2855,6 @@ func TestADenyRuleAppliesWhereItsRecordLiesOutsideTheDomain(t *testing.T) {
 	for _, tc := range []struct {
 		name, condition, state, perms, roles string
 	}{
-		{"a null element", "subject.permissions IS SUBSET 'x', 'y'", "VALUE", `["x", null]`, `[]`},
-		{"a nested list", "subject.permissions CONTAINS 'x'", "VALUE", `[["x"]]`, `[]`},
 		{"a scalar", "subject.permissions == 'x'", "VALUE", `"x"`, `[]`},
 		{"an object", "subject.permissions IN 'x', 'y'", "VALUE", `{"a": 1}`, `[]`},
 		{"a failed list", "subject.permissions IS SUBSET 'x', 'y'", "ERROR", `null`, `[]`},

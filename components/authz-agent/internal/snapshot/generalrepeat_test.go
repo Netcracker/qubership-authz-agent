@@ -58,8 +58,7 @@ func TestAGeneralAnswerThatRepeatsOneListIsThatList(t *testing.T) {
 
 // A SINGLE_ODD list on the left of CONTAINS, such as [true], is compared
 // with a GENERAL list of one value on the right, where a longer list ends the
-// rule; a null element of the odd list fails the PIP before the length of
-// the right is read. The outcomes are the specification's.
+// rule. The outcomes are the specification's.
 func TestASingleOddListContainsAGeneralListOfOneValue(t *testing.T) {
 	denied := Result{Reason: ReasonDenied}
 	for _, tc := range []struct {
@@ -71,7 +70,7 @@ func TestASingleOddListContainsAGeneralListOfOneValue(t *testing.T) {
 		{"subject.h CONTAINS subject.g", `[true]`, `[["x"], ["x"]]`, Result{Allowed: true}, allow},
 		{"subject.h NOT CONTAINS subject.g", `[true]`, `[["x"], ["x"]]`, denied, deny},
 		{"subject.h NOT CONTAINS subject.g", `[true]`, `["a", "b"]`, Result{Allowed: true}, allow},
-		{"subject.h NOT CONTAINS subject.g", `[null]`, `[["x"], ["x"]]`, Result{Reason: ReasonUnknown}, deny},
+		{"subject.h NOT CONTAINS subject.g", `[null]`, `[["x"], ["x"]]`, denied, deny},
 	} {
 		t.Run(tc.condition+" over "+tc.h+" and "+tc.g, func(t *testing.T) {
 			g, _ := pipServer(t, http.StatusOK, tc.g)

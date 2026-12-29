@@ -659,7 +659,7 @@ func TestADenyRuleWithAPredicateUnderAnUnknownTargetKeepsItsPredicate(t *testing
 }
 
 // A rule target over a PIP that the answer of the PIP leaves undefined, such
-// as a list with a null element, makes a DENY rule deny every row, in the
+// as == over [null], makes a DENY rule deny every row, in the
 // check and in the filter, and leaves an ALLOW rule out, so the policy beside
 // it allows. An ALLOW rule whose target compares the resource and a PIP
 // answering ["x"] does not apply either.

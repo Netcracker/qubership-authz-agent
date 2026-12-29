@@ -534,7 +534,7 @@ func TestLoadRejectsAnInvalidTable(t *testing.T) {
 		},
 		{
 			name:  "value rules out of order",
-			edit:  func(d doc) { codeOf(d, "a")["value_rule"] = []any{"null_element_ends", "in_any"} },
+			edit:  func(d doc) { codeOf(d, "a")["value_rule"] = []any{"in_any", "eq"} },
 			names: "is not sorted, or repeats a rule",
 		},
 		{

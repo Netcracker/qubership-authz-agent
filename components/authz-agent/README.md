@@ -626,13 +626,21 @@ scope, and the target of that set is outside it. Outside, the comparison is fals
 target keeps its value: a rule with the target `subject.permissionScope.region CONTAINS 'r1' OR resource.a == 'x'`
 applies where `resource.a` is `x`. In a condition it fails, as a comparison with a PIP whose call failed does.
 
-A `null` in a list that a PIP returns fails `IN` and `NOT IN` with that list on the right, and `CONTAINS` and `NOT
-CONTAINS` with it on the left. It fails `CONTAINS ANY` and `NOT CONTAINS ANY` with it on the left, unless the list on
-the right holds a `null` too. A list of `null` alone that a GENERAL or FILTERED PIP returns, such as `[null]` or
-`[null, null]`, fails `CONTAINS ANY` on the left whatever the right holds. Such a list in a claim is read as the value
-`null` and not as a list. A rule whose condition depends on such a comparison denies the resource, and check/filter
-answers DENY. Return the list without the `null`. The two paragraphs below name the operands that make the comparison
-false whatever the other list holds: a PIP with several values that is read as one value, and the word `null`.
+Inside such a set, a comparison with a key that the grant of the pass lacks is true under `IS NULL` and false under
+every other operator, `!=`, `NOT IN`, and `NOT CONTAINS` included. It is false also where the other operand is a PIP
+whose call failed.
+
+A `null` in a list equals nothing, not even another `null`, whatever source gives the list and on whichever side of the
+operator it stands. The other elements compare as usual: over `["v", null]`, `CONTAINS 'v'` and `NOT CONTAINS 'x'` are
+true. The `null` still counts as an element: `IS EMPTY` over `[null]` is false, and `IS SUBSET` with a list that holds a
+`null` on the left is false. A filter predicate and a parameter of `customPredicate` leave the `null` out, and a list of
+`null` alone is written there as an empty list.
+
+A list of one element that is not a string, such as `[5]`, `[true]`, or `[null]`, stays a list where a GENERAL,
+FILTERED, or TOKEN PIP gives it. A comparison that reads one value from it fails: `==`, `!=`, `<`, `<=`, `>`, `>=`, `IS
+NULL`, and `IS NOT NULL` over it, `IN`, `NOT IN`, `MATCH`, and `NOT MATCH` with it on the left, and `CONTAINS` and `NOT
+CONTAINS` with it on the right. Return `5` instead of `[5]`, or use an operator that reads a list, such as `subject.p
+CONTAINS 5`.
 
 A PIP that returns several different values, such as the header `v,w`, equals no single value. `==`, `!=`, `<`, `<=`,
 `>`, `>=`, `IS NULL`, and `IS NOT NULL` over it are false. So are `IN`, `NOT IN`, `MATCH`, and `NOT MATCH` with it on
@@ -640,6 +648,16 @@ the left, and `CONTAINS` and `NOT CONTAINS` with it on the right. The rest of th
 value, also when the other operand failed. To test such a PIP, use an operator that reads a list, such as
 `subject.p CONTAINS 'v'`. A value that the PIP repeats, as in `v,v`, is that one value. Two numbers are one value where
 `==` between them holds, such as `5` and `5.0`.
+
+`CONTAINS` and `NOT CONTAINS` treat `subject.roles`, `subject.scopes`, `subject.permissions`, and
+`subject.entitledResources.of(...).as(...)` on the right in the same way: over a subject with two or more different
+roles, `resource.tags CONTAINS subject.roles` and `resource.tags NOT CONTAINS subject.roles` are both false, and one role
+compares as that role. To compare with each role, write `resource.tags CONTAINS ANY subject.roles`. Under the other
+operators the four are lists however many values they hold.
+
+A comparison with a failed value fails also beside an empty list or a `null`. For a tenant without a MAPPING PIP
+`subject.permissions` has no value, so `resource.tags NOT CONTAINS subject.permissions` fails for a resource with `tags:
+[]`: an `ALLOW` rule with this condition does not allow the resource, and a `DENY` rule denies it.
 
 The word `null` in a comparison reads the attribute of the resource named `null`. Where the resource has no such
 attribute, or it is `null` or `[]`, `resource.x == null` and `resource.x != null` are both false. To test for a missing

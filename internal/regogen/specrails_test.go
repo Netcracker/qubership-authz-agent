@@ -218,10 +218,25 @@ func specOperands(t *testing.T, kind spectables.Kind, side string) []specOperand
 	// at returns the values of a state and a class
 	at := func(s spectables.State, c spectables.Class) []string {
 		switch {
+		case s == spectables.StateSingleOdd:
+			return []string{`[null]`, `[5]`, `[true]`, `[{"k": "v"}]`}
 		case s != spectables.StateValue:
 			return []string{""}
-		case kind == spectables.KindSubjScopes || kind == spectables.KindSubjPermissions,
-			kind == spectables.KindSubjPermissionScope && c == spectables.ClassList:
+		case kind == spectables.KindSubjRoles || kind == spectables.KindSubjScopes || kind == spectables.KindSubjPermissions:
+			// a list of the subject with two values is of class pip_list
+			// whatever its elements are
+			values := specStringLists
+			switch {
+			case kind == spectables.KindSubjScopes:
+			case c == spectables.ClassPIPList:
+				values = slices.Concat(values, specValues[spectables.ClassNullElement], specValues[spectables.ClassNested])
+			case c != spectables.ClassList:
+				values = specValues[c]
+			}
+			return slices.DeleteFunc(slices.Clone(values), func(v string) bool {
+				return (len(mustDecode(t, v).([]jsonvalue.Value)) > 1) != (c == spectables.ClassPIPList)
+			})
+		case kind == spectables.KindSubjPermissionScope && c == spectables.ClassList:
 			return specStringLists
 		case c == spectables.ClassPIPList:
 			return []string{`["abc", "x"]`, `["ABC", "5"]`, `["5", "5.0"]`, `["true", "x"]`, `["[abc]", "x"]`, `["{k=v}", "x"]`,
@@ -518,42 +533,21 @@ func boolOutcome(b bool) spectables.Outcome {
 	return spectables.OutcomeF
 }
 
-// specOddList is the outcome of a comparison that a PIP body of one element
-// that is null, a boolean, a number, or an object decides without its value,
-// or "" where it does not. Such a body is a list for an operator that reads a
-// collection on its side, and a failure for any other; a null element also
-// fails IN on the right, and CONTAINS and CONTAINS ANY on the left.
+// specOddList is the outcome of a comparison that a PIP body or a claim of one
+// element that is null, a boolean, a number, or an object decides without its
+// value, or "" where it does not. Such a list is a list for an operator that
+// reads a collection on its side, and a failure for any other (ADR-0083 R11).
 func specOddList(op spectables.Operator, l specOperand, r *specOperand) spectables.Outcome {
-	null := func(o specOperand) bool { return slices.Contains(o.value.([]jsonvalue.Value), nil) }
 	if l.State == spectables.StateSingleOdd {
 		switch op {
-		case spectables.OpIsEmpty, spectables.OpIsSubset:
-		case spectables.OpContains, spectables.OpContainsAny:
-			if !null(l) {
-				break
-			}
-			if slices.Contains(specResourceKinds, r.Kind) {
-				// an attribute without a value decides before the null element
-				switch {
-				case r.State == spectables.StateAbsent:
-					return specAborts
-				case r.State == spectables.StateNull,
-					r.State == spectables.StateEmptyColl && op == spectables.OpContainsAny:
-					return spectables.OutcomeF
-				}
-			}
-			return spectables.OutcomeU
+		case spectables.OpIsEmpty, spectables.OpIsSubset, spectables.OpContains, spectables.OpContainsAny:
 		default:
 			return spectables.OutcomeU
 		}
 	}
 	if r != nil && r.State == spectables.StateSingleOdd {
 		switch op {
-		case spectables.OpIsSubset, spectables.OpContainsAny:
-		case spectables.OpIn:
-			if null(*r) {
-				return spectables.OutcomeU
-			}
+		case spectables.OpIsSubset, spectables.OpContainsAny, spectables.OpIn:
 		default:
 			return spectables.OutcomeU
 		}
@@ -580,10 +574,6 @@ func specByValue(op spectables.Operator, l specOperand, r *specOperand) spectabl
 		}
 		return []jsonvalue.Value{v}
 	}
-	hasNull := func(v jsonvalue.Value) bool {
-		x, _ := list(v)
-		return slices.Contains(x, nil)
-	}
 	if r == nil {
 		x, ok := list(l.value)
 		return boolOutcome(ok && len(x) == 0)
@@ -598,6 +588,12 @@ func specByValue(op spectables.Operator, l specOperand, r *specOperand) spectabl
 		return boolOutcome(m)
 	}
 	hasValue := r.State == spectables.StateValue || r.State == spectables.StateSingleOdd
+	if x, ok := list(l.value); ok && len(x) > 0 && !hasValue &&
+		(op == spectables.OpContainsAny && r.State == spectables.StatePIPNull || op == spectables.OpIn && r.State == spectables.StateNull) {
+		// a null on the right fails the comparison with any list on the left
+		// but an empty one (ADR-0098, item 8 of the unknown values)
+		return spectables.OutcomeU
+	}
 	// a state without a value compares as an empty list
 	var rv jsonvalue.Value = []jsonvalue.Value{}
 	if hasValue {
@@ -608,13 +604,6 @@ func specByValue(op spectables.Operator, l specOperand, r *specOperand) spectabl
 	rl, rIsList := list(rv)
 	if (op == spectables.OpEQ || op == spectables.OpContains) && len(rl) > 1 && !literal && !attribute {
 		return specAborts
-	}
-	if hasValue {
-		// a null element ends the comparison before the values are compared
-		if op == spectables.OpIn && hasNull(rv) || op == spectables.OpContains && hasNull(l.value) ||
-			op == spectables.OpContainsAny && hasNull(l.value) && !hasNull(rv) {
-			return spectables.OutcomeU
-		}
 	}
 	any2 := func(ls, rs []jsonvalue.Value) bool {
 		return slices.ContainsFunc(ls, func(a jsonvalue.Value) bool {

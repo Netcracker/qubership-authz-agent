@@ -42,9 +42,10 @@ type Resolved struct {
 	State        spectables.State
 	Value        jsonvalue.Value
 	// PIPList marks the list of a PIP with several values: two or more
-	// elements that differ, strings alone for a HEADER PIP. It has class
-	// pip_list whatever its elements are. A list that is one value of a PIP,
-	// such as the answer [["a", "b"], ["a", "b"]], has no mark.
+	// elements that differ, strings alone for a HEADER PIP. [asOperand] marks
+	// a list of the subject in the same way. A marked list has class pip_list
+	// whatever its elements are. A list that is one value of a PIP, such as
+	// the answer [["a", "b"], ["a", "b"]], has no mark.
 	PIPList bool
 	// refusedBy says why the agent could not read a value in state ERROR, and
 	// is the zero value for a value the agent does not have. A call whose
@@ -645,6 +646,32 @@ func checkSize(r Read, v Resolved) (Record, bool) {
 	return Record{}, true
 }
 
+// multiValuedSubject reports whether k is a multi-valued subject attribute, as
+// the Terms of ADR-0083 define it.
+func multiValuedSubject(k spectables.Kind) bool {
+	switch k {
+	case spectables.KindSubjRoles, spectables.KindSubjScopes, spectables.KindSubjPermissions, spectables.KindEntitled:
+		return true
+	default:
+		return false
+	}
+}
+
+// asOperand returns v as a comparison reads it. It drops the repeats of a
+// multi-valued subject attribute, and marks what is left as several values where
+// that is two or more (ADR-0083 R16). A body that requestAttributes write and a
+// filter predicate read v itself.
+func asOperand(r Read, v Resolved) Resolved {
+	if !multiValuedSubject(r.Kind) {
+		return v
+	}
+	if l, ok := v.Value.([]jsonvalue.Value); ok && v.State == spectables.StateValue {
+		l = dedupe(l)
+		v.Value, v.PIPList = l, len(l) > 1
+	}
+	return v
+}
+
 // record returns the record of v as r reads it, or a [Record.TooBig] one. A
 // state that r may not hold ([inDomain]), or a class outside the domain of an
 // operand the request body holds ([resourceOperand]), gives a record that
@@ -655,7 +682,7 @@ func record(r Read, v Resolved) Record {
 	if refused, ok := checkValue(r, v); !ok {
 		return refused
 	}
-	rec := buildRecord(r, v)
+	rec := buildRecord(r, asOperand(r, v))
 	if rec.State == string(spectables.StateValue) && resourceOperand(r.Ref) && len(r.domain.Classes) > 0 &&
 		!slices.Contains(r.domain.Classes, spectables.Class(rec.Class)) {
 		return Record{State: rec.State, Class: rec.Class, outsideKind: r.Kind}

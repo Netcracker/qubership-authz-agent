@@ -914,7 +914,7 @@ func placeholderValue(expr string, req *Request, ph bodyFit) (jsonvalue.Value, r
 	// the claim, whether or not a condition reads the PIP; a claim path
 	// that selects no element, without a default, is an empty selection
 	// (request_attr_token_empty_selection=empty)
-	return bodyValue(nvToken, ph.local.token(req.Claims, true))
+	return bodyValue(nvToken, ph.local.token(req.Claims, claimBody))
 }
 
 // bodyKind is what a placeholder of requestAttributes reads ([bodySource]).
@@ -1217,8 +1217,8 @@ func selectPIPValue(bctx rego.BuiltinContext, resp *ast.Term, path *jsonpath.Pat
 	return ans.Body, "", nil
 }
 
-// readPIPValue reads v, the value that the answer of a PIP gives, and keeps at
-// most stop distinct elements of a list. One past the limit is enough for
+// readPIPValue reads v, the value that the answer of a PIP or a claim gives an
+// operand, and keeps at most stop distinct elements of a list. One past the limit is enough for
 // sourceRecord to refuse the value. A filter passes zero to read all distinct
 // elements. An answer that repeats one value, a list included, gives that value,
 // except that one that repeats null reads as [null].

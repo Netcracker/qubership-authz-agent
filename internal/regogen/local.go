@@ -56,7 +56,8 @@ const pipNamePermissions = "subject.permissions"
 // idiom_header_item_trim=unicode, token_odd_claim=ERROR,
 // jsonpath_root_bracket=KEY, token_default_split_comma=true,
 // token_absent_state=PIP_EMPTY, on_behalf_token_default=apply,
-// pip_set_dedupe=true, idiom_pip_set_key=value, pip_single_as_scalar=true.
+// pip_set_dedupe=true, idiom_pip_set_key=value, pip_single_as_scalar=true,
+// token_single_odd=list.
 func (m *Module) ResolveSubject(req *Request) []string {
 	if req.Values == nil {
 		req.Values = map[string]Resolved{}
@@ -76,7 +77,7 @@ func (m *Module) ResolveSubject(req *Request) []string {
 			if !ok {
 				continue
 			}
-			v = m.locals.read(decl, req)
+			v = m.locals.readOperand(decl, req)
 		case spectables.KindPIPGeneral, spectables.KindPIPFiltered:
 			// the module calls them itself
 			continue
@@ -150,9 +151,9 @@ func latin1(s string) string {
 	return b.String()
 }
 
-// selectedToken is the value of the TOKEN PIP of source for the selection
-// sel of its claim; body is set for a placeholder of requestAttributes.
-func selectedToken(sel jsonpath.Result, source *localSource, body bool) Resolved {
+// selectedToken returns the value that use reads from the TOKEN PIP of source
+// for the selection sel of its claim.
+func selectedToken(sel jsonpath.Result, source *localSource, use claimUse) Resolved {
 	missing := false
 	switch sel.Kind {
 	case jsonpath.KindMissing, jsonpath.KindNullParent, jsonpath.KindIndexOutOfBounds:
@@ -168,15 +169,15 @@ func selectedToken(sel jsonpath.Result, source *localSource, body bool) Resolved
 		return Resolved{State: spectables.StateError}
 	}
 	if missing {
-		if body && sel.Kind == jsonpath.KindMany && !source.hasDefault {
+		if use == claimBody && sel.Kind == jsonpath.KindMany && !source.hasDefault {
 			return Resolved{State: spectables.StateEmptySel}
 		}
 		return source.fallback
 	}
-	if l, ok := sel.Value.([]jsonvalue.Value); ok {
+	if l, ok := sel.Value.([]jsonvalue.Value); ok && use != claimOperand {
 		return pipList(l)
 	}
-	return Resolved{State: spectables.StateValue, Value: sel.Value}
+	return readPIPValue(sel.Value, 0)
 }
 
 // claimPath returns the claim of TOKEN PIP decl compiled, a path from the

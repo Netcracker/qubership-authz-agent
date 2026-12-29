@@ -434,13 +434,13 @@ func TestAGeneralListOfSeveralValuesIsAPIPListWhateverItsElements(t *testing.T) 
 		{"subject.g != resource.a", `[null, "a"]`, `["y", "z"]`, "F"},
 		{"subject.g IN resource.a", `[null, "a"]`, `["a", "b"]`, "F"},
 		{"subject.g IN resource.a", `[[1], "x"]`, `["x"]`, "F"},
-		{"subject.g CONTAINS 'a'", `[null, "a"]`, `""`, "U"},
+		{"subject.g CONTAINS 'a'", `[null, "a"]`, `""`, "T"},
 		{"subject.g CONTAINS 'x'", `[[1], "x"]`, `""`, "T"},
-		{"subject.g CONTAINS ANY resource.a", `[null, "a"]`, `["a"]`, "U"},
+		{"subject.g CONTAINS ANY resource.a", `[null, "a"]`, `["a"]`, "T"},
 		{"subject.g IS SUBSET resource.a", `[null, "a"]`, `["a"]`, "F"},
 		{"subject.g IS EMPTY", `[null, "a"]`, `""`, "F"},
-		{"resource.a IN subject.g", `[null, "a"]`, `"a"`, "U"},
-		{"resource.a IN subject.g", `[null, "a"]`, `"b"`, "U"},
+		{"resource.a IN subject.g", `[null, "a"]`, `"a"`, "T"},
+		{"resource.a IN subject.g", `[null, "a"]`, `"b"`, "F"},
 		{"resource.a IN subject.g", `["a", "z"]`, `"a"`, "T"},
 		{"resource.a CONTAINS ANY subject.g", `[null, "a"]`, `["a"]`, "T"},
 		{"resource.a CONTAINS ANY subject.g", `[null, "a"]`, `["b"]`, "F"},
@@ -492,16 +492,14 @@ func TestAGeneralListOfOneValueIsComparedOnTheRightOfEqAndContains(t *testing.T)
 	}
 }
 
-// CONTAINS ANY between two GENERAL answers of several values compares the
-// values where both hold a null element, and ends where only the left one
-// does. The outcomes are the specification's.
-func TestContainsAnyOfTwoGeneralListsEndsOnANullOnTheLeftAlone(t *testing.T) {
+// The outcomes are the specification's (ADR-0083 R19).
+func TestANullOfAGeneralListLeavesContainsAnyToTheOtherValues(t *testing.T) {
 	const g, h = `["subj","g"]`, `["subj","h"]`
 	for _, tc := range []struct{ g, h, want string }{
 		{`[null, "a"]`, `[null, "a"]`, "T"},
 		{`[null, "a"]`, `[null, "b"]`, "F"},
-		{`[null, "a"]`, `["a", "b"]`, "U"},
-		{`[null, "a"]`, `["b", "c"]`, "U"},
+		{`[null, "a"]`, `["a", "b"]`, "T"},
+		{`[null, "a"]`, `["b", "c"]`, "F"},
 		{`["a", "z"]`, `[null, "a"]`, "T"},
 		{`["a", "z"]`, `[null, "b"]`, "F"},
 	} {
@@ -649,16 +647,15 @@ func TestContainsAnyComparesTheElementsOfAGeneralList(t *testing.T) {
 }
 
 // A GENERAL list of several values meets a resource list or a literal: a
-// null on both sides lets the values decide CONTAINS ANY, a null on one side
-// alone ends it, and a list or an object element compares with a string by
-// its structure text. The outcomes are the specification's.
+// null equals no element, and a list or an object element compares with a
+// string by its structure text. The outcomes are the specification's.
 func TestAGeneralListMeetsAResourceListOrALiteral(t *testing.T) {
 	const a, g = `["res",".a"]`, `["subj","g"]`
 	for _, tc := range []struct{ cond, g, a, want string }{
 		{"resource.a CONTAINS ANY subject.g", `[null, "a"]`, `[null, "a"]`, "T"},
 		{"resource.a CONTAINS ANY subject.g", `[null, "b"]`, `[null, "a"]`, "F"},
 		{"resource.a NOT CONTAINS ANY subject.g", `[null, "b"]`, `[null, "a"]`, "T"},
-		{"resource.a CONTAINS ANY subject.g", `["a", "b"]`, `[null, "a"]`, "U"},
+		{"resource.a CONTAINS ANY subject.g", `["a", "b"]`, `[null, "a"]`, "T"},
 		{"subject.g CONTAINS ANY resource.a", `[null, "a"]`, `[null, "a"]`, "T"},
 		{"subject.g CONTAINS ANY resource.a", `[null, "a"]`, `[null, "b"]`, "F"},
 		{"subject.g CONTAINS ANY resource.a", `[{"K": "v"}, "x"]`, `["{k=v}"]`, "T"},
@@ -681,14 +678,11 @@ func TestAGeneralListMeetsAResourceListOrALiteral(t *testing.T) {
 	}
 }
 
-// A one-element GENERAL list of null (SINGLE_ODD) on the left is a failed
-// value, although the GENERAL list on the right holds a null too (ADR-0083
-// R11).
-func TestAnOddNullOnTheLeftOfContainsAnyIsUnknownBesideAListWithANull(t *testing.T) {
+func TestAGeneralListOfOneNullHasNothingInCommonWithAListWithANull(t *testing.T) {
 	const g, h = `["subj","g"]`, `["subj","h"]`
 	for _, tc := range []struct{ cond, want string }{
-		{"subject.h CONTAINS ANY subject.g", "U"},
-		{"subject.h NOT CONTAINS ANY subject.g", "U"},
+		{"subject.h CONTAINS ANY subject.g", "F"},
+		{"subject.h NOT CONTAINS ANY subject.g", "T"},
 	} {
 		t.Run(tc.cond, func(t *testing.T) {
 			values := map[string]Resolved{h: resolved(t, "SINGLE_ODD", `[null]`),
@@ -702,14 +696,13 @@ func TestAnOddNullOnTheLeftOfContainsAnyIsUnknownBesideAListWithANull(t *testing
 	}
 }
 
-// A GENERAL answer of several values with a null element ends CONTAINS ANY
-// against a one-element GENERAL body read as a list (SINGLE_ODD) that holds no
-// null, and compares the values against one that does. The outcomes are the
-// specification's.
-func TestContainsAnyOfAGeneralListAndAnOddBodyEndsOnANullOnTheLeftAlone(t *testing.T) {
+// CONTAINS ANY compares the values of a GENERAL answer of several values with
+// those of a one-element GENERAL body read as a list (SINGLE_ODD), and a null
+// on either side equals none. The outcomes are the specification's.
+func TestContainsAnyOfAGeneralListAndAnOddBodyComparesTheirValues(t *testing.T) {
 	const g, h = `["subj","g"]`, `["subj","h"]`
 	for _, tc := range []struct{ g, h, want string }{
-		{`[null, "a"]`, `[true]`, "U"},
+		{`[null, "a"]`, `[true]`, "F"},
 		{`[null, "a"]`, `[null]`, "F"},
 		{`["true", "z"]`, `[true]`, "T"},
 		{`["a", "z"]`, `[true]`, "F"},

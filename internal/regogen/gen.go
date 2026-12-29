@@ -2322,17 +2322,24 @@ func (g *gen) factor(d dnf) dnf {
 }
 
 // ruleRail is the product of the rails target and condition of a policy rule.
-// A condition of several clauses that compares two operands is a rule of its
-// own, which [gen.once] keeps. A condition of more than SharedClauses clauses
-// is a factor as well where the rule has no target: the rules of many policies
-// may hold the same one.
+// A condition of more than SharedClauses clauses is a factor where the rule has
+// no target: the rules of many policies may hold the same one.
 func (g *gen) ruleRail(target, condition dnf) dnf {
-	if len(condition) > 1 && g.comparesOperands(condition) {
-		condition = g.factor(condition)
-	} else if target.isTrue() && len(condition) > g.opt.SharedClauses {
+	condition = g.operandFactor(condition)
+	if target.isTrue() && len(condition) > g.opt.SharedClauses {
 		return g.factor(condition)
 	}
 	return g.product(target, condition)
+}
+
+// operandFactor returns condition, as a rule of its own where it has several
+// clauses and compares two operands. [gen.once] keeps such a rule, so the
+// policies that hold one comparison share its clauses.
+func (g *gen) operandFactor(condition dnf) dnf {
+	if len(condition) > 1 && g.comparesOperands(condition) {
+		return g.factor(condition)
+	}
+	return condition
 }
 
 // comparesOperands reports whether d holds a comparison of two operands, such
@@ -2491,7 +2498,7 @@ func (g *gen) flagBody(n *node, f nodeFlag) (dnf, error) {
 				if !f.hi || !k.c.three {
 					body = k.c.tWithSubject(k.roles)
 				} else {
-					body = g.product(k.c.group(k.roles), k.c.notF())
+					body = g.product(k.c.group(k.roles), g.operandFactor(k.c.notF()))
 				}
 				parts = append(parts, g.product(dnf{k.match}, body))
 				continue
@@ -2508,7 +2515,7 @@ func (g *gen) flagBody(n *node, f nodeFlag) (dnf, error) {
 			default:
 				body = k.c.notF()
 			}
-			parts = append(parts, g.product(alts, body))
+			parts = append(parts, g.product(alts, g.operandFactor(body)))
 		}
 		return union(parts...), nil
 	}

@@ -36,6 +36,22 @@ type localSource struct {
 	refusal, why string
 }
 
+// claimUse is what reads the value of a TOKEN PIP.
+type claimUse int
+
+const (
+	// claimValue is a mapping key or a placeholder of a predicate, which read
+	// a claim [5] as the value 5.
+	claimValue claimUse = iota
+	// claimBody is a placeholder of requestAttributes, which reads a selection
+	// of nothing as an empty list where the PIP has no default.
+	claimBody
+	// claimOperand is an operand of a comparison, which reads one element
+	// other than a string as a list of one, as [readPIPValue] reads the answer
+	// of a PIP (ADR-0083 R11).
+	claimOperand
+)
+
 func prepareLocalSources(decls []*policyir.PIP) localSources {
 	out := localSources{}
 	for _, p := range decls {
@@ -94,21 +110,30 @@ func (locals localSources) read(p *policyir.PIP, req *Request) Resolved {
 	return locals[p].read(p, req)
 }
 
+// readOperand returns the value of p as an operand of a comparison, where a
+// claim such as [5] keeps the state SINGLE_ODD ([claimOperand]).
+func (locals localSources) readOperand(p *policyir.PIP, req *Request) Resolved {
+	if p.Type == policyir.PIPToken {
+		return locals[p].token(req.Claims, claimOperand)
+	}
+	return locals[p].read(p, req)
+}
+
 func (src *localSource) read(p *policyir.PIP, req *Request) Resolved {
 	if p.Type == policyir.PIPHeader {
 		return readHeader(p, req.Headers, src)
 	}
-	return src.token(req.Claims, false)
+	return src.token(req.Claims, claimValue)
 }
 
-func (src *localSource) token(claims *jsonvalue.Object, body bool) Resolved {
+func (src *localSource) token(claims *jsonvalue.Object, use claimUse) Resolved {
 	if src.claim == nil {
 		return Resolved{State: spectables.StateError}
 	}
 	if claims == nil {
 		claims = jsonvalue.NewObject()
 	}
-	return selectedToken(src.claim.Select(claims), src, body)
+	return selectedToken(src.claim.Select(claims), src, use)
 }
 
 // comparisonCell adds the failure of a refused HEADER default to the

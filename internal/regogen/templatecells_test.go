@@ -71,8 +71,8 @@ func TestEveryCellOfACollectionOrEqualityOperatorHasATemplate(t *testing.T) {
 }
 
 // A null holds no element and equals none, so under every operator that
-// compares elements a null on the right of a GENERAL list contains nothing;
-// a null element of the list on the left fails the comparison first.
+// compares elements a GENERAL list has nothing in common with a null on the
+// right, a list of null included.
 func TestAGeneralListComparedWithANullOnTheRight(t *testing.T) {
 	for _, tc := range []struct {
 		op, g string
@@ -80,7 +80,7 @@ func TestAGeneralListComparedWithANullOnTheRight(t *testing.T) {
 	}{
 		{"CONTAINS ANY", `[true]`, false},
 		{"NOT CONTAINS ANY", `[true]`, true},
-		{"NOT CONTAINS ANY", `[null]`, false},
+		{"NOT CONTAINS ANY", `[null]`, true},
 		{"CONTAINS", `[true]`, false},
 		{"NOT CONTAINS", `[true]`, true},
 	} {

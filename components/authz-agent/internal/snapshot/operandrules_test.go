@@ -32,17 +32,23 @@ import (
 type operand struct {
 	text string
 	// missing is set for a resource attribute whose path finds nothing
-	// (ADR-0083 R14) and for a remote PIP of an anonymous subject (ADR-0098
-	// R27).
+	// (ADR-0083 R14), for a remote PIP of an anonymous subject (ADR-0098
+	// R27), and for a key that the grant of the pass lacks (ADR-0083 R18).
 	missing bool
 	// scope is set for a key of the permission scope, which the comparisons
 	// read outside an iterate (ADR-0098 R21).
 	scope bool
-	// odd is the body of a PIP that answers a list of one value that is not a
-	// string (ADR-0083 R11).
+	// odd is the list of one value that is not a string that a PIP answers or
+	// a claim holds (ADR-0083 R11).
 	odd string
 	// several is set for a PIP that has several values (ADR-0083 R16).
 	several bool
+	// subjectList is set for a multi-valued attribute of the subject with
+	// several values, which CONTAINS and NOT CONTAINS alone read as one value, on
+	// their right (ADR-0083 R16).
+	subjectList bool
+	// failed is set for an operand that is a failed value (ADR-0098 R1).
+	failed bool
 	// literal is set for the literal null over a resource whose attribute null
 	// is null, [], or not there (ADR-0083 R17).
 	literal bool
@@ -92,46 +98,53 @@ func settled(c comparison, inTarget bool) string {
 		}
 		return "F"
 	case c.left.several && slices.Contains(readsOneValue.left, c.op),
-		c.right.several && slices.Contains(readsOneValue.right, c.op):
+		c.right.several && slices.Contains(readsOneValue.right, c.op),
+		c.right.subjectList && (c.op == "CONTAINS" || c.op == "NOT CONTAINS"):
 		return "F"
 	case c.left.scope || c.right.scope:
 		if inTarget {
 			return "F"
 		}
 		return "U"
+	case c.left.failed || c.right.failed:
+		return "U"
 	case c.left.odd != "" && slices.Contains(readsOneValue.left, c.op),
-		c.right.odd != "" && slices.Contains(readsOneValue.right, c.op),
-		c.right.odd == "[null]" && slices.Contains([]string{"IN", "NOT IN"}, c.op),
-		c.left.odd == "[null]" && slices.Contains([]string{"CONTAINS", "NOT CONTAINS"}, c.op) &&
-			c.right.text != "resource.null",
-		c.left.odd == "[null]" && slices.Contains([]string{"CONTAINS ANY", "NOT CONTAINS ANY"}, c.op) &&
-			c.right.text != "resource.null" && c.right.text != "resource.empty":
+		c.right.odd != "" && slices.Contains(readsOneValue.right, c.op):
 		return "U"
 	case c.left.literal || c.right.literal:
 		switch {
-		case slices.Contains(failedPIPs, c.left.text) || slices.Contains(failedPIPs, c.right.text):
-			return "U"
 		case c.op == "IS NULL":
 			return "T"
 		case c.op != "IS EMPTY" && c.op != "IS NOT EMPTY":
 			return "F"
 		}
+	case c.left.odd == "[null]" && strings.HasPrefix(c.op, "CONTAINS"), c.right.odd == "[null]" && c.op == "IN":
+		return "F"
+	case c.left.odd == "[null]" && strings.HasPrefix(c.op, "NOT CONTAINS"), c.right.odd == "[null]" && c.op == "NOT IN":
+		return "T"
 	}
 	return ""
 }
 
 // failedPIPs are the PIPs without a readable value: one whose source answers
 // 500, and one that the tenant does not declare.
-var failedPIPs = []string{"subject.failed", "subject.nosuch"}
+var failedPIPs = []operand{{text: "subject.failed", failed: true}, {text: "subject.nosuch", failed: true}}
 
 // operandBodies are the answers of the PIPs, by the path of their url. The
-// PIP failed answers 500.
+// PIP failed answers 500, and so does the entitlements service for the user
+// u500.
 var operandBodies = map[string]string{
 	"/string": `["x"]`, "/strings": `["x", "5"]`, "/odd5": `[5]`, "/oddtrue": `[true]`, "/oddnull": `[null]`,
-	"/oddobject": `[{"k": "v"}]`, "/ent": `{"entitlements": []}`,
+	"/oddobject": `[{"k": "v"}]`, "/ent": grantOf(`"x", "5"`), "/emptylist": `[]`,
+	"/scope":     `{"permissionScope": [{"policies": [{"scopeItems": [{"key": "k", "values": [{"id": "x"}]}]}]}]}`,
 	"/onestring": `["x", "x"]`, "/onelist": `[["x", "y"], ["x", "y"]]`,
-	"/onefraction": `[0.300000000000000010, 0.3]`, "/oddnulls": `[null, null]`,
+	"/onefraction": `[0.300000000000000010, 0.3]`, "/oddnulls": `[null, null]`, "/withnull": `["v", null]`, "/onerole": `["r1"]`, "/stringv": `["v"]`, "/none": `null`,
 }
+
+// oddClaims are the claims of severalValuesUser that hold a list of one value
+// that is not a string, by the name of the TOKEN PIP that reads them.
+var oddClaims = map[string]string{"claim5": `[5]`, "claimnull": `[null]`, "claimnulls": `[null, null]`,
+	"claimobject": `[{"k": "v"}]`}
 
 // scalarTexts are the numbers and booleans that a PIP returns, by the name of
 // the resource attribute that holds the same value.
@@ -140,7 +153,7 @@ var scalarTexts = map[string]string{"zero": `0`, "five": `5`, "minus": `-1`, "fr
 
 // operandPIPs declares a GENERAL PIP per path of operandBodies, one that
 // fails, a FILTERED, a HEADER, and a TOKEN one of several values
-// ([severalValues]), and three PIPs per scalar: a GENERAL one that answers it, a GENERAL
+// ([severalValues]), a TOKEN one per claim of oddClaims, and three PIPs per scalar: a GENERAL one that answers it, a GENERAL
 // one whose jsonPath selects it, and a FILTERED one that answers it.
 func operandPIPs() string {
 	pip := func(name, pipType, path, extra string) string {
@@ -149,11 +162,16 @@ func operandPIPs() string {
 	}
 	pips := []string{pip("failed", "GENERAL", "failed", ""), pip("filteredstrings", "FILTERED", "strings", ""),
 		`{"tenantId": "a", "name": "subject.header", "pipType": "HEADER", "header": "x-operand"}`,
-		`{"tenantId": "a", "name": "subject.token", "pipType": "TOKEN", "claim": "operand"}`}
+		`{"tenantId": "a", "name": "subject.token", "pipType": "TOKEN", "claim": "operand"}`,
+		`{"tenantId": "a", "name": "subject.permissions", "pipType": "MAPPING",
+			"customMapping": {"subject.id": {"u1": ["x", "5"]}}}`}
 	for _, path := range slices.Sorted(maps.Keys(operandBodies)) {
-		if path != "/ent" {
+		if path != "/ent" && path != "/scope" {
 			pips = append(pips, pip(path[1:], "GENERAL", path[1:], ""))
 		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(oddClaims)) {
+		pips = append(pips, fmt.Sprintf(`{"tenantId": "a", "name": "subject.%[1]s", "pipType": "TOKEN", "claim": %[1]q}`, name))
 	}
 	for _, name := range slices.Sorted(maps.Keys(scalarTexts)) {
 		pips = append(pips, pip("whole"+name, "GENERAL", "whole/"+name, ""),
@@ -170,11 +188,14 @@ func answerOfOperand(path, _ string) (int, string) {
 	if name, ok := strings.CutPrefix(path, "/path/"); ok {
 		return http.StatusOK, `{"k": ` + scalarTexts[name] + `}`
 	}
-	if strings.HasPrefix(path, "/ent/") {
+	if strings.HasPrefix(path, "/ent/") && !strings.HasSuffix(path, "/u500") {
 		return http.StatusOK, operandBodies["/ent"]
 	}
 	if body, ok := operandBodies[path]; ok {
 		return http.StatusOK, body
+	}
+	if strings.HasPrefix(path, "/scope") {
+		return http.StatusOK, operandBodies["/scope"]
 	}
 	return http.StatusInternalServerError, "oops"
 }
@@ -182,7 +203,7 @@ func answerOfOperand(path, _ string) (int, string) {
 // operandRow is the resource of the comparisons, with the scalars of
 // scalarTexts beside values of the other types.
 func operandRow() string {
-	attrs := []string{`"text": "x"`, `"digits": "5"`, `"infinity": "Infinity"`, `"list": ["x", 5, true]`, `"null": null`,
+	attrs := []string{`"text": "x"`, `"digits": "5"`, `"infinity": "Infinity"`, `"list": ["x", 5, true]`, `"nulls": [null]`, `"null": null`,
 		`"empty": []`, `"object": {"k": "v"}`}
 	for _, name := range slices.Sorted(maps.Keys(scalarTexts)) {
 		attrs = append(attrs, fmt.Sprintf(`%q: %s`, name, scalarTexts[name]))
@@ -197,6 +218,25 @@ func operandRow() string {
 // ALLOW or DENY of check/filter tells of a DENY rule without a predicate.
 func operandOutcomes(t *testing.T, src *bulkSources, subject Subject, row string, cs []comparison, inTarget, filter bool) []string {
 	t.Helper()
+	return outcomesInSet(t, src, subject, row, cs, inTarget, filter, operandPIPs(), "")
+}
+
+// scopePIP answers one grant, which holds the key k alone ([outcomesInPass]).
+const scopePIP = `{"tenantId": "a", "name": "subject.permissionScope", "pipType": "PERMISSION_SCOPE", "url": "http://pip/scope"}`
+
+// outcomesInPass is operandOutcomes inside an iterate over the permission
+// scope of scopePIP.
+func outcomesInPass(t *testing.T, src *bulkSources, subject Subject, row string, cs []comparison, inTarget, filter bool) []string {
+	t.Helper()
+	return outcomesInSet(t, src, subject, row, cs, inTarget, filter, operandPIPs()+","+scopePIP, iterateScope)
+}
+
+// outcomesInSet is operandOutcomes for a policy set with the further members
+// extra, over the PIPs pips. A single comparison is also asked in a request
+// that is not a bulk, which has to give the same outcome and whose calls src
+// does not count.
+func outcomesInSet(t *testing.T, src *bulkSources, subject Subject, row string, cs []comparison, inTarget, filter bool, pips, extra string) []string {
+	t.Helper()
 	policies := []string{`{"policyId": "allow", "tenantId": "a", "target": "true", "combiningAlgorithm": "DENY_OVERRIDES",
 		"rules": [{"ruleId": "allow", "tenantId": "a", "target": "true", "effect": "ALLOW"}]}`}
 	ops := make([]*regogen.Key, len(cs))
@@ -210,8 +250,8 @@ func operandOutcomes(t *testing.T, src *bulkSources, subject Subject, row string
 			"combiningAlgorithm": "DENY_OVERRIDES", "rules": [{"ruleId": "r%[1]d", "tenantId": "a", "target": "true",
 			"condition": %[3]q, "effect": "DENY"}]}`, i, target, condition))
 	}
-	r := bulkRegistry(t, src, 4, operandPIPs(), `{"policySetId": "s", "name": "s",
-		"status": "ACTIVE", "tenantId": "a", "target": "resourceType == 'doc'", "combiningAlgorithm": "DENY_OVERRIDES",
+	r := bulkRegistry(t, src, 4, pips, `{"policySetId": "s", "name": "s",
+		"status": "ACTIVE", "tenantId": "a", "target": "resourceType == 'doc'", "combiningAlgorithm": "DENY_OVERRIDES"`+extra+`,
 		"policies": [`+strings.Join(policies, ",")+`]}`)
 	out := make([]string, len(cs))
 	if filter {
@@ -227,17 +267,28 @@ func operandOutcomes(t *testing.T, src *bulkSources, subject Subject, row string
 	}
 	entry := readEntry(t, row)
 	entry.Ops = ops
-	for i, got := range decide(t, r, Request{Subject: subject, Entries: []regogen.Entry{entry}, Bulk: true}) {
+	outcome := func(i int, got Result) string {
 		switch {
 		case got.Allowed:
-			out[i] = "F"
+			return "F"
 		case got.Reason == ReasonDenied:
-			out[i] = "T"
+			return "T"
 		case strings.HasPrefix(got.Reason, ReasonUnknown):
-			out[i] = "U"
-		default:
-			t.Fatalf("Decide(%s) = %+v", cs[i], got)
+			return "U"
 		}
+		t.Fatalf("Decide(%s) = %+v", cs[i], got)
+		return ""
+	}
+	single := ""
+	if len(cs) == 1 {
+		single = outcome(0, decide(t, r, Request{Subject: subject, Entries: []regogen.Entry{entry}})[0])
+		clear(src.calls)
+	}
+	for i, got := range decide(t, r, Request{Subject: subject, Entries: []regogen.Entry{entry}, Bulk: true}) {
+		out[i] = outcome(i, got)
+	}
+	if single != "" && single != out[0] {
+		t.Errorf("%s = %s in a single request, %s in a bulk one", cs[0], single, out[0])
 	}
 	return out
 }
@@ -247,9 +298,19 @@ func operandOutcomes(t *testing.T, src *bulkSources, subject Subject, row string
 var severalValues = []operand{{text: "subject.strings", several: true}, {text: "subject.filteredstrings", several: true},
 	{text: "subject.header", several: true}, {text: "subject.token", several: true}}
 
+// subjectLists are the lists of the subject that severalValuesUser has several
+// values of.
+var subjectLists = []operand{{text: "subject.roles", subjectList: true}, {text: "subject.scopes", subjectList: true},
+	{text: "subject.permissions", subjectList: true}, {text: entitledPairs, subjectList: true}}
+
 func severalValuesUser(t *testing.T) Subject {
 	t.Helper()
-	user := subjectOfClaims(t, `{"sub": "u1", "preferred_username": "alice", "operand": ["x", "5"]}`)
+	claims := `{"sub": "u1", "preferred_username": "alice", "operand": ["x", "5"], "scope": "x 5",
+		"realm_access": {"roles": ["x", "5"]}`
+	for name, claim := range oddClaims {
+		claims += fmt.Sprintf(`, %q: %s`, name, claim)
+	}
+	user := subjectOfClaims(t, claims+"}")
 	user.Headers["x-operand"] = "x,5"
 	return user
 }
@@ -289,6 +350,22 @@ func TestDecideAndFilterApplyTheRuleOfAnOperand(t *testing.T) {
 		{"several values read as a list", user, "subject.token NOT CONTAINS '7'", "T", "T", "T or U", 0},
 		{"an answer that repeats a string", user, "subject.onestring == 'x'", "T", "T", "T or U", 1},
 		{"an answer that spells one number in two ways", user, "subject.onefraction == 0.3", "T", "T", "T or U", 1},
+		{"a claim of one number is a list", user, "subject.claim5 NOT IN '7', 'x'", "U", "U", "T or U", 0},
+		{"a claim of one number read as a list", user, "subject.claim5 CONTAINS 5", "T", "T", "T or U", 0},
+		{"a claim of one string", user, "subject.id NOT IN '7', 'x'", "T", "T", "T or U", 0},
+		{"a claim of nulls without the string", user, "subject.claimnulls NOT CONTAINS 'x'", "T", "T", "T or U", 0},
+		{"a claim of nulls holds no text null", user, "subject.claimnulls CONTAINS 'null'", "F", "F", "F", 0},
+		{"a null beside the string looked for", user, "subject.withnull CONTAINS 'v'", "T", "T", "T or U", 1},
+		{"a null beside another string", user, "subject.withnull NOT CONTAINS 'x'", "T", "T", "T or U", 1},
+		{"a null beside the string that NOT CONTAINS rules out", user, "subject.withnull NOT CONTAINS 'v'", "F", "F", "F", 1},
+		{"a null on the right of NOT IN", user, "subject.string NOT IN subject.withnull", "T", "T", "T or U", 2},
+		{"a null on the right of IN beside the string", user, "subject.stringv IN subject.withnull", "T", "T", "T or U", 2},
+		{"a null on both sides", user, "subject.oddnull CONTAINS ANY subject.withnull", "F", "F", "F", 2},
+		{"a null on both sides under a negation", user, "subject.oddnull NOT CONTAINS ANY subject.withnull", "T", "T", "T or U", 2},
+		{"a null on the left of IS SUBSET", user, "subject.withnull IS SUBSET subject.withnull", "F", "F", "F", 1},
+		{"a null on the right of IS SUBSET", user, "subject.stringv IS SUBSET subject.withnull", "T", "T", "T or U", 2},
+		{"a list of null is not empty", user, "subject.oddnull IS EMPTY", "F", "F", "F", 1},
+		{"a null beside a string is another value", user, "subject.withnull == 'v'", "F", "F", "F", 1},
 		{"an answer that repeats null", user, "subject.oddnulls IS NULL", "U", "U", "T or U", 1},
 		{"a source that the tenant does not declare, before an absent attribute", user, "subject.nosuch == resource.none", "F", "F", "T or U", 0},
 		{"a source that the tenant does not declare, after several values", user, "subject.token != subject.nosuch", "F", "F", "F", 0},
@@ -319,46 +396,196 @@ func TestDecideAndFilterApplyTheRuleOfAnOperand(t *testing.T) {
 	}
 }
 
-const entitledDocs = "subject.entitledResources.of('doc').as('owner')"
+func TestAComparisonWithAKeyThatTheGrantLacksIsFalse(t *testing.T) {
+	user := severalValuesUser(t)
+	for _, tc := range []struct{ comparison, check, filter string }{
+		{"subject.none NOT CONTAINS subject.permissionScope.nokey", "F", "F"},
+		{"subject.none NOT CONTAINS subject.permissionScope.k", "T", "T or U"},
+		{"subject.failed != subject.permissionScope.nokey", "F", "F"},
+		{"subject.failed != subject.permissionScope.k", "U", "T or U"},
+		{"subject.permissionScope.nokey NOT IN 'y'", "F", "F"},
+		{"subject.permissionScope.nokey IS NULL", "T", "T or U"},
+	} {
+		for _, place := range []struct {
+			name, want       string
+			inTarget, filter bool
+		}{{"condition", tc.check, false, false}, {"target", tc.check, true, false}, {"filter", tc.filter, false, true}} {
+			t.Run(tc.comparison+"/"+place.name, func(t *testing.T) {
+				got := outcomesInPass(t, &bulkSources{answer: answerOfOperand}, user, operandRow(),
+					[]comparison{{left: operand{text: tc.comparison}}}, place.inTarget, place.filter)[0]
+				if got != place.want {
+					t.Errorf("%s = %s, want %s", tc.comparison, got, place.want)
+				}
+			})
+		}
+	}
+}
+
+// The lists of the subject are given the same values in turn, and each has to
+// answer as the others do.
+func TestContainsReadsAListOfTheSubjectOnItsRightAsItsDistinctValues(t *testing.T) {
+	for _, tc := range []struct{ name, left, values, op, check, filter string }{
+		{"two values that the attribute holds", "resource.both", `"r1", "r2"`, "CONTAINS", "F", "F"},
+		{"two values that the attribute holds", "resource.both", `"r1", "r2"`, "NOT CONTAINS", "F", "F"},
+		{"two values beside an empty list", "resource.empty", `"r1", "r2"`, "CONTAINS", "F", "F"},
+		{"two values beside an empty list", "resource.empty", `"r1", "r2"`, "NOT CONTAINS", "F", "F"},
+		{"two values beside null", "resource.null", `"r1", "r2"`, "CONTAINS", "F", "F"},
+		{"two values beside null", "resource.null", `"r1", "r2"`, "NOT CONTAINS", "F", "F"},
+		{"two values beside a failed source", "subject.failed", `"r1", "r2"`, "CONTAINS", "F", "F"},
+		{"two values beside a failed source", "subject.failed", `"r1", "r2"`, "NOT CONTAINS", "F", "F"},
+		{"a repeated value among two", "resource.empty", `"r1", "r2", "r1"`, "NOT CONTAINS", "F", "F"},
+		{"one value that the attribute holds", "resource.tags", `"r1"`, "CONTAINS", "T", "T or U"},
+		{"one value that the attribute holds", "resource.tags", `"r1"`, "NOT CONTAINS", "F", "T or U"},
+		{"one value that the attribute lacks", "resource.tags", `"r3"`, "CONTAINS", "F", "T or U"},
+		{"one value that the attribute lacks", "resource.tags", `"r3"`, "NOT CONTAINS", "T", "T or U"},
+		{"one value beside a failed source", "subject.failed", `"r1"`, "NOT CONTAINS", "U", "T or U"},
+		{"one value given twice", "resource.tags", `"r1", "r1"`, "CONTAINS", "T", "T or U"},
+		{"one value given twice", "resource.tags", `"r1", "r1"`, "NOT CONTAINS", "F", "T or U"},
+		{"one value given twice that a source holds", "subject.onerole", `"r1", "r1"`, "CONTAINS", "T", "T or U"},
+		{"one value given twice that a source holds", "subject.onerole", `"r1", "r1"`, "NOT CONTAINS", "F", "F"},
+		{"no value", "subject.onerole", ``, "CONTAINS", "F", "F"},
+		{"no value", "subject.onerole", ``, "NOT CONTAINS", "T", "T or U"},
+	} {
+		answer := func(path, body string) (int, string) {
+			if strings.HasPrefix(path, "/ent/") {
+				return http.StatusOK, grantOf(tc.values)
+			}
+			return answerOfOperand(path, body)
+		}
+		scopes := strings.NewReplacer(`"`, "", ",", "").Replace(tc.values)
+		subject := subjectOfClaims(t, `{"sub": "u1", "preferred_username": "alice", "scope": "`+scopes+`",
+			"realm_access": {"roles": [`+tc.values+`]}}`)
+		pips := `{"tenantId": "a", "name": "subject.failed", "pipType": "GENERAL", "url": "http://pip/failed", "httpMethod": "GET"},
+			{"tenantId": "a", "name": "subject.onerole", "pipType": "GENERAL", "url": "http://pip/onerole", "httpMethod": "GET"},
+			{"tenantId": "a", "name": "subject.permissions", "pipType": "MAPPING",
+				"customMapping": {"subject.id": {"u1": [` + tc.values + `]}}}`
+		for _, list := range subjectLists {
+			c := comparison{operand{text: tc.left}, tc.op, list}
+			for _, place := range []struct {
+				name, want       string
+				inTarget, filter bool
+			}{{"condition", tc.check, false, false}, {"target", tc.check, true, false}, {"filter", tc.filter, false, true}} {
+				t.Run(tc.name+"/"+c.String()+"/"+place.name, func(t *testing.T) {
+					got := outcomesInSet(t, &bulkSources{answer: answer}, subject,
+						`{"both": ["r1", "r2"], "tags": ["r1"], "empty": [], "null": null}`, []comparison{c}, place.inTarget,
+						place.filter, pips, "")[0]
+					if got != place.want {
+						t.Errorf("%s with the values [%s] = %s, want %s", c, tc.values, got, place.want)
+					}
+				})
+			}
+		}
+	}
+}
+
+func TestAFailedListOfTheSubjectOnTheRightIsUnknownBesideAnEmptyListAndNull(t *testing.T) {
+	overLimit := `"r0"`
+	for i := range 10000 {
+		overLimit += fmt.Sprintf(`, "r%d"`, i+1)
+	}
+	nullPIP := `{"tenantId": "a", "name": "subject.none", "pipType": "GENERAL", "url": "http://pip/none", "httpMethod": "GET"}`
+	for _, tc := range []struct{ name, id, pips, list string }{
+		{"no MAPPING PIP", "u1", nullPIP, "subject.permissions"},
+		{"more elements than a value may hold", "u1", nullPIP + `, {"tenantId": "a", "name": "subject.permissions",
+			"pipType": "MAPPING", "customMapping": {"subject.id": {"u1": [` + overLimit + `]}}}`, "subject.permissions"},
+		{"a failed call of the entitlements service", "u500", nullPIP, entitledPairs},
+	} {
+		user := subjectOfClaims(t, `{"sub": "`+tc.id+`", "realm_access": {"roles": []}}`)
+		for _, left := range []string{"resource.tags", "resource.empty", "resource.null", "subject.roles", "subject.none"} {
+			for _, op := range []string{"IN", "NOT IN", "CONTAINS", "NOT CONTAINS", "CONTAINS ANY", "NOT CONTAINS ANY",
+				"IS SUBSET", "IS NOT SUBSET"} {
+				c := comparison{operand{text: left}, op, operand{text: tc.list}}
+				t.Run(tc.name+"/"+c.String(), func(t *testing.T) {
+					for _, place := range []struct {
+						name, want       string
+						inTarget, filter bool
+					}{{"condition", "U", false, false}, {"target", "U", true, false}, {"filter", "T or U", false, true}} {
+						if got := outcomesInSet(t, &bulkSources{answer: answerOfOperand}, user,
+							`{"tags": ["r1"], "empty": [], "null": null}`, []comparison{c}, place.inTarget, place.filter, tc.pips,
+							"")[0]; got != place.want {
+							t.Errorf("%s in a %s = %s, want %s", c, place.name, got, place.want)
+						}
+					}
+				})
+			}
+		}
+	}
+}
+
+// entitledDocs are the entitlements of a type that [grantOf] does not grant, and
+// entitledPairs those of the type that it grants.
+const (
+	entitledDocs  = "subject.entitledResources.of('doc').as('owner')"
+	entitledPairs = "subject.entitledResources.of('pair').as('owner')"
+)
+
+// grantOf returns an answer of the entitlements service that grants the
+// resources ids, the elements of a JSON list, of the type pair.
+func grantOf(ids string) string {
+	resources := []string{}
+	for id := range strings.SplitSeq(ids, ", ") {
+		if id != "" {
+			resources = append(resources, `{"resourceId": `+id+`}`)
+		}
+	}
+	return `{"entitlements": [{"resourceType": "pair", "references": [{"name": "owner", "resources": [` +
+		strings.Join(resources, ",") + `]}]}]}`
+}
 
 // The outcome of a comparison that an operand settles whatever the other
-// operand holds: one without a value, a key of the permission scope outside an
-// iterate, a list of one value that is not a string, and the literal null, in
-// this order. A PIP of several values settles it after an operand without a
-// value.
+// operand holds: one without a value, several values where the operator reads
+// one, a key of the permission scope outside an iterate, a failed value, a list
+// of one value that is not a string, and the literal null, in this order.
 func TestAnOperandSettlesItsComparisonByRule(t *testing.T) {
 	attributes := []operand{{text: "resource.text"}, {text: "resource.five"}, {text: "resource.list"}, {text: "resource.null"},
 		{text: "resource.empty"}}
 	absent := []operand{{text: "resource.none", missing: true}, {text: "resource.list[9]", missing: true}}
 	scope := operand{text: "subject.permissionScope.k", scope: true}
-	answering := []operand{{text: "subject.wholefive"}}
-	for _, name := range failedPIPs {
-		answering = append(answering, operand{text: name})
-	}
+	answering := append([]operand{{text: "subject.wholefive"}}, failedPIPs...)
 	literal := operand{text: "null", literal: true}
 	withoutNull := strings.Replace(operandRow(), `"null": null,`, "", 1)
 	emptyNull := strings.Replace(operandRow(), `"null": null,`, `"null": [],`, 1)
 	odd := []operand{{text: "subject.odd5", odd: "[5]"}, {text: "subject.oddnull", odd: "[null]"},
-		{text: "subject.oddnulls", odd: "[null]"}, {text: "subject.oddobject", odd: "[object]"}}
+		{text: "subject.oddnulls", odd: "[null]"}, {text: "subject.oddobject", odd: "[object]"},
+		{text: "subject.claim5", odd: "[5]"}, {text: "subject.claimnull", odd: "[null]"},
+		{text: "subject.claimnulls", odd: "[null]"}, {text: "subject.claimobject", odd: "[object]"}}
 	for _, tc := range []struct {
 		name    string
 		subject Subject
 		row     string
 		// each of settling stands on either side of each of others
 		settling, others []operand
+		outcomes         func(*testing.T, *bulkSources, Subject, string, []comparison, bool, bool) []string
 	}{
+		{"a key that the grant lacks", severalValuesUser(t), operandRow(),
+			[]operand{{text: "subject.permissionScope.nokey", missing: true}},
+			slices.Concat(attributes, absent, severalValues, answering, odd,
+				[]operand{literal, {text: "subject.none"}, {text: "subject.permissionScope.k"}}), outcomesInPass},
 		{"a user", severalValuesUser(t), operandRow(),
 			slices.Concat(absent, severalValues, []operand{scope}, odd, []operand{literal}),
-			slices.Concat(attributes, absent, severalValues, []operand{scope}, answering, odd, []operand{literal})},
+			slices.Concat(attributes, absent, severalValues, []operand{scope}, answering, odd, []operand{literal}), operandOutcomes},
+		{"a list of the subject", severalValuesUser(t), operandRow(), subjectLists,
+			slices.Concat(attributes, absent, severalValues, []operand{scope}, answering, odd, subjectLists,
+				[]operand{literal, {text: "subject.none"}}), operandOutcomes},
+		{"a failed value", subjectOfClaims(t, `{"sub": "u500", "preferred_username": "alice", "operand": ["x", "5"]}`), operandRow(),
+			append([]operand{{text: "subject.permissions", failed: true}, {text: entitledDocs, failed: true}}, failedPIPs...),
+			slices.Concat(attributes, absent, failedPIPs, odd[:4], []operand{scope, literal, {text: "resource"},
+				{text: "resource.nulls"}, {text: "subject.none"}, {text: "subject.emptylist"},
+				{text: "subject.roles"}, {text: "subject.name"}, {text: "subject.withnull", several: true}, {text: "subject.strings", several: true},
+				{text: "subject.token", several: true}}),
+			func(t *testing.T, src *bulkSources, subject Subject, row string, cs []comparison, inTarget, filter bool) []string {
+				pips := strings.Replace(operandPIPs(), `"customMapping": {"subject.id"`, `"customMapping": {"subject.failed"`, 1)
+				return outcomesInSet(t, src, subject, row, cs, inTarget, filter, pips, "")
+			}},
 		{"the literal null over a resource without null", severalValuesUser(t), withoutNull,
-			[]operand{literal}, slices.Concat(absent, severalValues, []operand{scope, {text: "resource.text"}, literal}, answering, odd)},
+			[]operand{literal}, slices.Concat(absent, severalValues, []operand{scope, {text: "resource.text"}, literal}, answering, odd), operandOutcomes},
 		{"the literal null over a resource whose null is an empty list", severalValuesUser(t), emptyNull,
 			[]operand{literal}, slices.Concat(absent, severalValues,
-				[]operand{scope, {text: "resource.text"}, {text: "resource.empty"}, literal}, answering, odd)},
+				[]operand{scope, {text: "resource.text"}, {text: "resource.empty"}, literal}, answering, odd), operandOutcomes},
 		{"an anonymous subject", Subject{Tenant: "a", Anonymous: true, Headers: map[string]string{}}, operandRow(),
 			[]operand{{text: "subject.string", missing: true}, {text: "subject.pathfive", missing: true},
 				{text: "subject.filteredfive", missing: true}},
-			slices.Concat(attributes, absent, []operand{scope}, answering[1:])},
+			slices.Concat(attributes, absent, []operand{scope}, answering[1:]), operandOutcomes},
 	} {
 		var cs []comparison
 		for _, o := range tc.settling {
@@ -394,7 +621,7 @@ func TestAnOperandSettlesItsComparisonByRule(t *testing.T) {
 						asked, want = append(asked, c), append(want, w)
 					}
 				}
-				for i, got := range operandOutcomes(t, &bulkSources{answer: answerOfOperand}, tc.subject, tc.row, asked, place.inTarget, place.filter) {
+				for i, got := range tc.outcomes(t, &bulkSources{answer: answerOfOperand}, tc.subject, tc.row, asked, place.inTarget, place.filter) {
 					if got != want[i] {
 						t.Errorf("%s = %s, want %s", asked[i], got, want[i])
 					}

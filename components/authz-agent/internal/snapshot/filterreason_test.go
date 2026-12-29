@@ -43,7 +43,7 @@ func TestAFilterThatDeniesOverAnUnknownValueNamesItsSource(t *testing.T) {
 		`"policyId": "p", "target": "true", "combiningAlgorithm": ""`, 1)
 	for _, tc := range []struct{ name, pips, set, result, reason string }{
 		{"a condition over a PIP that answers 500", generalPIP(failing.URL, ""), set("a", overG), regogen.FilterDeny, failed},
-		{"a condition over an answer with a null element", generalPIP(nullElement.URL, ""), set("a", "subject.g CONTAINS 'x'"),
+		{"a condition that reads one value from the answer [null]", generalPIP(nullElement.URL, ""), set("a", overG),
 			regogen.FilterDeny, "PIP resolution failed"},
 		{"a condition over a PIP that sends the resource", sendsResource, set("a", "subject.p == 'x'"),
 			regogen.FilterDeny, "PIP resolution failed: subject.p"},

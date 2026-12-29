@@ -186,6 +186,9 @@ func (c *cond) groupedT(grp []leafRails, subj dnf) dnf {
 		}
 	}
 	x := g.productAll(rest)
+	if len(factors) > 0 {
+		x = g.operandFactor(x)
+	}
 	return g.product(c.group(factors...), x)
 }
 

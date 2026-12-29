@@ -36,31 +36,38 @@ func denyBesideAllow(alg, condition string) string {
 }
 
 // A DENY rule over a comparison that the PIP's answer leaves without an
-// outcome (ERR in the specification's table, such as CONTAINS over a list
-// with a null element) denies the resource whole, as a failed PIP does, on
-// check/resource and check/filter alike. Under PERMIT_OVERRIDES the ALLOW
+// outcome (ERR in the specification's table, such as == over [null]) denies
+// the resource whole, as a failed PIP does, on check/resource and check/filter
+// alike. Under PERMIT_OVERRIDES the ALLOW
 // rule beside it decides wherever the comparison has an outcome.
 func TestADenyOverAComparisonThePIPValueLeavesWithoutAnOutcomeDenies(t *testing.T) {
-	unknown := Result{Reason: ReasonUnknown}
+	unknown, allowed, denied := Result{Reason: ReasonUnknown}, Result{Allowed: true}, Result{Reason: ReasonDenied}
 	for _, tc := range []struct {
 		name, alg, condition, body string
 		want                       Result
 		wantFilter                 string
 	}{
+		{"== over [null] under PERMIT_OVERRIDES", "PERMIT_OVERRIDES", "subject.g == 'x'", `[null]`, unknown, deny},
+		{"== over [null] under DENY_OVERRIDES", "DENY_OVERRIDES", "subject.g == 'x'", `[null]`, unknown, deny},
+		{"!= over [true]", "PERMIT_OVERRIDES", "subject.g != 'x'", `[true]`, unknown, deny},
+		{"IS EMPTY over null", "PERMIT_OVERRIDES", "subject.g IS EMPTY", `null`, unknown, deny},
 		{"CONTAINS over [null] under PERMIT_OVERRIDES", "PERMIT_OVERRIDES", "subject.g CONTAINS 'x'", `[null]`,
-			unknown, deny},
+			allowed, allow},
 		{"CONTAINS over [null] under DENY_OVERRIDES", "DENY_OVERRIDES", "subject.g CONTAINS 'x'", `[null]`,
-			unknown, deny},
-		{"NOT CONTAINS over [null]", "PERMIT_OVERRIDES", "subject.g NOT CONTAINS 'x'", `[null]`, unknown, deny},
-		{"CONTAINS over a list of two with a null element", "PERMIT_OVERRIDES", "subject.g CONTAINS 'x'",
-			`["y", null]`, unknown, deny},
-		{"IN a list with a null element", "PERMIT_OVERRIDES", "'x' IN subject.g", `["y", null]`, unknown, deny},
-		{"IN [null]", "PERMIT_OVERRIDES", "'x' IN subject.g", `[null]`, unknown, deny},
-		{"CONTAINS ANY over [null]", "PERMIT_OVERRIDES", "subject.g CONTAINS ANY 'x'", `[null]`, unknown, deny},
+			allowed, allow},
+		{"NOT CONTAINS over [null]", "DENY_OVERRIDES", "subject.g NOT CONTAINS 'x'", `[null]`, denied, deny},
+		{"CONTAINS over a list of two with a null element", "DENY_OVERRIDES", "subject.g CONTAINS 'x'",
+			`["y", null]`, allowed, allow},
+		{"NOT CONTAINS over a list of two with a null element", "DENY_OVERRIDES", "subject.g NOT CONTAINS 'x'",
+			`["y", null]`, denied, deny},
+		{"IN a list with a null element", "DENY_OVERRIDES", "'x' IN subject.g", `["y", null]`, allowed, allow},
+		{"NOT IN a list with a null element", "DENY_OVERRIDES", "'x' NOT IN subject.g", `["y", null]`, denied, deny},
+		{"IN [null]", "DENY_OVERRIDES", "'x' IN subject.g", `[null]`, allowed, allow},
+		{"CONTAINS ANY over [null]", "DENY_OVERRIDES", "subject.g CONTAINS ANY 'x'", `[null]`, allowed, allow},
 		{"CONTAINS over a list without null under PERMIT_OVERRIDES", "PERMIT_OVERRIDES", "subject.g CONTAINS 'x'",
-			`["x"]`, Result{Allowed: true}, allow},
+			`["x"]`, allowed, allow},
 		{"CONTAINS over a list without null under DENY_OVERRIDES", "DENY_OVERRIDES", "subject.g CONTAINS 'x'",
-			`["x"]`, Result{Reason: ReasonDenied}, deny},
+			`["x"]`, denied, deny},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			srv, _ := pipServer(t, http.StatusOK, tc.body)
@@ -156,37 +163,36 @@ func TestAFailedPermissionScopeDeniesThroughAnIterate(t *testing.T) {
 	}
 }
 
-// A DENY over a comparison of two PIP answers denies the resource whole
-// where a list of one null element leaves the comparison without an outcome,
-// as in TestADenyOverAComparisonThePIPValueLeavesWithoutAnOutcomeDenies. On
-// the left of CONTAINS ANY a null element ends the rule only against a right
-// list without one; with a null on both sides the values are compared. CONTAINS
-// with a PIP of several values on the right is false whatever the left holds
-// (ADR-0083 R16).
-func TestADenyOverAComparisonOfTwoPIPListsWithANullElement(t *testing.T) {
-	unknown := Result{Reason: ReasonUnknown}
+// CONTAINS with a PIP of several values on the right is false whatever the left
+// holds (ADR-0083 R16).
+func TestANullElementOfTwoPIPListsIsNoCommonElement(t *testing.T) {
+	allowed, denied := Result{Allowed: true}, Result{Reason: ReasonDenied}
 	for _, tc := range []struct {
 		name, condition, left, right string
 		want                         Result
 		wantFilter                   string
 	}{
-		{"CONTAINS ANY of [null] and [null]", "subject.g CONTAINS ANY subject.h", `[null]`, `[null]`, unknown, deny},
+		{"CONTAINS ANY of [null] and [null]", "subject.g CONTAINS ANY subject.h", `[null]`, `[null]`, allowed, allow},
 		{"CONTAINS ANY of [null] and a list holding null", "subject.g CONTAINS ANY subject.h", `[null]`,
-			`["y", null]`, unknown, deny},
+			`["y", null]`, allowed, allow},
+		{"NOT CONTAINS ANY of [null] and a list holding null", "subject.g NOT CONTAINS ANY subject.h", `[null]`,
+			`["y", null]`, denied, deny},
+		{"CONTAINS ANY of two lists holding null and a common value", "subject.g CONTAINS ANY subject.h", `["y", null]`,
+			`["y", null]`, denied, deny},
 		{"CONTAINS ANY of a list holding null and [null]", "subject.g CONTAINS ANY subject.h", `["y", null]`,
-			`[null]`, Result{Allowed: true}, allow},
+			`[null]`, allowed, allow},
 		{"CONTAINS of [null] and a list of two", "subject.g CONTAINS subject.h", `[null]`, `["a", "b"]`,
-			Result{Allowed: true}, allow},
-		{"CONTAINS of [null] and a list of one", "subject.g CONTAINS subject.h", `[null]`, `["x"]`, unknown, deny},
+			allowed, allow},
+		{"CONTAINS of [null] and a list of one", "subject.g CONTAINS subject.h", `[null]`, `["x"]`, allowed, allow},
 		{"CONTAINS of a list without null and a list of two", "subject.g CONTAINS subject.h", `["x"]`, `["a", "b"]`,
-			Result{Allowed: true}, allow},
+			allowed, allow},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			g, _ := pipServer(t, http.StatusOK, tc.left)
 			h, _ := pipServer(t, http.StatusOK, tc.right)
 			r := pipRegistry(t)
 			load(t, r, generalPIP(g.URL, "")+`, {"tenantId": "a", "name": "subject.h", "pipType": "GENERAL",
-				"url": "`+h.URL+`", "httpMethod": "GET"}`, denyBesideAllow("PERMIT_OVERRIDES", tc.condition))
+				"url": "`+h.URL+`", "httpMethod": "GET"}`, denyBesideAllow("DENY_OVERRIDES", tc.condition))
 			if got := decide(t, r, readDoc(t, "a", "y", 1)); got[0] != tc.want {
 				t.Errorf("Decide(%s, g = %s, h = %s) = %+v, want %+v", tc.condition, tc.left, tc.right, got[0], tc.want)
 			}
@@ -198,19 +204,17 @@ func TestADenyOverAComparisonOfTwoPIPListsWithANullElement(t *testing.T) {
 	}
 }
 
-// The literal null reads the attribute of the resource named null, so the row
-// decides whether the null element of the PIP's list fails the comparison. No
-// dialect can write that row, and check/filter denies. Without a null element the
-// predicate of the rule stays.
-func TestOnlyANullElementFailsAFilterOverAListContainsTheLiteralNull(t *testing.T) {
+// The literal null reads the attribute of the resource named null, which the
+// filter does not have, so the predicate of the rule stays.
+func TestANullElementLeavesAListContainsTheLiteralNullToTheAttributeNull(t *testing.T) {
 	for _, tc := range []struct {
 		op, body   string
 		want       Result
 		wantFilter string
 	}{
 		// each answer repeats one list, so its value is that list
-		{"CONTAINS", `[["x", null], ["x", null]]`, Result{Reason: ReasonUnknown}, deny},
-		{"NOT CONTAINS", `[["x", null], ["x", null]]`, Result{Reason: ReasonUnknown}, deny},
+		{"CONTAINS", `[["x", null], ["x", null]]`, Result{Reason: ReasonDenied}, condition("rsqlFilterCondition", "k!=1")},
+		{"NOT CONTAINS", `[["x", null], ["x", null]]`, Result{Allowed: true}, condition("rsqlFilterCondition", "k!=1")},
 		{"CONTAINS", `[["x", "y"], ["x", "y"]]`, Result{Reason: ReasonDenied}, condition("rsqlFilterCondition", "k!=1")},
 		{"NOT CONTAINS", `[["x", "y"], ["x", "y"]]`, Result{Allowed: true}, condition("rsqlFilterCondition", "k!=1")},
 	} {

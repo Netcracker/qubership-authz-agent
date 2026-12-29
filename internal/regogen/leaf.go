@@ -36,9 +36,8 @@ type leafRails struct {
 	// failed holds where the leaf is unknown because a value it reads
 	// failed on the request: a point of a side at the failure of its source
 	// whose outcome depends on the source's value, or a value on which the
-	// specification's cell is ERR, such as IS EMPTY over a null PIP body or
-	// CONTAINS over a list with a null element, where legacy fails the
-	// decision though the source answered. It is false for a leaf that reads
+	// specification's cell is ERR, such as IS EMPTY over a null PIP body, where
+	// legacy fails the decision though the source answered. It is false for a leaf that reads
 	// no such value.
 	failed dnf
 	// row is set on a leaf over the resource in check/filter whose outcome
@@ -430,12 +429,12 @@ func failsOverResource(L, R *side, failed, cause dnf) dnf {
 // failsOverAnswer is the [failsOver] of a comparison over the value of a PIP
 // that check/filter does not call. An unknown outcome is the other operand's
 // where it comes with an answer that by itself fails no comparison
-// ([side.soundPoints]), and then the comparison fails, also where another
+// ([side.valuePoints]), and then the comparison fails, also where another
 // answer makes it false (ADR-0098 R11, R21). An outcome that is unknown only
 // with the remaining answers comes from a value that the PIP may not have, and
 // is no failure (item 11 of the unknown values).
 func failsOverAnswer(L, R *side, failed, _ dnf) dnf {
-	return onSome(failed, L, R, (*side).soundPoints)
+	return onSome(failed, L, R, (*side).valuePoints)
 }
 
 // uncalled reports whether s is a PIP that check/filter does not call
@@ -564,21 +563,14 @@ func orTrue(d dnf) dnf {
 }
 
 // valuePoints are the points of s where a row holds a value, rather than
-// nothing, null, or an empty collection: all of them where none is.
+// nothing, null, an empty collection, or a list of one element that is no
+// string (ADR-0083 R11): all of them where none is.
 func (s *side) valuePoints() []point {
 	ps := slices.DeleteFunc(s.points(), func(p point) bool { return p.st != spectables.StateValue })
 	if len(ps) == 0 {
 		return s.points()
 	}
 	return ps
-}
-
-// soundPoints are the points of s at a value that fails no comparison by
-// itself: neither null, nor an empty list, nor a list that holds null, nor a
-// list of one element that is no string (ADR-0083 R11, item 8 of the unknown
-// values of ADR-0098).
-func (s *side) soundPoints() []point {
-	return slices.DeleteFunc(s.valuePoints(), func(p point) bool { return p.cl == spectables.ClassNullElement })
 }
 
 // rowsOf returns the points a row can be at, by the ID of the sides over it,
@@ -649,7 +641,7 @@ func allOf(ds []dnf) dnf {
 // constant cell becomes a clause of the operands' states, and a cell whose
 // outcome depends on the values becomes the template of the operator; without a template it is a generation error. cause is the part of
 // the failed rail whose clauses name what fails: a side whose source failed, or
-// the value that ends the comparison, such as a null element. templates names
+// the value that ends the comparison, such as a null PIP body. templates names
 // the template of each by_value cell for the report.
 func (g *gen) rails(op spectables.Operator, L, R *side, cells [][]spectables.Cell) (rails leafRails, cause dnf,
 	templates map[[2]int]string, err error) {
@@ -662,7 +654,7 @@ func (g *gen) rails(op spectables.Operator, L, R *side, cells [][]spectables.Cel
 		return !slices.ContainsFunc(cells[i], func(c spectables.Cell) bool { return c.Outcome != spectables.OutcomeU })
 	}
 	// an operator of the CONTAINS family reads the elements of its left list, so
-	// a value of the left source, such as a list with a null element, ends it at
+	// a value of the left source, such as a null PIP body, ends it at
 	// some values of the right side and not at others
 	endsL := false
 	switch op {
@@ -748,7 +740,11 @@ func (g *gen) rails(op spectables.Operator, L, R *side, cells [][]spectables.Cel
 			if err != nil {
 				return leafRails{}, nil, nil, err
 			}
-			cause = union(cause, rails.failed[known:])
+			// where a row holds no value, the row ends the comparison, whatever
+			// the value of the source is
+			if (!L.row || lp.st == spectables.StateValue) && (R == nil || !R.row || rp.st == spectables.StateValue) {
+				cause = union(cause, rails.failed[known:])
+			}
 			if templates != nil {
 				templates[[2]int{i, j}] = tmpl
 			}
@@ -922,9 +918,8 @@ func (g *gen) byValue(rails *leafRails, op spectables.Operator, L, R *side, cell
 	lp, rp := lps[i], rps[j]
 	cell := cells[i][j]
 	// A one-element GENERAL list of null, a boolean, or an object
-	// (SINGLE_ODD) is a list that may hold a null element to the collection
-	// operators: the templates of class list_with_null, whose guard reads the
-	// record's has_null.
+	// (SINGLE_ODD) is a list to the collection operators: the templates of
+	// class list_with_null.
 	odd := func(p point) point {
 		if p.st == spectables.StateSingleOdd {
 			return point{spectables.StateValue, spectables.ClassNullElement}
@@ -933,51 +928,6 @@ func (g *gen) byValue(rails *leafRails, op spectables.Operator, L, R *side, cell
 	}
 	oddL, oddR := lp.st == spectables.StateSingleOdd, rp.st == spectables.StateSingleOdd
 	lp, rp = odd(lp), odd(rp)
-	// the cell compares no elements: the other side, such as a list of several
-	// values on the left of IN, gives one outcome whatever its elements are
-	aside := slices.Equal(cell.ValueRule, []spectables.ValueRule{spectables.RuleSingleOdd})
-	if oddL != oddR && (rp.st != spectables.StateValue || aside) {
-		// the other side has no value, or one whose elements do not take
-		// part, so only a null element of the odd list decides: it fails
-		// the PIP (ERR), and any other element gives the cell's one
-		// remaining outcome
-		oddSide := L
-		if oddR {
-			oddSide = R
-		}
-		var rest []spectables.Outcome
-		for _, o := range cell.Outcomes {
-			if o != spectables.OutcomeU {
-				rest = append(rest, o)
-			}
-		}
-		if len(rest) != 1 || !slices.Contains(cell.Outcomes, spectables.OutcomeU) {
-			g.stats.NoTemplate[fmt.Sprintf("%s(%s %s, %s %s) odd", op, L.kind, lps[i].st, kindOf(R), rps[j].st)]++
-			return "", gap(FormGenerator, fmt.Errorf("%s: value-dependent cell in state %s × %s has no template", op, lps[i].st, rps[j].st))
-		}
-		// the other side reads as an empty list, so a collection rule
-		// compares the odd list with nothing, or with a resource list no
-		// element equals, and gives that one outcome
-		if r, ok := uncovered(cell.ValueRule, spectables.RuleSingleOdd, spectables.RuleContainsAny,
-			spectables.RuleContainsRightAttributeList); ok {
-			g.stats.NoTemplate[fmt.Sprintf("%s(%s %s, %s %s) rule %s", op, L.kind, lps[i].st, kindOf(R), rps[j].st, r)]++
-			return "", gap(FormGenerator, fmt.Errorf("%s: value rule %s of a SINGLE_ODD cell has no template", op, r))
-		}
-		// the guard reads the odd list in its own state, so it states no
-		// fact of state VALUE, which would contradict that state
-		g2 := conj(oddSide.bind(), clause{oddSide.check(fieldHasNull, "not %s", fact{},
-			refTest(oddSide, &test{kind: "non0"}))})
-		at := conj(L.at(lps[i]), rightAt(R, rps[j]))
-		c := conj(at, g2)
-		if rest[0] == spectables.OutcomeT {
-			rails.t = union(rails.t, dnf{c})
-		} else {
-			rails.f = union(rails.f, dnf{c})
-		}
-		rails.threeValued = true
-		rails.failed = union(rails.failed, dnf{conj(at, oddSide.bind(), clause{oddSide.check(fieldHasNull, "%s", fact{}, nil)})})
-		return "single_odd against no value", nil
-	}
 	if (op == spectables.OpEQ || op == spectables.OpNE) && lp.st == spectables.StateValue &&
 		lp.cl == spectables.ClassString && L.ref != nil && R != nil && rp.st != spectables.StateValue &&
 		len(cell.ValueRule) == 1 && cell.ValueRule[0] == spectables.RuleEq {
@@ -1020,6 +970,30 @@ func (g *gen) byValue(rails *leafRails, op spectables.Operator, L, R *side, cell
 			rails.f = union(rails.f, dnf{at})
 		}
 		return "eq of a literal with the right side read as []", nil
+	}
+	if lp.st == spectables.StateValue && isListClass(lp.cl) && L.ref != nil && R != nil &&
+		rp.st != spectables.StateValue && slices.Equal(cell.ValueRule, []spectables.ValueRule{spectables.RuleEmpty}) &&
+		slices.Contains(cell.Outcomes, spectables.OutcomeU) && len(cell.Outcomes) == 2 {
+		// a null on the right fails the comparison with any list on the left
+		// but an empty one (ADR-0098, item 8 of the unknown values)
+		rail := &rails.f
+		if slices.Contains(cell.Outcomes, spectables.OutcomeT) {
+			rail = &rails.t
+		}
+		at := conj(L.at(lps[i]), rightAt(R, rps[j]))
+		length := func(format string) dnf {
+			return dnf{conj(at, L.bind(), clause{L.check(fieldLength, format, vfact(L), nil)})}
+		}
+		fails := length("%s > 0")
+		if L.row {
+			// a row of check/filter that holds a value holds no empty list
+			// ([side.valuePoints])
+			fails = dnf{at}
+		}
+		*rail = union(*rail, length("%s == 0"))
+		rails.threeValued = true
+		rails.failed = union(rails.failed, fails)
+		return "null beside a list that is not empty", nil
 	}
 	if lp.st != spectables.StateValue || R != nil && rp.st != spectables.StateValue {
 		g.stats.NoTemplate[fmt.Sprintf("%s(%s %s, %s %s)", op, L.kind, lp.st, kindOf(R), rp.st)]++
@@ -1158,16 +1132,10 @@ func (g *gen) cellTemplate(op spectables.Operator, L, R *side, lp, rp point, odd
 	stat := func(suffix string) string {
 		return fmt.Sprintf("%s(%s %s, %s %s)%s", op, L.kind, lp.cl, kindOf(R), rp.cl, suffix)
 	}
-	// a pip_list may hold a null element where the cell says a null element
-	// ends the comparison
-	pipNulls := slices.Contains(cell.ValueRule, spectables.RuleNullElementEnds)
 	tp, ok := template(op, L, R, lp.cl, rp.cl)
 	if !ok {
 		return tpl{}, stat(""), gap(FormGenerator, fmt.Errorf("%s(%s %s, %s %s): no template for a value-dependent cell", op,
 			L.kind, lp.cl, kindOf(R), rp.cl))
-	}
-	if !oddL {
-		tp.endOnNull(op, L, R, lp.cl, rp.cl, oddL, oddR, pipNulls)
 	}
 	rightList := slices.Contains(cell.ValueRule, spectables.RuleRightListScalarOps)
 	if rightListOp[op] && R != nil && R.ref != nil && !isRes(R.kind) && !oddR &&
@@ -1185,13 +1153,6 @@ func (g *gen) cellTemplate(op spectables.Operator, L, R *side, lp, rp point, odd
 			return tpl{}, stat(" rule " + string(spectables.RuleRightListScalarOps)),
 				fmt.Errorf("%s(%s %s, %s %s): %w", op, L.kind, lp.cl, kindOf(R), rp.cl, err)
 		}
-	}
-	if oddL {
-		// a null element of a SINGLE_ODD list on the left fails the PIP
-		// before the length of the list on the right is read, where a null
-		// element of a list in state VALUE ends the comparison only once that
-		// length is at most one
-		tp.endOnNull(op, L, R, lp.cl, rp.cl, oddL, oddR, pipNulls)
 	}
 	if slices.Contains(cell.Outcomes, spectables.OutcomeU) && tp.u.isFalse() {
 		return tpl{}, stat(" with U"), gap(FormGenerator,
@@ -1339,16 +1300,16 @@ func (g *gen) rightListScalarOps(tp *tpl, R *side, rp point) error {
 	}
 	long := conj(R.bind(), clause{R.check(fieldLength, "%s > 1", vfact(R), nil)})
 	short := conj(R.bind(), clause{R.check(fieldLength, "%s <= 1", vfact(R), nil)})
-	tp.t = prod(dnf{short}, tp.t)
-	tp.f = prod(dnf{short}, tp.f)
-	tp.u = prod(dnf{short}, tp.u)
-	switch outcome {
-	case spectables.OutcomeT:
-		tp.t = union(tp.t, dnf{long})
-	case spectables.OutcomeF:
-		tp.f = union(tp.f, dnf{long})
-	default:
-		tp.u = union(tp.u, dnf{long})
+	// the rail that takes the long lists needs no check of the length on its
+	// other rows; a list of nulls on the left then makes a row of check/filter
+	// false whatever length its list has
+	for rail, o := range map[*dnf]spectables.Outcome{&tp.t: spectables.OutcomeT, &tp.f: spectables.OutcomeF,
+		&tp.u: spectables.OutcomeU} {
+		if o == outcome {
+			*rail = union(*rail, dnf{long})
+		} else {
+			*rail = prod(dnf{short}, *rail)
+		}
 	}
 	if tp.fields[R] == nil {
 		tp.fields[R] = map[string]bool{}
