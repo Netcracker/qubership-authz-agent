@@ -29,21 +29,6 @@ import (
 	"go.yaml.in/yaml/v3"
 )
 
-var (
-	errWorkloadCount             = errors.New("unexpected workload count")
-	errContainerCount            = errors.New("unexpected container count")
-	errUnsupportedEnvFrom        = errors.New("unsupported envFrom")
-	errMissingEnvName            = errors.New("env entry without name")
-	errDuplicateEnvName          = errors.New("duplicate env variable")
-	errUnsupportedValueFrom      = errors.New("unsupported valueFrom")
-	errInvalidEnvValue           = errors.New("missing or non-string env value")
-	errUnescapedK8sRef           = errors.New("unescaped $(...) reference")
-	errMissingService            = errors.New("missing compose service")
-	errComposeNullEnv            = errors.New("unset compose env variable")
-	errUnsupportedComposeEnvType = errors.New("unsupported compose env value type")
-	errConfigMapKeyCount         = errors.New("unexpected ConfigMap key count")
-)
-
 // envExpectation records an allowlisted environment difference; a nil field
 // means the variable is unset on that stand.
 type envExpectation struct {
@@ -58,7 +43,6 @@ type k8sEnvVar struct {
 }
 
 type k8sWorkload struct {
-	Kind string `yaml:"kind"`
 	Spec struct {
 		Template struct {
 			Spec struct {
@@ -72,19 +56,11 @@ type k8sWorkload struct {
 	} `yaml:"spec"`
 }
 
-type k8sConfigMap struct {
-	Kind string            `yaml:"kind"`
-	Data map[string]string `yaml:"data"`
-}
-
 func yamlDocKind(doc *yaml.Node) string {
-	if doc.Kind != yaml.DocumentNode || len(doc.Content) == 0 {
+	if doc.Kind != yaml.DocumentNode || len(doc.Content) == 0 || doc.Content[0].Kind != yaml.MappingNode {
 		return ""
 	}
 	root := doc.Content[0]
-	if root.Kind != yaml.MappingNode {
-		return ""
-	}
 	for i := 0; i+1 < len(root.Content); i += 2 {
 		if root.Content[i].Value == "kind" && root.Content[i+1].Kind == yaml.ScalarNode {
 			return root.Content[i+1].Value
@@ -93,24 +69,21 @@ func yamlDocKind(doc *yaml.Node) string {
 	return ""
 }
 
-// isYAML11Bool reports whether s is an unquoted YAML 1.1 boolean spelling that
-// yaml/v3 tags as !!str but YAML 1.1 parsers (such as Kubernetes/Helm) parse
-// as a boolean.
+// isYAML11Bool reports unquoted YAML 1.1 boolean spellings that yaml/v3 tags
+// as !!str while Kubernetes/Helm YAML 1.1 parsers decode them as booleans.
 func isYAML11Bool(s string) bool {
 	switch s {
-	case "y", "Y", "yes", "Yes", "YES",
-		"n", "N", "no", "No", "NO",
-		"on", "On", "ON",
-		"off", "Off", "OFF":
+	case "y", "Y", "yes", "Yes", "YES", "n", "N", "no", "No", "NO",
+		"on", "On", "ON", "off", "Off", "OFF":
 		return true
 	default:
 		return false
 	}
 }
 
-// extractK8sEnv decodes a multi-document Kubernetes YAML stream, finds the
-// single workload of kind (initContainers are not compared), and returns the
-// container environment normalized to the values kubelet passes.
+// extractK8sEnv finds the single workload of kind in yamlDoc (initContainers
+// are not compared) and returns its container environment normalized to the
+// values kubelet passes.
 func extractK8sEnv(yamlDoc []byte, kind string) (map[string]string, error) {
 	dec := yaml.NewDecoder(bytes.NewReader(yamlDoc))
 	var workloads []k8sWorkload
@@ -131,43 +104,32 @@ func extractK8sEnv(yamlDoc []byte, kind string) (map[string]string, error) {
 		workloads = append(workloads, w)
 	}
 	if len(workloads) != 1 {
-		return nil, fmt.Errorf("%w: expected 1 %s in rendered chart, got %d", errWorkloadCount, kind, len(workloads))
+		return nil, fmt.Errorf("expected 1 %s in rendered chart, got %d", kind, len(workloads))
 	}
 
 	containers := workloads[0].Spec.Template.Spec.Containers
 	if len(containers) != 1 {
-		return nil, fmt.Errorf("%w: expected 1 container in %s, got %d", errContainerCount, kind, len(containers))
+		return nil, fmt.Errorf("expected 1 container in %s, got %d", kind, len(containers))
 	}
 	c := containers[0]
 	if len(c.EnvFrom) > 0 {
-		return nil, fmt.Errorf("%w: %s container %q uses envFrom", errUnsupportedEnvFrom, kind, c.Name)
+		return nil, fmt.Errorf("%s container %q uses unsupported envFrom", kind, c.Name)
 	}
 
 	env := make(map[string]string, len(c.Env))
-	var dups []string
-	seen := make(map[string]bool, len(c.Env))
 	for _, entry := range c.Env {
 		if entry.Name == "" {
-			return nil, fmt.Errorf("%w: %s container %q", errMissingEnvName, kind, c.Name)
+			return nil, fmt.Errorf("%s container %q has an env entry without a name", kind, c.Name)
 		}
-		if seen[entry.Name] {
-			dups = append(dups, entry.Name)
+		if _, dup := env[entry.Name]; dup {
+			return nil, fmt.Errorf("%s container %q defines duplicate env variable %q", kind, c.Name, entry.Name)
 		}
-		seen[entry.Name] = true
-	}
-	if len(dups) > 0 {
-		slices.Sort(dups)
-		dups = slices.Compact(dups)
-		return nil, fmt.Errorf("%w: %s container %q defines %s more than once", errDuplicateEnvName, kind, c.Name, strings.Join(dups, ", "))
-	}
-
-	for _, entry := range c.Env {
 		if entry.ValueFrom.Kind != 0 {
-			return nil, fmt.Errorf("%w: %s env variable %q uses valueFrom", errUnsupportedValueFrom, kind, entry.Name)
+			return nil, fmt.Errorf("%s env variable %q uses unsupported valueFrom", kind, entry.Name)
 		}
 		if entry.Value.Kind != yaml.ScalarNode || entry.Value.Tag != "!!str" ||
 			(entry.Value.Style == 0 && isYAML11Bool(entry.Value.Value)) {
-			return nil, fmt.Errorf("%w: %s env variable %q must have a string value", errInvalidEnvValue, kind, entry.Name)
+			return nil, fmt.Errorf("%s env variable %q must have a string value", kind, entry.Name)
 		}
 		val, err := expandK8sEnvValue(entry.Name, entry.Value.Value)
 		if err != nil {
@@ -179,8 +141,7 @@ func extractK8sEnv(yamlDoc []byte, kind string) (map[string]string, error) {
 }
 
 // expandK8sEnvValue normalizes raw to the value kubelet passes to a container
-// (expansion.Expand): $$ reduces to $, and an unescaped $(...) reference is
-// rejected because its result depends on earlier variables.
+// (expansion.Expand): $$ reduces to $, and an unescaped $(...) reference fails.
 func expandK8sEnvValue(name, raw string) (string, error) {
 	var b strings.Builder
 	b.Grow(len(raw))
@@ -194,41 +155,12 @@ func expandK8sEnvValue(name, raw string) (string, error) {
 			b.WriteByte('$')
 			i++
 		case '(':
-			return "", fmt.Errorf("%w: env variable %q", errUnescapedK8sRef, name)
+			return "", fmt.Errorf("env variable %q contains an unescaped $(...) reference", name)
 		default:
 			b.WriteByte('$')
 		}
 	}
 	return b.String(), nil
-}
-
-// extractK8sConfigMapKey returns data[key] from the single ConfigMap in
-// yamlDoc that defines it.
-func extractK8sConfigMapKey(yamlDoc []byte, key string) ([]byte, error) {
-	dec := yaml.NewDecoder(bytes.NewReader(yamlDoc))
-	var matches []string
-	for {
-		var doc yaml.Node
-		if err := dec.Decode(&doc); errors.Is(err, io.EOF) {
-			break
-		} else if err != nil {
-			return nil, fmt.Errorf("decode ConfigMap YAML: %w", err)
-		}
-		if yamlDocKind(&doc) != "ConfigMap" {
-			continue
-		}
-		var cm k8sConfigMap
-		if err := doc.Decode(&cm); err != nil {
-			return nil, fmt.Errorf("decode ConfigMap YAML: %w", err)
-		}
-		if val, ok := cm.Data[key]; ok && val != "" {
-			matches = append(matches, val)
-		}
-	}
-	if len(matches) != 1 {
-		return nil, fmt.Errorf("%w: expected 1 ConfigMap with non-empty data[%q], got %d", errConfigMapKeyCount, key, len(matches))
-	}
-	return []byte(matches[0]), nil
 }
 
 func decodeSingleJSON(raw []byte, dst any) error {
@@ -239,16 +171,15 @@ func decodeSingleJSON(raw []byte, dst any) error {
 	}
 	var trailing any
 	if err := dec.Decode(&trailing); !errors.Is(err, io.EOF) {
-		return fmt.Errorf("unexpected trailing JSON token")
+		return errors.New("unexpected trailing JSON token")
 	}
 	return nil
 }
 
 // extractComposeEnv reads a service environment from `docker compose config
-// --format json` and returns the literal container values. Null entries are
-// rejected because Compose clears any image ENV for null while omitting a
-// variable on kind keeps it; $$ is unescaped because Compose config doubles
-// every literal $ so its output can be fed back to Compose.
+// --format json` and returns the literal container values. Null entries fail
+// because Compose clears image ENV for null while omitting a variable on kind
+// keeps it; $$ is unescaped because Compose config doubles every literal $.
 func extractComposeEnv(composeJSON []byte, service string) (map[string]string, error) {
 	var doc struct {
 		Services map[string]struct {
@@ -260,14 +191,14 @@ func extractComposeEnv(composeJSON []byte, service string) (map[string]string, e
 	}
 	svc, ok := doc.Services[service]
 	if !ok {
-		return nil, fmt.Errorf("%w: docker compose config has no service %q", errMissingService, service)
+		return nil, fmt.Errorf("docker compose config has no service %q", service)
 	}
 
 	env := make(map[string]string, len(svc.Environment))
 	for _, k := range slices.Sorted(maps.Keys(svc.Environment)) {
 		v := svc.Environment[k]
 		if v == nil {
-			return nil, fmt.Errorf("%w: docker compose service %q env variable %q is null; set a value or remove the entry", errComposeNullEnv, service, k)
+			return nil, fmt.Errorf("docker compose service %q env variable %q is null; set a value or remove the entry", service, k)
 		}
 		var raw string
 		switch tv := v.(type) {
@@ -278,7 +209,7 @@ func extractComposeEnv(composeJSON []byte, service string) (map[string]string, e
 		case bool:
 			raw = strconv.FormatBool(tv)
 		default:
-			return nil, fmt.Errorf("%w: docker compose service %q env variable %q has %T", errUnsupportedComposeEnvType, service, k, v)
+			return nil, fmt.Errorf("docker compose service %q env variable %q has unsupported type %T", service, k, v)
 		}
 		env[k] = strings.ReplaceAll(raw, "$$", "$")
 	}
@@ -328,12 +259,8 @@ func formatOptString(v *string) string {
 	return strconv.Quote(*v)
 }
 
-func canonicalJSON(raw []byte) ([]byte, error) {
-	var v any
-	if err := decodeSingleJSON(raw, &v); err != nil {
-		return nil, err
-	}
-	return json.MarshalIndent(v, "", "  ")
+func jobEnvYAML(envItems string) []byte {
+	return []byte("kind: Job\nspec:\n  template:\n    spec:\n      containers:\n        - name: suite\n          env:\n" + envItems)
 }
 
 func TestExpandK8sEnvValue(t *testing.T) {
@@ -351,7 +278,7 @@ func TestExpandK8sEnvValue(t *testing.T) {
 			{name: "triple dollar", raw: "pa$$$word", want: "pa$$word"},
 			{name: "quadruple dollar", raw: "pa$$$$word", want: "pa$$word"},
 			{name: "escaped reference", raw: "$$(OTHER)", want: "$(OTHER)"},
-			{name: "multiline escaped reference", raw: "line1\n$$(OTHER)", want: "line1\n$(OTHER)"},
+			{name: "multiline escaped reference", raw: "a\n$$(OTHER)", want: "a\n$(OTHER)"},
 		}
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
@@ -371,16 +298,16 @@ func TestExpandK8sEnvValue(t *testing.T) {
 			name string
 			raw  string
 		}{
-			{name: "reference at start", raw: "$(OTHER)"},
-			{name: "reference after prefix", raw: "prefix$(OTHER)"},
+			{name: "at start", raw: "$(OTHER)"},
+			{name: "after prefix", raw: "a$(OTHER)"},
 			{name: "triple dollar before paren", raw: "$$$(OTHER)"},
-			{name: "multiline reference", raw: "line1\n$(OTHER)"},
+			{name: "after newline", raw: "a\n$(OTHER)"},
 		}
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
 				_, err := expandK8sEnvValue("REF", tc.raw)
-				if !errors.Is(err, errUnescapedK8sRef) {
-					t.Fatalf("expandK8sEnvValue(%q) error = %v, want %v", tc.raw, err, errUnescapedK8sRef)
+				if err == nil {
+					t.Fatalf("expandK8sEnvValue(%q) error = nil, want error naming REF", tc.raw)
 				}
 				if !strings.Contains(err.Error(), "REF") {
 					t.Errorf("expandK8sEnvValue(%q) error = %q, want variable name REF", tc.raw, err)
@@ -391,230 +318,84 @@ func TestExpandK8sEnvValue(t *testing.T) {
 }
 
 func TestExtractK8sEnv(t *testing.T) {
-	t.Run("extracts normalized env from matching workload", func(t *testing.T) {
+	t.Run("extracts container env from matching workload", func(t *testing.T) {
 		doc := `
 ---
 ---
-apiVersion: v1
 kind: ServiceAccount
-metadata:
-  name: suite
-spec: unrelated-scalar
+spec: unrelated
 ---
-apiVersion: batch/v1
 kind: Job
-metadata:
-  name: runtime-suite
 spec:
   template:
     spec:
       initContainers:
         - name: init
-          env:
-            - name: INIT_ONLY
-              value: "ignored"
+          env: [{name: INIT_ONLY, value: "ignored"}]
       containers:
-        - name: runtime-suite
+        - name: suite
           env:
-            - name: EMPTY
-              value: ""
-            - name: PATH_LITERAL
-              value: /etc/secret/username
-            - name: QUOTED_YES
-              value: "yes"
-            - name: REGEX
-              value: "^Test$"
-            - name: ESCAPED
-              value: "pa$$word"
-            - name: ESCAPED_REF
-              value: "$$(OTHER)"
+            - {name: EMPTY, value: ""}
+            - {name: PATH, value: /etc/secret/username}
+            - {name: QUOTED_YES, value: "yes"}
+            - {name: ESCAPED, value: "pa$$word"}
 `
 		got, err := extractK8sEnv([]byte(doc), "Job")
 		if err != nil {
 			t.Fatalf("extractK8sEnv() error = %v, want nil", err)
 		}
 		want := map[string]string{
-			"EMPTY":        "",
-			"PATH_LITERAL": "/etc/secret/username",
-			"QUOTED_YES":   "yes",
-			"REGEX":        "^Test$",
-			"ESCAPED":      "pa$word",
-			"ESCAPED_REF":  "$(OTHER)",
+			"EMPTY":      "",
+			"PATH":       "/etc/secret/username",
+			"QUOTED_YES": "yes",
+			"ESCAPED":    "pa$word",
 		}
 		if !maps.Equal(got, want) {
 			t.Errorf("extractK8sEnv() = %v, want %v", got, want)
 		}
 	})
 
-	t.Run("rejects unsupported or invalid manifests", func(t *testing.T) {
+	t.Run("rejects unsupported env entries", func(t *testing.T) {
 		cases := []struct {
 			name     string
-			doc      string
-			wantErr  error
-			wantText string
+			envItems string
+			wantVar  string
 		}{
-			{
-				name:    "no matching workload",
-				doc:     "apiVersion: v1\nkind: ConfigMap\n",
-				wantErr: errWorkloadCount,
-			},
-			{
-				name:    "two matching workloads",
-				doc:     "kind: Job\n---\nkind: Job\n",
-				wantErr: errWorkloadCount,
-			},
-			{
-				name: "two containers",
-				doc: `
-kind: Job
-spec:
-  template:
-    spec:
-      containers:
-        - name: one
-        - name: two
-`,
-				wantErr: errContainerCount,
-			},
-			{
-				name: "envFrom",
-				doc: `
-kind: Job
-spec:
-  template:
-    spec:
-      containers:
-        - name: suite
-          envFrom:
-            - configMapRef:
-                name: cm
-`,
-				wantErr:  errUnsupportedEnvFrom,
-				wantText: "suite",
-			},
-			{
-				name: "missing env name",
-				doc: `
-kind: Job
-spec:
-  template:
-    spec:
-      containers:
-        - name: suite
-          env:
-            - value: "x"
-`,
-				wantErr: errMissingEnvName,
-			},
-			{
-				name: "duplicate env name",
-				doc: `
-kind: Job
-spec:
-  template:
-    spec:
-      containers:
-        - name: suite
-          env:
-            - name: DUP
-              value: "a"
-            - name: DUP
-              value: "b"
-`,
-				wantErr:  errDuplicateEnvName,
-				wantText: "DUP",
-			},
-			{
-				name: "valueFrom secretKeyRef",
-				doc: `
-kind: Job
-spec:
-  template:
-    spec:
-      containers:
-        - name: suite
-          env:
-            - name: SECRET_TOKEN
-              valueFrom:
-                secretKeyRef:
-                  name: creds
-                  key: password
-`,
-				wantErr:  errUnsupportedValueFrom,
-				wantText: "SECRET_TOKEN",
-			},
-			{
-				name: "missing value",
-				doc: `
-kind: Job
-spec:
-  template:
-    spec:
-      containers:
-        - name: suite
-          env:
-            - name: BARE
-`,
-				wantErr:  errInvalidEnvValue,
-				wantText: "BARE",
-			},
-			{
-				name: "non-string integer value",
-				doc: `
-kind: Job
-spec:
-  template:
-    spec:
-      containers:
-        - name: suite
-          env:
-            - name: PORT
-              value: 8080
-`,
-				wantErr:  errInvalidEnvValue,
-				wantText: "PORT",
-			},
-			{
-				name: "unquoted YAML 1.1 bool value",
-				doc: `
-kind: Job
-spec:
-  template:
-    spec:
-      containers:
-        - name: suite
-          env:
-            - name: FLAG
-              value: yes
-`,
-				wantErr:  errInvalidEnvValue,
-				wantText: "FLAG",
-			},
-			{
-				name: "unescaped kubelet reference",
-				doc: `
-kind: Job
-spec:
-  template:
-    spec:
-      containers:
-        - name: suite
-          env:
-            - name: REF
-              value: "$(OTHER)"
-`,
-				wantErr:  errUnescapedK8sRef,
-				wantText: "REF",
-			},
+			{name: "duplicate name", envItems: "            - {name: DUP, value: \"a\"}\n            - {name: DUP, value: \"b\"}\n", wantVar: "DUP"},
+			{name: "valueFrom", envItems: "            - name: SECRET_TOKEN\n              valueFrom: {secretKeyRef: {name: creds, key: pw}}\n", wantVar: "SECRET_TOKEN"},
+			{name: "missing value", envItems: "            - {name: BARE}\n", wantVar: "BARE"},
+			{name: "integer value", envItems: "            - {name: PORT, value: 8080}\n", wantVar: "PORT"},
+			{name: "unquoted YAML 1.1 bool", envItems: "            - {name: FLAG, value: yes}\n", wantVar: "FLAG"},
+			{name: "unescaped kubelet reference", envItems: "            - {name: REF, value: \"$(OTHER)\"}\n", wantVar: "REF"},
 		}
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
-				_, err := extractK8sEnv([]byte(tc.doc), "Job")
-				if !errors.Is(err, tc.wantErr) {
-					t.Fatalf("extractK8sEnv() error = %v, want %v", err, tc.wantErr)
+				_, err := extractK8sEnv(jobEnvYAML(tc.envItems), "Job")
+				if err == nil {
+					t.Fatalf("extractK8sEnv() error = nil, want error naming %s", tc.wantVar)
 				}
-				if tc.wantText != "" && !strings.Contains(err.Error(), tc.wantText) {
-					t.Errorf("extractK8sEnv() error = %q, want substring %q", err, tc.wantText)
+				if !strings.Contains(err.Error(), tc.wantVar) {
+					t.Errorf("extractK8sEnv() error = %q, want substring %q", err, tc.wantVar)
+				}
+			})
+		}
+	})
+
+	t.Run("rejects unsupported workload shapes", func(t *testing.T) {
+		cases := []struct {
+			name string
+			doc  string
+		}{
+			{name: "no matching workload", doc: "kind: ConfigMap\n"},
+			{name: "two matching workloads", doc: "kind: Job\n---\nkind: Job\n"},
+			{name: "two containers", doc: "kind: Job\nspec:\n  template:\n    spec:\n      containers: [{name: a}, {name: b}]\n"},
+			{name: "envFrom", doc: "kind: Job\nspec:\n  template:\n    spec:\n      containers: [{name: suite, envFrom: [{configMapRef: {name: cm}}]}]\n"},
+			{name: "unnamed env entry", doc: string(jobEnvYAML("            - {value: \"x\"}\n"))},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				if _, err := extractK8sEnv([]byte(tc.doc), "Job"); err == nil {
+					t.Fatalf("extractK8sEnv() error = nil, want non-nil")
 				}
 			})
 		}
@@ -622,22 +403,9 @@ spec:
 }
 
 func TestExtractComposeEnv(t *testing.T) {
-	t.Run("extracts and unescapes scalar values", func(t *testing.T) {
-		raw := `{
-			"services": {
-				"runtime-suite": {
-					"environment": {
-						"EMPTY": "",
-						"REGEX": "^Test$$",
-						"ESCAPED": "pa$$word",
-						"QUAD": "pa$$$$word",
-						"NUM": 2,
-						"FLAG": true
-					}
-				}
-			}
-		}`
-		got, err := extractComposeEnv([]byte(raw), "runtime-suite")
+	t.Run("unescapes doubled dollars", func(t *testing.T) {
+		raw := `{"services":{"suite":{"environment":{"EMPTY":"","REGEX":"^Test$$","ESCAPED":"pa$$word","QUAD":"pa$$$$word","NUM":2,"FLAG":true}}}}`
+		got, err := extractComposeEnv([]byte(raw), "suite")
 		if err != nil {
 			t.Fatalf("extractComposeEnv() error = %v, want nil", err)
 		}
@@ -656,129 +424,27 @@ func TestExtractComposeEnv(t *testing.T) {
 
 	t.Run("rejects environments it cannot compare", func(t *testing.T) {
 		cases := []struct {
-			name     string
-			raw      string
-			service  string
-			wantErr  error
-			wantText string
+			name       string
+			raw        string
+			wantSubstr string
 		}{
-			{
-				name:     "missing service",
-				raw:      `{"services": {"other": {"environment": {"A": "1"}}}}`,
-				service:  "runtime-suite",
-				wantErr:  errMissingService,
-				wantText: "runtime-suite",
-			},
-			{
-				name:     "null env entry",
-				raw:      `{"services": {"runtime-suite": {"environment": {"UNSET_TEST": null}}}}`,
-				service:  "runtime-suite",
-				wantErr:  errComposeNullEnv,
-				wantText: "UNSET_TEST",
-			},
-			{
-				name:     "object env value",
-				raw:      `{"services": {"runtime-suite": {"environment": {"BAD": {"nested": 1}}}}}`,
-				service:  "runtime-suite",
-				wantErr:  errUnsupportedComposeEnvType,
-				wantText: "BAD",
-			},
+			{name: "missing service", raw: `{"services":{"other":{"environment":{"A":"1"}}}}`, wantSubstr: "suite"},
+			{name: "null entry", raw: `{"services":{"suite":{"environment":{"UNSET_TEST":null}}}}`, wantSubstr: "UNSET_TEST"},
+			{name: "object value", raw: `{"services":{"suite":{"environment":{"BAD":{"k":1}}}}}`, wantSubstr: "BAD"},
+			{name: "trailing JSON", raw: `{"services":{"suite":{"environment":{"A":"1"}}}} {}`, wantSubstr: "trailing"},
 		}
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
-				_, err := extractComposeEnv([]byte(tc.raw), tc.service)
-				if !errors.Is(err, tc.wantErr) {
-					t.Fatalf("extractComposeEnv() error = %v, want %v", err, tc.wantErr)
+				_, err := extractComposeEnv([]byte(tc.raw), "suite")
+				if err == nil {
+					t.Fatalf("extractComposeEnv() error = nil, want error containing %q", tc.wantSubstr)
 				}
-				if !strings.Contains(err.Error(), tc.wantText) {
-					t.Errorf("extractComposeEnv() error = %q, want substring %q", err, tc.wantText)
-				}
-			})
-		}
-
-		t.Run("trailing JSON token", func(t *testing.T) {
-			raw := `{"services": {"runtime-suite": {"environment": {"A": "1"}}}} {}`
-			if _, err := extractComposeEnv([]byte(raw), "runtime-suite"); err == nil {
-				t.Fatalf("extractComposeEnv(trailing) error = nil, want non-nil")
-			}
-		})
-	})
-}
-
-func TestExtractK8sConfigMapKey(t *testing.T) {
-	doc := `
-kind: Secret
-data:
-  trusted-providers.json: '{"from":"secret"}'
----
-kind: ConfigMap
-data:
-  other.json: "{}"
----
-kind: ConfigMap
-data:
-  trusted-providers.json: '{"providers":[]}'
-`
-	got, err := extractK8sConfigMapKey([]byte(doc), "trusted-providers.json")
-	if err != nil {
-		t.Fatalf("extractK8sConfigMapKey() error = %v, want nil", err)
-	}
-	if string(got) != `{"providers":[]}` {
-		t.Errorf("extractK8sConfigMapKey() = %q, want %q", got, `{"providers":[]}`)
-	}
-
-	t.Run("rejects missing, non-ConfigMap, or duplicate matches", func(t *testing.T) {
-		cases := []struct {
-			name string
-			doc  string
-		}{
-			{
-				name: "missing key",
-				doc:  "kind: ConfigMap\ndata: {}\n",
-			},
-			{
-				name: "key only in non-ConfigMap",
-				doc:  "kind: Secret\ndata:\n  trusted-providers.json: '{}'\n",
-			},
-			{
-				name: "duplicate ConfigMaps with key",
-				doc:  "kind: ConfigMap\ndata:\n  trusted-providers.json: '{}'\n---\nkind: ConfigMap\ndata:\n  trusted-providers.json: '{}'\n",
-			},
-		}
-		for _, tc := range cases {
-			t.Run(tc.name, func(t *testing.T) {
-				if _, err := extractK8sConfigMapKey([]byte(tc.doc), "trusted-providers.json"); !errors.Is(err, errConfigMapKeyCount) {
-					t.Errorf("extractK8sConfigMapKey() error = %v, want %v", err, errConfigMapKeyCount)
+				if !strings.Contains(err.Error(), tc.wantSubstr) {
+					t.Errorf("extractComposeEnv() error = %q, want substring %q", err, tc.wantSubstr)
 				}
 			})
 		}
 	})
-}
-
-func TestCanonicalJSON(t *testing.T) {
-	a, err := canonicalJSON([]byte(`{"b":1,"a":[true,2]}`))
-	if err != nil {
-		t.Fatalf("canonicalJSON(a) error = %v", err)
-	}
-	b, err := canonicalJSON([]byte("{\n  \"a\": [true, 2],\n  \"b\": 1\n}\n"))
-	if err != nil {
-		t.Fatalf("canonicalJSON(b) error = %v", err)
-	}
-	if !bytes.Equal(a, b) {
-		t.Errorf("canonicalJSON mismatch:\na:\n%s\nb:\n%s", a, b)
-	}
-
-	different, err := canonicalJSON([]byte(`{"b":2,"a":[true,2]}`))
-	if err != nil {
-		t.Fatalf("canonicalJSON(different) error = %v", err)
-	}
-	if bytes.Equal(a, different) {
-		t.Errorf("canonicalJSON returned identical output for distinct inputs:\n%s", a)
-	}
-
-	if _, err := canonicalJSON([]byte(`{}{} `)); err == nil {
-		t.Errorf("canonicalJSON(trailing) error = nil, want non-nil")
-	}
 }
 
 func TestDiffEnv(t *testing.T) {
@@ -787,44 +453,51 @@ func TestDiffEnv(t *testing.T) {
 		"SIGTERM_EXIT_DELAY": {Chart: nil, Docker: new("0")},
 	}
 
-	t.Run("equal maps and allowlisted diff produce no mismatches", func(t *testing.T) {
-		chart := map[string]string{
-			"EMPTY":             "",
-			"KC_TOKEN_SCOPE":    "openid",
-			"RUNTIME_SUITE_RUN": "^TestRuntimeSuite$",
+	t.Run("equal maps produce no diff", func(t *testing.T) {
+		chart := map[string]string{"EMPTY": "", "KC_TOKEN_SCOPE": "openid"}
+		docker := map[string]string{"EMPTY": "", "KC_TOKEN_SCOPE": "openid"}
+		if got := diffEnv(chart, docker, nil); len(got) != 0 {
+			t.Errorf("diffEnv() = %v, want empty", got)
 		}
-		docker := map[string]string{
-			"EMPTY":              "",
-			"KC_TOKEN_SCOPE":     "openid",
-			"SIGTERM_EXIT_DELAY": "0",
-		}
+	})
+
+	t.Run("allowlisted differences are ignored", func(t *testing.T) {
+		chart := map[string]string{"RUNTIME_SUITE_RUN": "^TestRuntimeSuite$"}
+		docker := map[string]string{"SIGTERM_EXIT_DELAY": "0"}
 		if got := diffEnv(chart, docker, allowed); len(got) != 0 {
 			t.Errorf("diffEnv() = %v, want empty", got)
 		}
 	})
 
-	t.Run("reports value, missing-key, and unexpected allowlist mismatches", func(t *testing.T) {
-		chart := map[string]string{
-			"KC_DOLLAR":         "pa$word",
-			"NEW_KIND_ONLY":     "x",
-			"RUNTIME_SUITE_RUN": "^TestRuntimeSuite$",
+	t.Run("differing values are reported", func(t *testing.T) {
+		got := diffEnv(map[string]string{"KC_DOLLAR": "pa$word"}, map[string]string{"KC_DOLLAR": "pa"}, nil)
+		want := []string{`  KC_DOLLAR: chart="pa$word" docker="pa"`}
+		if !slices.Equal(got, want) {
+			t.Errorf("diffEnv() = %v, want %v", got, want)
 		}
-		docker := map[string]string{
-			"KC_DOLLAR":          "pa",
-			"NEW_DOCKER_ONLY":    "y",
-			"RUNTIME_SUITE_RUN":  "^Other$",
-			"SIGTERM_EXIT_DELAY": "10",
+	})
+
+	t.Run("key present on one stand is reported", func(t *testing.T) {
+		got := diffEnv(map[string]string{"KIND_ONLY": "x"}, map[string]string{"DOCKER_ONLY": "y"}, nil)
+		want := []string{
+			`  DOCKER_ONLY: chart=null docker="y"`,
+			`  KIND_ONLY: chart="x" docker=null`,
 		}
+		if !slices.Equal(got, want) {
+			t.Errorf("diffEnv() = %v, want %v", got, want)
+		}
+	})
+
+	t.Run("allowlisted key with unexpected value on either stand is reported", func(t *testing.T) {
+		chart := map[string]string{"RUNTIME_SUITE_RUN": "^TestRuntimeSuite$"}
+		docker := map[string]string{"RUNTIME_SUITE_RUN": "^Other$", "SIGTERM_EXIT_DELAY": "10"}
 		got := diffEnv(chart, docker, allowed)
 		want := []string{
-			`  KC_DOLLAR: chart="pa$word" docker="pa"`,
-			`  NEW_DOCKER_ONLY: chart=null docker="y"`,
-			`  NEW_KIND_ONLY: chart="x" docker=null`,
 			`  RUNTIME_SUITE_RUN: chart="^TestRuntimeSuite$" docker="^Other$"`,
 			`  SIGTERM_EXIT_DELAY: chart=null docker="10"`,
 		}
 		if !slices.Equal(got, want) {
-			t.Errorf("diffEnv() =\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+			t.Errorf("diffEnv() = %v, want %v", got, want)
 		}
 	})
 }

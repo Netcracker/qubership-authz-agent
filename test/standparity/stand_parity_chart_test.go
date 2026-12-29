@@ -18,11 +18,17 @@ package standparity
 
 import (
 	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"go.yaml.in/yaml/v3"
 )
 
 // TestDockerStandParity compares the authz-agent and runtime-suite
@@ -143,6 +149,43 @@ func assertEnvParity(t *testing.T, label, kindSources, dockerSources string, cha
 		t.Errorf("%s environment differs between kind (%s) and Docker (%s):\n%s",
 			label, kindSources, dockerSources, strings.Join(diffs, "\n"))
 	}
+}
+
+func extractK8sConfigMapKey(yamlDoc []byte, key string) ([]byte, error) {
+	dec := yaml.NewDecoder(bytes.NewReader(yamlDoc))
+	var matches []string
+	for {
+		var doc yaml.Node
+		if err := dec.Decode(&doc); errors.Is(err, io.EOF) {
+			break
+		} else if err != nil {
+			return nil, fmt.Errorf("decode ConfigMap YAML: %w", err)
+		}
+		if yamlDocKind(&doc) != "ConfigMap" {
+			continue
+		}
+		var cm struct {
+			Data map[string]string `yaml:"data"`
+		}
+		if err := doc.Decode(&cm); err != nil {
+			return nil, fmt.Errorf("decode ConfigMap YAML: %w", err)
+		}
+		if val, ok := cm.Data[key]; ok && val != "" {
+			matches = append(matches, val)
+		}
+	}
+	if len(matches) != 1 {
+		return nil, fmt.Errorf("expected 1 ConfigMap with non-empty data[%q], got %d", key, len(matches))
+	}
+	return []byte(matches[0]), nil
+}
+
+func canonicalJSON(raw []byte) ([]byte, error) {
+	var v any
+	if err := decodeSingleJSON(raw, &v); err != nil {
+		return nil, err
+	}
+	return json.MarshalIndent(v, "", "  ")
 }
 
 func runCommand(t *testing.T, dir, name string, args ...string) []byte {
