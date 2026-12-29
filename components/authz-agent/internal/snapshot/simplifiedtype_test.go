@@ -17,6 +17,7 @@ package snapshot
 import (
 	"fmt"
 	"net/http"
+	"strings"
 	"testing"
 
 	"authz-agent/internal/jsonvalue"
@@ -43,7 +44,7 @@ func loadSet(t *testing.T, r *Registry, pips, set string) {
 const targetDoc = "resourceType == 'doc'"
 
 // The type SIMPLIFIED of a set changes no decision, reason, filter, or call of
-// a PIP (ADR-0100 R17).
+// a PIP (ADR-0102 R5).
 func TestTheTypeOfASetDoesNotDecideItsAnswers(t *testing.T) {
 	good, goodCalls := pipServer(t, http.StatusOK, `["x"]`)
 	failed, failedCalls := pipServer(t, http.StatusInternalServerError, `no`)
@@ -164,6 +165,40 @@ func TestASimplifiedPolicyMatchesARoleAsContainsAnyDoes(t *testing.T) {
 
 			if got := decide(t, r, req)[0].Allowed; got != tc.want {
 				t.Errorf("check with roles %s and the target %s: allowed = %v, want %v", tc.roles, tc.target, got, tc.want)
+			}
+		})
+	}
+}
+
+// Legacy leaves such a set out of a bulk check and counts it on the other
+// routes; the agent counts it on all of them (ADR-0102 R5).
+func TestANestedDraftSetCountsOnEveryRouteWhateverTheTypeOfItsSet(t *testing.T) {
+	for _, typ := range []string{"SIMPLIFIED", "DEFAULT"} {
+		t.Run(typ, func(t *testing.T) {
+			r := pipRegistry(t)
+			loadSet(t, r, ``, `{"tenantId": "a", "policySetId": "s-a", "type": "`+typ+`", "status": "ACTIVE",
+				"target": "`+targetDoc+`", "combiningAlgorithm": "DENY_UNLESS_PERMIT", "policySets": [
+					{"policySetId": "n", "type": "`+typ+`", "status": "DRAFT", "target": "operation == 'read'",
+						"combiningAlgorithm": "DENY_UNLESS_PERMIT", "policies": [
+							{"policyId": "p", "combiningAlgorithm": "DENY_UNLESS_PERMIT", "rules": [{"ruleId": "r", "effect": "ALLOW"}]}]}]}`)
+
+			for op, want := range map[string]struct {
+				allowed bool
+				filter  string
+			}{"read": {true, "ALLOW"}, "write": {false, "DENY"}} {
+				req := readDoc(t, "a", "y", 1)
+				req.Entries[0].Ops = []*regogen.Key{regogen.NewKey(op)}
+				if got := decide(t, r, req)[0].Allowed; got != want.allowed {
+					t.Errorf("check of %s: allowed = %v, want %v", op, got, want.allowed)
+				}
+				if got := filterOfClaims(t, r, req.Claims, "a", op); !strings.Contains(got, `"calculationResult":"`+want.filter+`"`) {
+					t.Errorf("filter of %s = %s, want calculationResult %s", op, got, want.filter)
+				}
+			}
+			bulk := readDoc(t, "a", "y", 2)
+			bulk.Entries[1].Ops = []*regogen.Key{regogen.NewKey("write")}
+			if got := decide(t, r, bulk); !got[0].Allowed || got[1].Allowed {
+				t.Errorf("bulk of read and write = %+v, want the first allowed and the second denied", got)
 			}
 		})
 	}
