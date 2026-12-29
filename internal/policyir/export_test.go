@@ -508,6 +508,44 @@ func TestFromRegularIsolatesAPIPNameDeclaredMoreThanOnce(t *testing.T) {
 	}
 }
 
+func TestFromRegularReadsThePIPDeclaredAfterARepeatedName(t *testing.T) {
+	t.Parallel()
+
+	e := fromRegular(t, `[]`, `[
+		{"name": "subject.x", "pipType": "TOKEN", "claim": "c", "tenantId": "t"},
+		{"name": "subject.x", "pipType": "TOKEN", "claim": "c", "tenantId": "t"},
+		{"name": "subject.y", "pipType": "TOKEN", "claim": "d", "tenantId": "t"}]`)
+
+	want := `pip "subject.x" type=TOKEN claim="c"` + "\n" + `pip "subject.y" type=TOKEN claim="d"` + "\n"
+	if got := tree(t, e, "t").Dump(); got != want {
+		t.Errorf("Dump() =\n%s\nwant\n%s", got, want)
+	}
+}
+
+func TestFromRegularReadsThePIPsOfATenantAfterDeclarationsItCannotUse(t *testing.T) {
+	t.Parallel()
+
+	e, err := FromRegular([]byte(`{"policySets": []}`), []byte(`{"pips": [
+		{"name": "subject.none", "pipType": "TOKEN", "claim": "c"},
+		{"name": "subject.first", "pipType": "FOO", "tenantId": "bad"},
+		{"name": "subject.second", "pipType": "BAR", "tenantId": "bad"},
+		{"name": "subject.x", "pipType": "TOKEN", "claim": "c", "tenantId": "t"}]}`))
+	if err != nil {
+		t.Fatalf("FromRegular: %v", err)
+	}
+
+	if len(e.Orphans) != 1 || e.Orphans[0].ID != "subject.none" {
+		t.Errorf("Orphans = %v, want subject.none alone", e.Orphans)
+	}
+	if err := e.Failed["bad"]; err == nil || !strings.Contains(err.Error(), "subject.first") {
+		t.Errorf("Failed[bad] = %v, want the error of the first declaration, subject.first", err)
+	}
+	want := `pip "subject.x" type=TOKEN claim="c"` + "\n"
+	if got := e.Trees["t"]; got == nil || got.Dump() != want {
+		t.Errorf("Trees[t] = %v, want the tree\n%s(failed: %v)", got, want, e.Failed)
+	}
+}
+
 func TestFromRegularReadsOnceAPIPNameDeclaredMoreThanOnceIdentically(t *testing.T) {
 	t.Parallel()
 
