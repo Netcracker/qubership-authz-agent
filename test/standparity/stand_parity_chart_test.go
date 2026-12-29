@@ -26,6 +26,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"go.yaml.in/yaml/v3"
@@ -41,35 +42,23 @@ import (
 // cache does not see changes to them: run with -count=1, as the CI chart job
 // does on both Helm 3 and Helm 4.
 func TestDockerStandParity(t *testing.T) {
-	for _, tool := range []string{"helm", "docker"} {
-		if _, err := exec.LookPath(tool); err != nil {
-			t.Fatalf("this test runs %s: %v", tool, err)
-		}
-	}
-
 	root := filepath.Join("..", "..")
 
-	agentYAML := runCommand(t, root, "helm", "template", "authz-agent", "helm-templates/authz-agent",
+	agentRender := cachedCommand(root, "helm", "template", "authz-agent", "helm-templates/authz-agent",
 		"-f", "helm-templates/authz-agent/resource-profiles/dev.yaml",
 		"-f", "test/k8s/values.yaml",
 	)
 
-	// idp.enabled=false avoids requiring the generated Keycloak realm files
-	// from `make test-stand-files` when rendering templates/suite.yaml alone.
-	suiteYAML := runCommand(t, root, "helm", "template", "authz-test-stand", "helm-templates/authz-test-stand",
-		"-f", "test/k8s/test-stand-values.yaml",
-		"--set-file", "suite.envFile=test/runtime-suite.env",
-		"--set", "idp.enabled=false",
-		"--show-only", "templates/suite.yaml",
-	)
-
-	composeJSON := runCommand(t, root, "docker", "compose", "--profile", "suite",
+	// Match DOCKER_E2E in Makefile (-p authz-docker-e2e) so COMPOSE_PROJECT_NAME
+	// resolves identically to `make docker-e2e-suite`.
+	composeRender := cachedCommand(root, "docker", "compose", "-p", "authz-docker-e2e", "--profile", "suite",
 		"-f", "deploy/docker/compose.yaml",
 		"-f", "test/docker/compose.yaml",
 		"config", "--format", "json",
 	)
 
 	t.Run("trusted-providers.json", func(t *testing.T) {
+		agentYAML := agentRender(t)
 		chartRaw, err := extractK8sConfigMapKey(agentYAML, "trusted-providers.json")
 		if err != nil {
 			t.Fatalf("extract chart trusted-providers.json: %v", err)
@@ -92,6 +81,8 @@ func TestDockerStandParity(t *testing.T) {
 	})
 
 	t.Run("authz-agent env", func(t *testing.T) {
+		agentYAML := agentRender(t)
+		composeJSON := composeRender(t)
 		chartEnv, err := extractK8sEnv(agentYAML, "Deployment")
 		if err != nil {
 			t.Fatalf("extract kind authz-agent env: %v", err)
@@ -114,6 +105,15 @@ func TestDockerStandParity(t *testing.T) {
 	})
 
 	t.Run("runtime-suite env", func(t *testing.T) {
+		// idp.enabled=false avoids requiring the generated Keycloak realm files
+		// from `make test-stand-files` when rendering templates/suite.yaml alone.
+		suiteYAML := runCommand(t, root, "helm", "template", "authz-test-stand", "helm-templates/authz-test-stand",
+			"-f", "test/k8s/test-stand-values.yaml",
+			"--set-file", "suite.envFile=test/runtime-suite.env",
+			"--set", "idp.enabled=false",
+			"--show-only", "templates/suite.yaml",
+		)
+		composeJSON := composeRender(t)
 		chartEnv, err := extractK8sEnv(suiteYAML, "Job")
 		if err != nil {
 			t.Fatalf("extract kind runtime-suite env: %v", err)
@@ -188,15 +188,48 @@ func canonicalJSON(raw []byte) ([]byte, error) {
 	return json.MarshalIndent(v, "", "  ")
 }
 
+func cachedCommand(dir, name string, args ...string) func(t *testing.T) []byte {
+	var (
+		once   sync.Once
+		out    []byte
+		stderr string
+		err    error
+	)
+	return func(t *testing.T) []byte {
+		t.Helper()
+		once.Do(func() {
+			out, stderr, err = execCommand(dir, name, args...)
+		})
+		if err != nil {
+			t.Fatalf("%s %s failed: %v\n%s", name, strings.Join(args, " "), err, stderr)
+		}
+		if stderr != "" {
+			t.Log(stderr)
+		}
+		return out
+	}
+}
+
 func runCommand(t *testing.T, dir, name string, args ...string) []byte {
 	t.Helper()
+	out, stderr, err := execCommand(dir, name, args...)
+	if err != nil {
+		t.Fatalf("%s %s failed: %v\n%s", name, strings.Join(args, " "), err, stderr)
+	}
+	if stderr != "" {
+		t.Log(stderr)
+	}
+	return out
+}
+
+func execCommand(dir, name string, args ...string) ([]byte, string, error) {
+	if _, err := exec.LookPath(name); err != nil {
+		return nil, "", fmt.Errorf("this test runs %s: %w", name, err)
+	}
 	var stderr bytes.Buffer
 	cmd := exec.Command(name, args...)
 	cmd.Dir = dir
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
-	if err != nil {
-		t.Fatalf("%s %s failed: %v\n%s", name, strings.Join(args, " "), err, strings.TrimSpace(stderr.String()))
-	}
-	return out
+	return out, strings.TrimSpace(stderr.String()), err
 }

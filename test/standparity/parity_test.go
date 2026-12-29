@@ -141,8 +141,11 @@ func extractK8sEnv(yamlDoc []byte, kind string) (map[string]string, error) {
 }
 
 // expandK8sEnvValue normalizes raw to the value kubelet passes to a container
-// (expansion.Expand): $$ reduces to $, and an unescaped $(...) reference fails.
+// (expansion.Expand): $$ reduces to $, and an unclosed $( stays literal. The
+// parity check rejects a complete unescaped $(...) reference because it lacks
+// the values kubelet uses to expand it.
 func expandK8sEnvValue(name, raw string) (string, error) {
+	lastClose := strings.LastIndexByte(raw, ')')
 	var b strings.Builder
 	b.Grow(len(raw))
 	for i := 0; i < len(raw); i++ {
@@ -155,7 +158,10 @@ func expandK8sEnvValue(name, raw string) (string, error) {
 			b.WriteByte('$')
 			i++
 		case '(':
-			return "", fmt.Errorf("env variable %q contains an unescaped $(...) reference", name)
+			if lastClose > i+1 {
+				return "", fmt.Errorf("env variable %q contains an unescaped $(...) reference", name)
+			}
+			b.WriteByte('$')
 		default:
 			b.WriteByte('$')
 		}
@@ -279,6 +285,10 @@ func TestExpandK8sEnvValue(t *testing.T) {
 			{name: "quadruple dollar", raw: "pa$$$$word", want: "pa$$word"},
 			{name: "escaped reference", raw: "$$(OTHER)", want: "$(OTHER)"},
 			{name: "multiline escaped reference", raw: "a\n$$(OTHER)", want: "a\n$(OTHER)"},
+			{name: "unclosed opener", raw: "$(", want: "$("},
+			{name: "unclosed opener with suffix", raw: "a$(abc", want: "a$(abc"},
+			{name: "repeated unclosed openers with doubled dollar", raw: "$(a$(b$$", want: "$(a$(b$"},
+			{name: "closing paren before opener", raw: ")a$(b", want: ")a$(b"},
 		}
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
@@ -478,9 +488,13 @@ func TestDiffEnv(t *testing.T) {
 	})
 
 	t.Run("key present on one stand is reported", func(t *testing.T) {
-		got := diffEnv(map[string]string{"KIND_ONLY": "x"}, map[string]string{"DOCKER_ONLY": "y"}, nil)
+		chart := map[string]string{"KIND_EMPTY": "", "KIND_ONLY": "x"}
+		docker := map[string]string{"DOCKER_EMPTY": "", "DOCKER_ONLY": "y"}
+		got := diffEnv(chart, docker, nil)
 		want := []string{
+			`  DOCKER_EMPTY: chart=null docker=""`,
 			`  DOCKER_ONLY: chart=null docker="y"`,
+			`  KIND_EMPTY: chart="" docker=null`,
 			`  KIND_ONLY: chart="x" docker=null`,
 		}
 		if !slices.Equal(got, want) {
@@ -488,7 +502,20 @@ func TestDiffEnv(t *testing.T) {
 		}
 	})
 
-	t.Run("allowlisted key with unexpected value on either stand is reported", func(t *testing.T) {
+	t.Run("unexpected chart values are reported when Docker matches the allowlist", func(t *testing.T) {
+		chart := map[string]string{"RUNTIME_SUITE_RUN": "^Other$", "SIGTERM_EXIT_DELAY": "10"}
+		docker := map[string]string{"SIGTERM_EXIT_DELAY": "0"}
+		got := diffEnv(chart, docker, allowed)
+		want := []string{
+			`  RUNTIME_SUITE_RUN: chart="^Other$" docker=null`,
+			`  SIGTERM_EXIT_DELAY: chart="10" docker="0"`,
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("diffEnv() = %v, want %v", got, want)
+		}
+	})
+
+	t.Run("allowlisted key with unexpected value on Docker is reported", func(t *testing.T) {
 		chart := map[string]string{"RUNTIME_SUITE_RUN": "^TestRuntimeSuite$"}
 		docker := map[string]string{"RUNTIME_SUITE_RUN": "^Other$", "SIGTERM_EXIT_DELAY": "10"}
 		got := diffEnv(chart, docker, allowed)
