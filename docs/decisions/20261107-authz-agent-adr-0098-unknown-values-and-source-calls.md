@@ -103,23 +103,19 @@ it, answer 200, and read each value from its source at most once per request and
 
      - `IS EMPTY` or `IS NOT EMPTY` over a PIP body `null`, or over the `subject.roles` of a subject without roles;
      - a comparison in a row of the table, where the exception of the row does not hold. A negated operator fails where
-       the operator itself does. An attribute is one of the resource. A **null attribute** is an attribute of the
-       resource, or `subject.serviceAccount`, that is `null`. A **list with `null`** is a list with a `null` element,
-       alone or beside other elements, and **no roles** are the `subject.roles` of a subject without roles:
+       the operator itself does. A **null attribute** is an attribute of the resource, or `subject.serviceAccount`, that
+       is `null`, and **no roles** are the `subject.roles` of a subject without roles. A list with a `null` element is
+       an ordinary list that is not empty (ADR-0083 R19):
 
        | Operator | Failing operand | Exception: the other operand is |
        | --- | --- | --- |
        | `CONTAINS` | on the left, a null attribute | a null attribute |
-       | `CONTAINS` | on the left, an attribute that is a list with `null` | a null attribute, a PIP body `null`, no roles, or two or more values that do not come from the resource |
        | `CONTAINS ANY` | on the left, a null attribute | a null attribute |
-       | `CONTAINS ANY` | on the left, an attribute that is a list with `null` | a null attribute, an empty list, or a list with `null` |
        | `CONTAINS ANY` | on the right, a PIP body `null` or no roles | `null`, no roles, or an empty list |
-       | `IN` | on the right, a null attribute, or an attribute that is a list with `null` | `null`, no roles, or an empty list |
+       | `IN` | on the right, a null attribute | `null`, no roles, or an empty list |
 
        A comparison that two rows describe fails where either row makes it fail. Under an exception the comparison is
-       false and the negated one is true, with two differences. `CONTAINS ANY` over two lists with `null` compares their
-       other elements. Beside two or more values, such as the `subject.roles` of a subject with two roles,
-       `NOT CONTAINS` is false too;
+       false and the negated one is true;
      - a comparison whose result ADR-0083 R11 or ADR-0098 R21 makes a failed value.
 
      The list is closed. A number or a boolean that a PIP returned does not by itself make the result such a value,
@@ -185,12 +181,11 @@ it, answer 200, and read each value from its source at most once per request and
   2. in `check/filter`, the answer as a whole, which is `DENY`, also where an attribute of the resource leaves the
      condition unknown too: `subject.x == 'v' OR resource.a == 'y'` with a failed `subject.x` gives `DENY`. A comparison
      of an attribute of the resource is unknown through a failed value in `check/filter` where its result is a failed
-     value for some value of the attribute other than `null` and a list with a `null` element, also where the comparison
-     is false on a row without the attribute: `resource.a CONTAINS ANY subject.roles` for a subject without roles gives
-     `DENY`. A comparison whose result is a failed value only where the attribute is `null` or a list with a `null`
-     element, such as `resource.tags CONTAINS 'public'` (item 8 of the unknown values), is unknown through the attribute
-     alone and gives no such denial, so the filter can admit a row that `check/resource` denies, as the filter of legacy
-     does.
+     value for some value of the attribute other than `null`, also where the comparison is false on a row without the
+     attribute: `resource.a CONTAINS ANY subject.roles` for a subject without roles gives `DENY`. A comparison whose
+     result is a failed value only where the attribute is `null`, such as `resource.tags CONTAINS 'public'` (item 8 of
+     the unknown values), is unknown through the attribute alone and gives no such denial, so the filter can admit a row
+     that `check/resource` denies, as the filter of legacy does.
 - **R4** (`translate`). A resource, or an answer of `check/filter`, denied under ADR-0098 R2 because of an unknown
   value, under ADR-0098 R11, under ADR-0098 R23, or under ADR-0099 R10 because a target is an unknown target through a
   failed value, gets the denial reason `PIP resolution failed`, with the names of the sources that failed, of the PIPs
@@ -203,8 +198,8 @@ it, answer 200, and read each value from its source at most once per request and
   more under ADR-0097 R5:
   1. a condition whose value R1 settles without the failed value, such as `subject.x == 'v' OR resource.a == 'y'` with a
      failed `subject.x` and `a` equal to `y`, allows where legacy stops at the failed operand and denies (R11). A rule,
-     a policy, or a policy set whose target holds without the failed value can apply in the same way, where legacy
-     denies (`ax77-75-v17-in-000`);
+     a policy, or a policy set whose target holds without the failed value can apply in the same way, where legacy does
+     not apply it;
   2. a request that legacy answers with 400, 404, or 500 because the User Management lookup failed or its URL does not
      parse (R24), or with 500 because the permission scope service failed, because the request reaches an `iterate` over
      the permission scope and the policy data declares no PIP for it (`r28reach-scope-no-pip-permit-unless-deny`) or its
@@ -528,22 +523,16 @@ on that decision.
 Legacy drops the decision of the resource at some comparisons, such as `IS EMPTY` over a PIP body `null`, as it does for
 a failed PIP, although the source answered normally. Reading such a comparison as `false` would make a DENY rule over it
 inapplicable and open access that legacy denies, so the owner decided on 2026-11-10 that its result is a failed value
-(item 8), and R11 denies through it. The goldens record that legacy fails at an attribute that is `null`
+(item 8), and R11 denies through it. On 2026-12-29 the owner limited this to an operand that is `null` as a whole, and
+ADR-0083 R19 decides a `null` element of a list. The goldens record that legacy fails at an attribute that is `null`
 (`o44-cell-null-contains-c0-deny`, `o44-cell-null-contains-any-c0-deny`, `q15-null-on-the-right-of-in-in-a-deny-rule`)
-or `[null]` (`q19-null-element-in-an-attribute-list-in-a-deny-rule`, `v17-in-000`, `v17-contains-002`,
-`v17-contains-any-003`), also beside another `[null]` under `CONTAINS` and `IN` but not under `CONTAINS ANY`
-(`v16-contains-053`, `v16-not-in-001`, `v16-not-contains-any-005`), and at a PIP body `null` on the right of
-`CONTAINS ANY` (`q15-null-body-on-the-right-of-contains-any-in-a-deny-rule`). An attribute `null` on both sides fails
-under none of the operators (`v17-contains-002`, `v17-contains-any-003`, `v17-in-000`), and neither does a
-`subject.serviceAccount` that is `null` on the right of `CONTAINS` or on the left of `IN`
-(`p15-contains-res-path-subj-serviceaccount`, `p15-not-contains-res-path-subj-serviceaccount`,
-`p15-in-subj-serviceaccount-res-path`). Every other answer of the table is an inference, such as the failure at a list
-with a `null` beside other elements, the failure with no roles on the right, and the failure under `CONTAINS` of an
-attribute with a `null` element beside an empty list, where the golden has a PIP list `[null]` (`g16-contains-049`). No
-golden can record some of them, because the grammar of legacy refuses the condition: `subject.serviceAccount` on the
-left of `CONTAINS` and `CONTAINS ANY` and on the right of `IN` and `CONTAINS ANY`, and `subject.roles` on the right of
-`CONTAINS`. Under `IS NOT SUBSET` legacy compares a list `[null]` as any other (`v16-is-not-subset-003`). By inference
-it does so under `IS SUBSET` and for a list with other elements too, so these operators are not in the list.
+and at a PIP body `null` on the right of `CONTAINS ANY` (`q15-null-body-on-the-right-of-contains-any-in-a-deny-rule`).
+An attribute `null` on both sides fails under none of the operators (`v17-contains-002`, `v17-contains-any-003`,
+`v17-in-000`), and neither does a `subject.serviceAccount` that is `null` on the right of `CONTAINS` beside such an
+attribute (`p15-not-contains-res-path-subj-serviceaccount`). Every other answer of the table is an inference, such as
+the failure with no roles on the right. So is the failure at a `subject.serviceAccount` that is `null` on the left of
+`CONTAINS` and `CONTAINS ANY` and on the right of `IN`: the grammar of legacy accepts no such condition, and the agent
+reads the operand as an attribute of the resource.
 
 Legacy throws on a read of the permission scope before any `iterate` has loaded it, and in a target the exception makes
 the node not applicable, as the golden `r14-scope-outside-iterate-in-a-rule-target-deny` and its neighbors record.
@@ -732,9 +721,6 @@ Negative:
   without a condition on roles allows it, while the same request without `obligations=true` is decided by the policies
   (`r36gaps-ra-no-roles`). A Kubernetes token has no claim `realm_access.roles`, so its subject is denied in every such
   request (R3).
-- A resource whose attribute is a list with a `null` element is denied under `CONTAINS` also where the list holds the
-  element that the condition looks for, such as `["v", null]` under `resource.tags CONTAINS 'v'` (item 8 of the unknown
-  values, R11).
 - A resource that one rule allows is denied when the condition of another applicable rule depends on a failed source
   (R11), as in legacy under `PERMIT_UNLESS_DENY` and `DENY_OVERRIDES`. At `MATCH` and `NOT MATCH` over a failed PIP
   legacy ends only the rule, so a deny list such as `subject.segment MATCH blocked*` denies every resource during an

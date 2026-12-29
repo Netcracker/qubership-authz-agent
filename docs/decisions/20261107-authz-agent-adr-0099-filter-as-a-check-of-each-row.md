@@ -219,11 +219,13 @@ predicate of each rule as its condition on the row, and narrow that set where a 
   substitute, are those legacy writes under ADR-0097 R7; `${subject.id}`, for one, is written without quotes. The agent
   substitutes only the placeholders that the template of the rule holds, and each of them once: a placeholder inside a
   substituted value stays in the text as the source returned it, where legacy substitutes it again. `$${name}` in a
-  template is written as the text `${name}`. In `customPredicate` the agent returns `predicate` as the template states
-  it and puts each value only into `params`. For a request with a `userId`, a placeholder such as `${subject.id}` or
-  `${subject.name}` takes the value that a condition reads in the decision for the user that the `userId` names, where
-  legacy writes the value of the requester (`ob75-filter-placeholders`, request `filter-as-a-user`). R8 names the
-  departures of this rule that allow more.
+  template is written as the text `${name}`. The agent leaves every `null` element (ADR-0083 R19) out of a list that it
+  substitutes, in `params` of a `customPredicate` too, and writes a list without other elements as it writes an empty
+  list. In `customPredicate` the agent returns `predicate` as the template states it and puts each value only into
+  `params`. For a request with a `userId`, a placeholder such as `${subject.id}` or `${subject.name}` takes the value
+  that a condition reads in the decision for the user that the `userId` names, where legacy writes the value of the
+  requester (`ob75-filter-placeholders`, request `filter-as-a-user`). R8 names the departures of this rule that allow
+  more.
 - **R14** (`translate`). The agent writes no text that it derives from the condition or the target of a rule, or from
   the target of a policy or a set above it.
 - **R15** (`snapshot`). When a load brings a DENY rule that can empty the list, and the previous snapshot of the tenant
@@ -280,7 +282,10 @@ predicate of each rule as its condition on the row, and narrow that set where a 
      `owner==${subject.id}` admits the rows of the user, where legacy admits those of the requester;
   7. a subject without a `subject.id`, such as that of an M2M token without the claim `client_id`, gets the rows that
      the policies allow (R1), where legacy answers `DENY` as soon as a rule contributes a predicate, also one without a
-     placeholder (`ax76-158-r30open-replace-without-effect-with-predicate`, request `filter-before`).
+     placeholder (`ax76-158-r30open-replace-without-effect-with-predicate`, request `filter-before`);
+  8. a `null` element left out of a substituted list (R13), where legacy is inferred to write a text for it: with
+     `["v", null]`, the predicate `a NOT IN (${subject.p})` admits a row whose `a` is that text, and
+     `a IN (${subject.p})` in a DENY rule does not subtract it.
 
 ### Justification
 
@@ -324,6 +329,10 @@ the filter then admits. Either can admit a row that legacy does not admit (R8).
 A request with a `userId` asks which rows that user may see. A predicate with the values of the requester would list
 other rows than `check/resource` allows for the user, so the owner decided on 2026-12-28 that the predicate takes the
 values of the user (R13).
+
+A `null` element of a list equals nothing in a condition, and a query cannot say so. The text `null` in its place would
+match a row that holds that string, and in SQL `a NOT IN ('v', NULL)` returns no row, so the filter would differ from
+`check/resource`. The owner decided on 2026-12-29 that the element is left out (R13).
 
 Checking the size while the text is written bounds each text of the answer whatever the values hold. A value that no
 text of the answer contains costs the client nothing, so it does not count: an answer of `ALLOW`, or a short answer in

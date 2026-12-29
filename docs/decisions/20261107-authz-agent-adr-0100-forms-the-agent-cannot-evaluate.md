@@ -16,6 +16,7 @@ vlsi
 
 #### Related ADRs
 
+- [authz-agent-ADR-0083: Compare operands as the Java values legacy reads, and a number by value](20261024-authz-agent-adr-0083-operands-as-java-values.md)
 - [authz-agent-ADR-0090: Read the legacy configuration export through one strict reader](20261025-authz-agent-adr-0090-one-strict-reader-for-the-legacy-export.md)
 - [authz-agent-ADR-0093: Take the tenant of a decision from the verified user token, then from the request](20261029-authz-agent-adr-0093-tenant-of-a-decision.md)
 - [authz-agent-ADR-0097: Answer as legacy access-control, and depart from it only to narrow access or by a recorded decision](20261107-authz-agent-adr-0097-departures-from-legacy.md)
@@ -170,8 +171,8 @@ the one node that holds a blank field, a `MATCH` pattern that does not compile i
   other nodes decide, and this departure allows more under ADR-0097 R5, as R12 item 2 does. Another departure allows
   more there: legacy evaluates a node whose pattern only the RE2 syntax refuses, a node that R16 isolates, and a set
   that ADR-0090 R2 isolates, so a source that fails inside such a node, or a comparison there on which legacy fails, as
-  item 8 of the unknown values of ADR-0098 describes, can make legacy deny a resource, depending on the order in which
-  it evaluates the nodes, where the other nodes allow it in the agent.
+  item 8 of the unknown values of ADR-0098 or ADR-0083 R19 describes, can make legacy deny a resource, depending on the
+  order in which it evaluates the nodes, where the other nodes allow it in the agent.
 - **R16** (`translate`, `snapshot`). A misnamed subject operand isolates one node of the tenant's policy data and does
   not reject the candidate snapshot. The isolated node is the one that R10 isolates for a pattern in the same place. R15
   states what is left of it. The node is reported as R11 reports a node isolated under R10, with the operand in place of
