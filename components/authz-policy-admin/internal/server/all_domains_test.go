@@ -64,8 +64,8 @@ func TestAllDomains_GetAndPutScopingRoundTripAndShape(t *testing.T) {
 	initial := `{
 		"domainPolicies": [
 			{"domain":"domA","component":"compA","resourceType":"Order","operation":"READ","roles":["ROLE_A"],"id":"` + ruleA + `"},
-			{"domain":"domB","resourceType":"Invoice","operation":"WRITE","allowM2MAccess":true,"id":"` + ruleB + `"},
-			{"domain":"   ","resourceType":"Item","operation":"GET","serviceAccounts":["svc"],"id":"` + ruleD + `"}
+			{"domain":"domB","component":"compB","resourceType":"Invoice","operation":"WRITE","allowM2MAccess":true,"id":"` + ruleB + `"},
+			{"domain":"   ","component":"compD","resourceType":"Item","operation":"GET","serviceAccounts":["svc"],"id":"` + ruleD + `"}
 		],
 		"domainPIPs": [
 			{"domain":"domA","name":"subject.pipA","pipType":"TOKEN","claim":"a"},
@@ -197,8 +197,8 @@ func TestAllDomains_GetAndPutScopingRoundTripAndShape(t *testing.T) {
 	exec(t, config, `UPDATE policy_sets SET document = jsonb_set(document, '{policies,0,rules,0,ruleMeta}', '"moved-meta"') WHERE tenant = 'acme' AND domain = 'domB' AND type = 'SIMPLIFIED'`)
 	if r := request(t, mux, http.MethodPut, allDomainsPath, `{
 		"domainPolicies": [
-			{"domain":"domA","resourceType":"Invoice","operation":"WRITE","allowM2MAccess":true,"id":"`+ruleB+`"},
-			{"domain":"domB","resourceType":"Other","operation":"READ","roles":["ROLE_X"]}
+			{"domain":"domA","component":"compB","resourceType":"Invoice","operation":"WRITE","allowM2MAccess":true,"id":"`+ruleB+`"},
+			{"domain":"domB","component":"compB","resourceType":"Other","operation":"READ","roles":["ROLE_X"]}
 		]
 	}`); r.Code != http.StatusOK {
 		t.Fatalf("PUT move rule between domains = %d %s", r.Code, r.Body)
@@ -406,7 +406,7 @@ func TestAllDomains_JointValidationR17ConflictAndCorruptTolerance(t *testing.T) 
 	}
 	exec(t, config, `DELETE FROM pips WHERE tenant = 'acme' AND name = 'subject.dep'`)
 	execArgs(t, config, `UPDATE admin_state SET source_bytes = source_bytes - $1, source_elements = source_elements - 1 WHERE id = 1`, depSize)
-	execArgs(t, config, `UPDATE collection_sizes SET item_bytes = item_bytes - $1, item_count = item_count - 1 WHERE form = 'v3_pips'`, int64(len(depV3Items[0])))
+	execV4AwareArgs(t, config, `UPDATE collection_sizes SET item_bytes = item_bytes - $1, item_count = item_count - 1 WHERE form = 'v3_pips'`, int64(len(depV3Items[0])))
 	execArgs(t, config, `UPDATE tenant_collection_sizes SET item_bytes = item_bytes - $1, item_count = item_count - 1 WHERE tenant = 'acme' AND form = 'v3_pips'`, int64(len(depV3Items[0])))
 	// Insert corrupt policy_sets row and sync admin_state counters.
 	execArgs(t, config, `INSERT INTO policy_sets (tenant, id, status, type, domain, document) VALUES ('acme', $1, 'INACTIVE', 'DEFAULT', 'untouched', $2::jsonb)`,
@@ -798,7 +798,7 @@ func TestAllDomains_RepeatableReadBudgetsAndMigratedEdgeCases(t *testing.T) {
 	if len(dsErrs) > 0 {
 		t.Fatalf("Build domSql: %+v", dsErrs)
 	}
-	domSqlSets[0].Domain = "domStale" // stale JSON domain disagreeing with SQL domain 'domSql'
+	domSqlSets[0].Domain = strPtr("domStale") // stale JSON domain disagreeing with SQL domain 'domSql'
 	staleDomDoc, _ := document(domSqlSets[0])
 	execArgs(t, config, `INSERT INTO policy_sets (tenant, id, status, type, domain, document) VALUES ('acme', $1, 'ACTIVE', 'SIMPLIFIED', 'domSql', $2::jsonb)`,
 		domSqlSets[0].PolicySetID, string(staleDomDoc))
@@ -1088,14 +1088,14 @@ func TestAllDomains_BoundedStorePathsAndTightLimitConflictProjection(t *testing.
 	// reports exact canonical byte count in tenant LIMIT_EXCEEDED, skips v3 pips sizing (no "v3 pips response"),
 	// and commits 0 rows.
 	var nums strings.Builder
-	nums.WriteString(`{"domainPIPs":[{"domain":"d1","name":"subject.num","pipType":"TOKEN","claim":"x","defaultValue":[`)
+	nums.WriteString(`{"domainPIPs":[{"domain":"d1","name":"subject.num","pipType":"TOKEN","claim":"x","requestAttributes":{"nums":[`)
 	for i := range 50 {
 		if i > 0 {
 			nums.WriteByte(',')
 		}
 		nums.WriteString(`1e63`)
 	}
-	nums.WriteString(`]}]}`)
+	nums.WriteString(`]}}]}`)
 	parsedNum, pErrs := model.ReadAllDomains([]byte(nums.String()))
 	if len(pErrs) > 0 || len(parsedNum.DomainPIPs) != 1 {
 		t.Fatalf("ReadAllDomains(nums): %+v", pErrs)
@@ -1128,11 +1128,11 @@ func TestAllDomains_BoundedStorePathsAndTightLimitConflictProjection(t *testing.
 	}
 	legacyCanon, _ := model.Canonical(legacyDoc)
 	execArgs(t, config, `UPDATE admin_state SET source_bytes = $1, source_elements = 1`, len(legacyCanon))
-	small1e63 := `[` + strings.TrimSuffix(strings.Repeat(`1e63,`, 12), ",") + `]`
+	small1e63 := `{"nums":[` + strings.TrimSuffix(strings.Repeat(`1e63,`, 12), ",") + `]}`
 	cumBody := `{"domainPIPs":[` +
-		`{"domain":"d1","name":"subject.c1","pipType":"TOKEN","claim":"c1","defaultValue":` + small1e63 + `},` +
-		`{"domain":"d1","name":"subject.c2","pipType":"TOKEN","claim":"c2","defaultValue":` + small1e63 + `},` +
-		`{"domain":"d1","name":"subject.c3","pipType":"TOKEN","claim":"c3","defaultValue":` + small1e63 + `},` +
+		`{"domain":"d1","name":"subject.c1","pipType":"TOKEN","claim":"c1","requestAttributes":` + small1e63 + `},` +
+		`{"domain":"d1","name":"subject.c2","pipType":"TOKEN","claim":"c2","requestAttributes":` + small1e63 + `},` +
+		`{"domain":"d1","name":"subject.c3","pipType":"TOKEN","claim":"c3","requestAttributes":` + small1e63 + `},` +
 		`{"domain":"d1","name":"subject.legacy","pipType":"GENERAL","url":"http://svc/legacy","requestAttributes":{"k":"${subject.missing}"}}` +
 		`]}`
 	cumUpload, cErrs := model.ReadAllDomains([]byte(cumBody))
@@ -1197,17 +1197,17 @@ func TestAllDomains_BoundedStorePathsAndTightLimitConflictProjection(t *testing.
 	execV4AwareArgs(t, config, `UPDATE collection_sizes SET item_bytes = $1, item_count = 1 WHERE form IN ('v3_policySets', 'v4_policySets')`, len(hugeRaw)+200)
 	shrinkRec := request(t, mux, http.MethodPut, allDomainsPath, `{
 		"domainPolicies": [{"domain":"d1","component":"c","resourceType":"Small","operation":"READ","roles":["R1"]}],
-		"domainPIPs": [{"domain":"d1","name":"subject.num","pipType":"TOKEN","claim":"x","defaultValue":[`+strings.TrimSuffix(strings.Repeat(`1e63,`, 50), ",")+`]}]
+		"domainPIPs": [{"domain":"d1","name":"subject.num","pipType":"TOKEN","claim":"x","requestAttributes":{"nums":[`+strings.TrimSuffix(strings.Repeat(`1e63,`, 50), ",")+`]}}]
 	}`)
 	if shrinkRec.Code != http.StatusBadRequest || !strings.Contains(shrinkRec.Body.String(), "v3 pips response would be") {
 		t.Errorf("migrated over-limit shrinking upload = %d %s, want 400 v3 pips LIMIT_EXCEEDED (not 500)", shrinkRec.Code, shrinkRec.Body)
 	}
 	// (iii) Growing upload on the migrated over-limit tenant (> beforeTenantBytes ~ 5000):
 	// triggers anyPIPExceeded, skips v3 pips sizing, returns 400 tenant LIMIT_EXCEEDED, and rolls back cleanly.
-	grow50 := `[` + strings.TrimSuffix(strings.Repeat(`1e63,`, 50), ",") + `]`
+	grow50 := `{"nums":[` + strings.TrimSuffix(strings.Repeat(`1e63,`, 50), ",") + `]}`
 	growOverRec := request(t, mux, http.MethodPut, allDomainsPath, `{"domainPIPs":[`+
-		`{"domain":"d1","name":"subject.grow1","pipType":"TOKEN","claim":"g1","defaultValue":`+grow50+`},`+
-		`{"domain":"d1","name":"subject.grow2","pipType":"TOKEN","claim":"g2","defaultValue":`+grow50+`}`+
+		`{"domain":"d1","name":"subject.grow1","pipType":"TOKEN","claim":"g1","requestAttributes":`+grow50+`},`+
+		`{"domain":"d1","name":"subject.grow2","pipType":"TOKEN","claim":"g2","requestAttributes":`+grow50+`}`+
 		`]}`)
 	if growOverRec.Code != http.StatusBadRequest || !strings.Contains(growOverRec.Body.String(), "tenant stored size would be") ||
 		strings.Contains(growOverRec.Body.String(), "v3 pips response would be") {
@@ -1225,7 +1225,7 @@ func TestAllDomains_BoundedStorePathsAndTightLimitConflictProjection(t *testing.
 		string(wantNumDoc))
 	dropLen := len(`{"cacheable":false,"claim":"d","domain":"d1","name":"subject.drop","pipType":"TOKEN","type":"UUID"}`)
 	execArgs(t, config, `UPDATE admin_state SET source_bytes = $1, source_elements = 2`, len(wantNumDoc)+dropLen)
-	execArgs(t, config, `UPDATE collection_sizes SET item_bytes = $1, item_count = 2 WHERE form = 'v3_pips'`, len(wantNumDoc)+dropLen)
+	execV4AwareArgs(t, config, `UPDATE collection_sizes SET item_bytes = $1, item_count = 2 WHERE form = 'v3_pips'`, len(wantNumDoc)+dropLen)
 	execArgs(t, config, `INSERT INTO tenant_collection_sizes (tenant, form, item_bytes, item_count) VALUES ('acme', 'v3_pips', $1, 2)
 		ON CONFLICT (tenant, form) DO UPDATE SET item_bytes = EXCLUDED.item_bytes, item_count = EXCLUDED.item_count`, len(wantNumDoc)+dropLen)
 	r17Big := request(t, mux, http.MethodPut, allDomainsPath, nums.String())
@@ -1288,6 +1288,222 @@ func TestAllDomains_BoundedStorePathsAndTightLimitConflictProjection(t *testing.
 	}
 	refusedWith(t, request(t, mux, http.MethodPut, allDomainsPath,
 		`{"domainPIPs":[{"domain":"d1","name":"subject.one","pipType":"TOKEN","claim":"c"}]}`), "LIMIT_EXCEEDED")
+
+	// 5. Dual-bounded canonicalization on PUT allDomains: equal-length \f control,
+	// 2x-expanding U+2028/U+2029, and 64x-expanding 0e-62 numbers where encoded bytes
+	// exceed max(MaxTenantBytes, MaxCollectionBytes)+1 while RFC 8259 MeasurementBytes fits.
+	t.Run("verbatim escaped strings and 0e-62 numbers use dual encoded and measurement bounds", func(t *testing.T) {
+		cfg := migratedDatabase(t)
+		srv5 := newServer(t, poolOn(t, cfg), discardLog{}, "acme")
+		srv5.st.limits = validate.Limits{
+			MaxSetDepth:        8,
+			MaxExprChars:       64 << 10,
+			MaxTenantElements:  50000,
+			MaxTenantBytes:     10000,
+			MaxTotalElements:   150000,
+			MaxTotalBytes:      64 << 20,
+			MaxCollectionBytes: 12000,
+		}
+		streamedHits := 0
+		srv5.st.onAllDomainsStreamedV3 = func() { streamedHits++ }
+		mux5 := handlerFor(t, srv5.PublicPort())
+
+		// 5a. Equal-length \f control (Go encoding/json emits 2-byte \f, matching MeasurementBytes)
+		// and divergent 2x-expanding U+2028/U+2029 (~9,100 B MeasurementBytes <= 10,000,
+		// ~18,100 B Go-encoded > 12,001) exercising planTenantPIPsV3SizeStreamed + on-demand INSERT.
+		for _, tc := range []struct {
+			name               string
+			desc               string
+			wantEncodedExceeds bool
+		}{
+			{"formfeed verbatim 2-byte escape equal-length control", strings.Repeat("\f", 4500), false},
+			{"U+2028 2x encoded expansion", strings.Repeat("\u2028", 3000), true},
+			{"U+2029 2x encoded expansion", strings.Repeat("\u2029", 3000), true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				bodyBytes, _ := json.Marshal(map[string]any{
+					"domainPIPs": []map[string]any{{
+						"domain":      "d1",
+						"name":        "subject.permissions",
+						"pipType":     "MAPPING",
+						"description": tc.desc,
+					}},
+				})
+				parsed, pErrs := model.ReadAllDomains(bodyBytes)
+				if len(pErrs) != 0 || len(parsed.DomainPIPs) != 1 {
+					t.Fatalf("ReadAllDomains(%s): %+v", tc.name, pErrs)
+				}
+				canonDoc, err := document(parsed.DomainPIPs[0])
+				if err != nil {
+					t.Fatalf("document(%s): %v", tc.name, err)
+				}
+				meas, err := model.MeasurementBytes(canonDoc)
+				if err != nil {
+					t.Fatalf("MeasurementBytes(%s): %v", tc.name, err)
+				}
+				if tc.wantEncodedExceeds {
+					if int64(len(canonDoc)) <= srv5.st.limits.MaxCollectionBytes || meas > srv5.st.limits.MaxTenantBytes {
+						t.Fatalf("%s lengths = (enc=%d, meas=%d), want enc > %d and meas <= %d",
+							tc.name, len(canonDoc), meas, srv5.st.limits.MaxCollectionBytes, srv5.st.limits.MaxTenantBytes)
+					}
+				} else if int64(len(canonDoc)) != meas {
+					t.Fatalf("%s equal-length control = (enc=%d, meas=%d), want equal", tc.name, len(canonDoc), meas)
+				}
+
+				hitsBefore := streamedHits
+				if r := request(t, mux5, http.MethodPut, allDomainsPath, string(bodyBytes)); r.Code != http.StatusOK {
+					t.Fatalf("create %s = %d %s, want 200", tc.name, r.Code, r.Body)
+				}
+				if tc.wantEncodedExceeds && streamedHits == hitsBefore {
+					t.Errorf("%s expected planTenantPIPsV3SizeStreamed to run, but onAllDomainsStreamedV3 did not fire", tc.name)
+				}
+				assertAdminCountersMatchStored(t, cfg)
+				var revBefore int64
+				if err := pgtest.Connect(t, cfg).QueryRow(context.Background(),
+					`SELECT revision FROM collection_state WHERE collection = 'pips'`).Scan(&revBefore); err != nil {
+					t.Fatalf("read pips revision: %v", err)
+				}
+				// No-op replay succeeds 200 without bumping revision.
+				if r := request(t, mux5, http.MethodPut, allDomainsPath, string(bodyBytes)); r.Code != http.StatusOK {
+					t.Fatalf("no-op replay %s = %d %s, want 200", tc.name, r.Code, r.Body)
+				}
+				var revAfter int64
+				if err := pgtest.Connect(t, cfg).QueryRow(context.Background(),
+					`SELECT revision FROM collection_state WHERE collection = 'pips'`).Scan(&revAfter); err != nil || revAfter != revBefore {
+					t.Errorf("no-op replay %s revision = (%d, %v), want unchanged %d", tc.name, revAfter, err, revBefore)
+				}
+			})
+		}
+
+		// 5b. Multi-PIP valid write where PIP 0 (U+2028) trips anyBufExceeded and PIP 1 is small:
+		// must NOT falsely trip anyMeasExceeded, must run planTenantPIPsV3SizeStreamed,
+		// and must persist non-zero v3_pips collection counters accurately.
+		hitsBefore2 := streamedHits
+		twoPIPBody, _ := json.Marshal(map[string]any{
+			"domainPIPs": []map[string]any{
+				{
+					"domain":      "d1",
+					"name":        "subject.permissions",
+					"pipType":     "MAPPING",
+					"description": strings.Repeat("\u2028", 3000),
+				},
+				{
+					"domain":         "d1",
+					"name":           "subject.permissions.extra",
+					"pipType":        "MAPPING",
+					"productMapping": map[string]any{"subject.roles": map[string]any{"ROLE_A": []string{"p1"}}},
+				},
+			},
+		})
+		if r := request(t, mux5, http.MethodPut, allDomainsPath, string(twoPIPBody)); r.Code != http.StatusOK {
+			t.Fatalf("2-PIP U+2028+small MAPPING PUT allDomains = %d %s, want 200", r.Code, r.Body)
+		}
+		if streamedHits == hitsBefore2 {
+			t.Errorf("2-PIP U+2028+small MAPPING expected planTenantPIPsV3SizeStreamed to run")
+		}
+		assertAdminCountersMatchStored(t, cfg)
+		var colBytes2, colCount2 int64
+		if err := pgtest.Connect(t, cfg).QueryRow(context.Background(),
+			`SELECT item_bytes, item_count FROM collection_sizes WHERE form = 'v3_pips'`).Scan(&colBytes2, &colCount2); err != nil || colBytes2 <= 0 || colCount2 != 1 {
+			t.Errorf("2-PIP v3_pips collection_sizes = (%d, %d, %v), want (>0, 1, nil)", colBytes2, colCount2, err)
+		}
+		var tenantColBytes2, tenantColCount2 int64
+		if err := pgtest.Connect(t, cfg).QueryRow(context.Background(),
+			`SELECT item_bytes, item_count FROM tenant_collection_sizes WHERE tenant = 'acme' AND form = 'v3_pips'`).Scan(&tenantColBytes2, &tenantColCount2); err != nil || tenantColBytes2 != colBytes2 || tenantColCount2 != colCount2 {
+			t.Errorf("2-PIP v3_pips tenant_collection_sizes = (%d, %d, %v), want (%d, %d, nil)", tenantColBytes2, tenantColCount2, err, colBytes2, colCount2)
+		}
+		var rev2Before int64
+		if err := pgtest.Connect(t, cfg).QueryRow(context.Background(),
+			`SELECT revision FROM collection_state WHERE collection = 'pips'`).Scan(&rev2Before); err != nil {
+			t.Fatalf("read 2-PIP pips revision: %v", err)
+		}
+		if r := request(t, mux5, http.MethodPut, allDomainsPath, string(twoPIPBody)); r.Code != http.StatusOK {
+			t.Fatalf("2-PIP no-op replay = %d %s, want 200", r.Code, r.Body)
+		}
+		var rev2After int64
+		if err := pgtest.Connect(t, cfg).QueryRow(context.Background(),
+			`SELECT revision FROM collection_state WHERE collection = 'pips'`).Scan(&rev2After); err != nil || rev2After != rev2Before {
+			t.Errorf("2-PIP no-op replay revision = (%d, %v), want unchanged %d", rev2After, err, rev2Before)
+		}
+
+		// 5c. 2-PIP mixed overflow: PIP 0 (U+2028, trips encoded cap) + PIP 1 (1e63 pushing
+		// total MeasurementBytes > maxPIPCanonBufBytes) must set anyMeasExceeded, skip v3_pips sizing,
+		// and refuse with tenant LIMIT_EXCEEDED.
+		hitsBeforeMix := streamedHits
+		big1e63 := `{"nums":[` + strings.TrimSuffix(strings.Repeat("1e63,", 60), ",") + `]}`
+		mixBody := `{"domainPIPs":[` +
+			`{"domain":"d1","name":"subject.permissions","pipType":"MAPPING","description":"` + strings.Repeat(`\u2028`, 3000) + `"},` +
+			`{"domain":"d1","name":"subject.big1e63","pipType":"TOKEN","claim":"c","requestAttributes":` + big1e63 + `}` +
+			`]}`
+		recMix := request(t, mux5, http.MethodPut, allDomainsPath, mixBody)
+		if recMix.Code != http.StatusBadRequest || !strings.Contains(recMix.Body.String(), "tenant stored size would be") ||
+			strings.Contains(recMix.Body.String(), "v3 pips response would be") {
+			t.Errorf("2-PIP U+2028+1e63 overflow = %d %s, want 400 tenant LIMIT_EXCEEDED without v3 pips error", recMix.Code, recMix.Body)
+		}
+		if streamedHits != hitsBeforeMix {
+			t.Errorf("2-PIP measurement overflow unexpectedly called planTenantPIPsV3SizeStreamed")
+		}
+
+		// 5d. Negative control: 5,500 \f (~11,100 B MeasurementBytes > MaxTenantBytes=10,000)
+		// is refused with 400 LIMIT_EXCEEDED reporting exact MeasurementBytes and leaves DB unchanged.
+		beforeOver := stored(t, cfg)
+		overDesc := strings.Repeat("\f", 5500)
+		overBody, _ := json.Marshal(map[string]any{
+			"domainPIPs": []map[string]any{{
+				"domain":      "d1",
+				"name":        "subject.permissions",
+				"pipType":     "MAPPING",
+				"description": overDesc,
+			}},
+		})
+		overParsed, _ := model.ReadAllDomains(overBody)
+		overDoc, _ := document(overParsed.DomainPIPs[0])
+		wantOverMeas, _ := model.MeasurementBytes(overDoc)
+		recOver := request(t, mux5, http.MethodPut, allDomainsPath, string(overBody))
+		wantOverMsg := fmt.Sprintf("tenant stored size would be %d bytes, exceeding the limit of 10000 bytes", wantOverMeas)
+		if recOver.Code != http.StatusBadRequest || !strings.Contains(recOver.Body.String(), wantOverMsg) {
+			t.Errorf("over-limit formfeed PUT allDomains = %d %s, want 400 containing %q", recOver.Code, recOver.Body, wantOverMsg)
+		}
+		assertDBUnchanged(t, "over-limit formfeed PUT allDomains", stored(t, cfg), beforeOver)
+
+		// 5e. 500 copies of 0e-62 (~32,500 B Go-encoded, ~1,120 B MeasurementBytes <= 10,000):
+		// succeeds 200 when v3_pips fits; when MaxCollectionBytes=12,000 (tighter than 32,500 B),
+		// both single-PIP and 2-PIP writes hit planTenantPIPsV3SizeStreamed and emit 400 v3 pips
+		// LIMIT_EXCEEDED without emitting a false tenant storage error or retaining the full buffer.
+		zeros := strings.TrimSuffix(strings.Repeat("0e-62,", 500), ",")
+		zeroBody := `{"domainPIPs":[{"domain":"d1","name":"subject.zero","pipType":"TOKEN","claim":"z","requestAttributes":{"nums":[` + zeros + `]}}]}`
+		srv5.st.limits.MaxCollectionBytes = 40000
+		if r := request(t, mux5, http.MethodPut, allDomainsPath, zeroBody); r.Code != http.StatusOK {
+			t.Fatalf("0e-62 PUT allDomains (fitting v3_pips) = %d %s, want 200", r.Code, r.Body)
+		}
+		assertAdminCountersMatchStored(t, cfg)
+
+		srv5.st.limits.MaxCollectionBytes = 12000
+		hitsBeforeSingleZero := streamedHits
+		zeroSingleR13 := `{"domainPIPs":[{"domain":"d1","name":"subject.zero1","pipType":"TOKEN","claim":"z1","requestAttributes":{"nums":[` + zeros + `]}}]}`
+		recZeroSingle := request(t, mux5, http.MethodPut, allDomainsPath, zeroSingleR13)
+		if recZeroSingle.Code != http.StatusBadRequest || !strings.Contains(recZeroSingle.Body.String(), "v3 pips response would be") ||
+			strings.Contains(recZeroSingle.Body.String(), "tenant stored size") {
+			t.Errorf("single-PIP 0e-62 PUT allDomains past v3_pips limit = %d %s, want 400 v3 pips LIMIT_EXCEEDED without false R12", recZeroSingle.Code, recZeroSingle.Body)
+		}
+		if streamedHits == hitsBeforeSingleZero {
+			t.Errorf("single-PIP 0e-62 R13 refusal expected planTenantPIPsV3SizeStreamed to run")
+		}
+
+		hitsBeforeZero := streamedHits
+		zeroBody2 := `{"domainPIPs":[` +
+			`{"domain":"d1","name":"subject.zero2","pipType":"TOKEN","claim":"z2","requestAttributes":{"nums":[` + zeros + `]}},` +
+			`{"domain":"d1","name":"subject.small","pipType":"TOKEN","claim":"s"}` +
+			`]}`
+		recZeroR13 := request(t, mux5, http.MethodPut, allDomainsPath, zeroBody2)
+		if recZeroR13.Code != http.StatusBadRequest || !strings.Contains(recZeroR13.Body.String(), "v3 pips response would be") ||
+			strings.Contains(recZeroR13.Body.String(), "tenant stored size") {
+			t.Errorf("2-PIP 0e-62 PUT allDomains past v3_pips limit = %d %s, want 400 v3 pips LIMIT_EXCEEDED without false R12", recZeroR13.Code, recZeroR13.Body)
+		}
+		if streamedHits == hitsBeforeZero {
+			t.Errorf("2-PIP 0e-62 R13 refusal expected planTenantPIPsV3SizeStreamed to run")
+		}
+	})
 	var pipCount int
 	if err := pgtest.Connect(t, config).QueryRow(context.Background(), `SELECT count(*) FROM pips WHERE tenant = 'acme'`).Scan(&pipCount); err != nil || pipCount != 0 {
 		t.Errorf("rolled-back PIP write left %d rows (err=%v), want 0", pipCount, err)
@@ -1321,11 +1537,11 @@ func TestAllDomains_BoundedStorePathsAndTightLimitConflictProjection(t *testing.
 	srv.st.limits = validate.DefaultLimits
 	srv.st.limits.MaxTenantBytes = 100
 	refusedWith(t, request(t, mux, http.MethodPut, allDomainsPath,
-		`{"domainPolicies":[{"domain":"d1","resourceType":"R","operation":"READ","roles":["ROLE_A"]}]}`), "LIMIT_EXCEEDED")
+		`{"domainPolicies":[{"domain":"d1","component":"c","resourceType":"R","operation":"READ","roles":["ROLE_A"]}]}`), "LIMIT_EXCEEDED")
 	srv.st.limits = validate.DefaultLimits
 	srv.st.limits.MaxTenantElements = 2
 	refusedWith(t, request(t, mux, http.MethodPut, allDomainsPath,
-		`{"domainPolicies":[{"domain":"d1","resourceType":"R","operation":"READ","roles":["ROLE_A"]}]}`), "LIMIT_EXCEEDED")
+		`{"domainPolicies":[{"domain":"d1","component":"c","resourceType":"R","operation":"READ","roles":["ROLE_A"]}]}`), "LIMIT_EXCEEDED")
 
 	// 5. Empty object, null entry, duplicate-oversized bypass refusal, real MAPPING productMapping, oversized roles.
 	srv.st.limits = validate.DefaultLimits
@@ -1418,7 +1634,7 @@ func TestAllDomains_BoundedStorePathsAndTightLimitConflictProjection(t *testing.
 		t.Errorf("v3 pips did not deduplicate productMapping: %d %s", v3PIPs.Code, v3PIPs.Body)
 	}
 	var bigRoles strings.Builder
-	bigRoles.WriteString(`{"domainPolicies":[{"domain":"d1","resourceType":"R","operation":"READ","roles":[`)
+	bigRoles.WriteString(`{"domainPolicies":[{"domain":"d1","component":"c","resourceType":"R","operation":"READ","roles":[`)
 	for i := range 8000 {
 		if i > 0 {
 			bigRoles.WriteByte(',')
@@ -1444,7 +1660,7 @@ func TestAllDomains_DomainlessNonActiveAllSkippedAndJointValidation(t *testing.T
 		nestedRule  = "11111111-1111-4111-8111-111111111103"
 	)
 	domlessSets, _ := model.Build("", []model.Record{{ResourceType: "Domless", Operation: "READ", Roles: []string{"ROLE_D"}, ID: strPtr(domlessRule)}})
-	domlessSets[0].Domain = ""
+	domlessSets[0].Domain = nil
 	domlessRaw, _ := document(domlessSets[0])
 	execArgs(t, config, `INSERT INTO policy_sets (tenant, id, status, type, domain, document) VALUES ('acme', $1, 'ACTIVE', 'SIMPLIFIED', NULL, $2::jsonb)`,
 		domlessSets[0].PolicySetID, string(domlessRaw))
@@ -1783,7 +1999,7 @@ func TestAllDomains_RetainedSQLIdentityV3AndSizing(t *testing.T) {
 	if err != nil || len(seedItems) != 1 {
 		t.Fatalf("buildTenantPIPs seed = (len=%d, err=%v)", len(seedItems), err)
 	}
-	execArgs(t, config, `UPDATE collection_sizes SET item_bytes = $1, item_count = 1 WHERE form = 'v3_pips'`, len(seedItems[0]))
+	execV4AwareArgs(t, config, `UPDATE collection_sizes SET item_bytes = $1, item_count = 1 WHERE form = 'v3_pips'`, len(seedItems[0]))
 	execArgs(t, config, `INSERT INTO tenant_collection_sizes (tenant, form, item_bytes, item_count) VALUES ('acme', 'v3_pips', $1, 1)`, len(seedItems[0]))
 
 	// Upload a new subject.stale in ANOTHER domain dOther while retaining dSqlName untouched.
@@ -1913,7 +2129,7 @@ func TestAllDomains_WarningsCountersMultiPIPAndLimits(t *testing.T) {
 		pipItemBytesBefore += int64(len(it))
 	}
 	pipItemCountBefore := int64(len(v3BeforeEnv.Pips))
-	execArgs(t, config, `UPDATE collection_sizes SET item_bytes = $1, item_count = $2 WHERE form = 'v3_pips'`,
+	execV4AwareArgs(t, config, `UPDATE collection_sizes SET item_bytes = $1, item_count = $2 WHERE form = 'v3_pips'`,
 		pipItemBytesBefore, pipItemCountBefore)
 	execArgs(t, config, `UPDATE tenant_collection_sizes SET item_bytes = $1, item_count = $2 WHERE tenant = 'acme' AND form = 'v3_pips'`,
 		pipItemBytesBefore, pipItemCountBefore)

@@ -716,7 +716,7 @@ func TestPolling_ReceiptTimeAndPostExpiryStraddling(t *testing.T) {
 						rechecks++
 						// Commit a policy change before the post-expiry check reads.
 						wrec := do(t, writerMux, http.MethodPut, "/access/v1/simplifiedPolicies/domainPolicies/straddle",
-							`[{"resourceType":"ORDER","operation":"READ","roles":["ROLE_READ"]}]`)
+							`[{"component":"straddle","resourceType":"ORDER","operation":"READ","roles":["ROLE_READ"]}]`)
 						if wrec.Code != http.StatusOK {
 							t.Errorf("intervening PUT status = %d %s, want 200", wrec.Code, wrec.Body)
 						}

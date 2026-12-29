@@ -490,7 +490,7 @@ func TestPolicySets_BoundedFormMissingPIPsAndOversizedExpressions(t *testing.T) 
 			PolicySetID:        "11111111-1111-4111-8111-111111111111",
 			Name:               "big",
 			Type:               "SIMPLIFIED",
-			Domain:             longDomain,
+			Domain:             &longDomain,
 			Component:          &longComp,
 			Status:             "ACTIVE",
 			Target:             strPtr("resourceType == '" + longRes + "'"),

@@ -25,6 +25,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"authz-agent/components/authz-policy-admin/internal/model"
 	"authz-agent/components/authz-policy-admin/internal/pgtest"
 )
 
@@ -270,9 +271,9 @@ func TestPuts_RefuseABodyAsTheModelDoes(t *testing.T) {
 		{"a lone surrogate", pipsPath + "billing", `[{"name":"subject.p","pipType":"TOKEN","claim":"\ud800"}]`,
 			[]string{"FORMAT_INVALID subject.p"}},
 		{"a number PostgreSQL does not take", pipsPath + "billing",
-			`[{"name":"subject.p","pipType":"TOKEN","claim":"a","defaultValue":0e2000000000}]`, []string{"FORMAT_INVALID subject.p"}},
+			`[{"name":"subject.p","pipType":"TOKEN","claim":"a","requestAttributes":{"n":0e2000000000}}]`, []string{"FORMAT_INVALID subject.p"}},
 		{"a number longer than 64 characters", pipsPath + "billing",
-			`[{"name":"subject.p","pipType":"TOKEN","claim":"a","defaultValue":1` + strings.Repeat("0", 64) + `}]`,
+			`[{"name":"subject.p","pipType":"TOKEN","claim":"a","requestAttributes":{"n":1` + strings.Repeat("0", 64) + `}}]`,
 			[]string{"FORMAT_INVALID subject.p"}},
 		{"an error of the stored form and of the format in one record", policiesPath + "billing",
 			`[` + record(`"id":"`+id+`","x":"\u0000"`) + `]`, []string{"FORMAT_INVALID " + id, "FORMAT_INVALID " + id}},
@@ -442,10 +443,10 @@ func TestPutPIPs_AnswersWhatTheNextGETAnswers(t *testing.T) {
 	exec(t, config, `INSERT INTO pips (tenant, name, domain, document) VALUES
 		('acme', 'subject.a', 'billing', '{"name":"subject.a","pipType":"TOKEN","claim":"a","kept":true}')`)
 	body := `[{"name":"subject.z","pipType":"TOKEN","claim":"z","defaultValue":"\u00e9<&>","domain":"other"},` +
-		`{"name":"subject.a","pipType":"TOKEN","claim":"a","defaultValue":1e2}]`
+		`{"name":"subject.a","pipType":"TOKEN","claim":"a","requestAttributes":{"n":1e2}}]`
 	put := request(t, mux, http.MethodPut, pipsPath+"billing", body)
 	get := request(t, mux, http.MethodGet, pipsPath+"billing", "")
-	want := `[{"name":"subject.a","pipType":"TOKEN","type":"UUID","domain":"billing","claim":"a","defaultValue":100,"cacheable":false,"kept":true},` +
+	want := `[{"name":"subject.a","pipType":"TOKEN","type":"UUID","domain":"billing","claim":"a","requestAttributes":{"n":100},"cacheable":false,"kept":true},` +
 		`{"name":"subject.z","pipType":"TOKEN","type":"UUID","domain":"billing","claim":"z","defaultValue":"` + "\u00e9" + `<&>","cacheable":false}]`
 	if put.Code != http.StatusCreated || put.Body.String() != want {
 		t.Errorf("PUT = %d %s, want 201 %s", put.Code, put.Body, want)
@@ -547,25 +548,30 @@ func TestPutPIPs_NormalizesDefaultsAndEnforcesStrictTypes(t *testing.T) {
 	}
 }
 
-// PUT domainPolicies stores a policy with no component, GET omits component,
-// and re-uploading the GET output is idempotent; null or blank component is refused.
-func TestPutPolicies_OptionalComponentRoundTripsAndRefusesNullOrBlank(t *testing.T) {
+// Legacy componentless SIMPLIFIED sets remain readable on GET (omitting
+// component) and on v3 policySets without _null_, while PUT domainPolicies
+// refuses omitted, null, or blank component without mutating stored state.
+func TestPutPolicies_LegacyComponentlessReadableAndWriteRequiresComponent(t *testing.T) {
 	config := migratedDatabase(t)
 	mux := serverOn(t, config, discardLog{})
-	body := `[{"resourceType":"Invoice","operation":"READ","roles":["ROLE_ADMIN"]}]`
-	if rec := request(t, mux, http.MethodPut, policiesPath+"billing", body); rec.Code != http.StatusOK {
-		t.Fatalf("PUT without component = %d %s, want 200", rec.Code, rec.Body)
+	sets, errs := model.Build("billing", []model.Record{{
+		ResourceType: "Invoice",
+		Operation:    "READ",
+		Roles:        []string{"ROLE_ADMIN"},
+	}})
+	if len(errs) != 0 || len(sets) != 1 {
+		t.Fatalf("model.Build(legacy componentless) = (%+v, %+v)", sets, errs)
 	}
+	raw, err := document(sets[0])
+	if err != nil {
+		t.Fatalf("document(legacy): %v", err)
+	}
+	execArgs(t, config, `INSERT INTO policy_sets (tenant, id, status, type, domain, document) VALUES ('acme', $1, 'ACTIVE', 'SIMPLIFIED', 'billing', $2::jsonb)`,
+		sets[0].PolicySetID, string(raw))
+
 	get := request(t, mux, http.MethodGet, policiesPath+"billing", "")
 	if get.Code != http.StatusOK || strings.Contains(get.Body.String(), `"component"`) {
 		t.Errorf("GET = %d %s, want 200 without component", get.Code, get.Body)
-	}
-	rev := revision(t, config, collectionPolicySets)
-	if again := request(t, mux, http.MethodPut, policiesPath+"billing", get.Body.String()); again.Code != http.StatusOK {
-		t.Fatalf("re-PUT = %d %s, want 200", again.Code, again.Body)
-	}
-	if got := revision(t, config, collectionPolicySets); got != rev {
-		t.Errorf("re-PUT raised revision from %d to %d, want unchanged", rev, got)
 	}
 	v3Body := request(t, mux, http.MethodGet, v3PolicySetsPath, "").Body.String()
 	if strings.Contains(v3Body, "_null_") || !strings.Contains(v3Body, `"name":"billing_Invoice_PolicySet"`) ||
@@ -573,9 +579,14 @@ func TestPutPolicies_OptionalComponentRoundTripsAndRefusesNullOrBlank(t *testing
 		t.Errorf("v3 policySets = %s, want clean names without _null_", v3Body)
 	}
 
+	before := stored(t, config)
+	refusedWith(t, request(t, mux, http.MethodPut, policiesPath+"billing", get.Body.String()), "FORMAT_INVALID "+sets[0].Policies[0].Rules[0].RuleID)
+	assertDBUnchanged(t, "re-PUT legacy componentless", stored(t, config), before)
+
 	for _, bad := range []struct {
 		name, body string
 	}{
+		{"omitted component", `[{"resourceType":"Invoice","operation":"READ","roles":["ROLE_ADMIN"]}]`},
 		{"null component", `[{"component":null,"resourceType":"Invoice","operation":"READ","roles":["ROLE_ADMIN"]}]`},
 		{"empty component", `[{"component":"","resourceType":"Invoice","operation":"READ","roles":["ROLE_ADMIN"]}]`},
 		{"NBSP component", `[{"component":"\u00a0","resourceType":"Invoice","operation":"READ","roles":["ROLE_ADMIN"]}]`},
@@ -621,26 +632,116 @@ func TestSimplifiedRoutes_AcceptUTF8DomainsAndRefuseInvalidOnes(t *testing.T) {
 	}
 }
 
-// Both PUT routes replace non-space whitespace with ASCII spaces in string
-// values before storing, while keeping JSON object keys as sent.
-func TestPuts_NormalizeWhitespaceToSpaces(t *testing.T) {
+// Both PUT routes preserve non-space whitespace verbatim in string values and
+// JSON object keys.
+func TestPuts_PreserveWhitespaceVerbatim(t *testing.T) {
 	mux := newTestServer(t)
 	if rec := request(t, mux, http.MethodPut, policiesPath+"billing",
 		`[{"component":"bill\ting","resourceType":"In\nvoice","operation":"READ","roles":["ROLE_ADMIN"],"reason":"line1\r\nline2\u00a0end"}]`); rec.Code != http.StatusOK {
 		t.Fatalf("PUT policies = %d %s, want 200", rec.Code, rec.Body)
 	}
 	gotPol := request(t, mux, http.MethodGet, policiesPath+"billing", "").Body.String()
-	for _, want := range []string{`"component":"bill ing"`, `"resourceType":"In voice"`, `"reason":"line1  line2 end"`} {
+	for _, want := range []string{`"component":"bill\ting"`, `"resourceType":"In\nvoice"`, `"reason":"line1\r\nline2` + "\u00a0" + `end"`} {
 		if !strings.Contains(gotPol, want) {
 			t.Errorf("GET policies = %s, want %s", gotPol, want)
 		}
 	}
 	if rec := request(t, mux, http.MethodPut, pipsPath+"billing",
-		`[{"name":"subject.ws","pipType":"GENERAL","url":"http://pip/ws","description":"a\nb\tc","defaultValue":{"k\tn":"v\n1"}}]`); rec.Code != http.StatusCreated {
+		`[{"name":"subject.ws","pipType":"GENERAL","url":"http://pip/ws","description":"a\nb\tc","requestAttributes":{"k\tn":"v\n1"}}]`); rec.Code != http.StatusCreated {
 		t.Fatalf("PUT pips = %d %s, want 201", rec.Code, rec.Body)
 	}
 	gotPIP := request(t, mux, http.MethodGet, pipsPath+"billing", "").Body.String()
-	if !strings.Contains(gotPIP, `"description":"a b c"`) || !strings.Contains(gotPIP, `"defaultValue":{"k\tn":"v 1"}`) {
-		t.Errorf("GET pips = %s, want normalized values and preserved key", gotPIP)
+	if !strings.Contains(gotPIP, `"description":"a\nb\tc"`) || !strings.Contains(gotPIP, `"requestAttributes":{"k\tn":"v\n1"}`) {
+		t.Errorf("GET pips = %s, want verbatim whitespace in description and requestAttributes", gotPIP)
+	}
+}
+
+// Re-uploading a previously stored invalid simplified condition (including a
+// condition with a bracketed JSONPath key and operation.) is still refused
+// even when the incoming record matches the stored rule (ADR-0112 R3 applies
+// only to cross-object semantic checks, not format validation), while a new
+// write with a condition longer than MaxExprCharsForSizing is refused with
+// LIMIT_EXCEEDED under ADR-0112 R10.
+func TestPutPolicies_RefusesNoOpReplayOfStoredInvalidCondition(t *testing.T) {
+	config := migratedDatabase(t)
+	mux := serverOn(t, config, discardLog{})
+
+	storedCond := "resource['k[0]'] == 'ok' AND operation. == 'READ'"
+	sets, errs := model.Build("billing", []model.Record{{
+		Component:    strPtr("billing"),
+		ResourceType: "Invoice",
+		Operation:    "READ",
+		Roles:        []string{"ROLE_ADMIN"},
+		Condition:    &storedCond,
+	}})
+	if len(errs) != 0 || len(sets) != 1 {
+		t.Fatalf("Build(stored invalid condition) = (%+v, %+v)", sets, errs)
+	}
+	raw, err := document(sets[0])
+	if err != nil {
+		t.Fatalf("document: %v", err)
+	}
+	execArgs(t, config, `INSERT INTO policy_sets (tenant, id, status, type, domain, document) VALUES ('acme', $1, 'ACTIVE', 'SIMPLIFIED', 'billing', $2::jsonb)`,
+		sets[0].PolicySetID, string(raw))
+
+	get := request(t, mux, http.MethodGet, policiesPath+"billing", "")
+	if get.Code != http.StatusOK || !strings.Contains(get.Body.String(), "operation.") {
+		t.Fatalf("GET stored invalid condition = %d len=%d, want 200 containing condition", get.Code, get.Body.Len())
+	}
+	before := stored(t, config)
+	rec := request(t, mux, http.MethodPut, policiesPath+"billing", get.Body.String())
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "operation is not supported in condition") {
+		t.Errorf("no-op PUT replay of stored operation. condition = %d %s, want 400 FORMAT_INVALID", rec.Code, rec.Body)
+	}
+	assertDBUnchanged(t, "refused replay of stored invalid condition", stored(t, config), before)
+
+	overCond := "resource.big == '" + strings.Repeat("a", model.MaxExprCharsForSizing+100) + "' AND operation == 'READ'"
+	recOver := request(t, mux, http.MethodPut, policiesPath+"other",
+		`[{"component":"billing","resourceType":"Invoice","operation":"READ","roles":["ROLE_ADMIN"],"condition":"`+overCond+`"}]`)
+	if recOver.Code != http.StatusBadRequest || !strings.Contains(recOver.Body.String(), "LIMIT_EXCEEDED") {
+		t.Errorf("PUT new oversized condition = %d %s, want 400 LIMIT_EXCEEDED", recOver.Code, recOver.Body)
+	}
+	assertDBUnchanged(t, "refused new oversized condition", stored(t, config), before)
+
+	// No-op PUT replay of stored simplified rules containing unquoted separator tabs
+	// after punctuation-apostrophe tokens (MATCH paren-apostrophe and non-MATCH comma-apostrophe)
+	// must be refused with 400 FORMAT_INVALID rather than succeeding on unchanged replay.
+	for _, tc := range []struct {
+		domain string
+		cond   string
+	}{
+		{"replay-match-paren", "resource.x MATCH foo('bar \tOR resource.y == 'ok'"},
+		{"replay-match-wildcard", "resource.x MATCH /1/'b \tOR resource.y == 'ok'"},
+		{"replay-comma-attr", "resource.foo,'bar \tOR resource.y == 'ok'"},
+	} {
+		t.Run("no_op_replay_"+tc.domain, func(t *testing.T) {
+			c := tc.cond
+			s, bErrs := model.Build(tc.domain, []model.Record{{
+				Component:    strPtr(tc.domain),
+				ResourceType: "Invoice",
+				Operation:    "READ",
+				Roles:        []string{"ROLE_ADMIN"},
+				Condition:    &c,
+			}})
+			if len(bErrs) != 0 || len(s) != 1 {
+				t.Fatalf("Build(%s) = (%+v, %+v)", tc.domain, s, bErrs)
+			}
+			docRaw, err := document(s[0])
+			if err != nil {
+				t.Fatalf("document: %v", err)
+			}
+			execArgs(t, config, `INSERT INTO policy_sets (tenant, id, status, type, domain, document) VALUES ('acme', $1, 'ACTIVE', 'SIMPLIFIED', $2, $3::jsonb)`,
+				s[0].PolicySetID, tc.domain, string(docRaw))
+			getResp := request(t, mux, http.MethodGet, policiesPath+tc.domain, "")
+			if getResp.Code != http.StatusOK {
+				t.Fatalf("GET %s = %d %s", tc.domain, getResp.Code, getResp.Body)
+			}
+			snapBefore := stored(t, config)
+			putResp := request(t, mux, http.MethodPut, policiesPath+tc.domain, getResp.Body.String())
+			if putResp.Code != http.StatusBadRequest || !strings.Contains(putResp.Body.String(), "non-space whitespace") {
+				t.Errorf("no-op PUT replay %s = %d %s, want 400 FORMAT_INVALID non-space whitespace", tc.domain, putResp.Code, putResp.Body)
+			}
+			assertDBUnchanged(t, "refused replay "+tc.domain, stored(t, config), snapBefore)
+		})
 	}
 }

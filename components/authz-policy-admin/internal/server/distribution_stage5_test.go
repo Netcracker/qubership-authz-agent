@@ -668,17 +668,22 @@ func TestV1ExportAllPIPs_BareArrayTenantIDAndMergedMappingVariants(t *testing.T)
 	} else if _, hasCust := p2["customMapping"]; hasCust {
 		t.Errorf("t2/subject.permissions has customMapping, want omitted: %#v", p2)
 	}
-	// t3 has customMapping only (productMapping omitted).
+	// t3 has customMapping only (merged suffixed MAPPING emits empty productMapping:{}).
 	if p3 := byKey["t3/subject.permissions"]; p3 == nil || p3["customMapping"] == nil {
 		t.Errorf("t3/subject.permissions = %#v, want customMapping", p3)
-	} else if _, hasProd := p3["productMapping"]; hasProd {
-		t.Errorf("t3/subject.permissions has productMapping, want omitted: %#v", p3)
+	} else if pm, ok := p3["productMapping"].(map[string]any); !ok || len(pm) != 0 {
+		t.Errorf("t3/subject.permissions productMapping = %#v, want empty {}", p3["productMapping"])
 	}
-	// t4 has empty customMapping {}.
+	// t4 has empty customMapping {} and empty productMapping {}.
 	if p4 := byKey["t4/subject.permissions"]; p4 == nil {
 		t.Errorf("missing t4/subject.permissions")
-	} else if cm, ok := p4["customMapping"].(map[string]any); !ok || len(cm) != 0 {
-		t.Errorf("t4/subject.permissions customMapping = %#v, want empty {}", p4["customMapping"])
+	} else {
+		if cm, ok := p4["customMapping"].(map[string]any); !ok || len(cm) != 0 {
+			t.Errorf("t4/subject.permissions customMapping = %#v, want empty {}", p4["customMapping"])
+		}
+		if pm, ok := p4["productMapping"].(map[string]any); !ok || len(pm) != 0 {
+			t.Errorf("t4/subject.permissions productMapping = %#v, want empty {}", p4["productMapping"])
+		}
 	}
 	// t5 has neither mapping -> no merged subject.permissions emitted.
 	if p5 := byKey["t5/subject.permissions"]; p5 != nil {

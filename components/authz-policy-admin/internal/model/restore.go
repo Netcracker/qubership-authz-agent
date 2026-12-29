@@ -33,14 +33,16 @@ var (
 // status, in the order of the sets, policies, and rules. With frontendOnly,
 // only the rules of type APPLICABLE_FOR_FRONTEND are returned.
 //
-// A rule is returned only when the record restored from it passes the checks
-// of [ReadPolicies], its id is a UUID in lower case, and [Build] builds from
-// that record a set and a policy equal to the rule's own on every key other
-// than the IDs, the names, the status, the nested policies and policy sets,
-// and the unknown keys, and the rule itself on every key other than its ID and
-// its unknown keys. So a record PUT domainPolicies would store under another rule, or
-// that would lose a key of the stored rule, is not returned; the IDs of such
-// rules are returned in skipped, in the same order.
+// A rule is returned only when the record restored from it passes [Record.check]
+// (which preserves legacy stored componentless sets and stored conditions,
+// whereas [ReadPolicies] requires component and validates supplied conditions
+// on writes), its id is a UUID in lower case, and [Build] builds from that
+// record a set and a policy equal to the rule's own on every key other than the
+// IDs, the names, the status, the nested policies and policy sets, and the
+// unknown keys, and the rule itself on every key other than its ID and its
+// unknown keys. So a rule whose rebuilt representation would differ on a stored
+// key, or that would lose a key of the stored rule, is not returned; the IDs of
+// such rules are returned in skipped, in the same order.
 //
 // The record takes:
 //   - component from the set;
@@ -66,7 +68,7 @@ func Restore(domain string, sets []PolicySet, frontendOnly bool) (records []Reco
 	walk = func(list []PolicySet) {
 		for i := range list {
 			s := &list[i]
-			if s.Type == typeSimplified && s.Domain == domain {
+			if s.Type == typeSimplified && derefString(s.Domain) == domain {
 				for j := range s.Policies {
 					p := &s.Policies[j]
 					for k := range p.Rules {
@@ -109,7 +111,8 @@ func RestoreAllDomains(sets []PolicySet, domainFilter string, maxWorkBytes int64
 	walk = func(list []PolicySet) bool {
 		for i := range list {
 			s := &list[i]
-			if s.Type == typeSimplified && (domainFilter == "" || s.Domain == domainFilter) {
+			dom := derefString(s.Domain)
+			if s.Type == typeSimplified && (domainFilter == "" || dom == domainFilter) {
 				for j := range s.Policies {
 					p := &s.Policies[j]
 					for k := range p.Rules {
@@ -125,7 +128,7 @@ func RestoreAllDomains(sets []PolicySet, domainFilter string, maxWorkBytes int64
 						if lower := strings.ToLower(ruleCopy.RuleID); uuidForm.MatchString(lower) {
 							ruleCopy.RuleID = lower
 						}
-						if rec, ok := restore(s.Domain, s, p, &ruleCopy); ok {
+						if rec, ok := restore(dom, s, p, &ruleCopy); ok {
 							roles := rec.Roles
 							if roles == nil {
 								roles = []string{}
@@ -135,7 +138,7 @@ func RestoreAllDomains(sets []PolicySet, domainFilter string, maxWorkBytes int64
 								accounts = []string{}
 							}
 							records = append(records, AllDomainsPolicy{
-								Domain:                s.Domain,
+								Domain:                dom,
 								Component:             rec.Component,
 								Reason:                rec.Reason,
 								ResourceType:          rec.ResourceType,
@@ -168,7 +171,7 @@ func RestoreAllDomains(sets []PolicySet, domainFilter string, maxWorkBytes int64
 }
 
 func candidateRestoreCost(s *PolicySet, p *Policy, r *Rule) int64 {
-	return int64(len(s.Domain) +
+	return int64(strPtrLen(s.Domain) +
 		strPtrLen(s.Component) +
 		strPtrLen(s.Target) +
 		strPtrLen(p.Target) +
@@ -189,7 +192,8 @@ func strPtrLen(p *string) int {
 }
 
 // restore returns the record of rule r of policy p of set s, and reports
-// whether PUT domainPolicies would store that record as r.
+// whether rebuilding rec through [Build] preserves the stored fields of s, p,
+// and r.
 func restore(domain string, s *PolicySet, p *Policy, r *Rule) (Record, bool) {
 	resourceType, ok1 := targetValue(s.Target, resourceTypeTarget)
 	operation, ok2 := targetValue(p.Target, operationTarget)
@@ -229,8 +233,7 @@ func restore(domain string, s *PolicySet, p *Policy, r *Rule) (Record, bool) {
 	if !uuidForm.MatchString(id) || rec.check() != nil {
 		return Record{}, false
 	}
-	normalized := normalizeRecord(rec)
-	built, errs := Build(domain, []Record{normalized})
+	built, errs := Build(domain, []Record{rec})
 	if errs != nil || len(built) != 1 {
 		return Record{}, false
 	}
@@ -240,24 +243,10 @@ func restore(domain string, s *PolicySet, p *Policy, r *Rule) (Record, bool) {
 	return rec, sameSet(bs, s) && samePolicy(bp, p) && sameRule(&br, r)
 }
 
-func normalizeRecord(r Record) Record {
-	r.Component = normalizeStringPtr(r.Component)
-	r.ResourceType = normalizeWhitespace(r.ResourceType)
-	r.Operation = normalizeWhitespace(r.Operation)
-	r.Roles = normalizeStrings(r.Roles)
-	r.ServiceAccounts = normalizeStrings(r.ServiceAccounts)
-	r.Condition = normalizeStringPtr(r.Condition)
-	r.RSQLPredicate = normalizeStringPtr(r.RSQLPredicate)
-	r.Reason = normalizeStringPtr(r.Reason)
-	if r.Predicates != nil {
-		p := Predicates{MongoDBPredicate: normalizeWhitespace(r.Predicates.MongoDBPredicate)}
-		r.Predicates = &p
-	}
-	return r
-}
-
-// check returns the texts of the errors [ReadPolicies] finds in rec, other
-// than those of its id, which restore checks on its own.
+// check validates the fields of a restored record during [Restore]. Unlike
+// [ReadPolicies], it allows a nil component so legacy stored componentless sets
+// remain readable on GET, and it skips write-only condition checks; id is
+// validated by restore directly.
 func (rec *Record) check() []string {
 	var e recordErrors
 	componentOK := rec.Component == nil || strings.TrimFunc(*rec.Component, blankOrSpace) != ""
@@ -363,8 +352,12 @@ func values(term string) []string {
 }
 
 func sameSet(built, stored *PolicySet) bool {
+	if derefString(built.Domain) != derefString(stored.Domain) {
+		return false
+	}
 	a, b := *built, *stored
 	for _, s := range []*PolicySet{&a, &b} {
+		s.Domain = nil
 		s.PolicySetID, s.Name, s.Status, s.Policies, s.PolicySets, s.Unknown = "", "", "", nil, nil, nil
 	}
 	return reflect.DeepEqual(a, b)

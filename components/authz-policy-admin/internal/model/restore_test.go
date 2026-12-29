@@ -136,22 +136,9 @@ func TestRestoreLeavesOutARuleBuildWouldNotStore(t *testing.T) {
 		{"another set algorithm", func(s *PolicySet) { s.CombiningAlgorithm = "PERMIT_UNLESS_DENY" }},
 		{"another policy algorithm", func(s *PolicySet) { s.Policies[0].CombiningAlgorithm = "PERMIT_UNLESS_DENY" }},
 		{"a blank component", func(s *PolicySet) { s.Component = ptr(" ") }},
-		{"a component with a tab", func(s *PolicySet) { s.Component = ptr("c\t1") }},
-		{"a resourceType with a tab", func(s *PolicySet) { s.Target = ptr("resourceType == 'R\t1'") }},
-		{"an operation with a tab", func(s *PolicySet) { s.Policies[0].Target = ptr("operation == 'READ\t1'") }},
-		{"a role with a tab", func(s *PolicySet) {
-			s.Policies[0].Rules[0].Target = ptr("subject.roles CONTAINS ANY 'ROLE_V\t1'")
-		}},
-		{"a service account with a tab", func(s *PolicySet) {
-			s.Policies[0].Rules[0].Target = ptr("subject.serviceAccount IN 'svc\t1'")
-		}},
-		{"a condition with a newline", func(s *PolicySet) { s.Policies[0].Rules[0].Condition = ptr("a == 1\nAND b == 2") }},
-		{"an rsqlPredicate with a tab", func(s *PolicySet) { s.Policies[0].Rules[0].RSQLPredicate = ptr("a==\t1") }},
-		{"a reason with a tab", func(s *PolicySet) { s.Policies[0].Rules[0].Name = ptr("why\tnot") }},
 		{"a predicate", func(s *PolicySet) { s.Policies[0].Rules[0].Predicate = ptr("p") }},
 		{"a sqlPredicate", func(s *PolicySet) { s.Policies[0].Rules[0].SQLPredicate = ptr("s") }},
 		{"an empty mongodbPredicate", func(s *PolicySet) { s.Policies[0].Rules[0].MongoDBPredicate = ptr("") }},
-		{"a mongodbPredicate with a tab", func(s *PolicySet) { s.Policies[0].Rules[0].MongoDBPredicate = ptr("{\t}") }},
 		{"a set with description", func(s *PolicySet) { s.Description = ptr("desc") }},
 		{"a policy with deprecated", func(s *PolicySet) { b := true; s.Policies[0].Deprecated = &b }},
 		{"a rule with description", func(s *PolicySet) { s.Policies[0].Rules[0].Description = ptr("desc") }},
@@ -222,8 +209,16 @@ func TestRestoreLeavesOutARuleBuildWouldNotStore(t *testing.T) {
 			}
 		})
 	}
-	t.Run("a set without component is restored and round-trips", func(t *testing.T) {
-		sets := build(t, "d", `[{"resourceType":"R","operation":"READ","roles":["ROLE_Viewer"],"id":"`+id1+`"}]`)
+	t.Run("a legacy set without component is restored on GET and refused on re-upload", func(t *testing.T) {
+		sets, errs := Build("d", []Record{{
+			ResourceType: "R",
+			Operation:    "READ",
+			Roles:        []string{"ROLE_Viewer"},
+			ID:           ptr(id1),
+		}})
+		if len(errs) > 0 || len(sets) != 1 {
+			t.Fatalf("Build without component = (%+v, %+v)", sets, errs)
+		}
 		if sets[0].Component != nil || sets[0].Name != "d_R_PolicySet" || sets[0].Policies[0].Name != "d_R_READ_Policy" {
 			t.Fatalf("Build without component = %+v", sets[0])
 		}
@@ -235,12 +230,41 @@ func TestRestoreLeavesOutARuleBuildWouldNotStore(t *testing.T) {
 		if strings.Contains(raw, `"component"`) {
 			t.Errorf("restored JSON %s includes component; want it omitted", raw)
 		}
-		again, errs := ReadPolicies([]byte(raw))
-		if errs != nil {
-			t.Fatalf("ReadPolicies(%s) = %+v, want no error", raw, errs)
+		if _, errs := ReadPolicies([]byte(raw)); len(errs) != 1 || errs[0].Code != FormatInvalid || !strings.Contains(errs[0].Text, "component is required") {
+			t.Errorf("ReadPolicies(%s) = %+v, want FORMAT_INVALID 'component is required'", raw, errs)
 		}
-		if _, errs := Build("d", again); errs != nil {
-			t.Fatalf("Build after round-trip = %+v, want no error", errs)
+	})
+	t.Run("RestoreAllDomains handles domainless SIMPLIFIED sets with nil and explicit empty domain", func(t *testing.T) {
+		nilDomainSets, errs := Build("", []Record{{
+			Component:    ptr("c"),
+			ResourceType: "R",
+			Operation:    "READ",
+			Roles:        []string{"ROLE_Viewer"},
+			ID:           ptr(id1),
+		}})
+		if len(errs) > 0 || len(nilDomainSets) != 1 || nilDomainSets[0].Domain != nil {
+			t.Fatalf("Build(domainless) = (%+v, %+v), want 1 set with Domain=nil", nilDomainSets, errs)
+		}
+		emptyDomainSet := ClonePolicySet(&nilDomainSets[0])
+		emptyDomainSet.Domain = ptr("")
+		got, skipped, exceeded := RestoreAllDomains([]PolicySet{nilDomainSets[0], emptyDomainSet}, "", 0)
+		if exceeded || len(skipped) != 0 || len(got) != 2 {
+			t.Fatalf("RestoreAllDomains(nil + empty domain) = (len=%d, skipped=%q, exceeded=%t), want (2, [], false)", len(got), skipped, exceeded)
+		}
+		if got[0].Domain != "" || got[1].Domain != "" {
+			t.Errorf("restored domains = (%q, %q), want both empty", got[0].Domain, got[1].Domain)
+		}
+	})
+	t.Run("verbatim non-space whitespace round-trips through Build and Restore", func(t *testing.T) {
+		sets := build(t, "d", `[{"component":"c\t1","resourceType":"R\n1","operation":"READ\r1","roles":["ROLE_V\t1"],"rsqlPredicate":"a==\t1","predicates":{"mongodbPredicate":"{\t}"},"reason":"why\tnot","id":"`+id1+`"}]`)
+		records, skipped := Restore("d", sets, false)
+		if len(records) != 1 || skipped != nil {
+			t.Fatalf("Restore(verbatim) = (%+v, skipped=%q), want 1 record", records, skipped)
+		}
+		if *records[0].Component != "c\t1" || records[0].ResourceType != "R\n1" || records[0].Operation != "READ\r1" ||
+			records[0].Roles[0] != "ROLE_V\t1" || *records[0].RSQLPredicate != "a==\t1" ||
+			records[0].Predicates.MongoDBPredicate != "{\t}" || *records[0].Reason != "why\tnot" {
+			t.Errorf("Restore(verbatim) record = %+v, want verbatim tabs and newlines preserved", records[0])
 		}
 	})
 	t.Run("the set as built, with an unknown key in the rule", func(t *testing.T) {
@@ -444,16 +468,19 @@ func TestRestoreAllDomains(t *testing.T) {
 	nested := build(t, "d2", `[`+rec(`"serviceAccounts":["svc"],"id":"`+id3+`"`)+`]`)[0]
 	s2.PolicySets = []PolicySet{nested}
 	domainless := build(t, "", `[`+rec(`"roles":["ROLE_Z"],"id":"44444444-4444-4444-4444-444444444444"`)+`]`)[0]
-	domainless.Domain = ""
+	domainless.Domain = nil
+	domainlessEmptyStr := build(t, "", `[`+rec(`"roles":["ROLE_E"],"id":"44444444-4444-4444-4444-444444444445"`)+`]`)[0]
+	emptyDom := ""
+	domainlessEmptyStr.Domain = &emptyDom
 	defaultSet := build(t, "d1", `[`+rec(`"roles":["ROLE_D"],"id":"55555555-5555-5555-5555-555555555555"`)+`]`)[0]
 	defaultSet.Type = "DEFAULT"
 
-	allSets := []PolicySet{s1, s2, domainless, defaultSet}
+	allSets := []PolicySet{s1, s2, domainless, domainlessEmptyStr, defaultSet}
 
 	t.Run("unfiltered exports all SIMPLIFIED across statuses/depths including domainless and lowercases migrated rule UUID", func(t *testing.T) {
 		got, skipped, exceeded := RestoreAllDomains(allSets, "", 0)
-		if exceeded || len(skipped) != 0 || len(got) != 4 {
-			t.Fatalf("RestoreAllDomains(all) = (len=%d, skipped=%v, exceeded=%t), want 4, none, false", len(got), skipped, exceeded)
+		if exceeded || len(skipped) != 0 || len(got) != 5 {
+			t.Fatalf("RestoreAllDomains(all) = (len=%d, skipped=%v, exceeded=%t), want 5, none, false", len(got), skipped, exceeded)
 		}
 		if got[0].ID != hexID || got[0].Domain != "d1" || got[0].AllowM2MAccess || got[0].ServiceAccounts == nil || len(got[0].ServiceAccounts) != 0 {
 			t.Errorf("got[0] = %+v", got[0])
@@ -465,7 +492,10 @@ func TestRestoreAllDomains(t *testing.T) {
 			t.Errorf("got[2] (nested) = %+v", got[2])
 		}
 		if got[3].Domain != "" || got[3].ID != "44444444-4444-4444-4444-444444444444" {
-			t.Errorf("got[3] (domainless) = %+v", got[3])
+			t.Errorf("got[3] (domainless nil) = %+v", got[3])
+		}
+		if got[4].Domain != "" || got[4].ID != "44444444-4444-4444-4444-444444444445" {
+			t.Errorf("got[4] (domainless ptr empty) = %+v", got[4])
 		}
 		// Existing single-domain Restore still rejects uppercase rule UUID.
 		rSingle, sSingle := Restore("d1", []PolicySet{s1}, false)
@@ -551,7 +581,7 @@ func TestRestoreAllDomains(t *testing.T) {
 		skippedSet := PolicySet{
 			PolicySetID: "66666666-6666-6666-6666-666666666666",
 			Type:        typeSimplified,
-			Domain:      "d1",
+			Domain:      ptr("d1"),
 			Target:      ptr("resourceType == 'R'"),
 			Policies: []Policy{{
 				PolicyID: "77777777-7777-7777-7777-777777777777",

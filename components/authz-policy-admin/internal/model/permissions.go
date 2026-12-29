@@ -70,6 +70,10 @@ type PermissionsByRoleResponse struct {
 type AssignPermissionMapping struct {
 	Permission string   `json:"permission"`
 	PIPNames   []string `json:"pipNames,omitempty"`
+	// HasImplicitTarget reports that at least one occurrence of Permission in
+	// the request body omitted pipNames (or supplied an empty array), so
+	// fallback targets must be unioned alongside any explicit PIPNames.
+	HasImplicitTarget bool `json:"-"`
 }
 
 // AssignPermissionsRequest is the parsed body of POST
@@ -1182,7 +1186,7 @@ func ReadAssignPermissionsWithBudget(body []byte, maxErrs int) (AssignPermission
 		return len(errs) < maxErrs
 	}
 
-	// role: required verbatim string (NO normalizeWhitespace), no control chars, non-blank.
+	// role: required verbatim string, no control chars, non-blank.
 	if rawRole, present := members["role"]; !present || isNull(rawRole) {
 		addErr(FormatInvalid, "", -1, "role is required")
 	} else {
@@ -1198,7 +1202,7 @@ func ReadAssignPermissionsWithBudget(body []byte, maxErrs int) (AssignPermission
 		}
 	}
 
-	// level: optional string; absent, null, or "" -> nil (effective level).
+	// level: optional string; absent or null -> nil (effective level); "" is invalid.
 	if len(errs) < maxErrs {
 		if rawLevel, present := members["level"]; present && !isNull(rawLevel) {
 			if trimmed := bytes.TrimSpace(rawLevel); len(trimmed) > maxRawEchoedStringBytes && trimmed[0] == '"' {
@@ -1207,16 +1211,14 @@ func ReadAssignPermissionsWithBudget(body []byte, maxErrs int) (AssignPermission
 				var lvl string
 				if json.Unmarshal(rawLevel, &lvl) != nil {
 					addErr(FormatInvalid, "", -1, "level must be a string")
-				} else if lvl != "" {
-					if !ValidPermissionLevel(lvl) {
-						if utf8.RuneCountInString(lvl) <= maxIDElement {
-							addErr(FormatInvalid, "", -1, "Provided level '%s' is incorrect", lvl)
-						} else {
-							addErr(FormatInvalid, "", -1, "Provided level is incorrect")
-						}
+				} else if !ValidPermissionLevel(lvl) {
+					if utf8.RuneCountInString(lvl) <= maxIDElement {
+						addErr(FormatInvalid, "", -1, "Provided level '%s' is incorrect", lvl)
 					} else {
-						req.Level = &lvl
+						addErr(FormatInvalid, "", -1, "Provided level is incorrect")
 					}
+				} else {
+					req.Level = &lvl
 				}
 			}
 		}
@@ -1256,7 +1258,7 @@ func ReadAssignPermissionsWithBudget(body []byte, maxErrs int) (AssignPermission
 		return req, nil
 	}
 
-	seenPerms := make(map[string]int)
+	groupedIdx := make(map[string]int)
 	idx := 0
 	scanJSONArrayElements(rawMapping, func(elem []byte) bool {
 		if len(errs) >= maxErrs {
@@ -1281,22 +1283,12 @@ func ReadAssignPermissionsWithBudget(body []byte, maxErrs int) (AssignPermission
 				if !addRecErr(FormatInvalid, "", i, "permission must be a string") {
 					return false
 				}
-			} else {
-				p = normalizeWhitespace(p)
-				if strings.TrimFunc(p, blankOrSpace) == "" {
-					if !addRecErr(FormatInvalid, "", i, "permission is blank") {
-						return false
-					}
-				} else {
-					entry.Permission = p
-					if first, dup := seenPerms[p]; dup {
-						if !addRecErr(DuplicateElement, permElement(p), i, "mapping entries %d and %d have this permission", first, i) {
-							return false
-						}
-					} else {
-						seenPerms[p] = i
-					}
+			} else if strings.TrimFunc(p, blankOrSpace) == "" {
+				if !addRecErr(FormatInvalid, "", i, "permission is blank") {
+					return false
 				}
+			} else {
+				entry.Permission = p
 			}
 		}
 
@@ -1318,7 +1310,6 @@ func ReadAssignPermissionsWithBudget(body []byte, maxErrs int) (AssignPermission
 					hadPIPErr = true
 					return addRecErr(FormatInvalid, permElem, i, "pipNames[%d] must be a string", k)
 				}
-				s = normalizeWhitespace(s)
 				if strings.TrimFunc(s, blankOrSpace) == "" {
 					hadPIPErr = true
 					return addRecErr(FormatInvalid, permElem, i, "pipNames[%d] is blank", k)
@@ -1333,19 +1324,34 @@ func ReadAssignPermissionsWithBudget(body []byte, maxErrs int) (AssignPermission
 					return false
 				}
 			} else if !hadPIPErr && len(pipNames) > 0 {
-				slices.Sort(pipNames)
-				entry.PIPNames = slices.Compact(pipNames)
+				entry.PIPNames = pipNames
 			}
 		}
 
 		if len(errs) == 0 {
-			req.Mapping = append(req.Mapping, entry)
+			hasImplicit := len(entry.PIPNames) == 0
+			if prevIdx, seen := groupedIdx[entry.Permission]; seen {
+				req.Mapping[prevIdx].PIPNames = append(req.Mapping[prevIdx].PIPNames, entry.PIPNames...)
+				if hasImplicit {
+					req.Mapping[prevIdx].HasImplicitTarget = true
+				}
+			} else {
+				entry.HasImplicitTarget = hasImplicit
+				groupedIdx[entry.Permission] = len(req.Mapping)
+				req.Mapping = append(req.Mapping, entry)
+			}
 		}
 		return len(errs) < maxErrs
 	})
 
 	if len(errs) > 0 {
 		return AssignPermissionsRequest{}, errs
+	}
+	for i := range req.Mapping {
+		if len(req.Mapping[i].PIPNames) > 1 {
+			slices.Sort(req.Mapping[i].PIPNames)
+			req.Mapping[i].PIPNames = slices.Compact(req.Mapping[i].PIPNames)
+		}
 	}
 	return req, nil
 }
@@ -1377,9 +1383,13 @@ func ApplyAssignPermissions(
 	}
 	byName := make(map[string]*PIP, len(storedPIPs))
 	var permPIPs []*PIP
+	totalMappingPIPs := 0
 	for i := range storedPIPs {
 		p := &storedPIPs[i]
 		byName[p.Name] = p
+		if effectiveV3PIPType(p) == pipTypeMapping {
+			totalMappingPIPs++
+		}
 		if IsPermissionsPIP(p) {
 			permPIPs = append(permPIPs, p)
 		}
@@ -1418,10 +1428,11 @@ func ApplyAssignPermissions(
 		validatedTarget[p.Name] = true
 	}
 
-	// Build fallbackPerms ONLY for incoming permissions with omitted/empty pipNames.
+	// Build fallbackPerms for incoming permissions with omitted/empty pipNames
+	// or a merged implicit-target occurrence.
 	fallbackPerms := make(map[string][]string)
 	for i := range mapping {
-		if len(mapping[i].PIPNames) == 0 {
+		if len(mapping[i].PIPNames) == 0 || mapping[i].HasImplicitTarget {
 			fallbackPerms[mapping[i].Permission] = nil
 		}
 	}
@@ -1450,12 +1461,12 @@ func ApplyAssignPermissions(
 	})
 	permTable := make([]string, len(mapping))
 	permIDByString := make(map[string]int32, len(mapping))
-	permJSONLen := make([]int64, len(mapping))
+	permMeasLen := make([]int64, len(mapping))
 	for pid, origIdx := range permOrder {
 		s := mapping[origIdx].Permission
 		permTable[pid] = s
 		permIDByString[s] = int32(pid)
-		permJSONLen[pid] = jsonEncodedLen(s)
+		permMeasLen[pid] = measurementStringLen(s)
 	}
 
 	var errs []Error
@@ -1488,6 +1499,15 @@ func ApplyAssignPermissions(
 	}
 
 	needCreateSubjectPerms := false
+	bareCreate := false
+	if len(mapping) == 0 && totalMappingPIPs == 0 {
+		if _, exists := byName[subjectPermissionsName]; exists {
+			recordBadPIP(subjectPermissionsName, false)
+		} else {
+			bareCreate = true
+			needCreateSubjectPerms = true
+		}
+	}
 	targetPermIDsByPIP := make(map[string][]int32)
 	var explicitNonPermTargets []string
 	seenExplicitNonPerm := make(map[string]bool)
@@ -1495,12 +1515,26 @@ func ApplyAssignPermissions(
 	for pid, origIdx := range permOrder {
 		entry := &mapping[origIdx]
 		var targets []string
-		if len(entry.PIPNames) > 0 {
+		wantImplicit := len(entry.PIPNames) == 0 || entry.HasImplicitTarget
+		switch {
+		case len(entry.PIPNames) > 0 && !wantImplicit:
 			targets = entry.PIPNames
-		} else if existing := fallbackPerms[entry.Permission]; len(existing) > 0 {
-			targets = existing
-		} else {
-			targets = []string{subjectPermissionsName}
+		case len(entry.PIPNames) == 0:
+			if existing := fallbackPerms[entry.Permission]; len(existing) > 0 {
+				targets = existing
+			} else {
+				targets = []string{subjectPermissionsName}
+			}
+		default:
+			fallback := fallbackPerms[entry.Permission]
+			if len(fallback) == 0 {
+				fallback = []string{subjectPermissionsName}
+			}
+			merged := make([]string, 0, len(entry.PIPNames)+len(fallback))
+			merged = append(merged, entry.PIPNames...)
+			merged = append(merged, fallback...)
+			slices.Sort(merged)
+			targets = slices.Compact(merged)
 		}
 
 		for _, name := range targets {
@@ -1585,13 +1619,19 @@ func ApplyAssignPermissions(
 		})
 		return AssignResult{}, errs, nil
 	}
+	for name, ids := range targetPermIDsByPIP {
+		if len(ids) > 1 {
+			slices.Sort(ids)
+			targetPermIDsByPIP[name] = slices.Compact(ids)
+		}
+	}
 
 	// Step 5: order-independent change detection & exact preflight byte delta.
 	slices.Sort(explicitNonPermTargets)
 
 	var affected []assignAffectedPIP
 	var projectedDeltaBytes int64
-	roleJSONLen := jsonEncodedLen(role)
+	roleMeasLen := measurementStringLen(role)
 
 	fieldKeyOverhead := int64(len(`,"productMapping":`))
 	if level == PermissionLevelCustom {
@@ -1611,21 +1651,21 @@ func ApplyAssignPermissions(
 	wrapperOverheadFor := func(targetRaw json.RawMessage, meta mappingRoleMeta) int64 {
 		if !meta.present {
 			if bytes.Equal(bytes.TrimSpace(targetRaw), []byte("null")) {
-				return absentMappingObjOverhead - 4 + roleJSONLen
+				return absentMappingObjOverhead - 4 + roleMeasLen
 			}
-			return fieldKeyOverhead + absentMappingObjOverhead + roleJSONLen
+			return fieldKeyOverhead + absentMappingObjOverhead + roleMeasLen
 		}
 		if meta.rolePresent {
 			return 0
 		}
 		if !meta.rolesAttrPresent {
-			ov := absentRolesAttrOverhead + roleJSONLen
+			ov := absentRolesAttrOverhead + roleMeasLen
 			if meta.outerNonEmpty {
 				ov++
 			}
 			return ov
 		}
-		ov := absentRoleKeyOverhead + roleJSONLen
+		ov := absentRoleKeyOverhead + roleMeasLen
 		if meta.rolesAttrNonEmpty {
 			ov++
 		}
@@ -1644,7 +1684,7 @@ func ApplyAssignPermissions(
 				if i > 0 {
 					oldBytes++
 				}
-				oldBytes += jsonEncodedLen(s)
+				oldBytes += measurementStringLen(s)
 			}
 			return true, -oldBytes
 		}
@@ -1654,7 +1694,7 @@ func ApplyAssignPermissions(
 				if i > 0 {
 					added++
 				}
-				added += permJSONLen[pid]
+				added += permMeasLen[pid]
 			}
 			return true, added + wrapperOverheadFor(targetRaw, meta)
 		}
@@ -1666,7 +1706,7 @@ func ApplyAssignPermissions(
 			if i > 0 {
 				oldBytes++
 			}
-			oldBytes += jsonEncodedLen(s)
+			oldBytes += measurementStringLen(s)
 			pid, ok := permIDByString[s]
 			if !ok {
 				differs = true
@@ -1690,7 +1730,7 @@ func ApplyAssignPermissions(
 			if i > 0 {
 				newBytes++
 			}
-			newBytes += permJSONLen[pid]
+			newBytes += permMeasLen[pid]
 		}
 		return true, newBytes - oldBytes + wrapperOverheadFor(targetRaw, meta)
 	}
@@ -1724,7 +1764,7 @@ func ApplyAssignPermissions(
 			if i > 0 {
 				oldBytes++
 			}
-			sLen := jsonEncodedLen(s)
+			sLen := measurementStringLen(s)
 			oldBytes += sLen
 			if _, dup := seenExisting[s]; !dup {
 				seenExisting[s] = struct{}{}
@@ -1749,7 +1789,7 @@ func ApplyAssignPermissions(
 				if newCount > 0 {
 					newBytes++
 				}
-				newBytes += permJSONLen[pid]
+				newBytes += permMeasLen[pid]
 				newCount++
 			}
 		}
@@ -1771,12 +1811,17 @@ func ApplyAssignPermissions(
 	newSubjectPermsBaseLen := int64(len(baseNewPIPRaw)) + fieldKeyOverhead
 	if needCreateSubjectPerms {
 		desired := targetPermIDsByPIP[subjectPermissionsName]
-		delta := newSubjectPermsBaseLen + absentMappingObjOverhead + roleJSONLen
-		for i, pid := range desired {
-			if i > 0 {
-				delta++
+		var delta int64
+		if bareCreate {
+			delta = int64(len(baseNewPIPRaw))
+		} else {
+			delta = newSubjectPermsBaseLen + absentMappingObjOverhead + roleMeasLen
+			for i, pid := range desired {
+				if i > 0 {
+					delta++
+				}
+				delta += permMeasLen[pid]
 			}
-			delta += permJSONLen[pid]
 		}
 		affected = append(affected, assignAffectedPIP{
 			name:     subjectPermissionsName,
@@ -1804,7 +1849,7 @@ func ApplyAssignPermissions(
 		affectedByName[affected[i].name] = &affected[i]
 	}
 	afterV3Bytes, afterV3Count, err := computePostAssignTenantV3PIPsSize(
-		tenant, storedPIPs, role, level, permTable, affectedByName, needCreateSubjectPerms, targetPermIDsByPIP[subjectPermissionsName],
+		tenant, storedPIPs, role, level, permTable, affectedByName, needCreateSubjectPerms, bareCreate, targetPermIDsByPIP[subjectPermissionsName],
 	)
 	if err != nil {
 		return AssignResult{}, nil, err
@@ -1834,10 +1879,10 @@ func ApplyAssignPermissions(
 		}, nil, nil
 	}
 
-	// Step 8: mutate only affected PIPs, tracking cumulative encoded bytes and
-	// refining actualDelta from lower-bound preflight estimates to encoded deltas.
+	// Step 8: mutate only affected PIPs, tracking cumulative measurement bytes
+	// and refining actualDelta from preflight estimates to measured deltas.
 	changed := make([]PIP, 0, len(affected))
-	var cumulativeEncoded int64
+	var cumulativeMeas int64
 	actualDelta := projectedDeltaBytes
 	for _, a := range affected {
 		var p PIP
@@ -1845,6 +1890,10 @@ func ApplyAssignPermissions(
 			p = *a.pip
 		} else {
 			p = newSubjectPermissionsPIP()
+		}
+		if a.pip == nil && bareCreate {
+			changed = append(changed, p)
+			continue
 		}
 
 		var targetRaw json.RawMessage
@@ -1887,20 +1936,22 @@ func ApplyAssignPermissions(
 		if err != nil {
 			return AssignResult{}, nil, err
 		}
+		encodedMapMeasLen := measurementLenOfEncodedJSON(encodedMap)
 		var stepDelta int64
 		if a.pip == nil {
-			stepDelta = int64(len(encodedMap)) + newSubjectPermsBaseLen
+			stepDelta = encodedMapMeasLen + newSubjectPermsBaseLen
 		} else {
-			oldMapLen := int64(len(bytes.TrimSpace(targetRaw)))
-			if oldMapLen == 0 {
-				stepDelta = int64(len(encodedMap)) + fieldKeyOverhead
+			trimmedOld := bytes.TrimSpace(targetRaw)
+			if len(trimmedOld) == 0 {
+				stepDelta = encodedMapMeasLen + fieldKeyOverhead
 			} else {
-				stepDelta = int64(len(encodedMap)) - oldMapLen
+				oldMapLen := measurementLenOfEncodedJSON(trimmedOld)
+				stepDelta = encodedMapMeasLen - oldMapLen
 			}
 		}
 		actualDelta += stepDelta - a.addDelta
-		cumulativeEncoded += int64(len(encodedMap))
-		if maxProjectedBytes > 0 && cumulativeEncoded > maxProjectedBytes {
+		cumulativeMeas += encodedMapMeasLen
+		if maxProjectedBytes > 0 && cumulativeMeas > maxProjectedBytes {
 			return AssignResult{
 				Changed:             buildLightweightAffected(),
 				CreatedSubjectPerms: needCreateSubjectPerms,
@@ -1952,6 +2003,7 @@ func computePostAssignTenantV3PIPsSize(
 	permTable []string,
 	affectedByName map[string]*assignAffectedPIP,
 	needCreateSubjectPerms bool,
+	bareCreate bool,
 	createdDesired []int32,
 ) (int64, int64, error) {
 	tenantJSON, err := encode(tenant)
@@ -1960,6 +2012,19 @@ func computePostAssignTenantV3PIPsSize(
 	}
 
 	var totalBytes, totalCount int64
+	mappingCount := 0
+	var soleMappingPIP *PIP
+	for i := range storedPIPs {
+		if effectiveV3PIPType(&storedPIPs[i]) == pipTypeMapping {
+			mappingCount++
+			soleMappingPIP = &storedPIPs[i]
+		}
+	}
+	if needCreateSubjectPerms {
+		mappingCount++
+	}
+	isLoneSubjectPerms := mappingCount == 1 && (needCreateSubjectPerms || (soleMappingPIP != nil && soleMappingPIP.Name == subjectPermissionsName))
+
 	product := map[string]map[string]map[string]struct{}{}
 	custom := map[string]map[string]map[string]struct{}{}
 	hasProduct := false
@@ -2001,7 +2066,7 @@ func computePostAssignTenantV3PIPsSize(
 
 		aff, isAffected := affectedByName[p.Name]
 		if !isAffected {
-			if m, ok := parsePermissionMapping(p.ProductMapping); ok && len(m) > 0 {
+			if m, ok := parsePermissionMapping(p.ProductMapping); ok && (isLoneSubjectPerms || len(m) > 0) {
 				hasProduct = true
 				mergePermissionMap(product, m)
 			}
@@ -2013,7 +2078,7 @@ func computePostAssignTenantV3PIPsSize(
 		}
 
 		if level == PermissionLevelCustom {
-			if m, ok := parsePermissionMapping(p.ProductMapping); ok && len(m) > 0 {
+			if m, ok := parsePermissionMapping(p.ProductMapping); ok && (isLoneSubjectPerms || len(m) > 0) {
 				hasProduct = true
 				mergePermissionMap(product, m)
 			}
@@ -2027,7 +2092,7 @@ func computePostAssignTenantV3PIPsSize(
 		}
 	}
 
-	if needCreateSubjectPerms {
+	if needCreateSubjectPerms && !bareCreate {
 		if level == PermissionLevelCustom {
 			applyAffectedTarget(custom, &hasCustom, nil, true, createdDesired)
 		} else {
@@ -2055,7 +2120,39 @@ func computePostAssignTenantV3PIPsSize(
 		}
 	}
 
-	if hasProduct || hasCustom {
+	if isLoneSubjectPerms {
+		projected := newSubjectPermissionsPIP()
+		if soleMappingPIP != nil {
+			if raw := bytes.TrimSpace(soleMappingPIP.Cacheable); len(raw) > 0 && !bytes.Equal(raw, []byte("null")) {
+				projected.Cacheable = slices.Clone(raw)
+			}
+			if soleMappingPIP.Domain != nil && *soleMappingPIP.Domain != "" {
+				d := *soleMappingPIP.Domain
+				projected.Domain = &d
+			}
+		}
+		if hasProduct {
+			raw, err := encode(sortPermissionMap(product))
+			if err != nil {
+				return 0, 0, err
+			}
+			projected.ProductMapping = raw
+		}
+		if hasCustom {
+			raw, err := encode(sortPermissionMap(custom))
+			if err != nil {
+				return 0, 0, err
+			}
+			projected.CustomMapping = raw
+		}
+		projected.Unknown = withTenantID(nil, tenantJSON)
+		raw, err := encode(projected)
+		if err != nil {
+			return 0, 0, err
+		}
+		totalBytes += int64(len(raw))
+		totalCount++
+	} else if hasProduct || hasCustom {
 		merged := newSubjectPermissionsPIP()
 		if hasProduct {
 			raw, err := encode(sortPermissionMap(product))
@@ -2063,6 +2160,8 @@ func computePostAssignTenantV3PIPsSize(
 				return 0, 0, err
 			}
 			merged.ProductMapping = raw
+		} else {
+			merged.ProductMapping = json.RawMessage("{}")
 		}
 		if hasCustom {
 			raw, err := encode(sortPermissionMap(custom))

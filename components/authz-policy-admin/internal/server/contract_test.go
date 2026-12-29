@@ -1320,7 +1320,7 @@ func TestContractSchemaConstraints_ObligationsAndPermissionLevel(t *testing.T) {
 	}{
 		{"omitted", `{"role":"ROLE_ADMIN","mapping":[]}`, matches},
 		{"null", `{"role":"ROLE_ADMIN","level":null,"mapping":[]}`, matches},
-		{"empty", `{"role":"ROLE_ADMIN","level":"","mapping":[]}`, matches},
+		{"empty", `{"role":"ROLE_ADMIN","level":"","mapping":[]}`, breaksBody},
 		{"product", `{"role":"ROLE_ADMIN","level":"product","mapping":[]}`, matches},
 		{"custom", `{"role":"ROLE_ADMIN","level":"custom","mapping":[]}`, matches},
 		{"wrong", `{"role":"ROLE_ADMIN","level":"wrong","mapping":[]}`, breaksBody},
@@ -1341,6 +1341,40 @@ func TestContractSchemaConstraints_ObligationsAndPermissionLevel(t *testing.T) {
 		t.Run("POST_level/"+tc.name, func(t *testing.T) {
 			if got := validateReq(t, http.MethodPost, permissionsAssignPath, tc.body); got != tc.want {
 				t.Errorf("POST assign (%s): got %q, want %q", tc.name, got, tc.want)
+			}
+		})
+	}
+	t.Run("POST_import/domainless_and_non_string_externalId", func(t *testing.T) {
+		body := `[{"policySetId":"11111111-1111-4111-8111-111111111111","name":"NoDomain","externalId":{"ignored":1}}]`
+		if got := validateReq(t, http.MethodPost, importPath, body); got != matches {
+			t.Errorf("POST import (domainless + non-string externalId): got %q, want %q", got, matches)
+		}
+	})
+	for _, tc := range []struct {
+		name   string
+		method string
+		path   string
+		body   string
+		want   contract
+	}{
+		{"UploadedPolicy_missing_component", http.MethodPut, policiesPath + "billing",
+			`[{"resourceType":"R","operation":"READ","roles":["ROLE_A"]}]`, breaksBody},
+		{"UploadedPolicy_with_component", http.MethodPut, policiesPath + "billing",
+			`[{"component":"c","resourceType":"R","operation":"READ","roles":["ROLE_A"]}]`, matches},
+		{"UploadedDomainPolicy_missing_component", http.MethodPut, allDomainsPath,
+			`{"domainPolicies":[{"resourceType":"R","operation":"READ","roles":["ROLE_A"]}]}`, breaksBody},
+		{"UploadedDomainPolicy_with_component", http.MethodPut, allDomainsPath,
+			`{"domainPolicies":[{"component":"c","resourceType":"R","operation":"READ","roles":["ROLE_A"]}]}`, matches},
+		{"UploadedPIP_non_string_headers", http.MethodPut, pipsPath + "billing",
+			`[{"name":"subject.h","pipType":"GENERAL","url":"http://svc/p","headers":["X-A"]}]`, breaksBody},
+		{"UploadedPIP_non_string_defaultValue", http.MethodPut, pipsPath + "billing",
+			`[{"name":"subject.h","pipType":"GENERAL","url":"http://svc/p","defaultValue":123}]`, breaksBody},
+		{"UploadedPIP_string_headers_and_defaultValue", http.MethodPut, pipsPath + "billing",
+			`[{"name":"subject.h","pipType":"GENERAL","url":"http://svc/p","headers":"X-A","defaultValue":"d"}]`, matches},
+	} {
+		t.Run("TightenedSchemas/"+tc.name, func(t *testing.T) {
+			if got := validateReq(t, tc.method, tc.path, tc.body); got != tc.want {
+				t.Errorf("%s (%s %s): got %q, want %q", tc.name, tc.method, tc.path, got, tc.want)
 			}
 		})
 	}

@@ -125,7 +125,7 @@ func TestPIPs_ImportExportReplaceAllDeleteLifecycle(t *testing.T) {
 	// (1e2 -> 100, 1.50e1 -> 15.0, -0 -> 0, while 1.00 preserves display scale), drops tenantId,
 	// and stores both domain-scoped and domainless PIPs.
 	importBody := `[
-		{"name":"subject.z","pipType":"TOKEN","claim":"z","domain":"billing","tenantId":"ignored","defaultValue":{"exp":1e2,"scaled":1.50e1,"negZero":-0,"keepScale":1.00}},
+		{"name":"subject.z","pipType":"TOKEN","claim":"z","domain":"billing","tenantId":"ignored","requestAttributes":{"exp":1e2,"scaled":1.50e1,"negZero":-0,"keepScale":1.00}},
 		{"name":"subject.a","pipType":"HEADER","header":"X-Org","domain":""}
 	]`
 	rec = request(t, mux, http.MethodPost, pipImportPath, importBody)
@@ -148,9 +148,9 @@ func TestPIPs_ImportExportReplaceAllDeleteLifecycle(t *testing.T) {
 	if imported[1].Domain != nil {
 		t.Errorf("subject.a domain = %q, want <nil>", formatOptString(imported[1].Domain))
 	}
-	wantDef := `{"exp":100,"keepScale":1.00,"negZero":0,"scaled":15.0}`
-	if string(imported[0].DefaultValue) != wantDef {
-		t.Errorf("subject.z defaultValue = %s, want %s", imported[0].DefaultValue, wantDef)
+	wantAttrs := `{"exp":100,"keepScale":1.00,"negZero":0,"scaled":15.0}`
+	if string(imported[0].RequestAttributes) != wantAttrs {
+		t.Errorf("subject.z requestAttributes = %s, want %s", imported[0].RequestAttributes, wantAttrs)
 	}
 	assertAdminCountersMatchStored(t, config)
 
@@ -1110,5 +1110,153 @@ func TestPIPs_ValidationEdgeCasesAndCrossRouteDependencies(t *testing.T) {
 		if calls != 3 {
 			t.Errorf("afterRead called %d times, want 3", calls)
 		}
+	})
+
+	t.Run("POST domainPIPs enforces reverse PIPDependencies against untouched GENERAL PIPs in other domains", func(t *testing.T) {
+		config := migratedDatabase(t)
+		mux := serverOn(t, config, discardLog{})
+
+		// Seed domain-a with a stored GENERAL PIP referencing ${subject.permissions} directly
+		// in PostgreSQL (representing a legacy stored reference).
+		exec(t, config, `INSERT INTO pips (tenant, name, domain, document) VALUES
+			('acme', 'subject.ref', 'domain-a', '{"cacheable":true,"domain":"domain-a","name":"subject.ref","pipType":"GENERAL","requestAttributes":{"p":"${subject.permissions}"},"type":"UUID","url":"http://pip/ref"}'::jsonb)`)
+		before := stored(t, config)
+
+		// POST subject.permissions (MAPPING) into an empty domain-b must be refused by reverse PIPDependencies.
+		rec := request(t, mux, http.MethodPost, pipsPath+"domain-b",
+			`[{"name":"subject.permissions","pipType":"MAPPING"}]`)
+		if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "FORMAT_INVALID") ||
+			!strings.Contains(rec.Body.String(), "subject.ref") || !strings.Contains(rec.Body.String(), "subject.permissions") {
+			t.Errorf("POST MAPPING subject.permissions into empty domain-b = %d %s, want 400 FORMAT_INVALID naming subject.ref", rec.Code, rec.Body)
+		}
+		assertDBUnchanged(t, "refused POST domainPIPs reverse dependency", stored(t, config), before)
+	})
+
+	t.Run("PUT domainPIPs with reordered nested keys on unchanged MAPPING stays exempt from reverse PIPDependencies", func(t *testing.T) {
+		config := migratedDatabase(t)
+		mux := serverOn(t, config, discardLog{})
+
+		exec(t, config, `INSERT INTO pips (tenant, name, domain, document) VALUES
+			('acme', 'subject.ref', 'domain-a', '{"cacheable":true,"domain":"domain-a","name":"subject.ref","pipType":"GENERAL","requestAttributes":{"p":"${subject.permissions}"},"type":"UUID","url":"http://pip/ref"}'::jsonb),
+			('acme', 'subject.permissions', 'domain-b', '{"cacheable":true,"domain":"domain-b","name":"subject.permissions","pipType":"MAPPING","productMapping":{"subject.roles":{"ADMIN":["p1"],"USER":["p2"]}},"type":"UUID"}'::jsonb)`)
+
+		// Same declaration with reversed nested role keys is a canonical no-op: accepted (201).
+		rec := request(t, mux, http.MethodPut, pipsPath+"domain-b",
+			`[{"name":"subject.permissions","pipType":"MAPPING","productMapping":{"subject.roles":{"USER":["p2"],"ADMIN":["p1"]}}}]`)
+		if rec.Code != http.StatusCreated {
+			t.Errorf("PUT domainPIPs reordered keys no-op = %d %s, want 201", rec.Code, rec.Body)
+		}
+
+		// Real change to subject.permissions marks it touched and refuses the legacy reference (400).
+		recChanged := request(t, mux, http.MethodPut, pipsPath+"domain-b",
+			`[{"name":"subject.permissions","pipType":"MAPPING","productMapping":{"subject.roles":{"USER":["p2"],"ADMIN":["p1","p3"]}}}]`)
+		if recChanged.Code != http.StatusBadRequest || !strings.Contains(recChanged.Body.String(), "FORMAT_INVALID") {
+			t.Errorf("PUT domainPIPs modified MAPPING = %d %s, want 400 FORMAT_INVALID", recChanged.Code, recChanged.Body)
+		}
+	})
+
+	t.Run("DELETE domainPIPs and DELETE pip refuse v3_pips growth past MaxCollectionBytes when lone bare subject.permissions appears", func(t *testing.T) {
+		config := migratedDatabase(t)
+		// Seed bare subject.permissions in domain-a and bare subject.permissions.extra in domain-b.
+		// While both exist, MergeMappingPIPs returns empty (v3_pips = 0 items, envelope only).
+		// Deleting subject.permissions.extra leaves lone bare subject.permissions, which emits in v3_pips (~180+ bytes).
+		muxSeed := serverOn(t, config, discardLog{})
+		if rec := request(t, muxSeed, http.MethodPut, pipsPath+"domain-a",
+			`[{"name":"subject.permissions","pipType":"MAPPING","description":"`+strings.Repeat("x", 200)+`"}]`); rec.Code != http.StatusCreated {
+			t.Fatalf("seed domain-a = %d %s", rec.Code, rec.Body)
+		}
+		if rec := request(t, muxSeed, http.MethodPut, pipsPath+"domain-b",
+			`[{"name":"subject.permissions.extra","pipType":"MAPPING"}]`); rec.Code != http.StatusCreated {
+			t.Fatalf("seed domain-b = %d %s", rec.Code, rec.Body)
+		}
+
+		tight := validate.DefaultLimits
+		tight.MaxCollectionBytes = 200
+		muxTight := serverWithLimits(t, config, tight)
+		before := stored(t, config)
+
+		// DELETE domainPIPs/domain-b must be refused with 400 LIMIT_EXCEEDED.
+		recDom := request(t, muxTight, http.MethodDelete, pipsPath+"domain-b", "")
+		if recDom.Code != http.StatusBadRequest || !strings.Contains(recDom.Body.String(), "LIMIT_EXCEEDED") {
+			t.Errorf("DELETE domainPIPs past MaxCollectionBytes = %d %s, want 400 LIMIT_EXCEEDED", recDom.Code, recDom.Body)
+		}
+		assertDBUnchanged(t, "refused DELETE domainPIPs collection limit", stored(t, config), before)
+
+		// DELETE /access/v1/pip/delete/subject.permissions.extra must also be refused with 400 LIMIT_EXCEEDED.
+		recOne := request(t, muxTight, http.MethodDelete, pipDeleteBase+"subject.permissions.extra", "")
+		if recOne.Code != http.StatusBadRequest || !strings.Contains(recOne.Body.String(), "LIMIT_EXCEEDED") {
+			t.Errorf("DELETE pip past MaxCollectionBytes = %d %s, want 400 LIMIT_EXCEEDED", recOne.Code, recOne.Body)
+		}
+		assertDBUnchanged(t, "refused DELETE pip collection limit", stored(t, config), before)
+
+		// Positive control: raising MaxCollectionBytes above the post-delete lone subject.permissions size succeeds.
+		ample := validate.DefaultLimits
+		ample.MaxCollectionBytes = 4096
+		muxAmple := serverWithLimits(t, config, ample)
+		if recOK := request(t, muxAmple, http.MethodDelete, pipDeleteBase+"subject.permissions.extra", ""); recOK.Code != http.StatusOK {
+			t.Errorf("DELETE pip within MaxCollectionBytes = %d %s, want 200", recOK.Code, recOK.Body)
+		}
+		assertAdminCountersMatchStored(t, config)
+	})
+
+	t.Run("PUT and POST domainPIPs cross-domain collision does not falsely trigger reverse PIPDependencies", func(t *testing.T) {
+		config := migratedDatabase(t)
+		mux := serverOn(t, config, discardLog{})
+
+		exec(t, config, `INSERT INTO pips (tenant, name, domain, document) VALUES
+			('acme', 'subject.ref', 'domain-c', '{"cacheable":true,"domain":"domain-c","name":"subject.ref","pipType":"GENERAL","requestAttributes":{"p":"${subject.permissions}"},"type":"UUID","url":"http://pip/ref"}'::jsonb),
+			('acme', 'subject.permissions', 'domain-a', '{"cacheable":true,"domain":"domain-a","name":"subject.permissions","pipType":"MAPPING","productMapping":{"subject.roles":{"ADMIN":["p1"]}},"type":"UUID"}'::jsonb)`)
+
+		for _, method := range []string{http.MethodPut, http.MethodPost} {
+			rec := request(t, mux, method, pipsPath+"domain-b",
+				`[{"name":"subject.permissions","pipType":"MAPPING"}]`)
+			if rec.Code != http.StatusBadRequest ||
+				!strings.Contains(rec.Body.String(), "DUPLICATE_ELEMENT") ||
+				strings.Contains(rec.Body.String(), "FORMAT_INVALID") ||
+				strings.Contains(rec.Body.String(), "subject.ref") {
+				t.Errorf("%s domainPIPs cross-domain collision = %d %s, want only DUPLICATE_ELEMENT without spurious FORMAT_INVALID",
+					method, rec.Code, rec.Body)
+			}
+		}
+	})
+
+	t.Run("DELETE domainPIPs accumulates both PIP_NOT_DECLARED and LIMIT_EXCEEDED in one refusal", func(t *testing.T) {
+		config := migratedDatabase(t)
+		muxSeed := serverOn(t, config, discardLog{})
+		// domain-a holds bare subject.permissions (long domain name so lone emission > tight MaxCollectionBytes)
+		// and a GENERAL PIP referencing subject.hdr.
+		// domain-b holds subject.hdr (HEADER) and bare subject.permissions.extra (suppresses lone subject.permissions).
+		longDom := "domain-a-" + strings.Repeat("x", 100)
+		if rec := request(t, muxSeed, http.MethodPut, pipsPath+"domain-b", `[
+			{"name":"subject.hdr","pipType":"HEADER","header":"X-Hdr"},
+			{"name":"subject.permissions.extra","pipType":"MAPPING"}
+		]`); rec.Code != http.StatusCreated {
+			t.Fatalf("seed domain-b = %d %s", rec.Code, rec.Body)
+		}
+		if rec := request(t, muxSeed, http.MethodPut, pipsPath+longDom, `[
+			{"name":"subject.permissions","pipType":"MAPPING"},
+			{"name":"subject.ref","pipType":"GENERAL","url":"http://pip/ref","requestAttributes":{"h":"${subject.hdr}"}}
+		]`); rec.Code != http.StatusCreated {
+			t.Fatalf("seed domain-a = %d %s", rec.Code, rec.Body)
+		}
+
+		// Measure current v3_pips (subject.hdr + subject.ref, ~260 bytes). Deleting domain-b removes
+		// small subject.hdr and restores lone subject.permissions with longDom + long description, growing v3_pips.
+		// Ensure post-delete v3_pips strictly exceeds pre-delete v3_pips by padding subject.permissions.
+		execArgs(t, config, `UPDATE pips SET document = jsonb_set(document, '{domain}', to_jsonb($1::text)) WHERE tenant = 'acme' AND name = 'subject.permissions'`, longDom)
+		// Tighten MaxCollectionBytes just below the post-delete v3_pips size while keeping pre-delete smaller.
+		tight := validate.DefaultLimits
+		tight.MaxCollectionBytes = 300
+		muxTight := serverWithLimits(t, config, tight)
+		before := stored(t, config)
+
+		rec := request(t, muxTight, http.MethodDelete, pipsPath+"domain-b", "")
+		if rec.Code != http.StatusBadRequest ||
+			!strings.Contains(rec.Body.String(), "PIP_NOT_DECLARED") ||
+			!strings.Contains(rec.Body.String(), "LIMIT_EXCEEDED") {
+			t.Errorf("DELETE domainPIPs combined dependency + collection growth = %d %s, want both PIP_NOT_DECLARED and LIMIT_EXCEEDED",
+				rec.Code, rec.Body)
+		}
+		assertDBUnchanged(t, "refused combined DELETE domainPIPs", stored(t, config), before)
 	})
 }

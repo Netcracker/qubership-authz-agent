@@ -62,10 +62,31 @@ func TestMergeMappingPIPs(t *testing.T) {
 				`"productMapping":{"subject.roles":{"R1":["P"]}},"cacheable":true}]`,
 			`[{"name":"subject.permissions","pipType":"MAPPING","type":"UUID",` +
 				`"productMapping":{"subject.roles":{"R1":["P"]}},"cacheable":true}]`},
-		{"emits merged entry when only empty customMapping is set",
+		{"emits merged entry with empty productMapping when only empty customMapping is set",
 			`[{"name":"subject.permissions.m","pipType":"MAPPING","type":"UUID","domain":"d",` +
 				`"customMapping":{},"cacheable":true}]`,
-			`[{"name":"subject.permissions","pipType":"MAPPING","type":"UUID","customMapping":{},"cacheable":true}]`},
+			`[{"name":"subject.permissions","pipType":"MAPPING","type":"UUID","productMapping":{},"customMapping":{},"cacheable":true}]`},
+		{"lone subject.permissions preserves domain, cacheable false, and empty maps",
+			`[{"name":"subject.permissions","pipType":"MAPPING","type":"UUID","domain":"billing",` +
+				`"productMapping":{},"customMapping":{},"cacheable":false}]`,
+			`[{"name":"subject.permissions","pipType":"MAPPING","type":"UUID","domain":"billing",` +
+				`"productMapping":{},"customMapping":{},"cacheable":false}]`},
+		{"lone bare subject.permissions emits even when both mappings are absent",
+			`[{"name":"subject.permissions","pipType":"MAPPING","type":"UUID","cacheable":true}]`,
+			`[{"name":"subject.permissions","pipType":"MAPPING","type":"UUID","cacheable":true}]`},
+		{"lone bare subject.permissions defaults absent cacheable to true and drops non-v3 fields",
+			`[{"name":"subject.permissions","pipType":"MAPPING","type":"UUID","cachePeriod":60,"description":"drop","deprecated":true,"extra":"drop"}]`,
+			`[{"name":"subject.permissions","pipType":"MAPPING","type":"UUID","cacheable":true}]`},
+		{"lone bare subject.permissions defaults null cacheable to true and drops non-v3 fields",
+			`[{"name":"subject.permissions","pipType":"MAPPING","type":"UUID","cacheable":null,"cachePeriod":60,"description":"drop","deprecated":false,"extra":"drop"}]`,
+			`[{"name":"subject.permissions","pipType":"MAPPING","type":"UUID","cacheable":true}]`},
+		{"lone subject.permissions with only empty productMapping still emits",
+			`[{"name":"subject.permissions","pipType":"MAPPING","type":"UUID","domain":"d","productMapping":{},"cacheable":true}]`,
+			`[{"name":"subject.permissions","pipType":"MAPPING","type":"UUID","domain":"d","productMapping":{},"cacheable":true}]`},
+		{"subject.permissions merged with suffixed MAPPING drops domain and forces cacheable true",
+			`[{"name":"subject.permissions","pipType":"MAPPING","type":"UUID","domain":"d1","cacheable":false},` +
+				`{"name":"subject.permissions.m","pipType":"MAPPING","type":"UUID","domain":"d2","customMapping":{"subject.roles":{"R1":["p1"]}},"cacheable":false}]`,
+			`[{"name":"subject.permissions","pipType":"MAPPING","type":"UUID","productMapping":{},"customMapping":{"subject.roles":{"R1":["p1"]}},"cacheable":true}]`},
 		{"preserves empty customMapping object alongside productMapping",
 			`[{"name":"subject.permissions.m","pipType":"MAPPING","type":"UUID","domain":"d",` +
 				`"productMapping":{"subject.roles":{"R1":["P"]}},"customMapping":{},"cacheable":true}]`,
@@ -94,7 +115,7 @@ func TestMergeMappingPIPs(t *testing.T) {
 			`[{"name":"subject.permissions","pipType":"TOKEN","type":"UUID","domain":"d","claim":"p","cacheable":false},` +
 				`{"name":"subject.permissions.m","pipType":"MAPPING","type":"UUID","domain":"d","customMapping":{},"cacheable":true}]`,
 			`[{"name":"subject.permissions","pipType":"TOKEN","type":"UUID","domain":"d","claim":"p","cacheable":false},` +
-				`{"name":"subject.permissions","pipType":"MAPPING","type":"UUID","customMapping":{},"cacheable":true}]`},
+				`{"name":"subject.permissions","pipType":"MAPPING","type":"UUID","productMapping":{},"customMapping":{},"cacheable":true}]`},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -174,6 +195,26 @@ func TestMergeMappingPIPs(t *testing.T) {
 			})
 		}
 	})
+}
+
+func TestMergeMappingPIPs_LoneNullCacheableAndEmptyDomain(t *testing.T) {
+	mp := "MAPPING"
+	emptyDomain := ""
+	got := MergeMappingPIPs([]PIP{{
+		Name:      "subject.permissions",
+		PipType:   &mp,
+		Domain:    &emptyDomain,
+		Cacheable: json.RawMessage("null"),
+	}})
+	if len(got) != 1 {
+		t.Fatalf("MergeMappingPIPs = %+v, want 1 item", got)
+	}
+	if string(got[0].Cacheable) != "true" {
+		t.Errorf("Cacheable = %s, want true when stored cacheable is null", got[0].Cacheable)
+	}
+	if got[0].Domain != nil {
+		t.Errorf("Domain = %q, want nil when stored domain is empty", *got[0].Domain)
+	}
 }
 
 func BenchmarkValidPermissionMappingAndParse(b *testing.B) {

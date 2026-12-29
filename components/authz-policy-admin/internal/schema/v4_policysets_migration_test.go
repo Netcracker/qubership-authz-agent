@@ -83,6 +83,7 @@ func TestMigration_V4PolicySetsSizeLockOrderStatementsEmpty(t *testing.T) {
 
 func TestMigration_V4PolicySetsSizeBackfillBarrierAndRollbackRoundTrip(t *testing.T) {
 	preV4 := []migration{stubTables, modelTables, reconcileV3PIPsIdentity, obligationsTable}
+	throughV4 := all[:5]
 
 	t.Run("upgrade backfills exact v4 bytes skipping corrupt and non-ACTIVE rows and is idempotent", func(t *testing.T) {
 		config := pgtest.Database(t)
@@ -133,7 +134,7 @@ func TestMigration_V4PolicySetsSizeBackfillBarrierAndRollbackRoundTrip(t *testin
 			t.Fatalf("fixture v4 (%d) and v3 (%d) lengths unexpectedly equal", len(wantV4), len(wantV3))
 		}
 
-		runMigrationsSet(t, config, all)
+		runMigrationsSet(t, config, throughV4)
 
 		var gotBytes, gotCount int64
 		if err := conn.QueryRow(context.Background(),
@@ -154,7 +155,7 @@ func TestMigration_V4PolicySetsSizeBackfillBarrierAndRollbackRoundTrip(t *testin
 		); err != nil {
 			t.Fatalf("delete bun_migrations row: %v", err)
 		}
-		runMigrationsSet(t, config, all)
+		runMigrationsSet(t, config, throughV4)
 		var recorded int
 		if err := conn.QueryRow(context.Background(),
 			`SELECT count(*) FROM bun_migrations WHERE name = '20261222000001_v4_policysets_size'`,
@@ -226,7 +227,7 @@ func TestMigration_V4PolicySetsSizeBackfillBarrierAndRollbackRoundTrip(t *testin
 		); err != nil {
 			t.Fatalf("seed corrupt row: %v", err)
 		}
-		runMigrationsSet(t, config, all)
+		runMigrationsSet(t, config, throughV4)
 		var gotBytes, gotCount int64
 		if err := conn.QueryRow(context.Background(),
 			`SELECT item_bytes, item_count FROM collection_sizes WHERE form = 'v4_policySets'`,
@@ -237,7 +238,7 @@ func TestMigration_V4PolicySetsSizeBackfillBarrierAndRollbackRoundTrip(t *testin
 
 	t.Run("documented rollback followed by legacy ACTIVE write and re-upgrade restores exact v4 accounting and barrier", func(t *testing.T) {
 		config := pgtest.Database(t)
-		runMigrationsSet(t, config, all)
+		runMigrationsSet(t, config, throughV4)
 		conn := pgtest.Connect(t, config)
 
 		const id1 = "66666666-6666-4666-8666-666666666666"
@@ -287,7 +288,7 @@ func TestMigration_V4PolicySetsSizeBackfillBarrierAndRollbackRoundTrip(t *testin
 		}
 
 		// Re-run migrator and verify exact v4 accounting (both rows) and restored barrier.
-		runMigrationsSet(t, config, all)
+		runMigrationsSet(t, config, throughV4)
 
 		tid, _ := model.TenantJSON("acme")
 		var wantBytes int64
@@ -321,6 +322,7 @@ func TestMigration_V4PolicySetsSizeBackfillBarrierAndRollbackRoundTrip(t *testin
 
 func TestMigration_V4PolicySetsSizeRealMigrationRaceWithLegacyWrite(t *testing.T) {
 	preV4 := []migration{stubTables, modelTables, reconcileV3PIPsIdentity, obligationsTable}
+	throughV4 := all[:5]
 	const (
 		doc1ID = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
 		doc2ID = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
@@ -384,7 +386,7 @@ func TestMigration_V4PolicySetsSizeRealMigrationRaceWithLegacyWrite(t *testing.T
 		go func() {
 			defer migWG.Done()
 			migs := migrate.NewMigrations()
-			for _, m := range all {
+			for _, m := range throughV4 {
 				migs.Add(migrate.Migration{Name: m.name, Up: m.up})
 			}
 			fence := &pgstart.Fence{}
@@ -506,7 +508,7 @@ func TestMigration_V4PolicySetsSizeRealMigrationRaceWithLegacyWrite(t *testing.T
 		go func() {
 			defer migWG.Done()
 			migs := migrate.NewMigrations()
-			for _, m := range all {
+			for _, m := range throughV4 {
 				migs.Add(migrate.Migration{Name: m.name, Up: m.up})
 			}
 			fence := &pgstart.Fence{}

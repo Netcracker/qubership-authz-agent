@@ -16,6 +16,7 @@ package server
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"net/http"
@@ -26,6 +27,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/uptrace/bun"
 
+	"authz-agent/components/authz-policy-admin/internal/model"
 	"authz-agent/components/authz-policy-admin/internal/pgtest"
 )
 
@@ -66,8 +68,8 @@ func exec(t *testing.T, config *pgx.ConnConfig, statements ...string) {
 }
 
 // execV4Aware runs statements inside one transaction after setting
-// authz.v4_policysets_aware = '1' so test fixtures can seed or reset
-// collection_sizes across the v4_policySets write barrier.
+// authz.v4_policysets_aware = '1' and authz.parity_sizes_aware = '1' so test
+// fixtures can seed or reset collection_sizes across the write barriers.
 func execV4Aware(t *testing.T, config *pgx.ConnConfig, statements ...string) {
 	t.Helper()
 	conn := pgtest.Connect(t, config)
@@ -78,6 +80,9 @@ func execV4Aware(t *testing.T, config *pgx.ConnConfig, statements ...string) {
 	defer func() { _ = tx.Rollback(context.Background()) }()
 	if _, err := tx.Exec(context.Background(), `SELECT set_config('authz.v4_policysets_aware', '1', true)`); err != nil {
 		t.Fatalf("set authz.v4_policysets_aware: %v", err)
+	}
+	if _, err := tx.Exec(context.Background(), `SELECT set_config('authz.parity_sizes_aware', '1', true)`); err != nil {
+		t.Fatalf("set authz.parity_sizes_aware: %v", err)
 	}
 	for _, s := range statements {
 		if _, err := tx.Exec(context.Background(), s); err != nil {
@@ -90,7 +95,7 @@ func execV4Aware(t *testing.T, config *pgx.ConnConfig, statements ...string) {
 }
 
 // execV4AwareArgs runs one parameterized SQL statement inside a transaction
-// with authz.v4_policysets_aware = '1'.
+// with authz.v4_policysets_aware = '1' and authz.parity_sizes_aware = '1'.
 func execV4AwareArgs(t *testing.T, config *pgx.ConnConfig, statement string, args ...any) {
 	t.Helper()
 	conn := pgtest.Connect(t, config)
@@ -101,6 +106,9 @@ func execV4AwareArgs(t *testing.T, config *pgx.ConnConfig, statement string, arg
 	defer func() { _ = tx.Rollback(context.Background()) }()
 	if _, err := tx.Exec(context.Background(), `SELECT set_config('authz.v4_policysets_aware', '1', true)`); err != nil {
 		t.Fatalf("set authz.v4_policysets_aware: %v", err)
+	}
+	if _, err := tx.Exec(context.Background(), `SELECT set_config('authz.parity_sizes_aware', '1', true)`); err != nil {
+		t.Fatalf("set authz.parity_sizes_aware: %v", err)
 	}
 	if _, err := tx.Exec(context.Background(), statement, args...); err != nil {
 		t.Fatalf("%s: %v", statement, err)
@@ -498,4 +506,90 @@ func TestV3_AStoredDocumentOutsideTheModelAnswers500(t *testing.T) {
 	log := &recordLog{}
 	answer500(t, serverOn(t, config, log), log,
 		[]route{{http.MethodGet, v3PolicySetsPath, ""}, {http.MethodGet, v3PIPsPath, ""}}, "cannot unmarshal")
+}
+
+func TestV3DocOfStoredSet_SQLDomainEmptyPreservesExplicitEmptyAndOmitsAbsent(t *testing.T) {
+	const id = "11111111-1111-4111-8111-111111111111"
+
+	// SQL domain = '' (Valid=true, String="") with absent JSON "domain" must NOT hit
+	// the fast path; it re-encodes with explicit "domain":"" matching SQL.
+	absent := model.PolicySet{PolicySetID: id, Name: "Absent", Status: "ACTIVE", Type: "DEFAULT"}
+	absentCanon, err := document(absent)
+	if err != nil {
+		t.Fatalf("document(absent): %v", err)
+	}
+	gotSQLEmpty, err := v3DocOfStoredSet(&storedSet{
+		id:        id,
+		status:    "ACTIVE",
+		typ:       "DEFAULT",
+		domain:    sql.NullString{String: "", Valid: true},
+		set:       absent,
+		canonical: absentCanon,
+	})
+	if err != nil {
+		t.Fatalf("v3DocOfStoredSet(absent, sql=\"\") error = %v", err)
+	}
+	if !strings.Contains(string(gotSQLEmpty), `"domain":""`) {
+		t.Errorf("v3DocOfStoredSet(absent, sql=\"\") = %s, want domain:\"\"", gotSQLEmpty)
+	}
+
+	// SQL domain = NULL with absent JSON "domain" keeps "domain" omitted.
+	gotSQLNullAbsent, err := v3DocOfStoredSet(&storedSet{
+		id:        id,
+		status:    "ACTIVE",
+		typ:       "DEFAULT",
+		domain:    sql.NullString{},
+		set:       absent,
+		canonical: absentCanon,
+	})
+	if err != nil {
+		t.Fatalf("v3DocOfStoredSet(absent, sql=NULL) error = %v", err)
+	}
+	if strings.Contains(string(gotSQLNullAbsent), `"domain"`) {
+		t.Errorf("v3DocOfStoredSet(absent, sql=NULL) = %s, want domain omitted", gotSQLNullAbsent)
+	}
+
+	// SQL domain = NULL with explicit JSON "domain":"" preserves "domain":"".
+	emptyStr := ""
+	explicitEmpty := model.PolicySet{PolicySetID: id, Name: "Empty", Status: "ACTIVE", Type: "DEFAULT", Domain: &emptyStr}
+	emptyCanon, err := document(explicitEmpty)
+	if err != nil {
+		t.Fatalf("document(explicitEmpty): %v", err)
+	}
+	gotSQLNullEmpty, err := v3DocOfStoredSet(&storedSet{
+		id:        id,
+		status:    "ACTIVE",
+		typ:       "DEFAULT",
+		domain:    sql.NullString{},
+		set:       explicitEmpty,
+		canonical: emptyCanon,
+	})
+	if err != nil {
+		t.Fatalf("v3DocOfStoredSet(explicitEmpty, sql=NULL) error = %v", err)
+	}
+	if !strings.Contains(string(gotSQLNullEmpty), `"domain":""`) {
+		t.Errorf("v3DocOfStoredSet(explicitEmpty, sql=NULL) = %s, want domain:\"\"", gotSQLNullEmpty)
+	}
+
+	// SQL domain = NULL with stale non-empty JSON "domain":"stale" clears "domain".
+	stale := "stale"
+	staleSet := model.PolicySet{PolicySetID: id, Name: "Stale", Status: "ACTIVE", Type: "DEFAULT", Domain: &stale}
+	staleCanon, err := document(staleSet)
+	if err != nil {
+		t.Fatalf("document(stale): %v", err)
+	}
+	gotStale, err := v3DocOfStoredSet(&storedSet{
+		id:        id,
+		status:    "ACTIVE",
+		typ:       "DEFAULT",
+		domain:    sql.NullString{},
+		set:       staleSet,
+		canonical: staleCanon,
+	})
+	if err != nil {
+		t.Fatalf("v3DocOfStoredSet(stale, sql=NULL) error = %v", err)
+	}
+	if strings.Contains(string(gotStale), `"domain"`) {
+		t.Errorf("v3DocOfStoredSet(stale, sql=NULL) = %s, want stale domain cleared", gotStale)
+	}
 }

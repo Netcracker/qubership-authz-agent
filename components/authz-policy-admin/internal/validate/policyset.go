@@ -34,7 +34,6 @@ const (
 	maxFormErrorsPerSet      = 64
 	maxMissingPIPsPerSet     = 64
 	maxUnsupportedLabelBytes = 256
-	defaultMaxExprChars      = 64 << 10
 )
 
 // predicateSubjectRefRE matches ${subject.<key>} placeholders in filter

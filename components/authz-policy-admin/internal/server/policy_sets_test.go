@@ -1299,9 +1299,9 @@ func TestPolicySets_SparseMigratedSimplifiedPrecedenceAndR17(t *testing.T) {
 		t.Fatalf("decode persisted sparse doc: %v", err)
 	}
 	if st3 != "ACTIVE" || persistedSparse.Name != "SparseRenamed" || persistedSparse.Status != "ACTIVE" ||
-		persistedSparse.Domain != "dom1" || rev3 != rev0+1 {
+		model.PolicySetDomain(&persistedSparse) != "dom1" || rev3 != rev0+1 {
 		t.Errorf("persisted sparse root = (sqlStatus=%q name=%q jsonStatus=%q domain=%q rev=%d), want (ACTIVE SparseRenamed ACTIVE dom1 %d)",
-			st3, persistedSparse.Name, persistedSparse.Status, persistedSparse.Domain, rev3, rev0+1)
+			st3, persistedSparse.Name, persistedSparse.Status, model.PolicySetDomain(&persistedSparse), rev3, rev0+1)
 	}
 	v3AfterSparse := request(t, mux, http.MethodGet, "/access/v3/config/policySets", "")
 	if v3AfterSparse.Code != http.StatusOK || !strings.Contains(v3AfterSparse.Body.String(), `"policySetId":"`+sparseActiveID+`"`) ||

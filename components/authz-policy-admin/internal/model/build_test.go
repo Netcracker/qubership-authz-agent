@@ -41,10 +41,6 @@ func TestBuildDerivesTheIDsFromTheRecordText(t *testing.T) {
 			`"allowM2MAccess":false,"condition":"  x == 1 ","rsqlPredicate":"a==1"}`,
 			"4d54a8d4-8fbc-55d2-5d90-fd5bc151af1c", "54a8d48f-bc55-d25d-90fd-5bc151af1c13",
 			"a8d48fbc-55d2-5d90-fd5b-c151af1c136a"},
-		{"no roles and an empty condition", "tenant-domain", `{"component":"c","resourceType":"R",` +
-			`"operation":"ALL","serviceAccounts":["admin"],"allowM2MAccess":true,"condition":""}`,
-			"6f5a62bb-aa1d-73e3-3c1e-1f4678d34746", "5a62bbaa-1d73-e33c-1e1f-4678d347461e",
-			"62bbaa1d-73e3-3c1e-1f46-78d347461eab"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -55,6 +51,48 @@ func TestBuildDerivesTheIDsFromTheRecordText(t *testing.T) {
 			}
 		})
 	}
+	t.Run("no roles and an empty condition constructed directly", func(t *testing.T) {
+		m2m := true
+		emptyCond := ""
+		sets, errs := Build("tenant-domain", []Record{{
+			Component:       ptr("c"),
+			ResourceType:    "R",
+			Operation:       "ALL",
+			ServiceAccounts: []string{"admin"},
+			AllowM2MAccess:  &m2m,
+			Condition:       &emptyCond,
+		}})
+		if len(errs) != 0 || len(sets) != 1 {
+			t.Fatalf("Build = (%+v, %+v)", sets, errs)
+		}
+		got := [3]string{sets[0].PolicySetID, sets[0].Policies[0].PolicyID, sets[0].Policies[0].Rules[0].RuleID}
+		want := [3]string{
+			"6f5a62bb-aa1d-73e3-3c1e-1f4678d34746",
+			"5a62bbaa-1d73-e33c-1e1f-4678d347461e",
+			"62bbaa1d-73e3-3c1e-1f46-78d347461eab",
+		}
+		if got != want {
+			t.Errorf("IDs = %q, want %q", got, want)
+		}
+		if gotCond := sets[0].Policies[0].Rules[0].Condition; gotCond == nil || *gotCond != "" {
+			t.Errorf("explicit empty Condition = %v, want pointer to \"\"", gotCond)
+		}
+
+		setsNil, errsNil := Build("tenant-domain", []Record{{
+			Component:       ptr("c"),
+			ResourceType:    "R",
+			Operation:       "ALL",
+			ServiceAccounts: []string{"admin"},
+			AllowM2MAccess:  &m2m,
+			Condition:       nil,
+		}})
+		if len(errsNil) != 0 || len(setsNil) != 1 {
+			t.Fatalf("Build(nil condition) = (%+v, %+v)", setsNil, errsNil)
+		}
+		if gotCond := setsNil[0].Policies[0].Rules[0].Condition; gotCond == nil || *gotCond != "true" {
+			t.Errorf("nil Condition = %v, want pointer to \"true\"", gotCond)
+		}
+	})
 }
 
 func TestBuildWritesTheSimplifiedSet(t *testing.T) {
@@ -135,27 +173,13 @@ func TestBuildGroupsRecordsBySetAndPolicyTarget(t *testing.T) {
 				"set d_e_R_PolicySet resourceType == 'R'",
 				"  policy d_e_R_READ_Policy operation == 'READ'",
 				"    rule subject.roles CONTAINS ANY 'b' | true"}},
-		{"records with omitted component share a set and stay separate from a named component",
-			`[{"resourceType":"R","operation":"READ","roles":["a"]},` +
-				`{"resourceType":"R","operation":"WRITE","roles":["b"]},` +
-				rec(`"roles":["c"]`) + `]`,
-			[]string{"set d_R_PolicySet resourceType == 'R'",
-				"  policy d_R_READ_Policy operation == 'READ'",
-				"    rule subject.roles CONTAINS ANY 'a' | true",
-				"  policy d_R_WRITE_Policy operation == 'WRITE'",
-				"    rule subject.roles CONTAINS ANY 'b' | true",
-				"set d_c_R_PolicySet resourceType == 'R'",
-				"  policy d_c_R_READ_Policy operation == 'READ'",
-				"    rule subject.roles CONTAINS ANY 'c' | true"}},
 		{"conditions are stored trimmed and otherwise as sent",
 			`[` + rec(`"roles":["a"],"condition":" x GREATER THAN OR EQUAL TO 5 OR y LESS THAN OR EQUAL TO 5\t"`) +
-				`,` + rec(`"roles":["b"],"condition":"x == 'a OR b' OR y == 'c OR b'"`) + `,` +
-				rec(`"roles":["c"],"condition":"\u0001"`) + `]`,
+				`,` + rec(`"roles":["b"],"condition":"x == 'a OR b' OR y == 'c OR b'"`) + `]`,
 			[]string{"set d_c_R_PolicySet resourceType == 'R'",
 				"  policy d_c_R_READ_Policy operation == 'READ'",
 				"    rule subject.roles CONTAINS ANY 'a' | x GREATER THAN OR EQUAL TO 5 OR y LESS THAN OR EQUAL TO 5",
-				"    rule subject.roles CONTAINS ANY 'b' | x == 'a OR b' OR y == 'c OR b'",
-				"    rule subject.roles CONTAINS ANY 'c' | true"}},
+				"    rule subject.roles CONTAINS ANY 'b' | x == 'a OR b' OR y == 'c OR b'"}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -180,8 +204,8 @@ func TestBuildWritesTheSubjectInTheStoredForm(t *testing.T) {
 		{"a service account role and a service account", `"roles":["ROLE_Viewer","ROLE_admin"],"serviceAccounts":["admin"]`,
 			"subject.serviceAccount EQUALS 'admin' OR subject.roles CONTAINS 'ROLE_admin' OR " +
 				"subject.roles CONTAINS ANY 'ROLE_Viewer' OR subject.serviceAccount IN 'admin'"},
-		{"a role with a trailing no-break space normalized and trimmed", `"roles":["ROLE_svc\u00a0"]`,
-			"subject.serviceAccount EQUALS 'svc' OR subject.roles CONTAINS 'ROLE_svc'"},
+		{"a role with a trailing no-break space is kept verbatim", `"roles":["ROLE_svc\u00a0"]`,
+			"subject.roles CONTAINS ANY 'ROLE_svc\u00a0'"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -191,6 +215,17 @@ func TestBuildWritesTheSubjectInTheStoredForm(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("padded operation and resourceType preserve verbatim names while compiling trimmed targets", func(t *testing.T) {
+		sets := build(t, "d", `[{"component":"c","resourceType":" ALL ","operation":" READ ","roles":["ROLE_Viewer"]}]`)
+		if len(sets) != 1 || sets[0].Name != "d_c_ ALL _PolicySet" || *sets[0].Target != "resourceType == 'ALL'" {
+			t.Fatalf("built set = (name=%q, target=%v), want (d_c_ ALL _PolicySet, resourceType == 'ALL')", sets[0].Name, sets[0].Target)
+		}
+		pol := sets[0].Policies[0]
+		if pol.Name != "d_c_ ALL _ READ _Policy" || *pol.Target != "operation == 'READ'" {
+			t.Errorf("built policy = (name=%q, target=%v), want (d_c_ ALL _ READ _Policy, operation == 'READ')", pol.Name, pol.Target)
+		}
+	})
 }
 
 // TestBuildSkipsOnlyARecordWithoutAnIDWhoseIDsRepeat covers which record of
@@ -575,22 +610,22 @@ func TestCanonicalPolicySetWithMetadata_NullAndDomainHandling(t *testing.T) {
 			want:      `{"domain":"","policySetId":"` + id + `","status":"ACTIVE","type":"DEFAULT"}`,
 		},
 		{
-			name:      "JSON null domain with SQL NULL normalizes to empty string",
+			name:      "JSON null domain with SQL NULL deletes stale domain",
 			raw:       `{"domain":null,"policySetId":"` + id + `","status":"ACTIVE","type":"DEFAULT"}`,
 			hasDomain: false,
-			want:      `{"domain":"","policySetId":"` + id + `","status":"ACTIVE","type":"DEFAULT"}`,
+			want:      `{"policySetId":"` + id + `","status":"ACTIVE","type":"DEFAULT"}`,
 		},
 		{
-			name:      "stale string domain with SQL NULL normalizes to empty string",
+			name:      "stale string domain with SQL NULL deletes stale domain",
 			raw:       `{"domain":"stale","policySetId":"` + id + `","status":"ACTIVE","type":"DEFAULT"}`,
 			hasDomain: false,
-			want:      `{"domain":"","policySetId":"` + id + `","status":"ACTIVE","type":"DEFAULT"}`,
+			want:      `{"policySetId":"` + id + `","status":"ACTIVE","type":"DEFAULT"}`,
 		},
 		{
-			name:      "numeric domain with SQL NULL normalizes to empty string",
+			name:      "numeric domain with SQL NULL deletes stale domain",
 			raw:       `{"domain":123,"policySetId":"` + id + `","status":"ACTIVE","type":"DEFAULT"}`,
 			hasDomain: false,
-			want:      `{"domain":"","policySetId":"` + id + `","status":"ACTIVE","type":"DEFAULT"}`,
+			want:      `{"policySetId":"` + id + `","status":"ACTIVE","type":"DEFAULT"}`,
 		},
 		{
 			name:      "uppercase matching UUID preserves case and sets SQL domain",

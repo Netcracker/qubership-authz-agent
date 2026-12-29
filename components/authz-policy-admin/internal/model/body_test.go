@@ -22,6 +22,7 @@ import (
 	"testing"
 
 	"authz-agent/internal/acconfig"
+	"authz-agent/internal/policyir"
 )
 
 const viewer = `"component":"c","resourceType":"R","operation":"READ","roles":["ROLE_Viewer"]`
@@ -47,7 +48,9 @@ func TestReadPoliciesRefusesABody(t *testing.T) {
 		{"a record of another case", `[{"component":"c","ResourceType":"R","operation":"READ","roles":["a"]}]`,
 			[]Error{{FormatInvalid, "", 0, "record 0: resourceType is required"}}},
 		{"a null component", `[{"component":null,"resourceType":"R","operation":"READ","roles":["a"]}]`,
-			[]Error{{FormatInvalid, "", 0, "record 0: component must be a string"}}},
+			[]Error{{FormatInvalid, "", 0, "record 0: component is required"}}},
+		{"an omitted component", `[{"resourceType":"R","operation":"READ","roles":["a"]}]`,
+			[]Error{{FormatInvalid, "", 0, "record 0: component is required"}}},
 		{"a numeric component", `[{"component":5,"resourceType":"R","operation":"READ","roles":["a"]}]`,
 			[]Error{{FormatInvalid, "", 0, "record 0: component must be a string"}}},
 		{"a blank component", `[{"component":" \t","resourceType":"R","operation":"READ","roles":["a"]}]`,
@@ -153,10 +156,10 @@ func TestReadPoliciesRefusesABody(t *testing.T) {
 			}},
 		{"omitted component with resourceType ALL is refused",
 			`[{"resourceType":"ALL","operation":"ALL","roles":["a"]}]`,
-			[]Error{{FormatInvalid, "", 0, "record 0: resourceType ALL is allowed only when component is ALL"}}},
+			[]Error{{FormatInvalid, "", 0, "record 0: component is required"}}},
 		{"null component with resourceType ALL reports only component error",
 			`[{"component":null,"resourceType":"ALL","operation":"ALL","roles":["a"]}]`,
-			[]Error{{FormatInvalid, "", 0, "record 0: component must be a string"}}},
+			[]Error{{FormatInvalid, "", 0, "record 0: component is required"}}},
 		{"blank component with resourceType ALL reports only component error",
 			`[{"component":" ","resourceType":"ALL","operation":"ALL","roles":["a"]}]`,
 			[]Error{{FormatInvalid, "", 0, "record 0: component is blank"}}},
@@ -250,16 +253,12 @@ func TestReadPoliciesAcceptsABody(t *testing.T) {
 			`[{"component":"c","resourceType":"R","operation":"READ","roles":["ROLE_M2M"],"serviceAccounts":null,` +
 				`"allowM2MAccess":null,"condition":null,"rsqlPredicate":null,"predicates":null,"reason":null,` +
 				`"applicableForFrontend":null,"id":null}]`},
-		{"component omitted", `[{"resourceType":"R","operation":"READ","roles":["ROLE_Viewer"]}]`,
-			`[{"resourceType":"R","operation":"READ","roles":["ROLE_Viewer"],"serviceAccounts":null,` +
-				`"allowM2MAccess":null,"condition":null,"rsqlPredicate":null,"predicates":null,"reason":null,` +
-				`"applicableForFrontend":null,"id":null}]`},
-		{"whitespace replaced with spaces", `[{"component":"c\t1","resourceType":"R\n1","operation":"READ\r1",` +
-			`"roles":["ROLE_a\t1"],"serviceAccounts":["svc\n1"],"condition":"a\n==\t1","rsqlPredicate":"x==1\r\n",` +
-			`"predicates":{"mongodbPredicate":"{a:\n1}"},"reason":"line1\r\nline2"}]`,
-			`[{"component":"c 1","resourceType":"R 1","operation":"READ 1","roles":["ROLE_a 1"],"serviceAccounts":["svc 1"],` +
-				`"allowM2MAccess":null,"condition":"a == 1","rsqlPredicate":"x==1  ","predicates":{"mongodbPredicate":"{a: 1}"},` +
-				`"reason":"line1  line2","applicableForFrontend":null,"id":null}]`},
+		{"non-ASCII and control whitespace preserved verbatim outside condition", `[{"component":"c\t1","resourceType":"R\n1","operation":"READ\r1",` +
+			`"roles":["ROLE_a\t1"],"serviceAccounts":["svc\n1"],"condition":"a == '1\t2'","rsqlPredicate":"x==1\r\n",` +
+			`"predicates":{"mongodbPredicate":"{a:\n1}"},"reason":"line1\r\nline2\u00a0end"}]`,
+			`[{"component":"c\t1","resourceType":"R\n1","operation":"READ\r1","roles":["ROLE_a\t1"],"serviceAccounts":["svc\n1"],` +
+				`"allowM2MAccess":null,"condition":"a == '1\t2'","rsqlPredicate":"x==1\r\n","predicates":{"mongodbPredicate":"{a:\n1}"},` +
+				`"reason":"line1\r\nline2` + "\u00a0" + `end","applicableForFrontend":null,"id":null}]`},
 		{"global ALL policy with null predicates", `[{"component":"ALL","resourceType":"ALL","operation":"ALL",` +
 			`"roles":["ROLE_Admin"],"condition":null,"rsqlPredicate":null,"predicates":null}]`,
 			`[{"component":"ALL","resourceType":"ALL","operation":"ALL","roles":["ROLE_Admin"],"serviceAccounts":null,` +
@@ -282,8 +281,8 @@ func TestReadPoliciesAcceptsABody(t *testing.T) {
 				`"applicableForFrontend":null,"id":null}]`},
 		{"an empty body", ` [ ] `, `[]`},
 		{"empty roles with allowM2MAccess keeps non-nil slice",
-			`[{"resourceType":"R","operation":"READ","roles":[],"allowM2MAccess":true}]`,
-			`[{"resourceType":"R","operation":"READ","roles":[],"serviceAccounts":null,"allowM2MAccess":true,` +
+			`[{"component":"c","resourceType":"R","operation":"READ","roles":[],"allowM2MAccess":true}]`,
+			`[{"component":"c","resourceType":"R","operation":"READ","roles":[],"serviceAccounts":null,"allowM2MAccess":true,` +
 				`"condition":null,"rsqlPredicate":null,"predicates":null,"reason":null,"applicableForFrontend":null,` +
 				`"id":null}]`},
 	}
@@ -343,15 +342,27 @@ func TestReadPIPsRefusesADeclaration(t *testing.T) {
 		{"deprecated that is empty string", `[{"name":"n","deprecated":""}]`,
 			[]Error{{FormatInvalid, "n", 0, "deprecated must be a boolean"}}},
 		{"headers that is a number", `[{"name":"n","headers":5}]`,
-			[]Error{{FormatInvalid, "n", 0, "headers must be a string, an array of strings, or a JSON object of strings"}}},
+			[]Error{{FormatInvalid, "n", 0, "headers must be a string"}}},
+		{"headers array of strings", `[{"name":"n","headers":["X-A"]}]`,
+			[]Error{{FormatInvalid, "n", 0, "headers must be a string"}}},
 		{"headers array with null", `[{"name":"n","headers":["X-A",null]}]`,
-			[]Error{{FormatInvalid, "n", 0, "headers must be a string, an array of strings, or a JSON object of strings"}}},
+			[]Error{{FormatInvalid, "n", 0, "headers must be a string"}}},
 		{"headers array with number", `[{"name":"n","headers":[1]}]`,
-			[]Error{{FormatInvalid, "n", 0, "headers must be a string, an array of strings, or a JSON object of strings"}}},
+			[]Error{{FormatInvalid, "n", 0, "headers must be a string"}}},
+		{"headers object of strings", `[{"name":"n","headers":{"X-A":"v"}}]`,
+			[]Error{{FormatInvalid, "n", 0, "headers must be a string"}}},
 		{"headers object with number", `[{"name":"n","headers":{"X-A":1}}]`,
-			[]Error{{FormatInvalid, "n", 0, "headers must be a string, an array of strings, or a JSON object of strings"}}},
+			[]Error{{FormatInvalid, "n", 0, "headers must be a string"}}},
 		{"headers object with null", `[{"name":"n","headers":{"X-A":null}}]`,
-			[]Error{{FormatInvalid, "n", 0, "headers must be a string, an array of strings, or a JSON object of strings"}}},
+			[]Error{{FormatInvalid, "n", 0, "headers must be a string"}}},
+		{"defaultValue that is a number", `[{"name":"n","defaultValue":1}]`,
+			[]Error{{FormatInvalid, "n", 0, "defaultValue must be a string"}}},
+		{"defaultValue that is a boolean", `[{"name":"n","defaultValue":true}]`,
+			[]Error{{FormatInvalid, "n", 0, "defaultValue must be a string"}}},
+		{"defaultValue that is an array", `[{"name":"n","defaultValue":["a"]}]`,
+			[]Error{{FormatInvalid, "n", 0, "defaultValue must be a string"}}},
+		{"defaultValue that is an object", `[{"name":"n","defaultValue":{"a":1}}]`,
+			[]Error{{FormatInvalid, "n", 0, "defaultValue must be a string"}}},
 		{"query with null value", `[{"name":"n","query":{"q":null}}]`,
 			[]Error{{FormatInvalid, "n", 0, "query must be a JSON object of strings"}}},
 		{"a name two declarations share", `[{"name":"n"},{"name":"n"}]`,
@@ -390,11 +401,11 @@ func TestReadPIPsRefusesWhatTheAgentRefuses(t *testing.T) {
 
 func TestReadPIPsStoresTheDeclaration(t *testing.T) {
 	body := `[{"name":"` + strings.Repeat("\U0001F600", 256) + `","domain":"other","tenantId":"t","Url":"u",` +
-		`"description":"a\nb","deprecated":true,"defaultValue":1e400,"cachePeriod":9007199254740993,` +
-		`"headers":"A,B","query":null}]`
+		`"description":"a\nb","deprecated":true,"defaultValue":"fallback\tvalue","cachePeriod":9007199254740993,` +
+		`"headers":"A,B","requestAttributes":{"big":1e400},"query":null}]`
 	want := `[{"name":"` + strings.Repeat("\U0001F600", 256) + `","pipType":"GENERAL","type":"UUID","domain":"d",` +
-		`"description":"a b","deprecated":true,"defaultValue":1e400,"headers":"A,B","cacheable":true,` +
-		`"cachePeriod":9007199254740993}]`
+		`"description":"a\nb","deprecated":true,"defaultValue":"fallback\tvalue","headers":"A,B",` +
+		`"requestAttributes":{"big":1e400},"cacheable":true,"cachePeriod":9007199254740993}]`
 	pips, errs := ReadPIPs([]byte(body), "d")
 	if got := mustMarshal(t, pips); errs != nil || got != want {
 		t.Errorf("ReadPIPs(%q) =\n%s, %+v\nwant\n%s, no error", body, got, errs, want)
@@ -442,13 +453,25 @@ func TestReadPIPsAppliesDefaultsAndNormalization(t *testing.T) {
 				`{"name":"subject.mfalse","pipType":"MAPPING","type":"UUID","domain":"d","cacheable":false},` +
 				`{"name":"subject.fdefault","pipType":"FILTERED","type":"UUID","domain":"d","cacheable":true},` +
 				`{"name":"subject.f","pipType":"FILTERED","type":"UUID","domain":"d","cacheable":false}]`},
-		{"whitespace normalized in name, string fields, and JSON values while keeping object keys verbatim",
+		{"whitespace preserved verbatim in name, string fields, and JSON values",
 			`[{"name":"subject.w\u00a01","pipType":"GENERAL","url":"http://u\t1","defaultValue":"a\nb<&>",` +
-				`"headers":{"X-A":"v\t1"},"query":{"q":"k\r\nv"},` +
-				`"body":{"k\tn":"v\n1","nums":[1.50,1e2,true,false,null],"arr":["x\u00a0y","z\tw"]}}]`,
-			`[{"name":"subject.w 1","pipType":"GENERAL","type":"UUID","domain":"d","url":"http://u 1","defaultValue":"a b<&>",` +
-				`"headers":{"X-A":"v 1"},"cacheable":true,"query":{"q":"k  v"},` +
-				`"body":{"k\tn":"v 1","nums":[1.50,1e2,true,false,null],"arr":["x y","z w"]}}]`},
+				`"headers":"X-A\u00a0,X-B","beanName":"b\u2028n","header":"X\rH","claim":"c\fn","query":{"q":"k\r\nv"},` +
+				`"requestAttributes":{"k\tn":"v\n1","nums":[1.50,1e2,true,false,null],"arr":["x\u00a0y","z\tw"]}}]`,
+			`[{"name":"subject.w` + "\u00a0" + `1","pipType":"GENERAL","type":"UUID","domain":"d","url":"http://u\t1",` +
+				`"header":"X\rH","claim":"c\fn","beanName":"b\u2028n","defaultValue":"a\nb<&>",` +
+				`"headers":"X-A\u00a0,X-B","requestAttributes":{"k\tn":"v\n1","nums":[1.50,1e2,true,false,null],` +
+				`"arr":["x\u00a0y","z\tw"]},"cacheable":true,"query":{"q":"k\r\nv"}}]`},
+		{"type trims ASCII blanks <= U+0020 while preserving Unicode whitespace; pipType and httpMethod stay untrimmed",
+			`[{"name":"subject.t1","pipType":"GENERAL","type":" \t\u000bUUID\r\n ","url":"http://u","httpMethod":" GET "},` +
+				`{"name":"subject.t2","pipType":"GENERAL","type":"\u00a0UUID\u00a0","url":"http://u"},` +
+				`{"name":"subject.t3","pipType":"GENERAL","type":"\u2028UUID\u2028","url":"http://u"},` +
+				`{"name":"subject.t4","pipType":"TOKEN","claim":"c","httpMethod":" GET "},` +
+				`{"name":"subject.t5","pipType":" GENERAL ","url":"http://u"}]`,
+			`[{"name":"subject.t1","pipType":"GENERAL","type":"UUID","domain":"d","url":"http://u","httpMethod":" GET ","cacheable":true},` +
+				`{"name":"subject.t2","pipType":"GENERAL","type":"` + "\u00a0UUID\u00a0" + `","domain":"d","url":"http://u","cacheable":true},` +
+				`{"name":"subject.t3","pipType":"GENERAL","type":"\u2028UUID\u2028","domain":"d","url":"http://u","cacheable":true},` +
+				`{"name":"subject.t4","pipType":"TOKEN","type":"UUID","domain":"d","claim":"c","cacheable":false},` +
+				`{"name":"subject.t5","pipType":" GENERAL ","type":"UUID","domain":"d","url":"http://u"}]`},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -536,9 +559,9 @@ func TestReadImportedPIPs_AcceptsDomainlessAndVerbatimDomains(t *testing.T) {
 				`{"name":"subject.c","pipType":"TOKEN","type":"UUID","claim":"c","cacheable":false}]`,
 		},
 		{
-			name: "non-empty domain kept verbatim including NBSP while other strings normalize whitespace",
+			name: "non-empty domain and claim kept verbatim including NBSP",
 			body: `[{"name":"subject.a","pipType":"TOKEN","claim":"c\u00a01","domain":"a\u00a0b"}]`,
-			want: `[{"name":"subject.a","pipType":"TOKEN","type":"UUID","domain":"` + "a\u00a0b" + `","claim":"c 1","cacheable":false}]`,
+			want: `[{"name":"subject.a","pipType":"TOKEN","type":"UUID","domain":"` + "a\u00a0b" + `","claim":"` + "c\u00a01" + `","cacheable":false}]`,
 		},
 		{
 			name: "defaults match ReadPIPs",
@@ -618,7 +641,7 @@ func TestReadPolicies_TwoPassSubjectValidationAndExplicitBlankPipType(t *testing
 			{"early empty", `["","a","a"]`, "roles[0] is empty"},
 			{"late null", `["a","a","a",null]`, "roles must be an array of strings"},
 			{"late empty", `["a","a","a",""]`, "roles[3] is empty"},
-			{"whitespace-normalized OR", `["a\tOR\tb","a\tOR\tb"]`, `roles[0] holds " OR "`},
+			{"literal OR", `["a OR b","a OR b"]`, `roles[0] holds " OR "`},
 		}
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
@@ -670,10 +693,10 @@ func TestReadAllDomains(t *testing.T) {
 		body := `{
 			"extraTop": 123,
 			"domainPolicies": [
-				{"resourceType":"R","operation":"READ","roles":["ROLE_A"],"serviceAccounts":[],"domain":""},
-				{"resourceType":"R","operation":"WRITE","roles":[],"serviceAccounts":["svc"],"domain":"   "},
-				{"resourceType":"R","operation":"DELETE","allowM2MAccess":true,"domain":"\u00a0"},
-				{"resourceType":"R","operation":"GET","roles":["ROLE_B"],"domain":"billing"}
+				{"component":"c","resourceType":"R","operation":"READ","roles":["ROLE_A"],"serviceAccounts":[],"domain":""},
+				{"component":"c","resourceType":"R","operation":"WRITE","roles":[],"serviceAccounts":["svc"],"domain":"   "},
+				{"component":"c","resourceType":"R","operation":"DELETE","allowM2MAccess":true,"domain":"\u00a0"},
+				{"component":"c","resourceType":"R","operation":"GET","roles":["ROLE_B"],"domain":"billing"}
 			],
 			"domainPIPs": [
 				{"name":"subject.a","pipType":"TOKEN","claim":"a"},
@@ -838,17 +861,17 @@ func TestReadPolicies_SubjectTypeErrorSuppressesMissingSubjectAndRefusesBracketS
 	}{
 		{
 			name: "bad serviceAccounts does not also emit missing-subject error",
-			body: `[{"resourceType":"R","operation":"READ","serviceAccounts":123}]`,
+			body: `[{"component":"c","resourceType":"R","operation":"READ","serviceAccounts":123}]`,
 			want: []Error{{Code: FormatInvalid, Record: 0, Text: "record 0: serviceAccounts must be an array of strings"}},
 		},
 		{
 			name: "bad allowM2MAccess does not also emit missing-subject error",
-			body: `[{"resourceType":"R","operation":"READ","allowM2MAccess":"yes"}]`,
+			body: `[{"component":"c","resourceType":"R","operation":"READ","allowM2MAccess":"yes"}]`,
 			want: []Error{{Code: FormatInvalid, Record: 0, Text: "record 0: allowM2MAccess must be a boolean"}},
 		},
 		{
 			name: "roles string holding closing bracket is refused as non-array",
-			body: `[{"resourceType":"R","operation":"READ","roles":"]"}]`,
+			body: `[{"component":"c","resourceType":"R","operation":"READ","roles":"]"}]`,
 			want: []Error{{Code: FormatInvalid, Record: 0, Text: "record 0: roles must be an array of strings"}},
 		},
 	}
@@ -981,4 +1004,164 @@ func TestStructuralCheckDepthAndZeroCopyObjectScanners(t *testing.T) {
 			t.Errorf("trimRawJSONBlanks(%s) = %q, want %q", tc.name, got, tc.want)
 		}
 	}
+}
+
+func TestReadPolicies_ConditionValidationRules(t *testing.T) {
+	exactPrefix := "resource.big == '"
+	exactSuffix := "' AND operation == 'READ'"
+	exactLimitCond := exactPrefix + strings.Repeat("a", MaxExprCharsForSizing-len(exactPrefix)-len(exactSuffix)) + exactSuffix
+	overLimitCond := exactPrefix + strings.Repeat("a", MaxExprCharsForSizing-len(exactPrefix)-len(exactSuffix)+1) + exactSuffix
+
+	refused := []struct {
+		name    string
+		cond    string
+		wantSub string
+	}{
+		{"empty condition", `""`, "condition must not be blank"},
+		{"ASCII spaces only", `"   \t "`, "condition must not be blank"},
+		{"ASCII control only", `"\u0001"`, "condition must not be blank"},
+		{"mixed-case True", `"True"`, "condition boolean literal must be lowercase or uppercase"},
+		{"mixed-case tRuE", `"tRuE"`, "condition boolean literal must be lowercase or uppercase"},
+		{"mixed-case False", `"False"`, "condition boolean literal must be lowercase or uppercase"},
+		{"tab outside quotes", `"resource.x ==\t'v'"`, "non-space whitespace"},
+		{"tab inside multi-word operator", `"resource.x GREATER \tTHAN 5 OR resource.a == 'y'"`, "non-space whitespace"},
+		{"tab after MATCH apostrophe pattern with paren", `"resource.x MATCH a'b('c \tOR resource.y == 'ok'"`, "non-space whitespace"},
+		{"tab after MATCH paren-apostrophe pattern", `"resource.x MATCH foo('bar \tOR resource.y == 'ok'"`, "non-space whitespace"},
+		{"tab after double-space MATCH paren-apostrophe pattern", `"resource.x MATCH  foo('bar \tOR resource.y == 'ok'"`, "non-space whitespace"},
+		{"tab after MATCH bracketed OR paren-apostrophe pattern", `"resource.x MATCH foo[a OR ('b] \tOR resource.y == 'ok'"`, "non-space whitespace"},
+		{"tab after NOT MATCH paren-apostrophe pattern", `"resource.x NOT MATCH foo('bar \tOR resource.y == 'ok'"`, "non-space whitespace"},
+		{"tab after non-MATCH paren-apostrophe attribute", `"resource.foo('bar \tOR resource.y == 'ok'"`, "non-space whitespace"},
+		{"tab after non-MATCH comma-apostrophe attribute", `"resource.foo,'bar \tOR resource.y == 'ok'"`, "non-space whitespace"},
+		{"tab after non-MATCH dot-of-paren-apostrophe attribute", `"resource.foo.of('bar \tOR resource.y == 'ok'"`, "non-space whitespace"},
+		{"tab after tight string MATCH space-bracket pattern", `"'foo'MATCH foo 'bar] \tOR resource.y == 'ok'"`, "non-space whitespace"},
+		{"tab after wildcard slash MATCH pattern with apostrophe", `"resource.x MATCH /1/'b \tOR resource.y == 'ok'"`, "non-space whitespace"},
+		{"tab after wildcard slash-bracket MATCH pattern with apostrophe", `"resource.x MATCH /1/['b \tOR resource.y == 'ok'"`, "non-space whitespace"},
+		{"tab after wildcard star MATCH pattern with apostrophe", `"resource.x MATCH *'b \tOR resource.y == 'ok'"`, "non-space whitespace"},
+		{"tab after non-MATCH slash-apostrophe token", `"resource.x == /1/'b \tOR resource.y == 'ok'"`, "non-space whitespace"},
+		{"tab after bracketed hyphen-apostrophe before equality", `"resource.x MATCH O'Brien OR resource[a-'b] \t== resource['d']"`, "non-space whitespace"},
+		{"tab inside bracketed hyphen-apostrophe", `"resource.x MATCH O'Brien OR 'ok' == resource[a-'b \tc]"`, "non-space whitespace"},
+		{"tab outside quotes inside bracketed JSONPath filter", `"resource[?(@.k \t== 'a')] IS NOT NULL"`, "non-space whitespace"},
+		{"tab after bracketed JSONPath key before operator", `"resource['a \tb'] \t== 'ok'"`, "non-space whitespace"},
+		{"tab after MATCH nested bracket pattern", `"resource.x MATCH foo[a'b [c] 'd] \tOR resource.y == 'ok'"`, "non-space whitespace"},
+		{"tab inside bracketed MATCH pattern with apostrophe and nested bracket", `"resource.x MATCH foo[a'b \t[c] 'd]"`, "non-space whitespace"},
+		{"tab after MATCH space-bracket pattern", `"'x' MATCH foo'a 'bar] \tOR resource.y == 'ok'"`, "non-space whitespace"},
+		{"tab directly after MATCH O'Brien pattern", `"resource.x MATCH O'Brien\tOR resource.y == 'ok'"`, "non-space whitespace"},
+		{"tab beside space after MATCH O'Brien in gap", `"resource.x MATCH O'Brien \tOR resource.y == 'a \tb'"`, "non-space whitespace"},
+		{"tab beside space before operator after left string", `"'a \tb' \tMATCH O'Brien"`, "non-space whitespace"},
+		{"tab beside space between operator and string", `"resource.x == \t 'a'"`, "non-space whitespace"},
+		{"tab inside unquoted bracketed MATCH pattern", `"resource.x MATCH foo[a \tb]"`, "non-space whitespace"},
+		{"tab between IN list elements", `"resource.x IN 'a', \t'b'"`, "non-space whitespace"},
+		{"tab between entitledResources as arguments", `"subject.entitledResources.of('a').as('b', \t'c') CONTAINS resource.id"`, "non-space whitespace"},
+		{"tab before FILTERED keyword", `"resource.x IN subject.owners \tFILTERED 'READ\tX'"`, "non-space whitespace"},
+		{"tab outside quotes in subject allowed", `"subject allowed \t'READ' on resource"`, "non-space whitespace"},
+		{"NBSP wrapping condition", `"\u00a0resource.a == 'y'\u00a0"`, "non-space whitespace"},
+		{"line separator wrapping condition", `"\u2028resource.a == 'y'\u2028"`, "non-space whitespace"},
+		{"bracketed unclosed quote after open bracket does not cross ] to swallow tab", `"resource.x MATCH O'Brien OR resource['a] \t== resource['d']"`, "non-space whitespace"},
+		{"bracketed unclosed quote after paren does not cross ] to swallow tab", `"resource.x MATCH O'Brien OR resource[a('b] \t== resource['d']"`, "non-space whitespace"},
+		{"bracketed unclosed quote after space does not cross ] to swallow tab", `"resource.x MATCH O'Brien OR resource[a 'b] \t== resource['d']"`, "non-space whitespace"},
+		{"operation operand on left", `"operation == 'READ'"`, "operation is not supported in condition"},
+		{"operation dot operand on left", `"operation. == 'READ'"`, "operation is not supported in condition"},
+		{"operation operand on right", `"'READ' == operation"`, "operation is not supported in condition"},
+		{"operation operand with hash and bracket in quoted strings", `"operation == 'READ#1' AND ']' == resource.x"`, "operation is not supported in condition"},
+		{"bracketed quoted JSONPath key with operation operand", `"resource['name'] == 'ok' AND operation == 'READ'"`, "operation is not supported in condition"},
+		{"bracketed quoted JSONPath key with inner bracket and operation operand", `"resource['k[0]'] == 'ok' AND operation == 'READ'"`, "operation is not supported in condition"},
+		{"non-nested open brackets before operation with hash and bracket literal", `"resource[a[b] == 'x' AND operation == 'READ#1' AND ']' == resource.x"`, "operation is not supported in condition"},
+		{"regex bracket inside filter before operation with hash and bracket literal", `"resource[?(@.k =~ /[/)] == 'x' AND operation == 'READ#1' AND ']' == resource.x"`, "operation is not supported in condition"},
+		{"tight single-char equals after number with operation", `"111=operation"`, "operation is not supported in condition"},
+		{"tight single-char less-than after number with operation", `"111<operation"`, "operation is not supported in condition"},
+		{"tight single-char greater-than after number with operation", `"111>operation"`, "operation is not supported in condition"},
+		{"operation IN bool list", `"operation IN true , true"`, "operation is not supported in condition"},
+		{"operation MATCH subject-prefixed non-PIP pattern", `"operation MATCH subject.a-x"`, "operation is not supported in condition"},
+		{"exact MaxExprCharsForSizing boundary with operation operand", `"` + exactLimitCond + `"`, "operation is not supported in condition"},
+	}
+	for _, tc := range refused {
+		t.Run("refuses_"+tc.name, func(t *testing.T) {
+			body := `[{` + viewer + `,"condition":` + tc.cond + `}]`
+			recs, errs := ReadPolicies([]byte(body))
+			if recs != nil || len(errs) != 1 || errs[0].Code != FormatInvalid || !strings.Contains(errs[0].Text, tc.wantSub) {
+				t.Errorf("ReadPolicies(cond=%s) = (%v, %+v), want 1 FORMAT_INVALID containing %q", tc.name, recs, errs, tc.wantSub)
+			}
+		})
+	}
+
+	accepted := []struct {
+		name       string
+		cond       string
+		wantParsed bool
+	}{
+		{"lowercase true", `"true"`, true},
+		{"uppercase TRUE", `"TRUE"`, true},
+		{"lowercase false", `"false"`, true},
+		{"uppercase FALSE", `"FALSE"`, true},
+		{"leading and trailing ASCII space and tab", `" \t resource.a == 'a\tb' \t "`, true},
+		{"MATCH O'Brien apostrophe before quoted NBSP", `"resource.x MATCH O'Brien OR resource.y == 'a\u00a0b'"`, true},
+		{"MATCH O'Brien apostrophe before quoted space-tab", `"resource.x MATCH O'Brien OR resource.y == 'a \tb'"`, true},
+		{"MATCH O'Brien apostrophe before quoted tab-space", `"resource.x MATCH O'Brien OR resource.y == 'a\t b'"`, true},
+		{"MATCH O'Brien apostrophe before quoted leading space-tab", `"resource.x MATCH O'Brien OR resource.y == ' \tb'"`, true},
+		{"MATCH O'Brien apostrophe before quoted trailing tab-space", `"resource.x MATCH O'Brien OR resource.y == 'a\t '"`, true},
+		{"MATCH O'Brien apostrophe before quoted space-LF", `"resource.x MATCH O'Brien OR resource.y == 'a \nb'"`, true},
+		{"MATCH O'Brien apostrophe before quoted space-CR", `"resource.x MATCH O'Brien OR resource.y == 'a \rb'"`, true},
+		{"MATCH O'Brien before left String with space-tab", `"resource.x MATCH O'Brien OR 'a \tb' == resource.y"`, true},
+		{"MATCH O'Brien before string List with space-tab and space-LF", `"resource.x MATCH O'Brien OR resource.y IN 'a \tb', 'c \nd'"`, true},
+		{"MATCH O'Brien before Access with space-tab", `"resource.x MATCH O'Brien OR subject allowed 'READ \tX' on resource"`, true},
+		{"MATCH O'Brien before left Entitled with space-tab", `"resource.x MATCH O'Brien OR subject.entitledResources.of('a \tb').as('c \nd', 'e \rf') CONTAINS resource.id"`, true},
+		{"MATCH O'Brien before right Entitled with space-tab", `"resource.x MATCH O'Brien OR resource.id IN subject.entitledResources.of('a \tb').as('c \nd')"`, true},
+		{"MATCH O'Brien before PIPRef FILTERED with space-tab", `"resource.x MATCH O'Brien OR resource.y IN subject.owners FILTERED 'READ \tX'"`, true},
+		{"MATCH O'Brien before left bracketed JSONPath key with space-tab", `"resource.x MATCH O'Brien OR resource['a \tb'] == 'ok'"`, true},
+		{"MATCH O'Brien before right bracketed JSONPath key with space-tab", `"resource.x MATCH O'Brien OR 'ok' == resource['a \tb']"`, true},
+		{"MATCH O'Brien before unary bracketed JSONPath filter with space-tab", `"resource.x MATCH O'Brien OR resource[?(@.k == 'a \tb')] IS NOT NULL"`, true},
+		{"MATCH O'Brien before permissionScope bracketed key with space-tab", `"resource.x MATCH O'Brien OR subject.permissionScope.a['x \ty'] == 'ok'"`, true},
+		{"MATCH O'Brien before JSONPath filter tight && with quoted tab", `"resource.x MATCH O'Brien OR resource[?(@.a==1&&'b \tc' == @.b)] IS NOT NULL"`, true},
+		{"MATCH unclosed bracket before quoted JSONPath filter tab", `"resource.x MATCH foo[a OR resource[?(@.k=='x\ty')] == 'ok'"`, false},
+		{"tight JSONPath filter equality with quoted tab", `"resource[?(@.k=='a\tb')] == 'ok'"`, false},
+		{"fallback accepts wildcard slash MATCH pattern before quoted tab", `"resource.x MATCH /1/'b OR resource.y == 'a\tb'"`, false},
+		{"MATCH pattern with paren and apostrophe before quoted NBSP", `"resource.x MATCH foo('bar OR resource.y == 'a\u00a0b'"`, true},
+		{"MATCH pattern with nested bracket and apostrophe before quoted NBSP", `"resource.x MATCH foo[a [b] 'c] OR resource.y == 'a\u00a0b'"`, true},
+		{"MATCH pattern with space-bracket and apostrophe before quoted NBSP", `"'x' MATCH foo 'bar] OR resource.y == 'a\u00a0b'"`, true},
+		{"tight string before MATCH O'Brien and quoted NBSP", `"'foo'MATCH O'Brien OR resource.y == 'a\u00a0b'"`, true},
+		{"attribute with hyphen and apostrophe before quoted NBSP", `"resource.a-'b == 'a\u00a0b'"`, true},
+		{"subject allowed with quoted NBSP", `"subject allowed 'READ\u00a0' on resource"`, true},
+		{"entitledResources with quoted NBSP and tab", `"subject.entitledResources.of('a\u00a0b').as('c\td') CONTAINS resource.id"`, true},
+		{"PIPRef FILTERED with quoted tab and NBSP", `"resource.x IN subject.owners FILTERED 'READ\t\u00a0X'"`, true},
+		{"IN string list with quoted tab and NBSP", `"resource.x IN 'a\tb', 'c\u00a0d'"`, true},
+		{"subject allowed on resource", `"subject allowed 'READ' on resource"`, true},
+		{"MATCH regex containing operation", `"resource.x MATCH /operation/*"`, true},
+		{"hyphenated attribute containing operation", `"resource.last-operation IN 1,2,3"`, true},
+		{"bracketed attribute containing operation", `"resource[operation] IN 1,2,3"`, true},
+		{"JSONPath filter containing operation", `"resource[?(@.a == operation && @.b == 1)] IN 1,2,3"`, true},
+		{"bracketed quoted JSONPath key without operation", `"resource['name'] == 'ok'"`, true},
+		{"fallback accepts MATCH paren-apostrophe before quoted tab", `"resource.x MATCH foo('bar OR resource.y == 'a\tb'"`, false},
+		{"fallback accepts unclosed bracket in MATCH before quoted tab", `"resource.x MATCH foo[a OR resource.y == 'a\tb'"`, false},
+		{"fallback accepts unparseable entitledResources with quoted NBSP and tab", `"subject.entitledResources.of('a\u00a0b').as('c\td')"`, false},
+		{"fallback accepts bracketed JSONPath with quoted tab", `"resource['a\tb'] == 'ok'"`, false},
+		{"fallback accepts tight number comparison with quoted tab", `"111='a\tb'"`, false},
+		{"fallback accepts tight IN list with quoted tab", `"resource.x IN 'a','b\tc'"`, false},
+		{"oversized condition skips policyir in ReadPolicies and is refused by validate.PolicySets R10", `"` + overLimitCond + `"`, false},
+	}
+	for _, tc := range accepted {
+		t.Run("accepts_"+tc.name, func(t *testing.T) {
+			if tc.wantParsed {
+				var rawCond string
+				if err := json.Unmarshal([]byte(tc.cond), &rawCond); err != nil {
+					t.Fatalf("unmarshal cond fixture: %v", err)
+				}
+				if _, err := policyir.ParseConditionSpans(trimBlanks(rawCond), policyir.PlaceRuleCondition, ""); err != nil {
+					t.Fatalf("fixture %q failed policyir.ParseConditionSpans (must exercise parsed path, not fallback): %v", rawCond, err)
+				}
+			}
+			body := `[{` + viewer + `,"condition":` + tc.cond + `}]`
+			recs, errs := ReadPolicies([]byte(body))
+			if len(errs) > 0 || len(recs) != 1 {
+				t.Errorf("ReadPolicies(cond=%s) = (%v, %+v), want 1 record and no errors", tc.name, recs, errs)
+			}
+		})
+	}
+
+	t.Run("ReadAllDomains refuses missing component", func(t *testing.T) {
+		_, errs := ReadAllDomains([]byte(`{"domainPolicies":[{"resourceType":"R","operation":"READ","roles":["ROLE_A"]}]}`))
+		want := []Error{{Code: FormatInvalid, Record: 0, Text: "domainPolicies[0]: component is required"}}
+		if !reflect.DeepEqual(errs, want) {
+			t.Errorf("ReadAllDomains(missing component) = %+v, want %+v", errs, want)
+		}
+	})
 }

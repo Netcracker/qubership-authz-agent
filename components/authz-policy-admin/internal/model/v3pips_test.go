@@ -195,6 +195,38 @@ func TestBuildTenantV3PIPs(t *testing.T) {
 		}
 	})
 
+	t.Run("lone subject.permissions preserves domain, cacheable false, and emits when bare", func(t *testing.T) {
+		rows := []TenantPIPInput{
+			{Name: "subject.permissions", Domain: "billing", HasDomain: true, Raw: []byte(`{"name":"subject.permissions","pipType":"MAPPING","type":"UUID","domain":"billing","cacheable":false}`)},
+		}
+		items, canonicals, err := BuildTenantV3PIPs("acme", rows, false)
+		if err != nil {
+			t.Fatalf("BuildTenantV3PIPs(lone bare) error = %v", err)
+		}
+		wantItem := `{"name":"subject.permissions","pipType":"MAPPING","type":"UUID","domain":"billing","cacheable":false,"tenantId":"acme"}`
+		wantCanon := `{"cacheable":false,"domain":"billing","name":"subject.permissions","pipType":"MAPPING","type":"UUID"}`
+		if len(items) != 1 || string(items[0]) != wantItem {
+			t.Errorf("items = %s, want [%s]", items, wantItem)
+		}
+		if len(canonicals) != 1 || string(canonicals[0]) != wantCanon {
+			t.Errorf("canonicals = %s, want [%s]", canonicals, wantCanon)
+		}
+	})
+
+	t.Run("suffixed MAPPING with only customMapping emits productMapping:{} and drops domain", func(t *testing.T) {
+		rows := []TenantPIPInput{
+			{Name: "subject.permissions.m", Domain: "billing", HasDomain: true, Raw: []byte(`{"name":"subject.permissions.m","pipType":"MAPPING","type":"UUID","domain":"billing","customMapping":{"subject.roles":{"R":["p1"]}},"cacheable":false}`)},
+		}
+		items, _, err := BuildTenantV3PIPs("acme", rows, false)
+		if err != nil {
+			t.Fatalf("BuildTenantV3PIPs(suffixed custom-only) error = %v", err)
+		}
+		wantItem := `{"name":"subject.permissions","pipType":"MAPPING","type":"UUID","productMapping":{},"customMapping":{"subject.roles":{"R":["p1"]}},"cacheable":true,"tenantId":"acme"}`
+		if len(items) != 1 || string(items[0]) != wantItem {
+			t.Errorf("items = %s, want [%s]", items, wantItem)
+		}
+	})
+
 	t.Run("empty MAPPING produces no subject.permissions item", func(t *testing.T) {
 		rows := []TenantPIPInput{
 			{Name: "subject.empty_map", Domain: "d1", HasDomain: true, Raw: []byte(`{"name":"subject.empty_map","pipType":"MAPPING"}`)},

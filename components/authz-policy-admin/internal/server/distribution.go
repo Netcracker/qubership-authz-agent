@@ -203,16 +203,7 @@ func exportPolicySetBytes(canonDoc []byte, tenantJSON json.RawMessage) ([]byte, 
 // role form, it falls back to encoding the unprojected document with tenantId
 // set so removals and deactivations can still be sized.
 func exportPolicySetBytesForSizing(canonDoc []byte, tenantJSON json.RawMessage, skipOversizedRewrite bool) ([]byte, error) {
-	encoded, err := model.ExportPolicySetV3Bytes(canonDoc, tenantJSON, skipOversizedRewrite)
-	if !errors.Is(err, roleform.ErrNoRoleForm) {
-		return encoded, err
-	}
-	var ps model.PolicySet
-	if err := json.Unmarshal(canonDoc, &ps); err != nil {
-		return nil, err
-	}
-	model.StampTenantV4(&ps, tenantJSON)
-	return encode(ps)
+	return model.ExportPolicySetV3BytesOrFallback(canonDoc, tenantJSON, skipOversizedRewrite)
 }
 
 // tenantPIPInput is one stored PIP row of a single tenant.

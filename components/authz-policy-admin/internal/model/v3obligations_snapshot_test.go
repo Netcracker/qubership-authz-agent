@@ -123,11 +123,11 @@ func TestBuildTenantV3ObligationsSnapshot_MergeSpellingAndWildcardRules(t *testi
 
 func TestBuildTenantV3ObligationsSnapshot_AllInsertPosBoundaries(t *testing.T) {
 	cases := []struct {
-		name         string
-		doc          string
-		wantRTs      []string
-		wantAllPos   int
-		wantItemCnt  int64
+		name        string
+		doc         string
+		wantRTs     []string
+		wantAllPos  int
+		wantItemCnt int64
 	}{
 		{
 			name: "all_at_start_with_wildcard_only_and_rank0_override",

@@ -115,19 +115,19 @@ func TestReadObligations_ValidAndNormalized(t *testing.T) {
 	if obs[0].Domain != "billing" || obs[1].Domain != "billing" || obs[2].Domain != "billing" {
 		t.Errorf("domains = (%q, %q, %q), want all billing", obs[0].Domain, obs[1].Domain, obs[2].Domain)
 	}
-	if obs[0].Component != "comp one" {
-		t.Errorf("obs[0].Component = %q, want %q", obs[0].Component, "comp one")
+	if obs[0].Component != "comp\u00a0one" {
+		t.Errorf("obs[0].Component = %q, want %q", obs[0].Component, "comp\u00a0one")
 	}
 	if obs[0].ResourceType != "all" || obs[2].ResourceType != "all" {
 		t.Errorf("folded resourceTypes = (%q, %q), want (all, all)", obs[0].ResourceType, obs[2].ResourceType)
 	}
-	if obs[0].Reason == nil || *obs[0].Reason != "because reasons" {
-		t.Errorf("obs[0].Reason = %v, want %q", obs[0].Reason, "because reasons")
+	if obs[0].Reason == nil || *obs[0].Reason != "because\u00a0reasons" {
+		t.Errorf("obs[0].Reason = %v, want %q", obs[0].Reason, "because\u00a0reasons")
 	}
-	if want := []string{"R 3", "R1", "R2"}; !slices.Equal(obs[0].Roles, want) {
+	if want := []string{"R1", "R2", "R\u00a03"}; !slices.Equal(obs[0].Roles, want) {
 		t.Errorf("obs[0].Roles = %v, want %v", obs[0].Roles, want)
 	}
-	if want := []string{"a", "b", "c d"}; !slices.Equal(obs[0].Fields, want) {
+	if want := []string{"a", "b", "c\u00a0d"}; !slices.Equal(obs[0].Fields, want) {
 		t.Errorf("obs[0].Fields = %v, want %v", obs[0].Fields, want)
 	}
 	if !IsUUID(obs[1].ID) || !IsUUID(obs[2].ID) || obs[1].ID == obs[2].ID {
@@ -624,5 +624,59 @@ func TestReadObligationsWithBudget_ExhaustedBudgetSkipsListsAndPreservesCounts(t
 	}]`), "billing", MaxObligationDiagnostics)
 	if len(wlErrs) != 1 || !strings.Contains(wlErrs[0].Text, "component") {
 		t.Errorf("scalar err + WHITELIST non-empty fields = %+v, want only component error", wlErrs)
+	}
+}
+
+func TestMeasurementStringLenAndEncodedJSON(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		s    string
+	}{
+		{"space 0x20", "a b"},
+		{"quote and backslash", `a"b\c`},
+		{"non-standard controls < 0x20", "\x00\x01\x07\x1f"},
+		{"standard 2-byte escapes", "\b\f\n\r\t"},
+		{"line and paragraph separators", "\u2028\u2029"},
+	} {
+		enc, err := encode(tc.s)
+		if err != nil {
+			t.Fatalf("encode(%s): %v", tc.name, err)
+		}
+		want, err := MeasurementBytes(enc)
+		if err != nil {
+			t.Fatalf("MeasurementBytes(%s): %v", tc.name, err)
+		}
+		if got := measurementStringLen(tc.s); got != want {
+			t.Errorf("measurementStringLen(%s) = %d, want %d", tc.name, got, want)
+		}
+	}
+
+	// Exercise measurementLenOfEncodedJSON on explicit \u0008, \u000c, \u000C, \u2028, \u2029,
+	// nearby non-matching escapes (\u0007, \u2027, \u1008, \u0108, \u0018, \u2128, \u2038),
+	// escaped backslashes, and trailing-escape bounds.
+	for _, tc := range []struct {
+		name string
+		raw  string
+		want int64
+	}{
+		{"u0008", `"\u0008"`, 4},
+		{"u000c", `"\u000c"`, 4},
+		{"u000C", `"\u000C"`, 4},
+		{"u2028", `"\u2028"`, 5},
+		{"u2029", `"\u2029"`, 5},
+		{"nearby u0007", `"\u0007"`, 8},
+		{"nearby u1008", `"\u1008"`, 8},
+		{"nearby u0108", `"\u0108"`, 8},
+		{"nearby u0018", `"\u0018"`, 8},
+		{"nearby u2027", `"\u2027"`, 8},
+		{"nearby u3028", `"\u3028"`, 8},
+		{"nearby u2128", `"\u2128"`, 8},
+		{"nearby u2038", `"\u2038"`, 8},
+		{"escaped backslash before u0008", `"\\u0008"`, 9},
+		{"multiple escapes accumulated", `"\u0008\u000c\u2028\u2029"`, 12},
+	} {
+		if got := measurementLenOfEncodedJSON([]byte(tc.raw)); got != tc.want {
+			t.Errorf("measurementLenOfEncodedJSON(%s) = %d, want %d", tc.name, got, tc.want)
+		}
 	}
 }

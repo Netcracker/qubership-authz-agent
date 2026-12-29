@@ -167,22 +167,43 @@ func validatePIP(tenant string, tenantJSON json.RawMessage, p *model.PIP, allPIP
 }
 
 // PIPDependencies checks tenant-wide PIP-to-PIP dependencies across a write
-// (ADR-0112 R20, R17). When a write removes a HEADER or TOKEN PIP or changes
-// its pipType to another type while another remaining PIP in afterPIPs still
-// references it in requestAttributes, productMapping, or customMapping,
-// PIPDependencies returns a PIP_NOT_DECLARED or FORMAT_INVALID error for each
-// newly broken reference. References that were already invalid in beforePIPs
-// are not reported. PIPs whose names are in skip were already validated by
-// [PIPs] against the post-write tenant configuration and are skipped to avoid
-// duplicate errors.
+// (ADR-0112 R20, R17). It reports a PIP_NOT_DECLARED or FORMAT_INVALID error
+// on every untouched remaining PIP in afterPIPs whose non-built-in subject.*
+// reference in requestAttributes, productMapping, or customMapping is broken
+// after the write, either because the write removed or re-typed a HEADER or
+// TOKEN PIP or because the write added, updated, or re-typed the referenced
+// PIP in afterPIPs. Removing an already-invalid referenced declaration whose
+// prior pipType was neither HEADER nor TOKEN does not refuse an untouched
+// referencing declaration whose reference was already broken before the write.
+// PIPs whose names are in skip were already validated by [PIPs] against the
+// post-write tenant configuration and are skipped to avoid duplicate errors.
 func PIPDependencies(beforePIPs, afterPIPs []model.PIP, skip map[string]struct{}) []model.Error {
 	beforeTypes := make(map[string]string, len(beforePIPs))
+	beforeByName := make(map[string]*model.PIP, len(beforePIPs))
 	for i := range beforePIPs {
 		beforeTypes[beforePIPs[i].Name] = normalizedPIPType(&beforePIPs[i])
+		beforeByName[beforePIPs[i].Name] = &beforePIPs[i]
 	}
 	afterTypes := make(map[string]string, len(afterPIPs))
+	afterByName := make(map[string]*model.PIP, len(afterPIPs))
 	for i := range afterPIPs {
-		afterTypes[afterPIPs[i].Name] = normalizedPIPType(&afterPIPs[i])
+		p := &afterPIPs[i]
+		afterTypes[p.Name] = normalizedPIPType(p)
+		afterByName[p.Name] = p
+	}
+	touchedCache := make(map[string]bool, len(skip))
+	for name := range skip {
+		touchedCache[name] = true
+	}
+	isTouchedAfter := func(name string) bool {
+		if touched, known := touchedCache[name]; known {
+			return touched
+		}
+		prev, existed := beforeByName[name]
+		cur := afterByName[name]
+		touched := !existed || !pipsEqual(prev, cur)
+		touchedCache[name] = touched
+		return touched
 	}
 
 	ordered := slices.Clone(afterPIPs)
@@ -203,7 +224,8 @@ func PIPDependencies(beforePIPs, afterPIPs []model.PIP, skip map[string]struct{}
 				continue
 			}
 			beforeType, okBefore := beforeTypes[ref.attr]
-			if !okBefore || (beforeType != "HEADER" && beforeType != "TOKEN") {
+			wasValidBefore := okBefore && (beforeType == "HEADER" || beforeType == "TOKEN")
+			if !wasValidBefore && (!okAfter || !isTouchedAfter(ref.attr)) {
 				continue
 			}
 			if !okAfter {
@@ -218,12 +240,132 @@ func PIPDependencies(beforePIPs, afterPIPs []model.PIP, skip map[string]struct{}
 					Code:    model.FormatInvalid,
 					Element: p.Name,
 					Record:  -1,
-					Text:    fmt.Sprintf("PIP %q referenced in %s must have HEADER or TOKEN type, got %s", ref.attr, ref.where, afterType),
+					Text:    invalidPIPTypeRefText(ref.attr, ref.where, afterType),
 				})
 			}
 		}
 	}
 	return errs
+}
+
+var pipKnownJSONFields = map[string]bool{
+	"name":              true,
+	"pipType":           true,
+	"type":              true,
+	"domain":            true,
+	"url":               true,
+	"httpMethod":        true,
+	"header":            true,
+	"claim":             true,
+	"beanName":          true,
+	"jsonPath":          true,
+	"resourceType":      true,
+	"description":       true,
+	"deprecated":        true,
+	"defaultValue":      true,
+	"headers":           true,
+	"requestAttributes": true,
+	"productMapping":    true,
+	"customMapping":     true,
+	"cacheable":         true,
+	"cachePeriod":       true,
+	"query":             true,
+	"body":              true,
+	"timeoutSeconds":    true,
+	"response":          true,
+}
+
+func pipsEqual(a, b *model.PIP) bool {
+	if a.Name != b.Name ||
+		!equalStringPtr(a.PipType, b.PipType) ||
+		!equalStringPtr(a.Type, b.Type) ||
+		!equalStringPtr(a.Domain, b.Domain) ||
+		!equalStringPtr(a.URL, b.URL) ||
+		!equalStringPtr(a.HTTPMethod, b.HTTPMethod) ||
+		!equalStringPtr(a.Header, b.Header) ||
+		!equalStringPtr(a.Claim, b.Claim) ||
+		!equalStringPtr(a.BeanName, b.BeanName) ||
+		!equalStringPtr(a.JSONPath, b.JSONPath) ||
+		!equalStringPtr(a.ResourceType, b.ResourceType) ||
+		!equalStringPtr(a.Description, b.Description) ||
+		!equalBoolPtr(a.Deprecated, b.Deprecated) {
+		return false
+	}
+	if !rawJSONEqual(a.DefaultValue, b.DefaultValue) ||
+		!rawJSONEqual(a.Headers, b.Headers) ||
+		!rawJSONEqual(a.RequestAttributes, b.RequestAttributes) ||
+		!rawJSONEqual(a.ProductMapping, b.ProductMapping) ||
+		!rawJSONEqual(a.CustomMapping, b.CustomMapping) ||
+		!rawJSONEqual(a.Cacheable, b.Cacheable) ||
+		!rawJSONEqual(a.CachePeriod, b.CachePeriod) ||
+		!rawJSONEqual(a.Query, b.Query) ||
+		!rawJSONEqual(a.Body, b.Body) ||
+		!rawJSONEqual(a.TimeoutSeconds, b.TimeoutSeconds) ||
+		!rawJSONEqual(a.Response, b.Response) {
+		return false
+	}
+	return unknownJSONEqual(a.Unknown, b.Unknown)
+}
+
+func equalStringPtr(a, b *string) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
+}
+
+func equalBoolPtr(a, b *bool) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
+}
+
+func rawJSONEqual(a, b json.RawMessage) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	if bytes.Equal(a, b) {
+		return json.Valid(a)
+	}
+	ac, err := model.Canonical(a)
+	if err != nil {
+		return false
+	}
+	ok, err := model.CanonicalEquals(b, ac)
+	return err == nil && ok
+}
+
+func unknownJSONEqual(a, b map[string]json.RawMessage) bool {
+	if len(a) == 0 && len(b) == 0 {
+		return true
+	}
+	aCount := 0
+	for k, va := range a {
+		if pipKnownJSONFields[k] {
+			continue
+		}
+		aCount++
+		vb, ok := b[k]
+		if !ok || !rawJSONEqual(va, vb) {
+			return false
+		}
+	}
+	bCount := 0
+	for k := range b {
+		if pipKnownJSONFields[k] {
+			continue
+		}
+		bCount++
+	}
+	return aCount == bCount
+}
+
+func invalidPIPTypeRefText(attr, where, gotType string) string {
+	if !isKnownPIPType(gotType) {
+		return fmt.Sprintf("PIP %q referenced in %s must have HEADER or TOKEN type, got invalid pipType", attr, where)
+	}
+	return fmt.Sprintf("PIP %q referenced in %s must have HEADER or TOKEN type, got %s", attr, where, gotType)
 }
 
 func normalizedPIPType(p *model.PIP) string {
@@ -672,6 +814,19 @@ func isStringOrNullJSONArray(raw []byte) bool {
 	return errors.Is(err, io.EOF)
 }
 
+// isJavaWhitespace matches java.lang.Character.isWhitespace: ASCII control
+// whitespace U+0009..U+000D and U+001C..U+0020, Unicode Zs spaces other than
+// non-breaking spaces (U+00A0, U+2007, U+202F), and Unicode Zl/Zp separators.
+func isJavaWhitespace(r rune) bool {
+	if (r >= 0x09 && r <= 0x0D) || (r >= 0x1C && r <= 0x1F) {
+		return true
+	}
+	if r == 0x00A0 || r == 0x2007 || r == 0x202F {
+		return false
+	}
+	return unicode.Is(unicode.Zs, r) || unicode.Is(unicode.Zl, r) || unicode.Is(unicode.Zp, r)
+}
+
 func validatePIPHeaders(p *model.PIP, errs *[]model.Error) {
 	raw := bytes.TrimSpace(p.Headers)
 	if len(raw) == 0 || bytes.Equal(raw, []byte("null")) {
@@ -680,20 +835,18 @@ func validatePIPHeaders(p *model.PIP, errs *[]model.Error) {
 	seenBlank := false
 	seenProhibited := map[string]bool{}
 	checkName := func(rawName string) {
-		h := strings.TrimSpace(rawName)
-		if h == "" {
-			if seenBlank {
-				return
+		if strings.TrimFunc(rawName, isJavaWhitespace) == "" {
+			if !seenBlank {
+				seenBlank = true
+				*errs = append(*errs, model.Error{
+					Code:    model.FormatInvalid,
+					Element: p.Name,
+					Record:  -1,
+					Text:    "headers must not contain a blank header name",
+				})
 			}
-			seenBlank = true
-			*errs = append(*errs, model.Error{
-				Code:    model.FormatInvalid,
-				Element: p.Name,
-				Record:  -1,
-				Text:    "headers must not contain a blank header name",
-			})
-			return
 		}
+		h := strings.TrimSpace(rawName)
 		if isProhibitedHeader(h) {
 			canon := strings.ToLower(h)
 			if seenProhibited[canon] {
@@ -712,7 +865,11 @@ func validatePIPHeaders(p *model.PIP, errs *[]model.Error) {
 	switch raw[0] {
 	case '"':
 		var s string
-		if json.Unmarshal(raw, &s) != nil || s == "" {
+		if json.Unmarshal(raw, &s) != nil {
+			return
+		}
+		s = strings.TrimRight(s, ",")
+		if s == "" {
 			return
 		}
 		rest := s
@@ -907,11 +1064,7 @@ func validatePIPSubjectAttrRef(attr, where string, allPIPs map[string]string, li
 		return
 	}
 	if refType != "HEADER" && refType != "TOKEN" {
-		if !isKnownPIPType(refType) {
-			lim.add(model.FormatInvalid, fmt.Sprintf("PIP %q referenced in %s must have HEADER or TOKEN type, got invalid pipType", attr, where))
-			return
-		}
-		lim.add(model.FormatInvalid, fmt.Sprintf("PIP %q referenced in %s must have HEADER or TOKEN type, got %s", attr, where, refType))
+		lim.add(model.FormatInvalid, invalidPIPTypeRefText(attr, where, refType))
 	}
 }
 
@@ -1088,7 +1241,7 @@ func scanArrayElements(raw []byte, visit func(elem []byte) bool) {
 
 func isBuiltInPIPSubjectAttr(attr string) bool {
 	key, ok := strings.CutPrefix(attr, "subject.")
-	return ok && isBuiltInSubjectRef(key)
+	return ok && key != "permissions" && isBuiltInSubjectRef(key)
 }
 
 func isProhibitedHeader(name string) bool {

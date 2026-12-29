@@ -175,9 +175,7 @@ func BuildTenantV3PIPs(tenant string, rows []TenantPIPInput, tolerant bool) (ite
 
 	emitMerged := func() error {
 		canonicals = append(canonicals, mergedCanon)
-		p := mergedPIP
-		p.Unknown = withTenantID(p.Unknown, tenantJSON)
-		raw, err := encode(p)
+		raw, err := EncodeV3PIPWithTenant(mergedPIP, tenantJSON)
 		if err != nil {
 			return err
 		}
@@ -193,9 +191,7 @@ func BuildTenantV3PIPs(tenant string, rows []TenantPIPInput, tolerant bool) (ite
 			insertedMerged = true
 		}
 		canonicals = append(canonicals, nm.canon)
-		p := nm.pip
-		p.Unknown = withTenantID(p.Unknown, tenantJSON)
-		raw, err := encode(p)
+		raw, err := EncodeV3PIPWithTenant(nm.pip, tenantJSON)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -207,6 +203,13 @@ func BuildTenantV3PIPs(tenant string, rows []TenantPIPInput, tolerant bool) (ite
 		}
 	}
 	return items, canonicals, nil
+}
+
+// EncodeV3PIPWithTenant encodes one v3 PIP item with tenantJSON stamped as
+// "tenantId", matching the exact per-item encoding of [BuildTenantV3PIPs].
+func EncodeV3PIPWithTenant(p PIP, tenantJSON json.RawMessage) ([]byte, error) {
+	p.Unknown = withTenantID(p.Unknown, tenantJSON)
+	return encode(p)
 }
 
 func effectiveV3PIPType(p *PIP) string {

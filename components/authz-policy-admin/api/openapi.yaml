@@ -99,12 +99,13 @@ paths:
       summary: The simplified policies of a domain.
       description: |
         Returns one policy for each rule of the SIMPLIFIED policy sets of the
-        domain, in any status and at any depth, that a PUT of that policy
-        would store as the same rule: in the order of the IDs of the policy
-        sets, then of their policies and rules. The order of the PUT is not
-        kept. A rule that no policy gives back is left out, and the service
-        logs a warning that counts such rules. An empty array where the
-        domain has none.
+        domain, in any status and at any depth, that restores cleanly: in the
+        order of the IDs of the policy sets, then of their policies and rules.
+        The order of the PUT is not kept. Legacy stored SIMPLIFIED sets without
+        a `component` remain readable on GET (with `component` omitted), while
+        `PUT` requires a non-blank `component`. A rule that no policy gives back
+        is left out, and the service logs a warning that counts such rules. An
+        empty array where the domain has none.
       parameters:
         - name: applicableForFrontend
           in: query
@@ -140,11 +141,11 @@ paths:
       summary: Replace the simplified policies of a domain.
       description: |
         Builds policy sets from the body and stores them in place of the
-        ACTIVE SIMPLIFIED policy sets of the domain. Records of one
-        `component` (or none) and `resourceType` share a policy set, and
-        records of one operation in it share a policy; each record gives one
-        rule. A stored member the body does not know, on a policy set, a
-        policy, or a rule whose ID the PUT keeps, is kept.
+        ACTIVE SIMPLIFIED policy sets of the domain. Records of one non-blank
+        `component` and `resourceType` share a policy set, and records of one
+        operation in it share a policy; each record gives one rule. A stored
+        member the body does not know, on a policy set, a policy, or a rule
+        whose ID the PUT keeps, is kept.
 
         The body is refused, and nothing is stored, when a record breaks the
         rules of `UploadedPolicy`, when two records build one ID, when a
@@ -237,7 +238,12 @@ paths:
         when a written declaration fails reader or semantic validation, when
         removing or changing the `pipType` of a `HEADER` or `TOKEN`
         declaration breaks a reference from another remaining PIP declaration
-        (`PIP_NOT_DECLARED` or `FORMAT_INVALID`), when the write grows the
+        (`PIP_NOT_DECLARED` or `FORMAT_INVALID`), when adding, updating, or
+        changing the `pipType` of a declaration referenced by an untouched
+        remaining PIP declaration leaves that target neither `HEADER` nor
+        `TOKEN` (`FORMAT_INVALID`; removing an already-invalid target whose
+        prior `pipType` was neither `HEADER` nor `TOKEN` does not refuse an
+        untouched referencing declaration), when the write grows the
         tenant or installation past its element or stored-size limits
         (`LIMIT_EXCEEDED`), or when the write grows the v3 `pips` response past
         24 MiB (25165824 bytes, `LIMIT_EXCEEDED`). A PUT that only removes
@@ -338,7 +344,12 @@ paths:
         untouched. Deleting PIP declarations is never refused solely because a
         stored policy set reads them, but answers 400 when it removes a
         `HEADER` or `TOKEN` declaration still referenced by another remaining
-        PIP declaration of the tenant.
+        PIP declaration of the tenant, or when removing `MAPPING` declarations
+        leaves a lone `subject.permissions` declaration whose v3 projection
+        grows the `v3_pips` collection response past 24 MiB (25165824 bytes,
+        `LIMIT_EXCEEDED`, for example when a bare lone declaration begins
+        emitting or when its `domain`, `cacheable: false`, or empty
+        `productMapping: {}` is restored relative to the merged projection).
       responses:
         '200':
           description: The PIP declarations of the domain were deleted. No body.
@@ -436,9 +447,14 @@ paths:
         policy-to-PIP reference, semantic, stored-duplicate, expression, depth,
         tenant-size, or installation limits; request-format rules, duplicate
         IDs or names within the request body, broken inter-PIP dependencies on
-        remaining declarations, and growth of a distribution response past 24
-        MiB (on v3 and v4 `policySets` and v3 `pips`) still apply. A write that
-        leaves stored values unchanged bumps neither collection revision.
+        remaining declarations (including adding, updating, or changing the
+        `pipType` of a declaration referenced by an untouched remaining PIP
+        declaration when the target is neither `HEADER` nor `TOKEN`, whereas
+        removing an already-invalid non-`HEADER`/non-`TOKEN` target does not
+        refuse an untouched referencing declaration), and growth of a
+        distribution response past 24 MiB (on v3 and v4 `policySets` and v3
+        `pips`) still apply. A write that leaves stored values unchanged bumps
+        neither collection revision.
 
         A body over 10 MiB (10485760 bytes) answers 413, and a body with a
         `Content-Encoding` other than `identity` or a `Content-Type` other
@@ -491,7 +507,11 @@ paths:
         Absent or `null` `status`
         inherits the stored status of the policy set with the same ID or
         defaults to `ACTIVE`. Targets and conditions are stored as sent without
-        role conversion.
+        role conversion, except that rule `condition` values up to 65536 runes
+        across top-level and nested policy sets reject the `operation` operand
+        with 400 `FORMAT_INVALID` (added or modified conditions longer than
+        65536 runes are refused with 400 `LIMIT_EXCEEDED`, while policy and
+        rule `target` expressions continue to support `operation`).
 
         The body is refused, and nothing is stored, when any element breaks the
         format or strict type rules of `UploadedPolicySet`, when the import
@@ -1013,10 +1033,16 @@ paths:
         configuration, grows the tenant or installation past its element or
         stored-size limits (`LIMIT_EXCEEDED`), or grows the v3 `pips` response
         past 24 MiB (25165824 bytes, `LIMIT_EXCEEDED`). Unchanged stored
-        declarations are not re-validated, and replacing a PIP declaration is
-        never refused because an unchanged stored policy set reads it. An empty
-        array `[]` or a write that leaves every stored value unchanged changes
-        neither the database nor the v3 `lastModificationTimestamp`.
+        declarations are not re-validated, except that adding, updating, or
+        changing the `pipType` of a declaration referenced by an untouched
+        remaining PIP declaration still checks that reference (refusing with
+        `FORMAT_INVALID` when the target is neither `HEADER` nor `TOKEN`,
+        whereas removing an already-invalid non-`HEADER`/non-`TOKEN` target
+        does not refuse an untouched referencing declaration). Replacing a PIP
+        declaration is never refused because an unchanged stored policy set
+        reads it. An empty array `[]` or a write that leaves every stored value
+        unchanged changes neither the database nor the v3
+        `lastModificationTimestamp`.
 
         A body over 10 MiB (10485760 bytes) answers 413, and a body with a
         `Content-Encoding` other than `identity` or a `Content-Type` other
@@ -1101,7 +1127,12 @@ paths:
         reader or semantic PIP validation against the declarations in the body,
         when removing or changing the `pipType` of a `HEADER` or `TOKEN`
         declaration breaks a reference from another remaining PIP declaration
-        (`PIP_NOT_DECLARED` or `FORMAT_INVALID`), when the write grows the
+        (`PIP_NOT_DECLARED` or `FORMAT_INVALID`), when adding, updating, or
+        changing the `pipType` of a declaration referenced by an untouched
+        remaining PIP declaration leaves that target neither `HEADER` nor
+        `TOKEN` (`FORMAT_INVALID`; removing an already-invalid target whose
+        prior `pipType` was neither `HEADER` nor `TOKEN` does not refuse an
+        untouched referencing declaration), when the write grows the
         tenant or installation past its element or stored-size limits
         (`LIMIT_EXCEEDED`), or when the write grows the v3 `pips` response past
         24 MiB (25165824 bytes, `LIMIT_EXCEEDED`). A write that only removes
@@ -1158,7 +1189,12 @@ paths:
         Deleting a PIP declaration is never refused solely because a stored
         policy set reads it, but answers 400 when it removes a `HEADER` or
         `TOKEN` declaration still referenced by another remaining PIP
-        declaration of the tenant.
+        declaration of the tenant, or when removing a `MAPPING` declaration
+        leaves a lone `subject.permissions` declaration whose v3 projection
+        grows the `v3_pips` collection response past 24 MiB (25165824 bytes,
+        `LIMIT_EXCEEDED`, for example when a bare lone declaration begins
+        emitting or when its `domain`, `cacheable: false`, or empty
+        `productMapping: {}` is restored relative to the merged projection).
       responses:
         '200':
           description: The declaration is absent from the tenant. No body.
@@ -1315,12 +1351,19 @@ paths:
       description: |
         Returns the PIP declarations of every tenant, tenants in the byte
         order of their names and then declarations in the byte order of their
-        names. Each carries its tenant as `tenantId`. All `MAPPING`
-        declarations of a tenant are merged into one `subject.permissions`
-        declaration (`pipType` `MAPPING`, `type` `UUID`, `cacheable` `true`,
-        no `domain`) when at least one carries a non-empty `productMapping` or
-        a `customMapping`; otherwise the tenant's `MAPPING` declarations are
-        omitted from v3.
+        names. Each carries its tenant as `tenantId`. When a tenant has a
+        single `MAPPING` declaration named `subject.permissions`, it is served
+        with `pipType` `MAPPING`, `type` `UUID`, its stored `cacheable` flag
+        (defaulting to `true` when absent or `null`), its stored `domain` when
+        set, and whichever of `productMapping` and `customMapping` it carries
+        (emitted even when both are absent). When a tenant has multiple
+        `MAPPING` declarations or a single suffixed `MAPPING` declaration, they
+        are merged into one `subject.permissions` declaration (`pipType`
+        `MAPPING`, `type` `UUID`, `cacheable` `true`, no `domain`) when at
+        least one carries a non-empty `productMapping` or a non-null
+        `customMapping`, always including `productMapping` (as `{}` when no
+        merged declaration has non-empty `productMapping`); otherwise the
+        tenant's `MAPPING` declarations are omitted from v3.
 
         Distribution routes serve every tenant and ignore tenant selectors for
         M2M callers. Any user token carrying a `tenant-id` claim whose request
@@ -1353,9 +1396,15 @@ paths:
       summary: All PIP declarations of every tenant as a bare JSON array.
       description: |
         Returns the PIP declarations of every tenant as a bare JSON array in
-        the same merged shape and order as `GET /access/v3/config/pips` (each
-        carrying `tenantId`, with `MAPPING` declarations merged into one
-        `subject.permissions` entry per tenant when non-empty).
+        the same projected shape and order as `GET /access/v3/config/pips`
+        (each carrying `tenantId`, projecting `MAPPING` declarations by the
+        same rule: a lone `subject.permissions` emits `name`, `domain` when
+        non-empty, `cacheable`, and whichever of `productMapping` and
+        `customMapping` it carries even when bare, whereas multiple or suffixed
+        `MAPPING` declarations merge into one `subject.permissions` entry per
+        tenant when non-empty; both forms emit `pipType: "MAPPING"`,
+        `type: "UUID"`, and omit `cachePeriod`, `description`, `deprecated`,
+        and unknown members).
 
         Distribution routes serve every tenant and ignore tenant selectors for
         M2M callers. Any user token carrying a `tenant-id` claim whose request
@@ -1690,15 +1739,21 @@ paths:
       summary: Assign or unassign permissions for a role.
       description: |
         Atomically updates the tenant's `MAPPING` PIP declarations for the
-        requested role and mapping level (`product` or `custom`; absent, `null`,
-        or `""` resolves to the effective level).
+        requested role and mapping level (`product` or `custom`; absent or
+        `null` resolves to the effective level, while `""` is refused with 400
+        `FORMAT_INVALID`).
 
         `mapping` is the complete desired permission set for `(role, level)`
         across the tenant's permission `MAPPING` PIPs (names containing
         `subject.permissions`): any permission omitted from `mapping` is
-        removed from `role` on those permission PIPs, and sending
-        `"mapping": []` clears all permissions for `role` at `level`. For each
-        entry in `mapping`:
+        removed from `role` on those permission PIPs, repeated `permission`
+        entries in `mapping` are merged by unioning their explicit and fallback
+        target PIPs, and sending `"mapping": []` clears all permissions for
+        `role` at `level` (or creates a bare domainless `subject.permissions`
+        declaration with no mapping fields when the tenant has no `MAPPING`
+        PIPs and the name `subject.permissions` is free; if a non-`MAPPING`
+        declaration already occupies `subject.permissions`, the request is
+        refused with 400 `FORMAT_INVALID`). For each entry in `mapping`:
         - when `pipNames` is provided and non-empty, the permission is assigned
           to each named `MAPPING` PIP declaration; every modified declaration
           must satisfy PIP validation (including the `subject.permissions`
@@ -1710,7 +1765,10 @@ paths:
           `subject.permissions` declaration when none exists).
 
         At most 50,000 mapping entries may be sent in one request
-        (`LIMIT_EXCEEDED`). Answers 200 with no body once committed.
+        (`LIMIT_EXCEEDED`). Creating or updating a `MAPPING` PIP declaration
+        that is referenced by an untouched remaining PIP declaration is refused
+        with `400 FORMAT_INVALID` because `MAPPING` targets are neither
+        `HEADER` nor `TOKEN`. Answers 200 with no body once committed.
       parameters:
         - $ref: '#/components/parameters/TenantID'
         - $ref: '#/components/parameters/Tenant'
@@ -2164,24 +2222,29 @@ components:
       description: |
         A simplified policy as a PUT sends it. A member name matches only in
         its case; a member of another name is dropped. Member types are
-        checked strictly with no type conversion. `resourceType` and
-        `operation` are required and cannot be blank; `component` is optional
-        and, when sent, cannot be `null` or blank. `resourceType` equal to
+        checked strictly with no type conversion. `component`, `resourceType`,
+        and `operation` are required non-blank strings on writes (legacy
+        componentless sets remain readable on GET). `resourceType` equal to
         `"ALL"` is allowed only when `component` is explicitly `"ALL"`. When
         `component` is `"ALL"`, `resourceType` and `operation` must both be
         `"ALL"` and `condition`, `rsqlPredicate`, and `predicates` must be
         absent or `null` (empty strings are refused). Each check matches
-        `"ALL"` in exact case with no surrounding
-        white space; `operation` equal to `"ALL"` is allowed for any
-        concrete `resourceType`. At least one of `roles`,
+        `"ALL"` in exact case with no surrounding white space; `operation` equal
+        to `"ALL"` is allowed for any concrete `resourceType`. A supplied
+        non-null `condition` cannot be blank; after trimming characters up to
+        `U+0020` at both ends, it cannot contain non-space white space outside
+        single-quoted literals, cannot use a mixed-case whole boolean literal,
+        and (for conditions up to 65536 runes; longer added or modified
+        conditions are refused with 400 `LIMIT_EXCEEDED`) cannot use the
+        `operation` operand. At least one of `roles`,
         `serviceAccounts`, and `allowM2MAccess: true` is required. `id`, where
-        set, is a UUID. Non-space whitespace in string values is replaced with
-        an ASCII space before storage. A string holds no `\u0000`, no `\u`
-        escape of a lone surrogate, and no object two members of one name; a
-        number is one PostgreSQL `numeric` takes, in at most 64 characters of
-        the form it stores. The body nests at most 64 levels.
+        set, is a UUID. String values keep their white space verbatim. A string
+        holds no `\u0000`, no `\u` escape of a lone surrogate, and no object two
+        members of one name; a number is one PostgreSQL `numeric` takes, in at
+        most 64 characters of the form it stores. The body nests at most 64
+        levels.
       additionalProperties: true
-      required: [resourceType, operation]
+      required: [component, resourceType, operation]
       properties:
         component: { type: string }
         resourceType: { type: string }
@@ -2261,14 +2324,15 @@ components:
         to `GENERAL`. A member name matches only in its case; a member of
         another name is dropped.
 
-        Before storage, the service normalizes each declaration: absent or
-        `null` `pipType` defaults to `GENERAL`; absent or `null` `type`
-        defaults to `UUID` and surrounding spaces on `type` are trimmed;
-        `cacheable` defaults to `true` for `GENERAL`, `MAPPING`, and
-        `FILTERED`, is set to `false` for `HEADER` and `TOKEN`, and is set to
-        `true` for `PERMISSION_SCOPE`; `cachePeriod` defaults to `60` for
-        `PERMISSION_SCOPE`; `httpMethod` is dropped for every `pipType` other
-        than `GENERAL`.
+        Before storage, the service normalizes each declaration while keeping
+        string values verbatim: absent or `null` `pipType` defaults to
+        `GENERAL` (`pipType` and `httpMethod` are never trimmed); absent or
+        `null` `type` defaults to `UUID` and surrounding ASCII blanks
+        (`<= U+0020`) on `type` are trimmed; `cacheable` defaults to `true` for
+        `GENERAL`, `MAPPING`, and `FILTERED`, is set to `false` for `HEADER`
+        and `TOKEN`, and is set to `true` for `PERMISSION_SCOPE`; `cachePeriod`
+        defaults to `60` for `PERMISSION_SCOPE`; `httpMethod` is dropped for
+        every `pipType` other than `GENERAL`.
 
         Each added or changed declaration is validated against the policy
         reader and semantic PIP rules:
@@ -2304,19 +2368,24 @@ components:
           `${subject.id}` is allowed.
         - `GENERAL` and `FILTERED` require a non-blank `url` or `beanName`.
           When `url` is non-blank, the service validates `url` syntax, length,
-          and placeholders (same rules as `PERMISSION_SCOPE`), `headers` names
-          (forbidding blank items, `authorization`, and `tenant`),
-          `resourceType` (required non-blank for `FILTERED`), and `httpMethod`
-          (`GET` or `POST` for `GENERAL`). `requestAttributes` is always
-          validated regardless of `url` or `beanName`, forbidding `${...}`
-          placeholders in keys, bare `${subject}`, invalid `resource.*` paths,
-          and subject references other than built-in attributes or declared
-          `HEADER`/`TOKEN` PIPs.
+          and placeholders (same rules as `PERMISSION_SCOPE`), `headers`
+          (comma-separated string: trailing commas are ignored, an empty string
+          after stripping trailing commas is allowed, segments that are blank
+          under Java `Character.isWhitespace` are refused, and any segment
+          matching `authorization` or `tenant` after trimming Unicode white
+          space is refused), `resourceType` (required non-blank for
+          `FILTERED`), and `httpMethod` (`GET` or `POST` for `GENERAL`).
+          `requestAttributes` on `GENERAL` and `FILTERED` declarations is
+          always validated regardless of `url` or `beanName`, forbidding
+          `${...}` placeholders in keys, bare `${subject}`, invalid
+          `resource.*` paths, and subject references other than built-in PIP
+          subject attributes (`subject.permissions` is not built-in for PIP
+          references) or declared `HEADER`/`TOKEN` PIPs.
         - `MAPPING` validates outer keys of `productMapping` and
-          `customMapping` as built-in subject attributes or declared
-          `HEADER`/`TOKEN` PIPs.
-        - Extension fields (`query`, `body`, `timeoutSeconds`, `response`, and
-          `headers` as a JSON object) are refused with `FORM_NOT_EXECUTABLE`.
+          `customMapping` as built-in PIP subject attributes (excluding
+          `subject.permissions`) or declared `HEADER`/`TOKEN` PIPs.
+        - Extension fields (`query`, `body`, `timeoutSeconds`, `response`) are
+          refused with `FORM_NOT_EXECUTABLE`.
       additionalProperties: true
       required: [name]
       properties:
@@ -2344,15 +2413,8 @@ components:
         beanName: { type: string, nullable: true }
         jsonPath: { type: string, nullable: true }
         resourceType: { type: string, nullable: true }
-        defaultValue: { $ref: '#/components/schemas/AnyValue' }
-        headers:
-          nullable: true
-          oneOf:
-            - type: string
-            - type: array
-              items: { type: string }
-            - type: object
-              additionalProperties: { type: string }
+        defaultValue: { type: string, nullable: true }
+        headers: { type: string, nullable: true }
         requestAttributes: { type: object, nullable: true }
         productMapping: { $ref: '#/components/schemas/PermissionMapping' }
         customMapping: { $ref: '#/components/schemas/PermissionMapping' }
@@ -2369,9 +2431,9 @@ components:
       type: object
       description: |
         A domain-scoped PIP declaration as stored: the known members after the
-        defaults, normalization, and whitespace replacement of `UploadedPIP`
-        (without remaining `null` members), its domain, and any members unknown
-        to this release that the stored declaration of the same name held.
+        defaults and normalization of `UploadedPIP` (without remaining `null`
+        members), its domain, and any members unknown to this release that the
+        stored declaration of the same name held.
       additionalProperties: true
       required: [name, domain]
       properties:
@@ -2386,7 +2448,7 @@ components:
         `null`, or blank defaults to `"default"`; non-blank values must satisfy
         `DomainName` verbatim without whitespace normalization).
       additionalProperties: true
-      required: [resourceType, operation]
+      required: [component, resourceType, operation]
       properties:
         domain: { type: string, nullable: true }
         component: { type: string }
@@ -2487,10 +2549,10 @@ components:
       type: object
       description: |
         A PIP declaration as stored on `/access/v1/pip/*`: the known members
-        after the defaults, normalization, and whitespace replacement of
-        `UploadedPIP` (without remaining `null` members), optional `domain`
-        omitted when domainless, and any members unknown to this release that
-        the stored declaration of the same name held.
+        after the defaults and normalization of `UploadedPIP` (without
+        remaining `null` members), optional `domain` omitted when domainless,
+        and any members unknown to this release that the stored declaration of
+        the same name held.
       additionalProperties: true
       required: [name]
       properties:
@@ -2516,8 +2578,14 @@ components:
       type: object
       description: |
         A policy set as `POST /access/v1/config/import` sends it. Member names
-        match case-sensitively; unknown members and `tenantId` are dropped.
-        Member types are checked strictly without scalar conversion.
+        match case-sensitively; unknown members, `tenantId`, and `externalId`
+        are dropped. Member types are checked strictly without scalar
+        conversion, and string values keep their white space verbatim. Rule
+        `condition` expressions up to 65536 runes at any nesting depth reject
+        the `operation` operand with 400 `FORMAT_INVALID` (added or modified
+        conditions longer than 65536 runes are refused with 400
+        `LIMIT_EXCEEDED`); policy and rule `target` expressions continue to
+        support `operation`.
       additionalProperties: true
       properties:
         policySetId: { type: string, nullable: true }
@@ -2542,7 +2610,6 @@ components:
           nullable: true
           items:
             $ref: '#/components/schemas/UploadedPolicySet'
-        externalId: { type: string, nullable: true }
         description: { type: string, nullable: true }
         deprecated: { type: boolean, nullable: true }
     UploadedIterate:
@@ -2572,6 +2639,12 @@ components:
         deprecated: { type: boolean, nullable: true }
     UploadedPolicySetRule:
       type: object
+      description: |
+        A rule within an `UploadedPolicySetPolicy`. `target` supports the
+        `operation` operand, whereas `condition` up to 65536 runes rejects the
+        `operation` operand with 400 `FORMAT_INVALID` (added or modified
+        conditions longer than 65536 runes are refused with 400
+        `LIMIT_EXCEEDED`).
       additionalProperties: true
       required: [effect]
       properties:
@@ -2602,8 +2675,9 @@ components:
         /access/v1/policySets/{id}`. Mirrors `UploadedPolicySet`, except
         `type` cannot be `SIMPLIFIED`, non-empty `domain` must satisfy
         `DomainName` verbatim, `status` defaults to `ACTIVE` when absent or
-        `null`, and `policies` and `policySets` must be absent, `null`, or
-        empty (`[]`).
+        `null`, `externalId` is accepted and stored (whereas
+        `UploadedPolicySet` ignores `externalId`), and `policies` and
+        `policySets` must be absent, `null`, or empty (`[]`).
       additionalProperties: true
       properties:
         policySetId: { type: string, nullable: true }
@@ -2658,9 +2732,10 @@ components:
       description: |
         A policy set as stored and served by `POST /access/v1/config/import`,
         `GET /access/v1/config/export`, and `/access/v1/policySets*`, without
-        `tenantId`, with any stored members unknown to this release preserved.
+        `tenantId`, omitting `domain` when absent, with any stored members
+        unknown to this release preserved.
       additionalProperties: true
-      required: [policySetId, name, type, domain, status, combiningAlgorithm]
+      required: [policySetId, name, type, status, combiningAlgorithm]
       properties:
         policySetId: { type: string }
         name: { type: string }
@@ -2735,9 +2810,9 @@ components:
             $ref: '#/components/schemas/V3PolicySet'
     V3PolicySet:
       type: object
-      description: A policy set, with the members unknown to this release that a stored policy set holds.
+      description: A policy set, omitting `domain` when absent, with the members unknown to this release that a stored policy set holds.
       additionalProperties: true
-      required: [policySetId, name, type, domain, status, combiningAlgorithm, policySets, tenantId]
+      required: [policySetId, name, type, status, combiningAlgorithm, policySets, tenantId]
       properties:
         policySetId: { type: string }
         name: { type: string }
@@ -2815,9 +2890,10 @@ components:
     V3PIP:
       type: object
       description: |
-        A PIP declaration as `StoredPIP` describes it, with its tenant. Both
-        domainless PIP declarations and the merged `subject.permissions`
-        declaration of a tenant's `MAPPING` PIPs omit `domain`.
+        A PIP declaration as `StoredPIP` describes it, with its tenant. A lone
+        `subject.permissions` `MAPPING` declaration preserves its stored
+        `domain` when set; domainless PIP declarations and merged
+        `subject.permissions` declarations omit `domain`.
       additionalProperties: true
       required: [name, tenantId]
       properties:
@@ -2956,7 +3032,7 @@ components:
         level:
           type: string
           nullable: true
-          enum: [product, custom, "", null]
+          enum: [product, custom, null]
         mapping:
           type: array
           items:

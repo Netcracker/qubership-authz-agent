@@ -45,17 +45,21 @@ query parameter, `Tenant` header, or `domainName` longer than 128 bytes, not val
 character (or `/` on `domainName`) answers 400; a user token `tenant-id` claim that is blank, longer than 128 bytes,
 not valid UTF-8, or holds a control character answers 401 (`TOKEN_FORMAT_INVALID`).
 
-- `PUT .../domainPolicies/{domainName}` takes a JSON array of simplified policies. Each needs non-blank `resourceType`
-  and `operation`, and a subject: a role in `roles`, a service account in `serviceAccounts`, or `allowM2MAccess: true`.
-  `component` is optional; when present, it cannot be `null` or blank. `resourceType` `"ALL"` is allowed only when
-  `component` is `"ALL"`, and when `component` is `"ALL"`, `resourceType` and `operation` must both be `"ALL"` with no
-  `condition`, `rsqlPredicate`, or `predicates` (exact case, no surrounding white space; ADR-0112 R7). The service
-  builds policy sets from them, one for each `component` (or none) and `resourceType`, one policy for each operation in
-  it, and one rule for each record, and stores the sets in place of the ACTIVE simplified policy sets of the domain. It
-  answers 200 with no body.
+- `PUT .../domainPolicies/{domainName}` takes a JSON array of simplified policies. Each needs non-blank `component`,
+  `resourceType`, and `operation`, and a subject: a role in `roles`, a service account in `serviceAccounts`, or
+  `allowM2MAccess: true`. `resourceType` `"ALL"` is allowed only when `component` is `"ALL"`, and when `component` is
+  `"ALL"`, `resourceType` and `operation` must both be `"ALL"` with no `condition`, `rsqlPredicate`, or `predicates`
+  (exact case, no surrounding white space; ADR-0112 R7). A supplied non-null `condition` cannot be blank; after
+  trimming characters up to `U+0020` at both ends, it cannot contain non-space white space outside single-quoted
+  literals, cannot use a mixed-case whole boolean literal, and (for conditions up to 65536 runes; longer added or
+  modified conditions are refused with 400 `LIMIT_EXCEEDED`) cannot use the `operation` operand. The service builds
+  policy sets from them, one for each `component` and
+  `resourceType`, one policy for each operation in it, and one rule for each record, and stores the sets in place of
+  the ACTIVE simplified policy sets of the domain. It answers 200 with no body.
 - `GET .../domainPolicies/{domainName}` returns one record for each rule of the domain's simplified policy sets that
-  a `PUT` of that record would store as the same rule, in the order of the IDs of the policy sets, then of their
-  policies and rules. The order of the `PUT` is not kept. A rule that no record gives back is left out, and the
+  restores cleanly, in the order of the IDs of the policy sets, then of their policies and rules. Legacy stored
+  componentless sets remain readable on `GET` (with `component` omitted), while writing them back via `PUT` requires a
+  non-blank `component`. The order of the `PUT` is not kept. A rule that no record gives back is left out, and the
   service logs a warning that counts such rules and names the first ten. `?applicableForFrontend=true` returns only
   the rules of type `APPLICABLE_FOR_FRONTEND`.
 - `PUT .../domainPIPs/{domainName}` takes a JSON array of PIP declarations, normalizes defaults (`pipType`, `type`,
@@ -65,7 +69,9 @@ not valid UTF-8, or holds a control character answers 401 (`TOKEN_FORMAT_INVALID
   body validation and defaults as `PUT .../domainPIPs/{domainName}`, answers 409 with no body when the domain already
   holds any PIP declaration, and otherwise stores them and answers 201 with the domain's declarations.
 - `DELETE .../domainPIPs/{domainName}` deletes every PIP declaration of the domain (leaving other domains, domainless
-  PIPs, and policy sets untouched) and answers 200 with no body, or 404 with no body when the domain has none.
+  PIPs, and policy sets untouched) and answers 200 with no body, 404 with no body when the domain has none, or 400 when
+  deleting a `HEADER` or `TOKEN` declaration breaks a remaining PIP reference or when removing `MAPPING` declarations
+  leaves a lone `subject.permissions` declaration whose v3 projection grows `v3_pips` past 24 MiB (`LIMIT_EXCEEDED`).
 - `GET .../domainPIPs/{domainName}` returns the declarations of the domain in the byte order of their names, or 404
   with no body when the domain has none.
 - `GET .../allDomains` exports simplified policies from every `SIMPLIFIED` policy set of the tenant (at any depth and
@@ -82,9 +88,9 @@ not valid UTF-8, or holds a control character answers 401 (`TOKEN_FORMAT_INVALID
   transaction and answers 409 Conflict with an `Error` body carrying the conflicts and any independent errors. The
   ADR-0112 R17 removal-only exemption applies across both arrays together.
 
-Before storing, the domain `PUT` and `POST` write routes replace non-space whitespace (`\n`, `\r`, `\t`, and other
-Unicode whitespace) with an ASCII space in string values, and validate every member's JSON type strictly without
-converting between types. A `PUT` keeps the members it does not know that the stored policy set, policy, rule, or
+Before storing, the domain `PUT` and `POST` write routes keep string values verbatim without rewriting white space and
+validate every member's JSON type strictly without converting between types (including requiring strings for PIP
+`headers` and `defaultValue`). A `PUT` keeps the members it does not know that the stored policy set, policy, rule, or
 declaration of the same ID or name held; domain writes drop unknown members the body sends. A write that leaves the
 stored values as they are changes nothing that v3 serves, its time included.
 
@@ -104,8 +110,8 @@ declarations before policy sets that reference them. A write is refused when:
   is one PostgreSQL `numeric` refuses or takes more than 64 characters in the form PostgreSQL stores;
 - a written policy set or PIP declaration fails or is isolated by the policy reader (`ELEMENT_UNREADABLE`), carries an
   unsupported form such as invalid condition syntax, unsupported JSONPath, nested `iterate`, or PIP extension fields
-  `query`, `body`, `timeoutSeconds`, `response`, or object `headers` (`FORM_NOT_EXECUTABLE`), or references a PIP not
-  declared in the tenant configuration (`PIP_NOT_DECLARED`);
+  `query`, `body`, `timeoutSeconds`, or `response` (`FORM_NOT_EXECUTABLE`), or references a PIP not declared in the
+  tenant configuration (`PIP_NOT_DECLARED`);
 - a written PIP declaration breaks the semantic rules in [`api/openapi.yaml`](api/openapi.yaml) (`FORMAT_INVALID`,
   `PIP_NOT_DECLARED`, or `FORM_NOT_EXECUTABLE`);
 - a written policy set nests deeper than 8 levels or holds a target or condition longer than 65,536 characters
@@ -258,7 +264,9 @@ DELETE /access/v1/pip/delete/{name}
   inter-PIP dependencies on remaining declarations, and growth of a distribution response past 24 MiB are still refused.
 - `DELETE /access/v1/pip/delete/{name}` removes the named PIP declaration from the tenant (leaving other tenants and
   policy sets untouched) and answers 200 with no body whether or not it existed, or 400 when removing a `HEADER` or
-  `TOKEN` declaration breaks a reference from another remaining PIP declaration of the tenant.
+  `TOKEN` declaration breaks a reference from another remaining PIP declaration of the tenant or when removing a
+  `MAPPING` declaration leaves a lone `subject.permissions` declaration whose v3 projection grows `v3_pips` past 24 MiB
+  (`LIMIT_EXCEEDED`).
 
 All PIP format, uniqueness, reader, semantic, and limit rules of [`api/openapi.yaml`](api/openapi.yaml) apply to
 `POST /access/v1/pip/import` and `PUT /access/v1/pip/replaceAll`. Removing or replacing a PIP declaration is never
@@ -293,9 +301,13 @@ POST   /access/v1/permissions/assign
   non-null `customMapping`, else `product`), together with the sorted names of the permission `MAPPING` PIPs holding
   each permission, bounded at 24 MiB. `{role}` is kept verbatim without whitespace normalization; malformed
   percent-escapes, invalid UTF-8, blank strings, and control characters answer `400`.
-- `POST /access/v1/permissions/assign` atomically assigns or unassigns permissions for `role` at `level` (absent,
-  `null`, or `""` resolves to the effective level), resolving `pipNames` per entry and auto-creating
-  `subject.permissions` only when targeted. It answers `200` with no body once committed.
+- `POST /access/v1/permissions/assign` atomically assigns or unassigns permissions for `role` at `level` (absent or
+  `null` resolves to the effective level; `""` answers `400 FORMAT_INVALID`, while `GET /access/v1/permissions/list/{role}`
+  keeps empty `?level=` as the effective level). Repeated `permission` entries are merged by unioning their explicit
+  and fallback targets; sending `"mapping": []` on a tenant with no `MAPPING` PIPs creates a bare domainless
+  `subject.permissions` declaration with no mapping fields when the name `subject.permissions` is free (if a
+  non-`MAPPING` declaration already occupies `subject.permissions`, the request is refused with `400 FORMAT_INVALID`).
+  It answers `200` with no body once committed.
 
 ### Distribution and version discovery (southbound, read by evaluators and the agent)
 
@@ -326,10 +338,12 @@ supported `/access` API major versions (`1`, `2`, `3`, and `4`).
 - `GET /access/v1/config/export/all/active` returns the same v3 role-form `ACTIVE` policy sets as a bare JSON array with
   no envelope (and answers `503 Service Unavailable` under the same role-form failure condition as v3).
 - `GET /access/v3/config/pips` returns the PIP declarations of every tenant wrapped in `{hash,
-  lastModificationTimestamp, pips}`, merging each tenant's `MAPPING` declarations that carry a non-empty
-  `productMapping` or a `customMapping` into one `subject.permissions` entry with no `domain` (and omitting `MAPPING`
-  declarations with neither). `GET /access/v1/pip/export/all` returns the same merged PIP items as a bare JSON array
-  with no envelope.
+  lastModificationTimestamp, pips}`. A lone `subject.permissions` `MAPPING` declaration preserves its stored `domain`,
+  `cacheable`, and mapping fields (and is emitted even when both mapping fields are absent); multiple or suffixed
+  `MAPPING` declarations are merged into one `subject.permissions` entry with `cacheable: true`, no `domain`, and
+  `productMapping` (emitted as `{}` when only `customMapping` is present), or omitted when neither a non-empty
+  `productMapping` nor a non-null `customMapping` exists. `GET /access/v1/pip/export/all` returns the same projected
+  PIP items as a bare JSON array with no envelope.
 - `GET /access/v3/config/obligations` streams the merged obligations of every tenant wrapped in `{hash,
   lastModificationTimestamp, obligations}`. Concrete resource types are matched case-insensitively across domains and
   roles of each tenant using the lexicographically smallest UTF-8 stored spelling; operation `ALL` expands to both
@@ -547,8 +561,8 @@ existing pre-Stage-6 database (whether `AUTHZ_TENANT_MANAGER_URL` is set or empt
 
 ### Mixed-version upgrades and rollback with schema-barrier migrations
 
-Two migrations install fail-closed PostgreSQL write barriers so pre-migration replicas cannot silently drift accounting
-or bypass collection-size limits (cross-release mixed-version policy is tracked in issue `#500`):
+Three migrations install fail-closed PostgreSQL write barriers so pre-migration replicas cannot silently drift
+accounting or bypass collection-size limits (cross-release mixed-version policy is tracked in issue `#500`):
 
 - `20261221000001_obligations_table` creates `obligations`, adds `obligations_count` and `obligations_bytes` to
   `admin_state`, seeds `collection_state('obligations')` and `collection_sizes('v3_obligations')`, and installs
@@ -559,24 +573,65 @@ or bypass collection-size limits (cross-release mixed-version policy is tracked 
   collection_sizes FOR EACH ROW WHEN (NEW.form = 'v3_policySets')`) rejecting `ACTIVE` policy-set writes from
   pre-v4-distribution replicas that do not set `authz.v4_policysets_aware = '1'` with PostgreSQL error
   `cannot update ACTIVE policy sets from a pre-v4-distribution replica after migration 20261222000001_v4_policysets_size`.
+- `20261228000001_reconcile_parity_collection_sizes` locks `admin_state FOR UPDATE`, reconciles `v3_pips`,
+  `v3_policySets`, and `v4_policySets` counters (and `tenant_collection_sizes` for `v3_pips`) to the parity
+  serialization (`MergeMappingPIPs` single-vs-merged projection and omitted absent `PolicySet.Domain`), fails cleanly
+  with an actionable error if any `ACTIVE` policy set holds a target or condition exceeding `65536` runes
+  (`MaxExprCharsForSizing`) instead of allocating unbounded expression-parser tables, bumps affected collection
+  revisions and `admin_state.snapshot_revision` once, marks `admin_state.parity_sizes_reconciled = true`, and installs
+  `reject_pre_parity_sizes_write` (`BEFORE UPDATE ON collection_sizes FOR EACH ROW WHEN (NEW.form IN ('v3_pips',
+  'v3_policySets', 'v4_policySets'))`) rejecting writes that update `v3_pips`, `v3_policySets`, or `v4_policySets` from
+  pre-parity replicas that do not set `authz.parity_sizes_aware = '1'` with PostgreSQL error
+  `cannot update distributed collection sizes from a pre-parity replica after migration 20261228000001_reconcile_parity_collection_sizes`.
 
-Concurrent mixed-version `ACTIVE` policy-set writes across `20261222000001_v4_policysets_size` are unsupported; if an
-unaware replica attempts an `ACTIVE` policy-set write after migration commits, PostgreSQL rejects and rolls back the
-transaction cleanly so `v4_policySets` accounting and ADR-0112 R13 enforcement cannot drift.
+Concurrent mixed-version writes across `20261222000001_v4_policysets_size` or
+`20261228000001_reconcile_parity_collection_sizes` are unsupported; for policy-set and PIP writes touching
+`v3_pips`, `v3_policySets`, or `v4_policySets`, PostgreSQL rejects and rolls back transactions from unaware replicas
+so distributed collection accounting and ADR-0112 R13 enforcement cannot drift. Note that
+`reject_pre_parity_sizes_write` fires only on `collection_sizes` rows for `v3_pips`, `v3_policySets`, and
+`v4_policySets`: an obligations-aware pre-parity replica can still commit obligations-only writes (updating
+`v3_obligations` and `admin_state`) and policy-set writes whose affected top-level roots remain non-`ACTIVE` both
+before and after the write (such as creating a new top-level `DRAFT` policy set, which does not update `v3_policySets`
+or `v4_policySets`). Operators relying on read-only rollback must enforce read-only
+routing at the ingress or load-balancer layer rather than relying on the trigger alone. Because
+`20261228000001_reconcile_parity_collection_sizes` also accompanies a v3/v4 distribution serialization change (bare
+lone `subject.permissions` and omitted absent `PolicySet.Domain`), mixing pre-parity and parity replicas behind
+distribution or polling traffic produces differing collection hashes on the same committed rows; drain both write and
+distribution/polling traffic during the transition.
 
-- **Required upgrade procedure (across `20261222000001_v4_policysets_size`):**
-  1. Stop new writes to pre-v4 replicas and wait for every in-flight pre-v4 write request to finish (for example, scale
-     pre-v4 replicas to `REPLICAS=0` and wait for Pod termination).
-  2. Start v4-aware replicas; migration `20261222000001_v4_policysets_size` backfills `v4_policySets` and installs the
-     fail-closed barrier before opening the public listener and answering `/ready` with `200`.
-  3. Resume write routing to v4-aware replicas only after `/ready` answers `200`.
-- **Safe in-place rollback (read-only on older replicas):** Rolling back without tearing down the barriers keeps all
-  rows intact and keeps reads and distribution working on older replicas, while rejecting incompatible writes with
-  `500` until a newer release is restored.
+- **Required upgrade procedure (across `20261222000001_v4_policysets_size` and
+  `20261228000001_reconcile_parity_collection_sizes`):**
+  1. Drain write, distribution, and polling traffic from older replicas and wait for every in-flight request to finish
+     (for example, scale older replicas to `REPLICAS=0` and wait for Pod termination).
+  2. Start the new replicas; migrations run to completion, reconcile collection sizes, and install the fail-closed
+     barriers before opening the public listener and answering `/ready` with `200`.
+  3. Resume write, distribution, and polling routing to the new replicas only after `/ready` answers `200`.
+- **Safe in-place rollback (read-only on older replicas):** Block write traffic at routing or ingress when rolling back
+  without tearing down the barriers; all rows stay intact and reads and distribution keep working on older replicas,
+  while `reject_pre_parity_sizes_write` additionally fences writes that update `v3_pips`, `v3_policySets`, or
+  `v4_policySets` with `500` (obligations-only writes and policy-set writes whose affected top-level roots remain
+  non-`ACTIVE` both before and after the write from obligations-aware pre-parity replicas are not fenced by this
+  trigger) until a newer release is restored.
+  When rolling back across `20261228000001_reconcile_parity_collection_sizes`, older replicas serve the pre-parity
+  projection (omitting bare `subject.permissions` and emitting `"domain":""` on domainless policy sets) until upgraded
+  again.
 - **Full rollback re-enabling legacy writes:**
-  1. Quiesce write traffic (scale to `REPLICAS=0`) and wait for all in-flight writes to finish.
+  1. Quiesce write, distribution, and polling traffic (scale to `REPLICAS=0`) and wait for all in-flight requests to
+     finish.
   2. In one PostgreSQL transaction after locking `admin_state` (`SELECT id FROM admin_state WHERE id = 1 FOR UPDATE`),
-     tear down `20261222000001_v4_policysets_size`: drop trigger `reject_legacy_write_without_v4_policysets` on
+     run `SELECT set_config('authz.obligations_aware', '1', true)` (required whenever
+     `admin_state.obligations_count > 0` because updating `admin_state` fires `reject_legacy_write_with_obligations`).
+     To roll back `20261228000001_reconcile_parity_collection_sizes`, drop trigger `reject_pre_parity_sizes_write` on
+     `collection_sizes`, drop function `reject_pre_parity_sizes_write()`, run
+     `UPDATE admin_state SET parity_sizes_reconciled = false WHERE id = 1`, and delete
+     `20261228000001_reconcile_parity_collection_sizes` from `bun_migrations`. Because pre-parity replicas enforce
+     ADR-0112 R13 (24 MiB) by applying pre-parity size deltas to `collection_sizes` (for example, emitting
+     `"domain":""` on domainless policy sets against smaller post-parity baselines), do not resume legacy writes until
+     you either restore a pre-upgrade backup or explicitly reconcile `collection_sizes` (`v3_pips`, `v3_policySets`,
+     `v4_policySets`) and `tenant_collection_sizes` (`v3_pips`) back to pre-parity serialized totals inside the same
+     locked transaction; otherwise stay on read-only rollback. Re-upgrading later while quiesced re-runs
+     `20261228000001_reconcile_parity_collection_sizes` automatically and restores parity counters. When also rolling
+     back `20261222000001_v4_policysets_size`, drop trigger `reject_legacy_write_without_v4_policysets` on
      `collection_sizes`, drop function `reject_legacy_write_without_v4_policysets()`, delete `'v4_policySets'` from
      `collection_sizes`, and delete `20261222000001_v4_policysets_size` from `bun_migrations`.
   3. When also rolling back to a pre-obligations release (across `20261221000001_obligations_table`), run in the same
@@ -676,6 +731,9 @@ ADR-0112 R18, are defined in their owning ADRs):
 | Client-credentials maximum retry backoff | `5m` | `maxBackoff` (`../../internal/token/m2m/m2m.go`) | Maximum backoff delay between failed OAuth2 client-credentials token fetches |
 | Topology namespace refresh interval | `20s` | `DefaultRefreshInterval` (`../../internal/token/namespaces/namespaces.go`) | Refresh interval for re-reading `/etc/topology/data` to update admitted Kubernetes namespaces <!-- ADR-0094 R21 --> |
 | Domain name length | `128 bytes` | `MaxDomainBytes` (`internal/model/body.go`) | Maximum UTF-8 byte length of a percent-decoded `{domainName}` path parameter or `?domain=` query parameter (longer names answer 400 with an empty `errors` array), or of a non-empty `domain` field in PIP import/replaceAll, `allDomains`, and `POST /access/v1/policySets*` (longer names answer 400 `FORMAT_INVALID`) |
+| Policy expression length | `65536 characters` | `defaultMaxExprChars` (`internal/validate/limits.go`) | Maximum Unicode scalar value length of a stored policy set `target`, policy `target`, rule `target`, or rule `condition` on added or modified policy sets; longer expressions answer 400 `LIMIT_EXCEEDED` <!-- ADR-0112 R10 --> |
+| Condition and role-form parse cutoff | `65536 characters` | `MaxExprCharsForSizing` (`internal/model/v3policyset.go`) | Maximum Unicode scalar value length parsed by `policyir.ParseConditionSpans` for write-time `operation`-operand checks, rewritten by `roleform.ToRoleForm` during candidate sizing, and permitted on `ACTIVE` policy sets during migration `20261228000001_reconcile_parity_collection_sizes` before failing with an actionable error; aligns with `defaultMaxExprChars` to bound parse-table memory |
+| Distributed collection response size | `24 MiB` | `defaultMaxCollectionBytes` (`internal/validate/limits.go`) | Maximum encoded byte size of a distributed v3 or v4 collection response (`v3_pips`, `v3_policySets`, `v4_policySets`, `v3_obligations`); any write or PIP deletion that grows a collection response past 24 MiB answers 400 `LIMIT_EXCEEDED` <!-- ADR-0112 R13 --> |
 | Write body JSON nesting depth | `64 levels` | `maxDepth` (`internal/model/body.go`) | Maximum nesting depth of JSON arrays and objects in a write body (the outer array or object is level 1); deeper bodies answer 400 `FORMAT_INVALID` |
 | All-domains upload entry count | `50000` | `maxAllDomainsUploadEntries` (`internal/model/body.go`) | Maximum combined number of entries across `domainPolicies` and `domainPIPs` in one `PUT /access/v1/simplifiedPolicies/allDomains` request (enforced before deduplication or R17 removal); larger bodies answer 400 `LIMIT_EXCEEDED` |
 | All-domains restore work budget | `24 MiB` | `maxAllDomainsRestoreWorkBytes` (`internal/server/handlers.go`) | Maximum candidate-rule inspection work budget for one `GET /access/v1/simplifiedPolicies/allDomains` request (counting all inspected candidates, including skipped rules); larger reads answer 500 |

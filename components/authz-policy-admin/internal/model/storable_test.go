@@ -45,8 +45,8 @@ func TestCheckStorableRefusesAValue(t *testing.T) {
 			[]Error{{FormatInvalid, "", 0, `record 0: condition: the string holds a \u escape of a surrogate that is not part of a pair`}}},
 		{"a number one character over the limit in a stored PIP field", PIPBody, `[{"name":"subject.p","defaultValue":1` + strings.Repeat("0", 64) + `}]`,
 			[]Error{{FormatInvalid, "subject.p", 0, "defaultValue: the number takes 65 characters in the form the database stores, more than 64"}}},
-		{"a short number with a long form in a stored PIP array", PIPBody, `[{"name":"subject.p","defaultValue":[1e131071]}]`,
-			[]Error{{FormatInvalid, "subject.p", 0, "defaultValue[0]: the number takes 131072 characters in the form the database stores, more than 64"}}},
+		{"a short number with a long form in a stored PIP array", PIPBody, `[{"name":"subject.p","requestAttributes":{"arr":[1e131071]}}]`,
+			[]Error{{FormatInvalid, "subject.p", 0, "requestAttributes.arr[0]: the number takes 131072 characters in the form the database stores, more than 64"}}},
 		{"more integer digits than numeric holds in a stored PIP field", PIPBody, `[{"name":"subject.p","defaultValue":1e131072}]`,
 			[]Error{{FormatInvalid, "subject.p", 0, "defaultValue: the number is outside the range of the PostgreSQL type numeric"}}},
 		{"more fraction digits than numeric holds in a stored PIP field", PIPBody, `[{"name":"subject.p","defaultValue":1e-16384}]`,
@@ -86,6 +86,10 @@ func TestCheckStorableRefusesAValue(t *testing.T) {
 			[]Error{{FormatInvalid, "", 0, "record 0: " + strings.Repeat("[0]", 66) + "[0...: the string holds the escape \\u0000"}}},
 		{"an oversized number in retained PolicySet description field", PolicySetBody, `[{"policySetId":"aaaaaaaa-0000-0000-0000-000000000001","description":1e131072}]`,
 			[]Error{{FormatInvalid, "aaaaaaaa-0000-0000-0000-000000000001", 0, "description: the number is outside the range of the PostgreSQL type numeric"}}},
+		{"an oversized number in retained SinglePolicySetBody externalId field", SinglePolicySetBody, `{"policySetId":"aaaaaaaa-0000-0000-0000-000000000001","externalId":1e131072}`,
+			[]Error{{FormatInvalid, "aaaaaaaa-0000-0000-0000-000000000001", -1, "externalId: the number is outside the range of the PostgreSQL type numeric"}}},
+		{"an oversized number in retained nested PolicySetBody description field", PolicySetBody, `[{"policySetId":"aaaaaaaa-0000-0000-0000-000000000001","policySets":[{"policySetId":"bbbbbbbb-0000-0000-0000-000000000002","description":1e131072}]}]`,
+			[]Error{{FormatInvalid, "aaaaaaaa-0000-0000-0000-000000000001", 0, "policySets[0].description: the number is outside the range of the PostgreSQL type numeric"}}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -112,6 +116,8 @@ func TestCheckStorableAcceptsAValue(t *testing.T) {
 		{"an oversized number in an unknown dropped policy field (ADR-0112 R6, R18)", PolicyBody, `[{` + viewer + `,"x":1e131072,"y":[1` + strings.Repeat("0", 100) + `]}]`},
 		{"an oversized number in dropped top-level predicate fields (ADR-0112 R6, R18)", PolicyBody, `[{` + viewer + `,"predicate":1e131072,"sqlPredicate":1e131072,"mongodbPredicate":1e131072}]`},
 		{"an oversized number in an unknown dropped PIP field (ADR-0112 R6, R18)", PIPBody, `[{"name":"subject.p","x":1e131072,"tenantId":1` + strings.Repeat("0", 100) + `}]`},
+		{"an oversized number in dropped PolicySetBody externalId field", PolicySetBody, `[{"policySetId":"aaaaaaaa-0000-0000-0000-000000000001","externalId":1e131072}]`},
+		{"an oversized number in dropped nested PolicySetBody externalId field", PolicySetBody, `[{"policySetId":"aaaaaaaa-0000-0000-0000-000000000001","policySets":[{"policySetId":"bbbbbbbb-0000-0000-0000-000000000002","externalId":1e131072}]}]`},
 		{"an object body without a refused value", PolicyBody, `{"a":1}`},
 		{"a body that is not JSON", PolicyBody, `[{"a":"\u0000"`},
 		{"a body that is not UTF-8", PolicyBody, "[{\"a\":\"\xff\",\"b\":\"\\u0000\"}]"},

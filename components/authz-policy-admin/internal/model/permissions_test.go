@@ -18,6 +18,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -283,11 +284,11 @@ func TestPermissionsByRole_LevelSelectionCorruptionAndBounds(t *testing.T) {
 }
 
 func TestReadAssignPermissions_ValidationAndCaps(t *testing.T) {
-	// Valid request with verbatim role containing U+00A0, empty level "", and
-	// permission whitespace normalization.
+	// Valid request with verbatim role and permission containing U+00A0, null level,
+	// and deduplicated pipNames.
 	req, errs := ReadAssignPermissions([]byte(`{
 		"role": "ROLE\u00a0ADMIN",
-		"level": "",
+		"level": null,
 		"mapping": [
 			{"permission": "perm\u00a0one", "pipNames": ["b", "a", "b"]},
 			{"permission": "perm two", "pipNames": []}
@@ -301,22 +302,48 @@ func TestReadAssignPermissions_ValidationAndCaps(t *testing.T) {
 		t.Errorf("req.Role = %q, want verbatim U+00A0 preserved", req.Role)
 	}
 	if req.Level != nil {
-		t.Errorf("req.Level = %v, want nil for empty string", req.Level)
+		t.Errorf("req.Level = %v, want nil for null", req.Level)
 	}
-	if req.Mapping[0].Permission != "perm one" || !slices.Equal(req.Mapping[0].PIPNames, []string{"a", "b"}) {
+	if req.Mapping[0].Permission != "perm\u00a0one" || !slices.Equal(req.Mapping[0].PIPNames, []string{"a", "b"}) || req.Mapping[0].HasImplicitTarget {
 		t.Errorf("req.Mapping[0] = %+v", req.Mapping[0])
 	}
-	if req.Mapping[1].PIPNames != nil {
-		t.Errorf("req.Mapping[1].PIPNames = %#v, want nil for empty array", req.Mapping[1].PIPNames)
+	if req.Mapping[1].PIPNames != nil || !req.Mapping[1].HasImplicitTarget {
+		t.Errorf("req.Mapping[1] = %+v, want nil pipNames and HasImplicitTarget=true", req.Mapping[1])
 	}
 
-	// Duplicate permission after normalizeWhitespace ("a\u00a0b" vs "a b").
-	_, errs = ReadAssignPermissions([]byte(`{
+	// Empty level "" is refused with FORMAT_INVALID (ADR-0112 R8 / A3).
+	_, errs = ReadAssignPermissions([]byte(`{"role":"ADMIN","level":"","mapping":[]}`))
+	if len(errs) != 1 || errs[0].Code != FormatInvalid || errs[0].Text != "Provided level '' is incorrect" {
+		t.Errorf("empty level = %+v, want FORMAT_INVALID \"Provided level '' is incorrect\"", errs)
+	}
+
+	// NBSP and ASCII space remain distinct permissions (C2).
+	reqDistinct, errs := ReadAssignPermissions([]byte(`{
 		"role": "ADMIN",
 		"mapping": [{"permission": "a\u00a0b"}, {"permission": "a b"}]
 	}`))
-	if len(errs) != 1 || errs[0].Code != DuplicateElement || errs[0].Element != "a b" {
-		t.Errorf("normalized duplicate = %+v, want DUPLICATE_ELEMENT 'a b'", errs)
+	if len(errs) != 0 || len(reqDistinct.Mapping) != 2 || reqDistinct.Mapping[0].Permission != "a\u00a0b" || reqDistinct.Mapping[1].Permission != "a b" {
+		t.Errorf("NBSP vs ASCII space = (%+v, %+v), want 2 distinct verbatim entries", reqDistinct.Mapping, errs)
+	}
+
+	// Repeated identical permissions merge explicit targets and preserve HasImplicitTarget (C6).
+	reqMerged, errs := ReadAssignPermissions([]byte(`{
+		"role": "ADMIN",
+		"mapping": [
+			{"permission": "p1", "pipNames": ["subject.permissions.b"]},
+			{"permission": "p2", "pipNames": ["subject.permissions.a"]},
+			{"permission": "p1", "pipNames": ["subject.permissions.a", "subject.permissions.b"]},
+			{"permission": "p1"}
+		]
+	}`))
+	if len(errs) != 0 || len(reqMerged.Mapping) != 2 {
+		t.Fatalf("merged duplicate permissions = (%+v, %+v), want 2 merged entries", reqMerged.Mapping, errs)
+	}
+	if reqMerged.Mapping[0].Permission != "p1" || !slices.Equal(reqMerged.Mapping[0].PIPNames, []string{"subject.permissions.a", "subject.permissions.b"}) || !reqMerged.Mapping[0].HasImplicitTarget {
+		t.Errorf("merged p1 = %+v, want union [a, b] and HasImplicitTarget=true", reqMerged.Mapping[0])
+	}
+	if reqMerged.Mapping[1].Permission != "p2" || !slices.Equal(reqMerged.Mapping[1].PIPNames, []string{"subject.permissions.a"}) || reqMerged.Mapping[1].HasImplicitTarget {
+		t.Errorf("merged p2 = %+v, want [a] and HasImplicitTarget=false", reqMerged.Mapping[1])
 	}
 
 	// Control characters in verbatim role refused.
@@ -1213,4 +1240,344 @@ func TestReadAssignPermissionsWithBudget_ZeroCopyEarlyExitAndOversizedLevel(t *t
 	if len(esc64Errs) != 1 || esc64Errs[0].Text != wantB64 {
 		t.Errorf("64-rune escaped invalid level errs = %+v, want [%q]", esc64Errs, wantB64)
 	}
+}
+
+func TestApplyAssignPermissions_ParityBareCreateMergedSizingAndDuplicateUnion(t *testing.T) {
+	mp := pipTypeMapping
+	tk := pipTypeToken
+
+	checkV3Parity := func(t *testing.T, label, tenant string, stored []PIP, role, level string, mapping []AssignPermissionMapping) AssignResult {
+		t.Helper()
+		res, errs, ierr := ApplyAssignPermissions(tenant, stored, nil, role, level, mapping, 0)
+		if ierr != nil || len(errs) != 0 {
+			t.Fatalf("%s: ApplyAssignPermissions = (errs=%+v, ierr=%v)", label, errs, ierr)
+		}
+		if len(res.Changed) == 0 {
+			return res
+		}
+		byName := make(map[string]PIP, len(stored)+len(res.Changed))
+		for _, p := range stored {
+			byName[p.Name] = p
+		}
+		for _, p := range res.Changed {
+			byName[p.Name] = p
+		}
+		rows := make([]TenantPIPInput, 0, len(byName))
+		for _, p := range byName {
+			raw, err := encode(p)
+			if err != nil {
+				t.Fatalf("%s: encode(%s): %v", label, p.Name, err)
+			}
+			dom := ""
+			hasDom := p.Domain != nil && *p.Domain != ""
+			if hasDom {
+				dom = *p.Domain
+			}
+			rows = append(rows, TenantPIPInput{Name: p.Name, Domain: dom, HasDomain: hasDom, Raw: raw})
+		}
+		items, _, err := BuildTenantV3PIPs(tenant, rows, false)
+		if err != nil {
+			t.Fatalf("%s: BuildTenantV3PIPs: %v", label, err)
+		}
+		var wantBytes int64
+		for _, it := range items {
+			wantBytes += int64(len(it))
+		}
+		if res.AfterTenantV3Bytes != wantBytes || res.AfterTenantV3Count != int64(len(items)) {
+			t.Errorf("%s: AfterTenantV3=(%d bytes, %d count), want (%d bytes, %d count)",
+				label, res.AfterTenantV3Bytes, res.AfterTenantV3Count, wantBytes, len(items))
+		}
+		return res
+	}
+
+	t.Run("AfterTenantV3Bytes matches BuildTenantV3PIPs across lone, bare, legacy non-perm, and merged shapes", func(t *testing.T) {
+		domBilling := "billing"
+		// 1. Lone domain-scoped subject.permissions with cacheable: false.
+		checkV3Parity(t, "lone domain cacheable=false", "acme", []PIP{{
+			Name:           "subject.permissions",
+			PipType:        &mp,
+			Type:           ptr("UUID"),
+			Domain:         &domBilling,
+			Cacheable:      json.RawMessage("false"),
+			ProductMapping: json.RawMessage(`{}`),
+		}}, "ADMIN", PermissionLevelProduct, []AssignPermissionMapping{{Permission: "p1"}})
+
+		// 1b. Lone domain-scoped subject.permissions with empty productMapping:{} assigned at custom level
+		// retains productMapping:{} in v3 sizing and output.
+		checkV3Parity(t, "lone domain empty productMapping custom-level assign", "acme", []PIP{{
+			Name:           "subject.permissions",
+			PipType:        &mp,
+			Type:           ptr("UUID"),
+			Domain:         &domBilling,
+			Cacheable:      json.RawMessage("false"),
+			ProductMapping: json.RawMessage(`{}`),
+		}}, "ADMIN", PermissionLevelCustom, []AssignPermissionMapping{{Permission: "p1"}})
+
+		// 2. Empty mapping on empty tenant creates bare subject.permissions with neither mapping field.
+		resBare := checkV3Parity(t, "empty mapping bare create", "acme", nil, "ADMIN", PermissionLevelProduct, nil)
+		if !resBare.CreatedSubjectPerms || len(resBare.Changed) != 1 || resBare.Changed[0].Name != "subject.permissions" ||
+			len(resBare.Changed[0].ProductMapping) != 0 || len(resBare.Changed[0].CustomMapping) != 0 {
+			t.Fatalf("empty mapping bare create = %+v, want bare subject.permissions", resBare)
+		}
+		// Identical retry on tenant now holding bare subject.permissions is a no-op.
+		resRetry, errsRetry, ierrRetry := ApplyAssignPermissions("acme", resBare.Changed, nil, "ADMIN", PermissionLevelProduct, nil, 0)
+		if ierrRetry != nil || len(errsRetry) != 0 || len(resRetry.Changed) != 0 {
+			t.Errorf("retry after bare create = (%+v, %+v, %v), want no-op", resRetry, errsRetry, ierrRetry)
+		}
+
+		// 3. Real assignment alongside legacy subject.custom.nonperm MAPPING declaration.
+		checkV3Parity(t, "assign alongside legacy non-perm MAPPING", "acme", []PIP{{
+			Name:           "subject.custom.nonperm",
+			PipType:        &mp,
+			Type:           ptr("UUID"),
+			Cacheable:      json.RawMessage("true"),
+			ProductMapping: json.RawMessage(`{"subject.roles":{"LEGACY":["lp1"]}}`),
+		}}, "ADMIN", PermissionLevelCustom, []AssignPermissionMapping{{Permission: "p1"}})
+
+		// 4. Merged subject.permissions.* with only customMapping (emits productMapping:{}).
+		checkV3Parity(t, "suffixed custom-only", "acme", []PIP{{
+			Name:      "subject.permissions.m",
+			PipType:   &mp,
+			Type:      ptr("UUID"),
+			Domain:    &domBilling,
+			Cacheable: json.RawMessage("false"),
+		}}, "ADMIN", PermissionLevelCustom, []AssignPermissionMapping{{Permission: "p1", PIPNames: []string{"subject.permissions.m"}}})
+	})
+
+	t.Run("empty mapping guards with legacy non-perm MAPPING and non-MAPPING subject.permissions", func(t *testing.T) {
+		// Legacy subject.custom.nonperm MAPPING prevents bare creation (no-op).
+		res, errs, ierr := ApplyAssignPermissions("acme", []PIP{{
+			Name:           "subject.custom.nonperm",
+			PipType:        &mp,
+			ProductMapping: json.RawMessage(`{"subject.roles":{"R":["lp1"]}}`),
+		}}, nil, "ADMIN", PermissionLevelProduct, nil, 0)
+		if ierr != nil || len(errs) != 0 || len(res.Changed) != 0 || res.CreatedSubjectPerms {
+			t.Errorf("empty mapping with legacy non-perm MAPPING = (%+v, %+v, %v), want no-op", res, errs, ierr)
+		}
+
+		// Corrupt subject.permissions with empty mapping and totalMappingPIPs == 0 returns internal error.
+		for _, lvl := range []string{PermissionLevelProduct, PermissionLevelCustom} {
+			_, _, ierrCorrupt := ApplyAssignPermissions("acme", nil, map[string]error{
+				"subject.permissions": errors.New("corrupt stored row"),
+			}, "ADMIN", lvl, nil, 0)
+			if ierrCorrupt == nil {
+				t.Errorf("empty mapping with corrupt subject.permissions (level=%s) = nil error, want internal error", lvl)
+			}
+		}
+
+		// Non-MAPPING subject.permissions alone (totalMappingPIPs == 0) refuses with FORMAT_INVALID.
+		_, errs, ierr = ApplyAssignPermissions("acme", []PIP{{
+			Name:    "subject.permissions",
+			PipType: &tk,
+			Claim:   ptr("p"),
+		}}, nil, "ADMIN", PermissionLevelProduct, nil, 0)
+		if ierr != nil || len(errs) != 1 || errs[0].Code != FormatInvalid || errs[0].Element != "subject.permissions" {
+			t.Errorf("empty mapping with non-MAPPING subject.permissions alone = (%+v, %v), want FORMAT_INVALID on subject.permissions", errs, ierr)
+		}
+
+		// Non-MAPPING subject.permissions alongside MAPPING subject.permissions.billing (totalMappingPIPs > 0) clears the role.
+		res, errs, ierr = ApplyAssignPermissions("acme", []PIP{
+			{Name: "subject.permissions", PipType: &tk, Claim: ptr("p")},
+			{Name: "subject.permissions.billing", PipType: &mp, ProductMapping: json.RawMessage(`{"subject.roles":{"ADMIN":["p1"]}}`)},
+		}, nil, "ADMIN", PermissionLevelProduct, nil, 0)
+		if ierr != nil || len(errs) != 0 || len(res.Changed) != 1 || res.Changed[0].Name != "subject.permissions.billing" {
+			t.Errorf("empty mapping with mixed TOKEN + MAPPING = (%+v, %+v, %v), want billing cleared", res, errs, ierr)
+		}
+	})
+
+	t.Run("duplicate permission union merges explicit and fallback targets, stays idempotent, and keeps deterministic diagnostics", func(t *testing.T) {
+		stored := []PIP{
+			{Name: "subject.permissions.a", PipType: &mp, ProductMapping: json.RawMessage(`{"subject.roles":{"ADMIN":["p1"]}}`)},
+			{Name: "subject.permissions.b", PipType: &mp, ProductMapping: json.RawMessage(`{"subject.roles":{"OTHER":["p2"]}}`)},
+			{Name: "subject.permissions.c", PipType: &mp, ProductMapping: json.RawMessage(`{"subject.roles":{"OTHER":["p3"]}}`)},
+		}
+		// Interleaved duplicate entries: p1 hits explicit b AND implicit fallback (a, where ADMIN already holds p1);
+		// p2 hits explicit b and explicit c (overlapping explicit + disjoint explicit).
+		// subject.permissions.a already holds ADMIN:["p1"], so only b and c change (2 changed), while a keeps p1!
+		rawBody := []byte(`{
+			"role": "ADMIN",
+			"level": "product",
+			"mapping": [
+				{"permission": "p1", "pipNames": ["subject.permissions.b"]},
+				{"permission": "p2", "pipNames": ["subject.permissions.b"]},
+				{"permission": "p1"},
+				{"permission": "p2", "pipNames": ["subject.permissions.c", "subject.permissions.b"]},
+				{"permission": "p1", "pipNames": ["subject.permissions.b"]}
+			]
+		}`)
+		req, readErrs := ReadAssignPermissions(rawBody)
+		if len(readErrs) != 0 {
+			t.Fatalf("ReadAssignPermissions(union) errs = %+v", readErrs)
+		}
+		res, errs, ierr := ApplyAssignPermissions("t1", stored, nil, req.Role, *req.Level, req.Mapping, 0)
+		if ierr != nil || len(errs) != 0 || len(res.Changed) != 2 {
+			t.Fatalf("ApplyAssignPermissions(union) = (changed=%d, errs=%+v, ierr=%v), want 2 changed (a retained unchanged, b+c updated)", len(res.Changed), errs, ierr)
+		}
+		gotByName := make(map[string]string, len(res.Changed))
+		for _, p := range res.Changed {
+			gotByName[p.Name] = string(p.ProductMapping)
+		}
+		if _, changedA := gotByName["subject.permissions.a"]; changedA {
+			t.Errorf("pip a unexpectedly changed: %s", gotByName["subject.permissions.a"])
+		}
+		if !strings.Contains(gotByName["subject.permissions.b"], `"ADMIN":["p1","p2"]`) {
+			t.Errorf("pip b = %s, want ADMIN:[p1,p2]", gotByName["subject.permissions.b"])
+		}
+		if !strings.Contains(gotByName["subject.permissions.c"], `"ADMIN":["p2"]`) {
+			t.Errorf("pip c = %s, want ADMIN:[p2]", gotByName["subject.permissions.c"])
+		}
+		// Idempotent retry on updated state (a + updated b + updated c) is a no-op.
+		afterState := append([]PIP{stored[0]}, res.Changed...)
+		retryRes, retryErrs, retryIErr := ApplyAssignPermissions("t1", afterState, nil, req.Role, *req.Level, req.Mapping, 0)
+		if retryIErr != nil || len(retryErrs) != 0 || len(retryRes.Changed) != 0 {
+			t.Errorf("retry after union = (%+v, %+v, %v), want no-op", retryRes, retryErrs, retryIErr)
+		}
+
+		// Duplicate permission with explicit target + omitted pipNames auto-creates subject.permissions
+		// when no stored permission PIP holds that permission yet.
+		rawAutoCreate := []byte(`{
+			"role": "ADMIN",
+			"level": "product",
+			"mapping": [
+				{"permission": "p_brand_new", "pipNames": ["subject.permissions.a"]},
+				{"permission": "p_brand_new"}
+			]
+		}`)
+		reqAuto, readAutoErrs := ReadAssignPermissions(rawAutoCreate)
+		if len(readAutoErrs) != 0 {
+			t.Fatalf("ReadAssignPermissions(auto-create union) errs = %+v", readAutoErrs)
+		}
+		resAuto, errsAuto, ierrAuto := ApplyAssignPermissions("t1", []PIP{stored[0]}, nil, reqAuto.Role, *reqAuto.Level, reqAuto.Mapping, 0)
+		if ierrAuto != nil || len(errsAuto) != 0 || !resAuto.CreatedSubjectPerms || len(resAuto.Changed) != 2 {
+			t.Fatalf("ApplyAssignPermissions(auto-create union) = (created=%t changed=%d errs=%+v ierr=%v), want created=true changed=2",
+				resAuto.CreatedSubjectPerms, len(resAuto.Changed), errsAuto, ierrAuto)
+		}
+		autoByName := make(map[string]string, len(resAuto.Changed))
+		for _, p := range resAuto.Changed {
+			autoByName[p.Name] = string(p.ProductMapping)
+		}
+		if !strings.Contains(autoByName["subject.permissions.a"], `"ADMIN":["p_brand_new"]`) {
+			t.Errorf("auto-create union pip a = %s, want ADMIN:[p_brand_new]", autoByName["subject.permissions.a"])
+		}
+		if !strings.Contains(autoByName["subject.permissions"], `"ADMIN":["p_brand_new"]`) {
+			t.Errorf("auto-create union subject.permissions = %s, want ADMIN:[p_brand_new]", autoByName["subject.permissions"])
+		}
+
+		// Deterministic MaxAssignDiagnostics across >64 bad PIPs regardless of input permission order.
+		var badEntriesA, badEntriesB []AssignPermissionMapping
+		for i := range 70 {
+			badEntriesA = append(badEntriesA, AssignPermissionMapping{
+				Permission: fmt.Sprintf("perm_%03d", i),
+				PIPNames:   []string{fmt.Sprintf("missing_%03d", i)},
+			})
+		}
+		for i := 69; i >= 0; i-- {
+			badEntriesB = append(badEntriesB, badEntriesA[i])
+		}
+		_, errsA, ierrA := ApplyAssignPermissions("t1", nil, nil, "ADMIN", PermissionLevelProduct, badEntriesA, 0)
+		_, errsB, ierrB := ApplyAssignPermissions("t1", nil, nil, "ADMIN", PermissionLevelProduct, badEntriesB, 0)
+		if ierrA != nil || ierrB != nil || len(errsA) != MaxAssignDiagnostics || !reflect.DeepEqual(errsA, errsB) {
+			t.Errorf("deterministic diagnostics failed: ierrA=%v ierrB=%v lenA=%d lenB=%d wantLen=%d equal=%t\nerrsA=%+v\nerrsB=%+v",
+				ierrA, ierrB, len(errsA), len(errsB), MaxAssignDiagnostics, reflect.DeepEqual(errsA, errsB), errsA, errsB)
+		}
+	})
+
+	t.Run("ApplyAssignPermissions tracks measurement bytes separately from Go JSON buffer escaping", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			s    string
+		}{
+			{"line separator", "p\u2028q"},
+			{"paragraph separator", "p\u2029q"},
+			{"backspace and formfeed", "p\b\fq"},
+			{"literal escaped backslash u2028", `p\\u2028q`},
+		} {
+			enc, err := encode(tc.s)
+			if err != nil {
+				t.Fatalf("encode(%s): %v", tc.name, err)
+			}
+			want, err := MeasurementBytes(enc)
+			if err != nil {
+				t.Fatalf("MeasurementBytes(%s): %v", tc.name, err)
+			}
+			if got := measurementStringLen(tc.s); got != want {
+				t.Errorf("measurementStringLen(%s) = %d, want %d", tc.name, got, want)
+			}
+			if got := measurementLenOfEncodedJSON(enc); got != want {
+				t.Errorf("measurementLenOfEncodedJSON(%s) = %d, want %d", tc.name, got, want)
+			}
+		}
+
+		// Fan a U+2028 permission across 3 suffixed MAPPING PIPs where Go-encoded sum exceeds maxProjectedBytes
+		// (~16,500 bytes > 12,000) while RFC 8259 measurement sum fits (~8,400 bytes <= 12,000).
+		stored := []PIP{
+			{Name: "subject.permissions.a", PipType: &mp},
+			{Name: "subject.permissions.b", PipType: &mp},
+			{Name: "subject.permissions.c", PipType: &mp},
+		}
+		for _, sep := range []string{"\u2028", "\u2029"} {
+			perm := "p" + strings.Repeat(sep, 900)
+			res, errs, ierr := ApplyAssignPermissions("acme", stored, nil, "ADMIN", PermissionLevelProduct, []AssignPermissionMapping{{
+				Permission: perm,
+				PIPNames:   []string{"subject.permissions.a", "subject.permissions.b", "subject.permissions.c"},
+			}}, 12000)
+			if ierr != nil || len(errs) != 0 || res.BudgetExceeded || len(res.Changed) != 3 {
+				t.Errorf("ApplyAssignPermissions(sep=%q, cap=12000) = (changed=%d budget=%t errs=%+v ierr=%v), want 3 changed without budget abort",
+					sep, len(res.Changed), res.BudgetExceeded, errs, ierr)
+			}
+		}
+	})
+
+	t.Run("invalid level reports Record=-1 and lone null cacheable / empty domain v3 sizing matches BuildTenantV3PIPs", func(t *testing.T) {
+		_, errs := ReadAssignPermissions([]byte(`{"role":"ADMIN","level":"BAD","mapping":[]}`))
+		if len(errs) != 1 || errs[0].Record != -1 || errs[0].Text != "Provided level 'BAD' is incorrect" {
+			t.Errorf("ReadAssignPermissions(BAD level) = %+v, want Record=-1 and BAD text", errs)
+		}
+		_, emptyErrs := ReadAssignPermissions([]byte(`{"role":"ADMIN","level":"","mapping":[]}`))
+		if len(emptyErrs) != 1 || emptyErrs[0].Record != -1 || emptyErrs[0].Text != "Provided level '' is incorrect" {
+			t.Errorf("ReadAssignPermissions(empty level) = %+v, want Record=-1 and empty level text", emptyErrs)
+		}
+		_, longErrs := ReadAssignPermissions([]byte(`{"role":"ADMIN","level":"` + strings.Repeat("X", 65) + `","mapping":[]}`))
+		if len(longErrs) != 1 || longErrs[0].Record != -1 || longErrs[0].Text != "Provided level is incorrect" {
+			t.Errorf("ReadAssignPermissions(long level) = %+v, want Record=-1 and bounded level text", longErrs)
+		}
+
+		mp := "MAPPING"
+		emptyDom := ""
+		lone := PIP{
+			Name:           "subject.permissions",
+			PipType:        &mp,
+			Domain:         &emptyDom,
+			Cacheable:      json.RawMessage("null"),
+			ProductMapping: json.RawMessage(`{}`),
+		}
+		gen := PIP{Name: "subject.g", PipType: ptr("GENERAL"), URL: ptr("http://svc/g")}
+		genCanon, err := encode(gen)
+		if err != nil {
+			t.Fatalf("encode(gen): %v", err)
+		}
+		loneCanon, err := encode(lone)
+		if err != nil {
+			t.Fatalf("encode(lone): %v", err)
+		}
+		gotBytes, gotCount, err := computePostAssignTenantV3PIPsSize("acme", []PIP{lone, gen}, "ADMIN", PermissionLevelProduct, nil, nil, false, false, nil)
+		if err != nil {
+			t.Fatalf("computePostAssignTenantV3PIPsSize: %v", err)
+		}
+		items, _, err := BuildTenantV3PIPs("acme", []TenantPIPInput{
+			{Name: gen.Name, Raw: genCanon},
+			{Name: lone.Name, Raw: loneCanon},
+		}, false)
+		if err != nil {
+			t.Fatalf("BuildTenantV3PIPs: %v", err)
+		}
+		var wantBytes int64
+		for _, it := range items {
+			wantBytes += int64(len(it))
+		}
+		if gotBytes != wantBytes || gotCount != int64(len(items)) {
+			t.Errorf("computePostAssignTenantV3PIPsSize = (%d, %d), want (%d, %d) matching BuildTenantV3PIPs",
+				gotBytes, gotCount, wantBytes, len(items))
+		}
+	})
 }
