@@ -45,12 +45,13 @@ var oneProvider = []any{map[string]any{"id": "probe", "issuer": "https://idp.exa
 // checks ADR-0107 R1 against the agent. The chart is rendered once with each
 // value of M2M_AUTH_MODE. Together these renders set exactly the variables the
 // agent reads, each from the values key of the same name except those in
-// chartSetVariables. A values key outside chartSetVariables is probed with
-// each value that the chart schema accepts, and the agent builds from the
-// rendered variable the configuration it builds from the probe set by hand, or
-// refuses both. Rendered from values.yaml alone, each variable leaves the
-// agent at its default, except the address of a service, which ADR-0107 R3
-// lets differ and which the agent only has to accept.
+// chartSetVariables and chartRefusedVariables. A values key outside
+// chartSetVariables and chartRefusedVariables is probed with each value that
+// the chart schema accepts, and the agent builds from the rendered variable
+// the configuration it builds from the probe set by hand, or refuses both.
+// Rendered from values.yaml alone, each variable leaves the agent at its
+// default, except the address of a service, which ADR-0107 R3 lets differ and
+// which the agent only has to accept.
 // Only helm reads the chart's templates, so Go's test cache does not see a
 // change to them: run it with -count=1, as the CI job chart does.
 func TestChart_RendersWhatTheAgentReads(t *testing.T) {
@@ -90,7 +91,7 @@ func TestChart_RendersWhatTheAgentReads(t *testing.T) {
 		accepted := make([][]probe, len(c.keys))
 		batches := 0
 		for k, key := range c.keys {
-			if chartSetVariables[key] {
+			if chartSetVariables[key] || chartRefusedVariables[key] {
 				continue
 			}
 			for _, p := range c.probes(t, key) {

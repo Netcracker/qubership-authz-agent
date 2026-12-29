@@ -338,10 +338,12 @@ func urlVariable(name string) bool {
 // exceptions. The agent may refuse a URL that the schema accepts for a reason
 // in urlChecksLeftToTheAgent. The schema may refuse a value of an enumerated
 // key that the agent accepts, and the agent then reads it as enumReading
-// states. A key in chartSetVariables is not compared with the agent. The chart
-// passes such a key in legacy only, so with M2M_AUTH_MODE set to hybrid or
-// k8s the schema accepts each of its probes: a set value is no reason to
-// refuse the render (ADR-0096 R20).
+// states. Keys in chartSetVariables and chartRefusedVariables are not compared
+// with the agent. The chart passes a key in chartSetVariables in legacy only,
+// so with M2M_AUTH_MODE set to hybrid or k8s the schema accepts each of its
+// probes: a set value is no reason to refuse the render (ADR-0096 R20). Keys
+// in chartRefusedVariables are accepted when unset and refused naming the key
+// whenever set.
 func TestLoadConfig_AgreesWithTheChartSchema(t *testing.T) {
 	c := readChart(t)
 	agent := newAgentEnv(t)
@@ -353,8 +355,34 @@ func TestLoadConfig_AgreesWithTheChartSchema(t *testing.T) {
 			t.Errorf("the chart schema has the top-level keyword %q, which no probe of this test is chosen for: each probe changes one key over the defaults", keyword)
 		}
 	}
+	for _, key := range slices.Sorted(maps.Keys(chartRefusedVariables)) {
+		if c.properties[key] == nil {
+			t.Errorf("%s: chartRefusedVariables names it, but the chart schema has no property refusing it", key)
+		}
+		if err := c.schema.Validate(c.with(key, probe{unset: true})); err != nil {
+			t.Errorf("%s unset: the chart schema refuses it, want accepted: %v", key, err)
+		}
+		for _, p := range []probe{
+			stringProbe(":9999"),
+			stringProbe(""),
+			stringProbe("0.0.0.0:8181"),
+			stringProbe("0.0.0.0:8080"),
+			numberProbe("8080"),
+			{value: nil, shown: "null"},
+		} {
+			err := c.schema.Validate(c.with(key, p))
+			if err == nil {
+				t.Errorf("%s %v: the chart schema accepts a chart-fixed listen address, want refused", key, p)
+			} else if !strings.Contains(err.Error(), key) {
+				t.Errorf("%s %v: schema error %q does not name %q", key, p, err, key)
+			}
+		}
+	}
 	left := map[string]bool{}
 	for _, key := range c.keys {
+		if chartRefusedVariables[key] {
+			continue
+		}
 		if c.properties[key] == nil {
 			t.Errorf("%s: the chart passes it to the agent, but the chart schema has no property for it", key)
 			continue
@@ -399,7 +427,7 @@ func TestLoadConfig_AgreesWithTheChartSchema(t *testing.T) {
 		}
 	}
 	for _, key := range c.keys {
-		if !urlVariable(key) || chartSetVariables[key] {
+		if !urlVariable(key) || chartSetVariables[key] || chartRefusedVariables[key] {
 			continue
 		}
 		for _, reason := range urlChecksLeftToTheAgent {
@@ -457,17 +485,21 @@ func enumReading(property map[string]any, p probe) (as probe, read bool) {
 	return probe{}, false
 }
 
-// chartSetVariables are the variables the agent reads that the chart does not
-// take from the values key of the same name in every render, so that no probe
-// of such a key can be compared with the agent. They are the listen addresses,
-// which the chart fixes, and the client credentials settings, which it passes
-// in legacy only. Of those it fixes all but the token endpoint, which it
-// builds from IDENTITY_PROVIDER_URL where the key
-// AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL is empty (ADR-0096 R19). In hybrid and
-// k8s the chart does not pass that key, and a set value is no reason to refuse
-// the render (R20), so the chart schema leaves its form to the agent.
-var chartSetVariables = map[string]bool{
+// chartRefusedVariables are the agent variables that the chart fixes to match
+// its container ports, probes, Service, PodMonitor, and mesh routes, and
+// refuses in values.schema.json whenever an operator sets them (issue #440).
+var chartRefusedVariables = map[string]bool{
 	"AUTHZ_PUBLIC_ADDR": true, "AUTHZ_HTTP_ADDR": true,
+}
+
+// chartSetVariables are the client credentials variables that the chart passes
+// in legacy only, so no probe of such a key can be compared with the agent
+// across every render. Of those it fixes all but the token endpoint, which it
+// builds from IDENTITY_PROVIDER_URL where AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL
+// is empty (ADR-0096 R19). In hybrid and k8s the chart does not pass that key,
+// and a set value is no reason to refuse the render (R20), so the chart schema
+// leaves its form to the agent.
+var chartSetVariables = map[string]bool{
 	"AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL": true, "AUTHZ_CLIENT_CREDENTIALS_CLIENT_ID_FILE": true,
 	"AUTHZ_CLIENT_CREDENTIALS_CLIENT_SECRET_FILE": true, "AUTHZ_CLIENT_CREDENTIALS_RENEW_BEFORE_SECONDS": true,
 }
