@@ -179,10 +179,11 @@ number or a boolean that a GENERAL, FILTERED, or TOKEN PIP gives compares as the
 attribute, where legacy denies at some of these comparisons and finds no match at others. A comparison over an attribute
 that the resource does not hold, or over a key of the permission scope that the grant does not hold, is false, and so
 are `MATCH` and `NOT MATCH` over an operand that is not a string, a comparison that reads one value from a PIP that
-gives several, and a comparison with the literal `null` where the resource has no attribute of that name or that
-attribute is `null` or an empty list. An operator that looks a value up in a list finds no match at a `null` element,
-where legacy denies at most such comparisons. A comparison that reads one value from a list that a GENERAL, FILTERED, or
-TOKEN PIP gives, and whose only element is not a string, is a failed value.
+gives several, or, on the right of `CONTAINS` and `NOT CONTAINS`, from several roles of the subject, and a comparison
+with the literal `null` where the resource has no attribute of that name or that attribute is `null` or an empty list.
+An operator that looks a value up in a list finds no match at a `null` element, where legacy denies at most such
+comparisons. A comparison that reads one value from a list that a GENERAL, FILTERED, or TOKEN PIP gives, and whose only
+element is not a string, is a failed value.
 
 The value of an operand:
 
@@ -191,7 +192,8 @@ The value of an operand:
 - a number literal of a condition is a `BigDecimal`, and an element of a list literal is the number its text reads as;
 - a list read from a document is the set of its elements, and a list inside an element or a member stays a list. The
   agent reads a list of the subject or of a PIP the same way as a list of the resource. R11 and R16 state the exceptions
-  for a list of a PIP, and a list of a HEADER PIP that holds one string, repeated or not, is that string;
+  for a list of a PIP, and R16 states one for `subject.roles`. A list of a HEADER PIP that holds one string, repeated or
+  not, is that string;
 - a string or an object that is the whole body of the answer of a GENERAL or FILTERED PIP is `null`, as if the body were
   `null`. Legacy reads such a body of a GENERAL PIP so (`ok-general-string-equals`, `ok-general-string-is-null`,
   `q15-an-object-body-equals`, `q15-an-object-body-is-null`), and by its source code that of a FILTERED PIP too;
@@ -328,16 +330,20 @@ that number alone.
   comparison that reads one value from a PIP with several values, under the operators and on the sides that ADR-0083 R11
   names for reading one value, is false, and the agent evaluates the rest of the condition or of the target. The negated
   operators, `IS NULL`, and `IS NOT NULL` are false too: for `v,w`, both `subject.p == 'v'` and `subject.p != 'v'` are
-  false. The comparison is false whatever its other operand is, also a failed value of ADR-0098, a list for which
-  ADR-0083 R11 would make the result a failed value, a key of the permission scope for which ADR-0098 R21 would, or an
-  attribute of the resource during `check/filter`. In every other place the operator reads the list as a list. Where
-  legacy ends the rule at the comparison, or does not apply the node whose target holds it, an ALLOW rule whose
-  condition holds without the comparison, such as `subject.p != 5 OR resource.a == 'y'` for `v,w` and `a` equal to `y`,
-  allows a resource that legacy denies. A rule, a policy, or a policy set whose target holds without the comparison can
-  do so too. Where legacy fails the whole decision, as it does at `subject.q == subject.p` with a failed `subject.q`,
-  the agent also allows a resource that the rest of the policies allow without that rule, whatever the effect of the
-  rule: a DENY rule with that condition does not apply, so `PERMIT_UNLESS_DENY` allows. These departures allow more
-  under ADR-0097 R5.
+  false. `CONTAINS` and `NOT CONTAINS` with `subject.roles` on the right are false in the same way where two or more
+  roles are left after the repeats are dropped: `resource.tags NOT CONTAINS subject.roles` is false for the roles `r1`
+  and `r2`. That is an inference, because the grammar of legacy accepts no such condition
+  (`ok-subject-roles-contains-on-the-right`, `ok-subject-roles-not-contains-on-the-right`). Such a comparison, with
+  several values of a PIP or with several roles, is false whatever its other operand is, also a failed value of
+  ADR-0098, a list for which ADR-0083 R11 would make the result a failed value, a key of the permission scope for which
+  ADR-0098 R21 would, or an attribute of the resource during `check/filter`. In every other place the operator reads the
+  list of the PIP or of the roles as a list. Where legacy ends the rule at the comparison, or does not apply the node
+  whose target holds it, an ALLOW rule whose condition holds without the comparison, such as
+  `subject.p != 5 OR resource.a == 'y'` for `v,w` and `a` equal to `y`, allows a resource that legacy denies. A rule, a
+  policy, or a policy set whose target holds without the comparison can do so too. Where legacy fails the whole
+  decision, as it does at `subject.q == subject.p` with a failed `subject.q`, the agent also allows a resource that the
+  rest of the policies allow without that rule, whatever the effect of the rule: a DENY rule with that condition does
+  not apply, so `PERMIT_UNLESS_DENY` allows. These departures allow more under ADR-0097 R5.
 - **R17** (`translate`). Where the resource has no attribute named `null`, or that attribute is `null` or an empty list,
   a comparison with the literal `null` on either side is false, the negated operators such as `!=` and `NOT IN`
   included, and the agent evaluates the rest of the condition or of the target, subject to the exceptions below.

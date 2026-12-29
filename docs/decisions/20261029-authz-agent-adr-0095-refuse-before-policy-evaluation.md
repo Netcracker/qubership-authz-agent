@@ -215,15 +215,16 @@ A `realm_access` that is not an object, a string, a number, a boolean, or an obj
 built by hand or from a broken protocol mapper, so no project can rely on how legacy evaluates it (R19). R19 covers both
 kinds of ADR-0104 R22: the translator can drop these forms only if no kind of token brings them into policy evaluation.
 
-Keeping these forms makes the translator build, for each target over the roles, a branch where that target is unknown,
-whether or not such a token ever arrives, and more branches for a node with two or more such targets. On 1113 real
-policy sets, a translation that leaves out the string and the `null` element had these effects. The worst time to
-evaluate whether a target is unknown fell from 27.7 ms to 1.06 ms. The rule bodies for nodes with two or more unknown
-targets fell from 56744 to 5968. The decision modules shrank by 17%. None of the answers to 4280 requests changed. A
-refused request gets no resource, so R19 allows nothing that legacy denies. The measurement keeps a claim that is a
-number, a boolean, or an object, and a list or an object among the elements, so refusing these forms gains no speed. The
-owner chose to refuse them so that the roles reach policy evaluation only as a flat list, as Keycloak issues them by
-default.
+Keeping a string makes the translator build, for each target over the roles, a branch where that target is unknown,
+whether or not such a token ever arrives, and more branches for a node with two or more such targets. A `null` element
+had the same effect when the cost was measured, and has none under ADR-0083 R19, so the figures are for the two forms
+together. On 1113 real policy sets, a translation that leaves out both had these effects. The worst time to evaluate
+whether a target is unknown fell from 27.7 ms to 1.06 ms. The rule bodies for nodes with two or more unknown targets
+fell from 56744 to 5968. The decision modules shrank by 17%. None of the answers to 4280 requests changed. A refused
+request gets no resource, so R19 allows nothing that legacy denies. The measurement keeps a claim that is a number, a
+boolean, or an object, and a list or an object among the elements, so refusing these forms gains no speed. The owner
+chose to refuse them, and a `null` element too, so that the roles reach policy evaluation only as a flat list without a
+`null`, as Keycloak issues them by default.
 
 A number, a boolean, a list, or an object in `sub` makes the token malformed, and one rule for all four is simpler to
 predict than a separate result for each. A refused request gets no resource, so R21 allows nothing that legacy denies. A
@@ -248,8 +249,8 @@ passes (R21).
   `Authorization` (R2). The caller's own token is good, and a client that reacts to a 401 by fetching a new token and
   retrying gets the same answer.
 - **A7. Evaluate a token whose `realm_access.roles` is not a list, or a list with a `null`, a list, or an object among
-  its elements, as legacy does.** Rejected by R19: every target that names roles would keep a branch for the unknown
-  case, at the cost that the Justification measures, for tokens that Keycloak does not issue by default.
+  its elements, as legacy does.** Rejected by R19: Keycloak issues none of these forms by default, and for a string
+  every target that names roles would keep a branch for the unknown case, whose cost the Justification describes.
 - **A8. Read a `tenant-id` that is not a string as an absent claim.** Rejected by R20: the decision would move to the
   tenant that the request names or to the default tenant, so the request would choose the tenant of a user whose token
   holds one.
