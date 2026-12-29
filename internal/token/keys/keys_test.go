@@ -731,6 +731,48 @@ func TestRefresh_QuotesTheParserErrorOfASkippedKey(t *testing.T) {
 	}
 }
 
+// Each field a skipped-key warning quotes from the JWKS is cut to
+// maxQuotedRunes, so a huge value never produces a huge log line and the skip
+// reason remains intact after the cut.
+func TestRefresh_BoundsTheWarningAboutASkippedKey(t *testing.T) {
+	big := strings.Repeat("a", 50_000)
+	tests := []struct {
+		name       string
+		key        json.RawMessage
+		wantReason string
+	}{
+		{"long kid with unknown use", ecJWK(t, big, map[string]any{"use": "x"}), "not sig"},
+		{"long use", ecJWK(t, "k2", map[string]any{"use": big}), "not sig"},
+		{"long kid with HMAC alg", ecJWK(t, big, map[string]any{"alg": "HS256"}), "not an accepted algorithm"},
+		{"long unknown alg in parser error", ecJWK(t, "k2", map[string]any{"alg": big}), "cannot be parsed:"},
+		{"long kid on symmetric key", json.RawMessage(`{"kty":"oct","kid":"` + big + `","k":"c2VjcmV0"}`), `has key type "oct", which no accepted algorithm uses`},
+		{"long kid on unsupported curve", x25519JWK(t, big), "which no accepted algorithm uses"},
+		{"long parser error", json.RawMessage(`{"kty":"` + big + `","kid":"k2"}`), "cannot be parsed:"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			idp := newIdP(t, ecJWK(t, "k1", nil), tt.key)
+			log := &warnRecorder{}
+			opts := testOptions()
+			opts.Log = log
+			set := mustNew(t, Config{Providers: []Provider{singleOf(IdentityProviderID, idp)}}, opts)
+			if err := set.Refresh(t.Context()); err != nil {
+				t.Fatalf("Refresh() error = %v", err)
+			}
+			if len(log.warnings) != 1 {
+				t.Fatalf("warnings = %d, want 1", len(log.warnings))
+			}
+			w := log.warnings[0]
+			if len(w) > 1000 {
+				t.Errorf("warning length = %d bytes, want <= 1000", len(w))
+			}
+			if !strings.Contains(w, tt.wantReason) || !strings.Contains(w, `"...`) {
+				t.Errorf("warning = %q, want it to contain %q and a truncated quoted value", w, tt.wantReason)
+			}
+		})
+	}
+}
+
 // mixedReloads returns sources in an order that is neither by id nor by kind,
 // and the errors of their reloads by index: realm d before realm b, which
 // fails before realm c, and provider kubernetes before provider

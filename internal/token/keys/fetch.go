@@ -44,6 +44,10 @@ const maxResponseBytes = 1 << 20
 // any number of entries, and a required source logs the error of every retry.
 const maxListedSkippedKeys = 5
 
+// maxQuotedRunes bounds each provider-supplied string or error text quoted into
+// a fetch error or a skipped-key diagnostic.
+const maxQuotedRunes = 200
+
 // The weakest RSA public key a provider may sign with: a modulus of
 // minRSAModulusBits and a public exponent of minRSAPublicExponent.
 // [jwk.ParseKey] applies the same floors by default, but they are
@@ -218,9 +222,9 @@ func (e *requestError) Error() string {
 	if !errors.As(e.err, &urlErr) {
 		// Do documents a *url.Error for every error it returns; an error of
 		// any other type has its whole text quoted and cut.
-		return quoted(e.err.Error(), 200)
+		return quoted(e.err.Error(), maxQuotedRunes)
 	}
-	return fmt.Sprintf("%s %q: %s", urlErr.Op, urlErr.URL, quoted(urlErr.Err.Error(), 200))
+	return fmt.Sprintf("%s %q: %s", urlErr.Op, urlErr.URL, quoted(urlErr.Err.Error(), maxQuotedRunes))
 }
 
 func (e *requestError) Unwrap() error { return e.err }
@@ -398,7 +402,7 @@ const encryptionKey = "an encryption key"
 func signingKey(raw json.RawMessage) (Key, string) {
 	key, err := jwk.ParseKey(raw)
 	if err != nil {
-		return Key{}, fmt.Sprintf("cannot be parsed: %q", err.Error())
+		return Key{}, fmt.Sprintf("cannot be parsed: %s", quoted(err.Error(), maxQuotedRunes))
 	}
 	kid, _ := key.KeyID()
 	if kid == "" {
@@ -408,25 +412,25 @@ func signingKey(raw json.RawMessage) (Key, string) {
 		return Key{}, encryptionKey
 	}
 	if use, ok := key.KeyUsage(); ok && use != "sig" {
-		return Key{}, fmt.Sprintf("kid %q has use %q, not sig", kid, use)
+		return Key{}, fmt.Sprintf("kid %s has use %s, not sig", quoted(kid, maxQuotedRunes), quoted(use, maxQuotedRunes))
 	}
 	kty := key.KeyType().String()
 	if kty != "RSA" && kty != "EC" && kty != "OKP" {
-		return Key{}, fmt.Sprintf("kid %q has key type %q, which no accepted algorithm uses", kid, kty)
+		return Key{}, fmt.Sprintf("kid %s has key type %s, which no accepted algorithm uses", quoted(kid, maxQuotedRunes), quoted(kty, maxQuotedRunes))
 	}
 	alg := ""
 	if declared, ok := key.Algorithm(); ok {
 		alg = declared.String()
 		if algorithmKeyType[alg] != kty {
-			return Key{}, fmt.Sprintf("kid %q declares alg %q, which is not an accepted algorithm for key type %q", kid, alg, kty)
+			return Key{}, fmt.Sprintf("kid %s declares alg %s, which is not an accepted algorithm for key type %s", quoted(kid, maxQuotedRunes), quoted(alg, maxQuotedRunes), quoted(kty, maxQuotedRunes))
 		}
 	}
 	public, err := jwk.PublicKeyOf(key)
 	if err != nil {
-		return Key{}, fmt.Sprintf("kid %q: public key: %q", kid, err.Error())
+		return Key{}, fmt.Sprintf("kid %s: public key: %s", quoted(kid, maxQuotedRunes), quoted(err.Error(), maxQuotedRunes))
 	}
 	if reason := unusableKey(public, alg); reason != "" {
-		return Key{}, fmt.Sprintf("kid %q %s", kid, reason)
+		return Key{}, fmt.Sprintf("kid %s %s", quoted(kid, maxQuotedRunes), reason)
 	}
 	return Key{ID: kid, JWK: public, alg: alg}, ""
 }
@@ -442,7 +446,7 @@ func unusableKey(public jwk.Key, alg string) string {
 	}
 	curve := curveOf(public)
 	if !acceptedCurve(curve) {
-		return fmt.Sprintf("has curve %q, which no accepted algorithm uses", curve)
+		return fmt.Sprintf("has curve %s, which no accepted algorithm uses", quoted(curve, maxQuotedRunes))
 	}
 	if want, ok := algorithmCurve[alg]; ok && want != curve {
 		return fmt.Sprintf("declares alg %q, which signs with %s, not with its curve %s", alg, want, curve)

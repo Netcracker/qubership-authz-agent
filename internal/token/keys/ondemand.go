@@ -60,11 +60,11 @@ type onDemand struct {
 //
 // The error is nil when the load it waited for ended, and when no load was due,
 // so that the last result stands. It is errLoadRefused when loads refused a
-// load that was due, and the error of ctx when ctx ended first, which it may
-// also be when the load ended at the same moment. With an error, wait also
-// returns from: what current held when the load it waited for started, or when
-// loads refused the load. A value in current other than from was stored after
-// that point, as every load that ends stores one. With no error, from is nil.
+// load that was due, with a nil from. It is the error of ctx when ctx ended
+// first, which it may also be when the load ended at the same moment; in that
+// case wait also returns from, what current held when the load it waited for
+// started. A value in current other than from was stored after that point, as
+// every load that ends stores one. With no error, from is nil.
 func (o *onDemand) wait(ctx context.Context) (from *loadResult, err error) {
 	o.mu.Lock()
 	if o.running == nil {
@@ -74,10 +74,9 @@ func (o *onDemand) wait(ctx context.Context) (from *loadResult, err error) {
 			return nil, nil
 		}
 		if !o.loads.take(now) {
-			from = o.current.Load()
 			o.mu.Unlock()
 			o.refused(now)
-			return from, errLoadRefused
+			return nil, errLoadRefused
 		}
 		o.start(ctx, now)
 	}
