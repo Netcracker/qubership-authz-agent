@@ -15,7 +15,6 @@
 package regogen
 
 import (
-	"strconv"
 	"strings"
 
 	"authz-agent/internal/jsonvalue"
@@ -83,8 +82,9 @@ type Subject struct {
 	// Values holds the value of subject.id, name, type, serviceAccount,
 	// scopes, and roles, by [Ref.Key].
 	Values map[string]Resolved
-	// Roles holds the text of each role, which a simplified policy matches.
-	Roles []string
+	// Roles holds the roles of the token, each a string, a number, or a
+	// boolean, and is empty where RolesRefused is set.
+	Roles []jsonvalue.Value
 	// M2M is the value of subject.isM2M.
 	M2M bool
 	// RolesRefused is set when the claim realm_access.roles is a string, a
@@ -134,10 +134,8 @@ func SubjectOf(claims *jsonvalue.Object, anonymous bool, rules SubjectRules) Sub
 	roles := t.read(rolesClaim, "realm_access", "roles")
 	s.Values[keySubjRoles] = roles
 	s.RolesRefused = roles.State == spectables.StateError
-	if l, ok := roles.Value.([]jsonvalue.Value); ok {
-		for _, r := range l {
-			s.Roles = append(s.Roles, roleText(r))
-		}
+	if !s.RolesRefused {
+		s.Roles, _ = roles.Value.([]jsonvalue.Value)
 	}
 	s.M2M = typ == "SERVICE" || t.levelM2M()
 	return s
@@ -350,21 +348,4 @@ func isPySpace(r rune) bool {
 		return true
 	}
 	return r >= 0x2000 && r <= 0x200a
-}
-
-// roleText is the text of a role that a simplified policy matches: a string
-// as itself, a number as written, true, false, and null as Python prints
-// them (True, False, None), and a list or an object as its Java text.
-func roleText(v jsonvalue.Value) string {
-	switch v := v.(type) {
-	case string:
-		return v
-	case jsonvalue.Number:
-		return string(v)
-	case bool:
-		return strings.ToUpper(strconv.FormatBool(v)[:1]) + strconv.FormatBool(v)[1:]
-	case nil:
-		return "None"
-	}
-	return legacyvalue.Text(v)
 }

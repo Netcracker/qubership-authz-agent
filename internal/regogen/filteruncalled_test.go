@@ -22,6 +22,7 @@ import (
 	"strings"
 	"testing"
 
+	"authz-agent/internal/jsonvalue"
 	"authz-agent/internal/policyir"
 	"authz-agent/internal/regogen/spectables"
 )
@@ -44,7 +45,7 @@ func withRSQL(rule, predicate string) string {
 
 func uncalledRequest(t *testing.T) Request {
 	t.Helper()
-	return Request{Body: Body{Operation: "read", ResourceType: "doc"}, Roles: []string{"R"},
+	return Request{Body: Body{Operation: "read", ResourceType: "doc"}, Roles: []jsonvalue.Value{"R"},
 		Values: subjectValues(t, `"u1"`)}
 }
 

@@ -101,7 +101,7 @@ type Request struct {
 	// preparedBodies shares equal request bodies across PIPs of one resource.
 	preparedBodies map[string]*ast.Term
 	Body           Body
-	Roles          []string
+	Roles          []jsonvalue.Value
 	M2M            bool
 	// Values holds the resolved value of each operand but the operation, the
 	// resource type, the pass values, and the lazily read resource paths, by
@@ -267,8 +267,10 @@ type Input struct {
 	// Records holds the record of each reference by its ID, network PIPs
 	// included, pass values and lazy paths not. The input of an item of a
 	// bulk request holds the item's own records only ([PreparedItem.Input]).
-	Records       map[string]Record
-	FoldedRoles   []string
+	Records map[string]Record
+	// RoleKeys holds the keys of the subject's roles that the record of
+	// subject.roles would have as its element_keys, each once.
+	RoleKeys      []string
 	M2M           bool
 	SubjectGroups []string
 	// Passes holds the maps of the fields read in each scope pass.
@@ -716,29 +718,10 @@ func checkCarried(name string, v jsonvalue.Value) error {
 // checkRoles fails where the roles of the request, which a simplified policy
 // reads without a record, are over a limit of recordLimits, as the record of
 // subject.roles would be in a condition.
-func checkRoles(roles []string) error {
+func checkRoles(roles []jsonvalue.Value) error {
 	var rec Record
-	rec.tooBig.over = overRoleLimits(roles)
+	rec.tooBig.over = overLimits(roles, recordLimits)
 	return rec.err("subject.roles")
-}
-
-// overRoleLimits is [overLimits] of the roles of a request as a list of
-// strings, counted without building the list.
-func overRoleLimits(roles []string) overLimit {
-	if len(roles) > recordLimits.elements {
-		return overElements
-	}
-	total := 0
-	for _, r := range roles {
-		total += len(r)
-		switch {
-		case len(r) > recordLimits.text:
-			return overText
-		case total > recordLimits.total:
-			return overTotal
-		}
-	}
-	return withinLimits
 }
 
 // sourceRecord is the record of a value a source gave: the tenant's mapping
@@ -1062,9 +1045,11 @@ func Project(m *Module, req Request) (*Input, error) {
 		}
 		roles := newMembershipKeys()
 		for _, r := range req.Roles {
-			roles.add(legacyvalue.Fold(r))
+			for _, k := range scalarTokensOf(r, inputNumberValue).match() {
+				roles.add(k)
+			}
 		}
-		in.FoldedRoles = roles.keys
+		in.RoleKeys = roles.keys
 	}
 	for _, r := range m.Refs {
 		if r.Pass || r.Path != "" {
@@ -1237,7 +1222,7 @@ func (r Record) term(t *lists) *ast.Term {
 }
 
 // Value returns the input as a Rego value: the maps [recordFields] from a
-// reference ID to a field of its record, then folded_roles, m2m,
+// reference ID to a field of its record, then role_keys, m2m,
 // subject_groups, scope_passes (only the fields read of the pass values),
 // scope_failed, and for a module with a GENERAL or FILTERED PIP
 // pip_requests, the requests of its calls. A network PIP's record is not in
@@ -1262,11 +1247,11 @@ func (in *Input) Value() ast.Value {
 	return o
 }
 
-// subjectMembers returns the members folded_roles, m2m, subject_groups,
+// subjectMembers returns the members role_keys, m2m, subject_groups,
 // scope_passes, and scope_failed of the input's Value.
 func (in *Input) subjectMembers() [][2]*ast.Term {
 	return [][2]*ast.Term{
-		{strTerm(memberFoldedRoles), ast.SetTerm(stringTerms(in.FoldedRoles)...)},
+		{strTerm(memberRoleKeys), ast.SetTerm(stringTerms(in.RoleKeys)...)},
 		{strTerm(memberM2M), ast.BooleanTerm(in.M2M)},
 		{strTerm(memberSubjectGroups), ast.SetTerm(stringTerms(in.SubjectGroups)...)},
 		{strTerm(memberScopePasses), ast.ArrayTerm(in.Passes...)},
@@ -1310,7 +1295,7 @@ const (
 
 // The names of the members of the input besides the maps of [fieldMaps].
 const (
-	memberFoldedRoles   = "folded_roles"
+	memberRoleKeys      = "role_keys"
 	memberM2M           = "m2m"
 	memberSubjectGroups = "subject_groups"
 	memberScopePasses   = "scope_passes"

@@ -251,7 +251,7 @@ func newDiffSubject(t *testing.T, g, h, roles string) diffSubject {
 	s.values = map[string]Resolved{`["subj","g"]`: pip(g), `["subj","h"]`: pip(h),
 		`["subj","id"]`: resolved(t, "VALUE", `"y"`)}
 	s.values[`["subj","roles"]`] = resolved(t, "VALUE", `["`+roles+`"]`)
-	s.mmSubject.roles = []string{roles}
+	s.mmSubject.roles = []jsonvalue.Value{roles}
 	return s
 }
 

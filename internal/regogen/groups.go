@@ -31,7 +31,7 @@ import (
 // negated one passes.
 type test struct {
 	kind string // a case of test.holds
-	ref  string // folded_roles for the roles a simplified policy matches
+	ref  string // role_keys for the roles a simplified policy matches
 	val  string
 	set  []string // a literal's keys; for clsin, the classes
 	// rightRef is the reference on the right of a comparison of two
@@ -49,7 +49,7 @@ type test struct {
 	// the text of ref against.
 	rx *regexp.Regexp
 	// refIndex and rightRefIndex number ref and rightRef among the references
-	// of the module's groups, -1 for none and for folded_roles, and slot and
+	// of the module's groups, -1 for none and for role_keys, and slot and
 	// rightSlot number their lists (listSlot).
 	// [newGroupIndex] sets them for the tests of the factors it holds.
 	refIndex, rightRefIndex, slot, rightSlot int
@@ -278,8 +278,8 @@ func (ix *groupIndex) keysIn(in *Input) []int32 {
 			keys = append(keys, n)
 		}
 	}
-	for _, r := range in.FoldedRoles {
-		add("has\x00"+memberFoldedRoles+"\x00", r)
+	for _, r := range in.RoleKeys {
+		add("has\x00"+memberRoleKeys+"\x00", r)
 	}
 	for id, rec := range in.Records {
 		for _, k := range rec.ElementKeys {
@@ -431,7 +431,7 @@ func newGroupIndex(groups map[string]Group) *groupIndex {
 	factorIDs := map[int]int{}
 	refIDs := map[string]int{}
 	refID := func(ref string) int {
-		if ref == "" || ref == memberFoldedRoles {
+		if ref == "" || ref == memberRoleKeys {
 			return -1
 		}
 		i, ok := refIDs[ref]
@@ -547,7 +547,7 @@ type groupEval struct {
 // keysOf returns the keys of the list in slot.
 func (e *groupEval) keysOf(slot int) []string {
 	if slot == listSlot(-1) {
-		return e.in.FoldedRoles
+		return e.in.RoleKeys
 	}
 	if r, ok := e.rec(slot - listSlot(0)); ok {
 		return r.ElementKeys
@@ -669,8 +669,8 @@ func (t *test) holds(e *groupEval) bool {
 	var st, cl string
 	var num *jsonvalue.Decimal
 	var text *string
-	if t.ref == memberFoldedRoles {
-		keys = e.in.FoldedRoles
+	if t.ref == memberRoleKeys {
+		keys = e.in.RoleKeys
 	} else if r, ok := e.rec(t.refIndex); ok {
 		keys, k, st, cl, num, text = r.ElementKeys, r.scalar(t.field), r.State, r.Class, r.Number, r.Text
 	}

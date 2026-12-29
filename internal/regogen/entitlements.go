@@ -17,6 +17,7 @@ package regogen
 import (
 	"fmt"
 	"strconv"
+	"strings"
 
 	"github.com/open-policy-agent/opa/v1/ast"
 	"github.com/open-policy-agent/opa/v1/rego"
@@ -191,7 +192,17 @@ func truthy(v jsonvalue.Value) bool {
 // it: a string as itself, null as None, a boolean as True or False, a
 // number as written, and a list or an object as its Java text.
 func pyStr(v jsonvalue.Value) string {
-	return roleText(v)
+	switch v := v.(type) {
+	case string:
+		return v
+	case jsonvalue.Number:
+		return string(v)
+	case bool:
+		return strings.ToUpper(strconv.FormatBool(v)[:1]) + strconv.FormatBool(v)[1:]
+	case nil:
+		return "None"
+	}
+	return legacyvalue.Text(v)
 }
 
 func containsString(list []string, s string) bool {

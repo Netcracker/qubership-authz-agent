@@ -16,7 +16,6 @@ package regogen
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -480,7 +479,7 @@ func TestRolesOverTheLimitsFailARequestThatASimplifiedPolicyReads(t *testing.T) 
 	if err != nil {
 		t.Fatalf("Generate: %v", err)
 	}
-	many := make([]string, 10000)
+	many := make([]jsonvalue.Value, 10000)
 	for i := range many {
 		many[i] = fmt.Sprintf("r%d", i)
 	}
@@ -488,14 +487,14 @@ func TestRolesOverTheLimitsFailARequestThatASimplifiedPolicyReads(t *testing.T) 
 	long := strings.Repeat("y", 64<<10)
 	// rolesOf returns reader followed by roles of at most 64 KiB each, whose
 	// bytes come to total
-	rolesOf := func(total int) []string {
-		var roles []string
-		if err := json.Unmarshal([]byte(textList("reader", total)), &roles); err != nil {
-			t.Fatalf("Unmarshal: %v", err)
+	rolesOf := func(total int) []jsonvalue.Value {
+		roles, err := jsonvalue.Decode([]byte(textList("reader", total)))
+		if err != nil {
+			t.Fatalf("Decode: %v", err)
 		}
-		return roles
+		return roles.([]jsonvalue.Value)
 	}
-	checkUnused := func(t *testing.T, roles []string) {
+	checkUnused := func(t *testing.T, roles []jsonvalue.Value) {
 		t.Helper()
 		body, err := ReadBody([]byte(`{"operation": "read", "type": "doc", "resource": {"c": "z"}}`))
 		if err != nil {
@@ -509,10 +508,10 @@ func TestRolesOverTheLimitsFailARequestThatASimplifiedPolicyReads(t *testing.T) 
 	}
 	for _, tc := range []struct {
 		name  string
-		roles []string
+		roles []jsonvalue.Value
 	}{
 		{"10000 roles", many},
-		{"a role of 65536 bytes", []string{"reader", long}},
+		{"a role of 65536 bytes", []jsonvalue.Value{"reader", long}},
 		{"roles of 1 MiB in all", rolesOf(1 << 20)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -530,11 +529,11 @@ func TestRolesOverTheLimitsFailARequestThatASimplifiedPolicyReads(t *testing.T) 
 	}
 	for _, tc := range []struct {
 		name  string
-		roles []string
+		roles []jsonvalue.Value
 		want  error
 	}{
 		{"10001 roles", append(slices.Clone(many), "x"), errTooManyElements},
-		{"a role of 65537 bytes", []string{"reader", long + "y"}, errTextTooLong},
+		{"a role of 65537 bytes", []jsonvalue.Value{"reader", long + "y"}, errTextTooLong},
 		{"roles of 1 MiB and 1 byte in all", rolesOf(1<<20 + 1), errTooMuchText},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

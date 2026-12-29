@@ -894,10 +894,14 @@ func (g *gen) simplified(sg *policyir.SimplifiedGroup, label string) (*node, err
 				src: simpSrc("operation == " + lit(op))}})
 		}
 		var roles dnf
-		for _, r := range p.Roles {
+		keys, err := g.roleKeys(p.Roles)
+		if err != nil {
+			return nil, err
+		}
+		for _, k := range keys {
 			g.readsRoles = true
-			roles = append(roles, clause{{cls: clsIndexIn, text: lit(g.fold(r)) + " in input." + memberFoldedRoles,
-				test: &test{kind: "has", ref: memberFoldedRoles, val: g.fold(r)}, src: simpSrc("role " + lit(r))}})
+			roles = append(roles, clause{{cls: clsIndexIn, text: lit(k) + " in input." + memberRoleKeys,
+				test: &test{kind: "has", ref: memberRoleKeys, val: k}, src: simpSrc("role " + lit(k))}})
 		}
 		roles = union(roles)
 		// a simplified policy without a condition grants by its operation and
@@ -911,16 +915,37 @@ func (g *gen) simplified(sg *policyir.SimplifiedGroup, label string) (*node, err
 				return nil, err
 			}
 		}
-		keys := readKey{typ: folded(sg.ResourceType)}
+		reads := readKey{typ: folded(sg.ResourceType)}
 		if op != "ALL" {
-			keys.op = folded(op)
+			reads.op = folded(op)
 		}
-		n.simp = append(n.simp, simpKid{match: m, roles: roles, c: c, keys: keys, pred: predicateID{sg.ID, p.ID, ""}})
+		n.simp = append(n.simp, simpKid{match: m, roles: roles, c: c, keys: reads, pred: predicateID{sg.ID, p.ID, ""}})
 	}
 	if len(n.simp) == 0 && g.fixedOp != nil {
 		return nil, nil
 	}
 	return n, nil
+}
+
+// roleKeys returns the keys of which [Input.RoleKeys] holds one exactly where
+// subject.roles CONTAINS ANY roles holds, the rule target of a simplified
+// policy of roles. They are the keys that a rule of any other set compares.
+func (g *gen) roleKeys(roles []string) ([]string, error) {
+	if len(roles) == 0 {
+		return nil, nil
+	}
+	target := policyir.List{}
+	for _, r := range roles {
+		target.Items = append(target.Items, policyir.String{Value: r})
+	}
+	if len(roles) > 1 {
+		target.Raw = "'" + strings.Join(roles, "','") + "'"
+	}
+	l, err := literalSplit(target, g.splitList)
+	if err != nil {
+		return nil, err
+	}
+	return l.own, nil
 }
 
 // alg returns the algorithm of a node, the profile's absent algorithm when

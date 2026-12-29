@@ -84,7 +84,7 @@ func filterCallsIn(t *testing.T, sets, pips, resourceType, operation string,
 	answers map[string]fixedAnswer, scope *Scope) (FilterAnswer, map[string]int) {
 	t.Helper()
 	fa, hits, _ := filterCallsOf(t, sets, pips, Request{Body: Body{Operation: operation, ResourceType: resourceType},
-		Roles: []string{"R"}, Values: map[string]Resolved{`["subj","id"]`: resolved(t, "VALUE", `"u1"`)}, Scope: scope},
+		Roles: []jsonvalue.Value{"R"}, Values: map[string]Resolved{`["subj","id"]`: resolved(t, "VALUE", `"u1"`)}, Scope: scope},
 		answers)
 	return fa, hits
 }

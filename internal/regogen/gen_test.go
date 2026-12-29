@@ -462,7 +462,7 @@ func TestAnAbsentConditionTakesTheExportsAbsentExpression(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Generate: %v", err)
 			}
-			got := evalModule(t, m, Request{Body: Body{Operation: "read", ResourceType: tc.rtype}, Roles: []string{"reader"}})
+			got := evalModule(t, m, Request{Body: Body{Operation: "read", ResourceType: tc.rtype}, Roles: []jsonvalue.Value{"reader"}})
 			if got != tc.want {
 				t.Errorf("allow(read %s) = %v, want %v", tc.rtype, got, tc.want)
 			}
@@ -1975,7 +1975,7 @@ func TestASimplifiedPolicyOfTheResourceTypeALLGrantsThatTypeAlone(t *testing.T) 
 			want         bool
 		}{{"ALL", true}, {"doc", false}} {
 			t.Run(opt.name+"/"+c.resourceType, func(t *testing.T) {
-				req := Request{Body: Body{Operation: "read", ResourceType: c.resourceType}, Roles: []string{"reader"}}
+				req := Request{Body: Body{Operation: "read", ResourceType: c.resourceType}, Roles: []jsonvalue.Value{"reader"}}
 				if got := evalModule(t, m, req); got != c.want {
 					t.Errorf("read of resource type %q under set target %q: allow = %v, want %v",
 						c.resourceType, target, got, c.want)
@@ -2082,17 +2082,17 @@ func TestASubjectGroupIsAnsweredForEachInputAlone(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Generate: %v", err)
 	}
-	long := []string{"x1", "x2", "x3", "x4", "x5", "x6", "x7", "x8", "x9"}
+	long := []jsonvalue.Value{"x1", "x2", "x3", "x4", "x5", "x6", "x7", "x8", "x9"}
 	cases := []struct {
 		name  string
-		roles []string
+		roles []jsonvalue.Value
 		perms string
 		want  bool
 	}{
 		{"a role in a long list", append(slices.Clone(long), "r6"), `["p1"]`, true},
 		{"the other role in a long list", append(slices.Clone(long), "r7"), `["q"]`, true},
 		{"no role in a long list", append(slices.Clone(long), "x10"), `["p1"]`, false},
-		{"a role in a short list", []string{"r2"}, `["p1"]`, true},
+		{"a role in a short list", []jsonvalue.Value{"r2"}, `["p1"]`, true},
 		{"a role without the permission", append(slices.Clone(long), "r3"), `["q"]`, false},
 	}
 	request := func(i int) Request {
@@ -2571,7 +2571,7 @@ func TestSetsWhoseIDsShareAShortLabelGetTheirFullLabels(t *testing.T) {
 		t.Fatalf("Generate: %v", err)
 	}
 	for _, role := range []string{"PARITY_R1", "PARITY_R2"} {
-		req := Request{Body: Body{Operation: "read", ResourceType: "doc"}, Roles: []string{role}}
+		req := Request{Body: Body{Operation: "read", ResourceType: "doc"}, Roles: []jsonvalue.Value{role}}
 		if !evalModule(t, m, req) {
 			t.Errorf("read of doc with role %s: allow = false, want true", role)
 		}
@@ -3942,7 +3942,7 @@ func TestAFailedConditionDeniesBesideAPermitInEveryForm(t *testing.T) {
 				if err != nil {
 					t.Fatalf("Generate: %v", err)
 				}
-				req := Request{Body: Body{Operation: "read", ResourceType: "doc"}, Roles: []string{tc.roles},
+				req := Request{Body: Body{Operation: "read", ResourceType: "doc"}, Roles: []jsonvalue.Value{tc.roles},
 					Scope: &Scope{Passes: []map[string]Resolved{{domain: resolved(t, "VALUE", `["d"]`)}}},
 					Values: map[string]Resolved{`["subj","g"]`: resolved(t, "ERROR", ""),
 						`["res",".domain"]`: resolved(t, "VALUE", `"`+tc.resourceDomain+`"`)}}
@@ -4141,7 +4141,7 @@ func TestAnIterateInEveryFormOfTheModule(t *testing.T) {
 			{"the same condition false outside the iterate permits", "note", `["q"]`, `"y"`, true},
 		} {
 			t.Run(form.name+"/"+tc.name, func(t *testing.T) {
-				req := Request{Body: Body{Operation: "read", ResourceType: tc.resourceType}, Roles: []string{"r"},
+				req := Request{Body: Body{Operation: "read", ResourceType: tc.resourceType}, Roles: []jsonvalue.Value{"r"},
 					Scope: &Scope{Passes: []map[string]Resolved{{domain: resolved(t, "VALUE", `["d"]`)}}},
 					Values: map[string]Resolved{`["res",".domain"]`: resolved(t, "VALUE", `"d"`),
 						`["subj","roles"]`: resolved(t, "VALUE", tc.roles), `["subj","g"]`: resolved(t, "VALUE", tc.g)}}
@@ -4481,7 +4481,7 @@ func TestEachSourceOfAnUnknownLeavesTheDenialUnknown(t *testing.T) {
 			Request{Body: Body{Operation: "read", ResourceType: "doc"}, Scope: &Scope{Failed: true},
 				Values: map[string]Resolved{`["res",".domain"]`: resolved(t, "VALUE", `"d"`)}}},
 		{"a simplified policy over a failed PIP", tree(simplified),
-			Request{Body: Body{Operation: "read", ResourceType: "doc"}, Roles: []string{"reader"},
+			Request{Body: Body{Operation: "read", ResourceType: "doc"}, Roles: []jsonvalue.Value{"reader"},
 				Values: map[string]Resolved{`["subj","g"]`: resolved(t, "ERROR", "")}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

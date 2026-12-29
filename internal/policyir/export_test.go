@@ -353,75 +353,42 @@ func TestFromRegularIsolatesTheSetOfSimplifiedPoliciesForBlankText(t *testing.T)
 	}
 }
 
-// A simplified policy of resourceType ALL that is not a global policy fails
-// its tenant, and the error names the policy (ADR-0102 R4). The PAP writes
-// the operation into the policy target; the test PAP writes it into the rule
-// target.
-func TestFromRegularRejectsAPolicyOfResourceTypeAllThatIsNotGlobal(t *testing.T) {
+// The type of a set does not decide how it is evaluated: a set with the target
+// true holds policies of any component, operation, condition, and predicate.
+func TestFromRegularReadsASimplifiedSetWithTheTargetTrueAsASetOfAnyOtherType(t *testing.T) {
 	t.Parallel()
 
-	for _, tc := range []struct {
-		name, set, why string
-	}{
+	for _, tc := range []struct{ name, set string }{
 		{"another component", resourceTypeAllSet("C", `[{"combiningAlgorithm": "DENY_UNLESS_PERMIT", "target": "true",
-			"rules": [{"ruleId": "r1", "effect": "ALLOW", "target": "subject.roles CONTAINS ANY 'A'"}]}]`),
-			"its component is not ALL"},
+			"rules": [{"ruleId": "r1", "effect": "ALLOW", "target": "subject.roles CONTAINS ANY 'A'"}]}]`)},
 		{"an operation in the policy target", resourceTypeAllSet("ALL", `[{"combiningAlgorithm": "DENY_UNLESS_PERMIT",
 			"target": "operation == 'READ'",
-			"rules": [{"ruleId": "r1", "effect": "ALLOW", "target": "subject.roles CONTAINS ANY 'A'"}]}]`),
-			"a target of its policy or its rule reads more than the roles"},
+			"rules": [{"ruleId": "r1", "effect": "ALLOW", "target": "subject.roles CONTAINS ANY 'A'"}]}]`)},
 		{"an operation in the rule target", resourceTypeAllSet("ALL", `[{"combiningAlgorithm": "DENY_UNLESS_PERMIT",
 			"target": "subject.roles CONTAINS 'A'",
-			"rules": [{"ruleId": "r1", "effect": "ALLOW", "target": "operation == 'READ'"}]}]`),
-			"a target of its policy or its rule reads more than the roles"},
-		{"a resource attribute in the policy target", resourceTypeAllSet("ALL", `[{"combiningAlgorithm": "DENY_UNLESS_PERMIT",
-			"target": "resource.a == 'y'",
-			"rules": [{"ruleId": "r1", "effect": "ALLOW", "target": "subject.roles CONTAINS ANY 'A'"}]}]`),
-			"a target of its policy or its rule reads more than the roles"},
-		{"a condition", resourceTypeAllSet("ALL", `[{"combiningAlgorithm": "DENY_UNLESS_PERMIT", "target": "true",
-			"rules": [{"ruleId": "r1", "effect": "ALLOW", "target": "subject.roles CONTAINS ANY 'A'",
-			"condition": "resource.a == 'y'"}]}]`), "it has a condition"},
-		{"true or a comparison", globalPolicyWith(`"condition": "true OR resource.a == 'y'"`), "it has a condition"},
+			"rules": [{"ruleId": "r1", "effect": "ALLOW", "target": "operation == 'READ'"}]}]`)},
+		{"a condition", globalPolicyWith(`"condition": "resource.a == 'y'"`)},
+		{"the condition false", globalPolicyWith(`"condition": "false"`)},
+		{"an rsql predicate", globalPolicyWith(`"rsqlPredicate": "a==1"`)},
+		{"a custom predicate", globalPolicyWith(`"customPredicate": {"predicate": "p", "params": {}}`)},
+		{"an m2m target", strings.Replace(globalPolicyWith(`"condition": "resource.a == 'y'"`),
+			"subject.roles CONTAINS ANY 'A'", "subject.isM2M", 1)},
+		{"an absent effect", resourceTypeAllSet("ALL", `[{"combiningAlgorithm": "DENY_UNLESS_PERMIT", "target": "true",
+			"rules": [{"ruleId": "r1", "target": "subject.roles CONTAINS ANY 'A'", "condition": "resource.a == 'y'"}]}]`)},
 		{"a condition beside a policy with a blank target", resourceTypeAllSet("ALL", `[
 			{"policyId": "p0", "combiningAlgorithm": "DENY_UNLESS_PERMIT", "target": " ",
 				"rules": [{"ruleId": "r0", "effect": "DENY", "target": "subject.roles CONTAINS ANY 'A'"}]},
 			{"policyId": "p1", "combiningAlgorithm": "DENY_UNLESS_PERMIT", "target": "true",
 				"rules": [{"ruleId": "r1", "effect": "ALLOW", "target": "subject.roles CONTAINS ANY 'A'",
-				"condition": "resource.a == 'y'"}]}]`), "it has a condition"},
-		{"the condition false", globalPolicyWith(`"condition": "false"`), "it has a condition"},
-		{"true beside a comparison", globalPolicyWith(`"condition": "true AND resource.a == 'y'"`), "it has a condition"},
-		{"a condition that does not parse", globalPolicyWith(`"condition": "resource.a=='y'"`), "it has a condition"},
-		{"a condition with a pattern that does not compile", globalPolicyWith(`"condition": "resource.a MATCH a)|(b"`), "it has a condition"},
-		{"a condition in a set of another shape", strings.Replace(globalPolicyWith(`"condition": "resource.a == 'y'"`),
-			"subject.roles CONTAINS ANY 'A'", "subject.isM2M", 1), "a target of its policy or its rule reads more than the roles"},
-		{"an rsql predicate", resourceTypeAllSet("ALL", `[{"combiningAlgorithm": "DENY_UNLESS_PERMIT", "target": "true",
-			"rules": [{"ruleId": "r1", "effect": "ALLOW", "target": "subject.roles CONTAINS ANY 'A'",
-			"rsqlPredicate": "a==1"}]}]`), "it has a predicate"},
-		{"a custom predicate", resourceTypeAllSet("ALL", `[{"combiningAlgorithm": "DENY_UNLESS_PERMIT", "target": "true",
-			"rules": [{"ruleId": "r1", "effect": "ALLOW", "target": "subject.roles CONTAINS ANY 'A'",
-			"customPredicate": {"predicate": "p", "params": {}}}]}]`), "it has a predicate"},
-		{"another component and another algorithm", resourceTypeAllSet("C", `[{"combiningAlgorithm": "DENY_OVERRIDES",
-			"target": "true", "rules": [{"ruleId": "r1", "effect": "ALLOW", "target": "subject.roles CONTAINS ANY 'A'"}]}]`),
-			"its component is not ALL"},
-		{"no component", strings.Replace(resourceTypeAllSet("ALL", `[{"combiningAlgorithm": "DENY_UNLESS_PERMIT",
-			"target": "true", "rules": [{"ruleId": "r1", "effect": "ALLOW", "target": "subject.roles CONTAINS ANY 'A'"}]}]`),
-			`"component": "ALL",`, "", 1), "its component is not ALL"},
-		{"a policy target that does not parse", resourceTypeAllSet("ALL", `[{"combiningAlgorithm": "DENY_UNLESS_PERMIT",
-			"target": "subject.roles CONTAINS",
-			"rules": [{"ruleId": "r1", "effect": "ALLOW", "target": "subject.roles CONTAINS ANY 'A'"}]}]`),
-			"a target of its policy or its rule reads more than the roles"},
-		{"roles compared with a PIP in the policy target", resourceTypeAllSet("ALL", `[{"combiningAlgorithm": "DENY_UNLESS_PERMIT",
-			"target": "subject.roles CONTAINS subject.x",
-			"rules": [{"ruleId": "r1", "effect": "ALLOW", "target": "subject.roles CONTAINS ANY 'A'"}]}]`),
-			"a target of its policy or its rule reads more than the roles"},
+				"condition": "resource.a == 'y'"}]}]`)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			e := fromRegular(t, `[`+tc.set+`]`, `[]`)
+			other := fromRegular(t, `[`+strings.Replace(tc.set, `"type": "SIMPLIFIED"`, `"type": "DEFAULT"`, 1)+`]`, `[]`)
 
-			want := `policy set 0 "s": simplified policy "r1" has resourceType ALL and is not a global policy: ` + tc.why
-			if err := e.Failed["t"]; err == nil || err.Error() != want {
-				t.Errorf("Failed[t] = %v, want %s", err, want)
+			if got, want := tree(t, e, "t").Dump(), tree(t, other, "t").Dump(); got != want {
+				t.Errorf("dump of the set of type SIMPLIFIED:\n%s\nwant that of the type DEFAULT:\n%s", got, want)
 			}
 		})
 	}
@@ -988,6 +955,8 @@ func TestFromRegularIsolatesTheNodeThatReadsThePermissionScopeWithoutAKey(t *tes
 		{"the condition of a simplified policy", simplifiedSet("t", "R", `[{"combiningAlgorithm": "DENY_UNLESS_PERMIT",
 			"target": "true", "rules": [{"ruleId": "r", "effect": "ALLOW", "target": "subject.roles CONTAINS ANY 'A'",
 			"condition": "subject.permissionScope == 'x'"}]}]`), `policy set 0 "s": isolated: rule "r": ` + why},
+		{"the condition of a simplified policy of resourceType ALL", globalPolicyWith(`"condition": "subject.permissionScope == 'x'"`),
+			`policy set 0 "s": isolated: rule "r1": ` + why},
 		{"an operand with FILTERED", `{"tenantId": "t", "policySetId": "s", "policies": [{"policyId": "p",
 			"rules": [{"ruleId": "r", "effect": "ALLOW", "condition": "resource.a IN subject.permissionScope FILTERED 'READ'"}]}]}`,
 			`policy set 0 "s": policy "p": isolated: rule "r": ` +
@@ -1855,10 +1824,6 @@ func TestFromRegularFailsOnlyTheTenantOfABadElement(t *testing.T) {
 		{"a PIP with no name", `[]`, `[{"tenantId": "bad", "pipType": "TOKEN"}]`, "no name"},
 		{"headers that are a number", `[]`, `[{"tenantId": "bad", "name": "subject.x", "headers": 5}]`,
 			"neither a string, a list, nor an object"},
-		{"a simplified policy of resourceType ALL that is not global", "[" + strings.Replace(resourceTypeAllSet("C",
-			`[{"combiningAlgorithm": "DENY_UNLESS_PERMIT", "target": "true",
-			"rules": [{"ruleId": "r1", "effect": "ALLOW", "target": "subject.roles CONTAINS ANY 'A'"}]}]`),
-			`"tenantId": "t"`, `"tenantId": "bad"`, 1) + "]", `[]`, "is not a global policy"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -2102,10 +2067,6 @@ func TestFromRegularCutsTheIDsAndValuesTheErrorOfATenantQuotes(t *testing.T) {
 		{"an unknown combiningAlgorithm",
 			`[{"policySetId": "s", "tenantId": "t", "combiningAlgorithm": "` + long("A") + `"}]`, `[]`,
 			[]string{`combiningAlgorithm ` + cut("A") + ` unknown`}},
-		{"a simplified policy of resourceType ALL that is not global", "[" + resourceTypeAllSet("C",
-			`[{"combiningAlgorithm": "DENY_UNLESS_PERMIT", "target": "true", "rules": [{"ruleId": "`+long("r")+`",
-			"effect": "ALLOW", "target": "subject.roles CONTAINS ANY 'A'"}]}]`) + "]", `[]`,
-			[]string{`simplified policy ` + cut("r") + ` has resourceType ALL`}},
 		{"an unknown pipType", `[]`,
 			`[{"tenantId": "t", "name": "subject.` + long("x") + `", "pipType": "` + long("T") + `"}]`,
 			[]string{name, `pipType ` + cut("T") + ` unknown`}},

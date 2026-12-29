@@ -28,6 +28,7 @@ import (
 
 	"github.com/open-policy-agent/opa/v1/rego"
 
+	"authz-agent/internal/jsonvalue"
 	"authz-agent/internal/policyir"
 )
 
@@ -48,13 +49,13 @@ func metamorphicSubjects(t *testing.T) []mmSubject {
 	t.Helper()
 	type state struct {
 		st, v string
-		roles []string
+		roles []jsonvalue.Value
 	}
 	var out []mmSubject
 	for _, g := range []state{{"VALUE", `"x"`, nil}, {"VALUE", `"y"`, nil}, {"ERROR", "", nil},
 		{"PIP_NULL", "", nil}} {
 		for _, h := range []state{{"VALUE", `"x"`, nil}, {"ERROR", "", nil}} {
-			for _, ro := range []state{{"VALUE", `["x"]`, []string{"x"}}, {"VALUE", `["z"]`, []string{"z"}}} {
+			for _, ro := range []state{{"VALUE", `["x"]`, []jsonvalue.Value{"x"}}, {"VALUE", `["z"]`, []jsonvalue.Value{"z"}}} {
 				s := mmSubject{
 					name: fmt.Sprintf("g=%s%s h=%s%s roles=%s%s", g.st, g.v, h.st, h.v, ro.st, ro.v),
 					values: map[string]Resolved{
@@ -72,7 +73,7 @@ func metamorphicSubjects(t *testing.T) []mmSubject {
 
 type mmSubject struct {
 	name   string
-	roles  []string
+	roles  []jsonvalue.Value
 	values map[string]Resolved
 }
 

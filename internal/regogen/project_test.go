@@ -860,39 +860,6 @@ func TestAValueTooBigFailsTheSourceThatGaveIt(t *testing.T) {
 	}
 }
 
-// The roles of a request, which a simplified policy reads as strings, are
-// held to the limits of the list that a condition reads them as.
-func TestTheRolesOfARequestAreHeldToTheLimitsOfTheirList(t *testing.T) {
-	role := strings.Repeat("r", recordLimits.text)
-	full := slices.Repeat([]string{role}, recordLimits.total/recordLimits.text)
-	for _, tc := range []struct {
-		name  string
-		roles []string
-		want  overLimit
-	}{
-		{"no role", nil, withinLimits},
-		{"as many roles as the limit", slices.Repeat([]string{"r"}, recordLimits.elements), withinLimits},
-		{"one role over the limit", slices.Repeat([]string{"r"}, recordLimits.elements+1), overElements},
-		{"a role of as many bytes as the limit", []string{role}, withinLimits},
-		{"a role one byte over the limit", []string{role + "r"}, overText},
-		{"as many bytes in all as the limit", full, withinLimits},
-		{"one byte in all over the limit", append(slices.Clone(full), "r"), overTotal},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			list := make([]jsonvalue.Value, len(tc.roles))
-			for i, r := range tc.roles {
-				list[i] = r
-			}
-
-			got, asList := overRoleLimits(tc.roles), overLimits(list, recordLimits)
-
-			if got != tc.want || asList != tc.want {
-				t.Errorf("overRoleLimits = %v, overLimits of the list = %v, want both %v", got, asList, tc.want)
-			}
-		})
-	}
-}
-
 // A pass of the permission scope that lacks a value an iterate reads, or
 // holds one in a state outside its domain, fails the projection, also where
 // the other value of the pass is read.

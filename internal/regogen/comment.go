@@ -414,11 +414,11 @@ const legend = `# Generated from the policies of one tenant; the comments name t
 # A class is string, scalar (a number or a boolean), list, pip_list (the
 # list of a PIP with several values, two or more that differ),
 # list_with_null, nested_list (a list with a list or an object element),
-# object, or null. input.folded_roles holds the folded roles,
-# input.subject_groups the subject groups the request is in, input.m2m
-# whether the subject is machine-to-machine, input.scope_passes the passes of
-# an iterate over the permission scope, and input.scope_failed whether
-# reading the scope failed.
+# object, or null. input.role_keys holds the keys of the roles, as
+# element_keys holds those of a list, input.subject_groups the subject groups
+# the request is in, input.m2m whether the subject is machine-to-machine,
+# input.scope_passes the passes of an iterate over the permission scope, and
+# input.scope_failed whether reading the scope failed.
 #
 # A comment above rail_t_<hash> or rail_f_<hash> names the condition; a
 # comment above each clause of and_<hash> names the nodes it came from and the

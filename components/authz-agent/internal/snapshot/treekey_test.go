@@ -88,11 +88,7 @@ func TestAReloadFromAbsentToEmptyRequestAttributesCallsAsAFreshLoad(t *testing.T
 // neither counted again nor warned of again, and keeps its time, while its
 // reason names the element where the export now has it.
 func TestAnUnchangedExportRefusalIsNotCountedAgain(t *testing.T) {
-	notGlobal := `{"type": "SIMPLIFIED", "tenantId": "a", "component": "C", "status": "ACTIVE",
-		"combiningAlgorithm": "DENY_UNLESS_PERMIT", "policySetId": "s-all", "target": "true",
-		"policies": [{"combiningAlgorithm": "DENY_UNLESS_PERMIT", "target": "true", "tenantId": "a",
-			"rules": [{"ruleId": "r-all", "effect": "ALLOW", "target": "subject.roles CONTAINS ANY 'A'",
-				"tenantId": "a"}]}]}`
+	unknownEffect := strings.Replace(set("a", "true"), `"effect": "ALLOW"`, `"effect": "PERMIT"`, 1)
 	w := &warnings{}
 	r := New(Config{}, tab(t), w)
 	loadSets := func(sets ...string) LoadSummary {
@@ -104,7 +100,7 @@ func TestAnUnchangedExportRefusalIsNotCountedAgain(t *testing.T) {
 		}
 		return sum
 	}
-	if sum := loadSets(notGlobal, set("c", "true")); sum.Rejected != 1 {
+	if sum := loadSets(unknownEffect, set("c", "true")); sum.Rejected != 1 {
 		t.Fatalf("summary of the first load = %+v, want tenant a refused", sum)
 	}
 	before, _ := tenantHealth(r, "a")
@@ -116,8 +112,8 @@ func TestAnUnchangedExportRefusalIsNotCountedAgain(t *testing.T) {
 		name, at string
 		sets     []string
 	}{
-		{"a load that changes only tenant c", "policy set 0", []string{notGlobal, set("c", "false")}},
-		{"a load that inserts a set of tenant d first", "policy set 1", []string{set("d", "true"), notGlobal, set("c", "false")}},
+		{"a load that changes only tenant c", "policy set 0", []string{unknownEffect, set("c", "false")}},
+		{"a load that inserts a set of tenant d first", "policy set 1", []string{set("d", "true"), unknownEffect, set("c", "false")}},
 	} {
 		w.lines = nil
 		sum := loadSets(step.sets...)
@@ -127,7 +123,7 @@ func TestAnUnchangedExportRefusalIsNotCountedAgain(t *testing.T) {
 			t.Errorf("after %s: summary %+v, warnings %q; want no refusal counted and no warning", step.name, sum, w.lines)
 		}
 		if after.Rejected == nil || after.Rejected.At != before.Rejected.At || after.Rejected.Stage != "export" ||
-			!strings.HasPrefix(after.Rejected.Reason, step.at+` "s-all": `) {
+			!strings.HasPrefix(after.Rejected.Reason, step.at+` "s-a": `) {
 			t.Errorf("refusal of a after %s = %+v, want the time %s and a reason that opens with %s",
 				step.name, after.Rejected, before.Rejected.At, step.at)
 		}

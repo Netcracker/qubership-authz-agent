@@ -471,10 +471,9 @@ agent evaluates, each of these rejects the candidate. A field with a JSON value 
 `effect`, rejects it in any node. The exception is
 [the depth of policy sets](#the-depth-of-policy-sets), which counts the sets inside such a node too.
 
-A set of simplified policies for `resourceType: ALL` may hold only global policies: `component` and `operation` are
-`ALL`, and a policy has no predicate and no condition other than `true`. Any other policy in it rejects the candidate of
-the tenant with the reason `simplified policy "r1" has resourceType ALL and is not a global policy: it has a condition`,
-or another part of the global form in place of the condition. An isolated set does not reject the candidate.
+The `type` `SIMPLIFIED` has no other effect on a decision: a set is evaluated by its targets, conditions, and
+algorithms. A set of the `type` `SIMPLIFIED` with the target `true` applies to every resource type, and its policies may
+name an operation, a condition, and predicates.
 
 A warning of the tree and a form of a rejected candidate in `/health` name the node by its path from the top-level set
 down, as in `set "a" > set "b" > set "c" > set "d" > policy "p" > rule "r"`. A form of a comparison the agent cannot

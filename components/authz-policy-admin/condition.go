@@ -260,8 +260,7 @@ func readExport(sets []v3PolicySet) (*policyir.Export, error) {
 // condition already and wrote no set, policy, or rule of the export. For a
 // condition that does not parse, it returns the parser's reason without the
 // condition. For a probe export the agent leaves out, it drops the element,
-// the isolation, and the rule id [toV3PolicySets] made up, and calls the
-// policy "the policy".
+// the isolation, and the rule id [toV3PolicySets] made up.
 func agentReason(err error) string {
 	if e, ok := errors.AsType[*policyir.SyntaxError](err); ok {
 		return e.Reason
@@ -271,9 +270,6 @@ func agentReason(err error) string {
 		reason = e.Element.Reason
 	}
 	reason = strings.TrimPrefix(reason, "isolated: ")
-	if rest, ok := strings.CutPrefix(reason, "simplified policy "+policyir.Quote(ruleID(0, 0)).String()+" "); ok {
-		return "the policy " + rest
-	}
 	return strings.TrimPrefix(reason, "rule "+policyir.Quote(ruleID(0, 0)).String()+": ")
 }
 

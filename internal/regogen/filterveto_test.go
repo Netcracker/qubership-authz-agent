@@ -19,6 +19,7 @@ import (
 	"strings"
 	"testing"
 
+	"authz-agent/internal/jsonvalue"
 	"authz-agent/internal/policyir"
 	"authz-agent/internal/regogen/spectables"
 )
@@ -42,7 +43,7 @@ func filterOfRead(t *testing.T, sets string, values map[string]Resolved) FilterA
 	if err != nil {
 		t.Fatalf("GenerateFilter: %v", err)
 	}
-	req := Request{Body: Body{Operation: "read", ResourceType: "doc"}, Values: values, Roles: []string{"R"}}
+	req := Request{Body: Body{Operation: "read", ResourceType: "doc"}, Values: values, Roles: []jsonvalue.Value{"R"}}
 	return evalFilter(t, m, prepareFilter(t, m), req)
 }
 

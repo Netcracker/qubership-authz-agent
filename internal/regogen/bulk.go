@@ -43,7 +43,7 @@ import (
 type Bulk struct {
 	in *Input
 	// fields holds the maps of [fieldMaps] over the shared records, and top
-	// the members folded_roles, m2m, subject_groups, scope_passes, and
+	// the members role_keys, m2m, subject_groups, scope_passes, and
 	// scope_failed of the input.
 	fields map[string]*ast.Term
 	top    [][2]*ast.Term
@@ -709,9 +709,9 @@ func (item *PreparedItem) Input() (*Input, error) {
 	refs, v := item.module.Refs, item.view
 	b := item.bulk.forItem(refs)
 	in := &Input{
-		module:      item.module,
-		Records:     map[string]Record{},
-		FoldedRoles: b.in.FoldedRoles, M2M: b.in.M2M, SubjectGroups: b.in.SubjectGroups,
+		module:   item.module,
+		Records:  map[string]Record{},
+		RoleKeys: b.in.RoleKeys, M2M: b.in.M2M, SubjectGroups: b.in.SubjectGroups,
 		Passes: b.in.Passes, ScopeFailed: b.in.ScopeFailed,
 		failed: slices.Clip(b.in.failed), refused: b.in.refused,
 		refs: refs, bulk: b, view: v,

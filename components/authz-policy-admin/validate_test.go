@@ -15,7 +15,6 @@
 package main
 
 import (
-	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -523,16 +522,6 @@ func TestAFileWithAPIPFieldTheAgentRefusesIsSkippedAtARestart(t *testing.T) {
 	decode(t, do(t, newTestServer(t, dir), http.MethodGet, "/access/v3/config/pips", "", http.StatusOK).Bytes(), &exp)
 	if len(exp.PIPs) != 0 {
 		t.Errorf("the export holds %+v, want nothing from a file with timeoutSeconds", exp.PIPs)
-	}
-}
-
-// The agent's refusal of a policy of resourceType ALL reaches the uploader
-// without the rule id the stub gives the policy in the export.
-func TestAgentReasonDropsTheRuleIDOfAGlobalPolicy(t *testing.T) {
-	err := errors.New(`isolated: simplified policy "rule-0-0" has resourceType ALL and is not a global policy: it has a condition`)
-	const want = "the policy has resourceType ALL and is not a global policy: it has a condition"
-	if got := agentReason(err); got != want {
-		t.Errorf("agentReason(%q) = %q, want %q", err, got, want)
 	}
 }
 

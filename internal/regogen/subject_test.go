@@ -323,14 +323,6 @@ func TestSubjectOfReadsIsM2M(t *testing.T) {
 	}
 }
 
-func TestSubjectOfReadsTheTextOfEachRole(t *testing.T) {
-	s := SubjectOf(claimsOf(t,
-		`{"realm_access": {"roles": ["a", 5, 1.5, true, false]}}`), false, DefaultSubjectRules)
-	if want := []string{"a", "5", "1.5", "True", "False"}; !slices.Equal(s.Roles, want) {
-		t.Errorf("SubjectOf().Roles = %q, want %q", s.Roles, want)
-	}
-}
-
 // A null, a list, or an object, which no role the agent reads can be, keeps
 // its Java text for the entitlements, whose resourceType may be any of them.
 func TestTheTextOfAValueThatIsNoRole(t *testing.T) {
@@ -344,8 +336,8 @@ func TestTheTextOfAValueThatIsNoRole(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := roleText(v); got != tc.want {
-			t.Errorf("roleText(%s) = %q, want %q", tc.value, got, tc.want)
+		if got := pyStr(v); got != tc.want {
+			t.Errorf("pyStr(%s) = %q, want %q", tc.value, got, tc.want)
 		}
 	}
 }
