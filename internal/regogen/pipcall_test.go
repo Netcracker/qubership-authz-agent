@@ -295,10 +295,11 @@ func TestPIPFunction_SendsTheRequestOfTheDeclaration(t *testing.T) {
 			name: "placeholders in requestAttributes",
 			decl: `{"name": "subject.g", "pipType": "GENERAL", "url": "http://g", "requestAttributes":
 				{"id": "${subject.id}", "n": {"r": "${resource.a}"}, "in_text": "x ${subject.id}",
-				 "list": ["${subject.id}"], "rt": "${resourceType}", "other": "${request.id}"}}`,
+				 "resource_in_text": "id-${resource.a}", "two": "${resource.a}${resource.a}", "list": ["${subject.id}"], "rt": "${resourceType}", "other": "${request.id}"}}`,
 			want: `{"method": "POST", "url": "http://g", "headers": {"Tenant": "t1"}, "raise_error": false,
 				"pip": "subject.g", "body": {"requestAttributes": {"id": "u1", "n": {"r": "r1"},
-				"in_text": "x ${subject.id}", "list": ["${subject.id}"], "rt": "${resourceType}",
+				"in_text": "x ${subject.id}", "resource_in_text": "id-${resource.a}",
+				"two": "${resource.a}${resource.a}", "list": ["${subject.id}"], "rt": "${resourceType}",
 				"other": "${request.id}"}}}`,
 		},
 		{
