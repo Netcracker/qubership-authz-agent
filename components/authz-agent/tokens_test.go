@@ -41,6 +41,7 @@ import (
 	"authz-agent/components/authz-agent/internal/snapshot"
 	"authz-agent/internal/regogen"
 	"authz-agent/internal/token/keys"
+	"authz-agent/internal/token/namespaces"
 	"authz-agent/internal/token/tokentest"
 	"authz-agent/internal/token/verify"
 )
@@ -317,6 +318,66 @@ func TestTokenCheck_AdmitsAKubernetesTokenOfItsOwnNamespaceAlone(t *testing.T) {
 	}
 }
 
+func TestTokenCheck_FollowsTheNamespacesOfTheTopologyFile(t *testing.T) {
+	issuer := tokentest.NewIssuer()
+	defer issuer.Close()
+	check, err := newTokenCheck(providerDir(t, identityProvider(issuer)), "own", quiet{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	topology := writeFile(t, "data", `{}`)
+	check.namespaces = namespaces.New(namespaces.Options{TopologyFile: topology, Namespace: "own", RefreshInterval: 5 * time.Millisecond})
+	if err := os.WriteFile(topology, []byte(`{"composite": {"baseline": {"origin": "own", "peer": "own-peer"}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	check.run(ctx)
+
+	for deadline := time.Now().Add(5 * time.Second); !check.namespaces.Allows("own-peer"); time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("5 seconds after run, the namespace own-peer that the topology file names is still not allowed")
+		}
+	}
+}
+
+// logLines receives each line of a log. A line that finds it full is dropped.
+type logLines chan string
+
+func (l logLines) Infof(format string, args ...any) { l.Warnf(format, args...) }
+func (l logLines) Warnf(format string, args ...any) {
+	select {
+	case l <- fmt.Sprintf(format, args...):
+	default:
+	}
+}
+
+// No topology file is mounted on the host of the test, and nothing serves the
+// keys of the provider, so the namespaces and the keys each log a warning.
+func TestTokenCheck_LogsToTheLoggerOfTheAgent(t *testing.T) {
+	log := make(logLines, 10)
+	check, err := newTokenCheck(providerDir(t, `"kubernetes": {"type": "single", "issuer": "https://api",
+		"jwksUri": "https://127.0.0.1:1/jwks"}`), "own", log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	check.run(ctx)
+
+	missing := []string{"topology file " + namespaces.DefaultTopologyFile + ": ", "trusted providers: "}
+	timeout := time.After(5 * time.Second)
+	for len(missing) != 0 {
+		select {
+		case line := <-log:
+			missing = slices.DeleteFunc(missing, func(start string) bool { return strings.HasPrefix(line, start) })
+		case <-timeout:
+			t.Fatalf("5 seconds after run, the log has no line that starts with %q", missing)
+		}
+	}
+}
+
 // The agent runs in a child process, as main starts it, with an issuer that
 // serves its key and a policy source that serves one policy set of the default
 // tenant.
@@ -342,7 +403,7 @@ func TestStart_DecidesARequestWithATokenOfItsProvider(t *testing.T) {
 	defer policySource.Close()
 	credentials := clientCredentials(t)
 	credentials["AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL"] = idp.URL
-	public, internal := startAgent(t, append(environ(credentials), "TEST_PROVIDERS_DIR="+providerDir(t, identityProvider(issuer)),
+	public, internal, _ := startAgent(t, append(environ(credentials), "TEST_PROVIDERS_DIR="+providerDir(t, identityProvider(issuer)),
 		"AUTHZ_PAP_CLIENT_SOURCE_URL="+policySource.URL))
 	if got, want := waitForBody(t, "http://"+internal+"/ready"), `{"status":"ready"}`; got != want {
 		t.Errorf("GET /ready = %s, want %s", got, want)
@@ -376,7 +437,7 @@ func TestStart_AnswersNotReadyWhileADependencyIsUnreachable(t *testing.T) {
 			`default tenant \"acme\" not resolved via tenant-manager yet`},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			_, internal := startAgent(t, append(environ(clientCredentials(t)), c.env...))
+			_, internal, _ := startAgent(t, append(environ(clientCredentials(t)), c.env...))
 			var resp *http.Response
 			for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(20 * time.Millisecond) {
 				var err error
@@ -399,11 +460,26 @@ func TestStart_AnswersNotReadyWhileADependencyIsUnreachable(t *testing.T) {
 	}
 }
 
+func TestStart_LogsWhyARequestIsRefused(t *testing.T) {
+	runAsAgent()
+	public, internal, stop := startAgent(t, append(environ(clientCredentials(t)), "LOG_LEVEL=debug"))
+	waitForBody(t, "http://"+internal+"/health")
+	if status, body := postCheck(t, public, "not-a-token"); status != http.StatusUnauthorized {
+		t.Fatalf("the check with a malformed token is answered %d %s, want 401", status, body)
+	}
+
+	want := "request refused path=/access/v1/check/resource status=401 header=Authorization reason=" + string(verify.CodeFormatInvalid)
+	if output := stop(); !strings.Contains(output, want) {
+		t.Errorf("the output of the agent at the log level debug lacks %q", want)
+	}
+}
+
 // startAgent starts the agent in a child process that runs this test again, up
 // to its call of [runAsAgent], with the settings of [childOf] and then env,
-// until the test ends. It returns the addresses of the two surfaces, which may
-// not listen yet.
-func startAgent(t *testing.T, env []string) (public, internal string) {
+// until stop or the end of the test. It returns the addresses of the two
+// surfaces, which may not listen yet. stop ends the agent and returns what it
+// wrote.
+func startAgent(t *testing.T, env []string) (public, internal string, stop func() string) {
 	t.Helper()
 	public, internal = freeAddress(t), freeAddress(t)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -416,14 +492,17 @@ func startAgent(t *testing.T, env []string) (public, internal string) {
 		cancel()
 		t.Fatal(err)
 	}
-	t.Cleanup(func() {
+	stop = sync.OnceValue(func() string {
 		cancel()
 		_ = agent.Wait()
-		if t.Failed() {
-			t.Logf("the output of the agent:\n%s", &out)
+		return out.String()
+	})
+	t.Cleanup(func() {
+		if output := stop(); t.Failed() {
+			t.Logf("the output of the agent:\n%s", output)
 		}
 	})
-	return public, internal
+	return public, internal, stop
 }
 
 // postCheck asks the agent at address whether the caller with token may read an

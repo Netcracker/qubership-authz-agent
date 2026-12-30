@@ -923,6 +923,8 @@ func TestDecide_TheValueLimitNamesTheOriginalBulkItem(t *testing.T) {
 		app := newPublicAppOver(t, parityTokens, Options{Snapshots: registry(t, `{"policySets":[`+tenantSet("a", op+" == 'x'")+`]}`), DefaultTenant: func() string { return "a" }})
 		for _, tc := range []struct{ path, body, index string }{
 			{"v1/check/resource/bulk", `[{"type":"doc","operation":"read","resource":{"b":` + value + `}}]`, "0"},
+			{"v1/check/resource/bulk/operations", `[{"type":"doc","operations":["read"],"resource":{"b":` + value + `}}]`, "0"},
+			{"v2/check/resource/bulk/operations", `{"type":"doc","entries":[{"operations":["read"],"resource":{"b":` + value + `}}]}`, "0"},
 			{"v1/check/resource/bulk/operations", `[{"type":"doc","operations":["read","write"]},{"type":"doc","operations":["read"],"resource":{"b":` + value + `}}]`, "1"},
 			{"v2/check/resource/bulk/operations", `{"type":"doc","entries":[{"operations":["read","write"]},{"operations":["read"],"resource":{"b":` + value + `}}]}`, "1"},
 		} {

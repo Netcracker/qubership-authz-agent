@@ -571,6 +571,23 @@ func TestPublic_OnlyANonEmptyUserIDRefusesARequest(t *testing.T) {
 	}
 }
 
+func TestPublic_AFaultOfTheRequestIsReportedBeforeItsUserID(t *testing.T) {
+	app := newPublicApp(t)
+	for _, tc := range []struct{ name, path, body, want string }{
+		{"a truncated body", "/access/v1/check/resource?userId=u2", `{"type":`, `{"message":"The request body cannot be read`},
+		{"a bulk item without operations", "/access/v1/check/resource/bulk/operations?userId=u2",
+			`[{"id":"a","type":"ORDER","operations":[]}]`, `{"message":"The request 'operations' cannot be empty"}`},
+		{"a filter without a resourceType", "/access/v1/check/filter?userId=u2", "", resourceTypeMissing},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			code, body, _ := callUndeclared(t, app, http.MethodPost, tc.path, tc.body, admin)
+			if code != http.StatusBadRequest || !strings.HasPrefix(body, tc.want) {
+				t.Errorf("POST %s %s = %d %s, want 400 and a body that starts with %s", tc.path, tc.body, code, body, tc.want)
+			}
+		})
+	}
+}
+
 // The routes come from the registration, so a new check route fails here until
 // it has a request in wellFormed.
 func TestPublic_AMalformedRequestIsRefusedRightAfterTheTokenInAuthorization(t *testing.T) {
