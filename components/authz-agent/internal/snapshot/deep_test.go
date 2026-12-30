@@ -234,7 +234,7 @@ var deepTexts = []deepText{
 		},
 		pipAnswer: func(int) string { return `{"a": [{"t": [{"p": 1}], "s": "x"}]}` },
 		ask:       decideDoc,
-		want:      "[{Allowed:false Reason:no policy of the tenant allows the operation on the resource}]",
+		want:      "[{Allowed:true Reason:}]",
 	},
 	{
 		name:  "pip.jsonPath, a regular expression in a filter",
@@ -245,7 +245,7 @@ var deepTexts = []deepText{
 		},
 		pipAnswer: func(int) string { return `{"a": [{"s": "x"}]}` },
 		ask:       decideDoc,
-		want:      "[{Allowed:false Reason:no policy of the tenant allows the operation on the resource}]",
+		want:      "[{Allowed:true Reason:}]",
 	},
 	{
 		name:  "a value of the PIPs document under a key the export ignores",

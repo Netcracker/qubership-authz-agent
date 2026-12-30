@@ -1136,6 +1136,9 @@ func answerRecord(bctx rego.BuiltinContext, fn string, q, resp, id *ast.Term,
 		if err != nil {
 			return rec, err
 		}
+		if v.refusedBy.kind == refusedWork {
+			refused(refusal{regobuiltins.RefusedTooBigValue, refusedSelection})
+		}
 		if cannotFitRecord(bctx.Context, r, v) {
 			refused(refusal{reason: regobuiltins.RefusedTooBigRecord})
 			failed()
@@ -1180,40 +1183,50 @@ func pipResolve(bctx rego.BuiltinContext, resp *ast.Term, jp string) (Resolved, 
 // readPIPResponse keeps at most stop distinct elements for a record, as
 // [readPIPValue] does.
 func readPIPResponse(bctx rego.BuiltinContext, resp *ast.Term, path *jsonpath.Path, stop int) (Resolved, error) {
-	v, st, err := selectPIPValue(bctx, resp, path)
-	if err != nil || st != "" {
-		return Resolved{State: st}, err
+	v, err := selectPIPValue(bctx, resp, path)
+	if err != nil || v.Value == nil {
+		return v, err
 	}
-	return readPIPValue(v, stop), nil
+	return readPIPValue(v.Value, stop), nil
 }
 
-// selectPIPValue returns the value of the answer resp that path selects, the
-// whole body for a nil path. An answer without a value has its state in place
-// of the value: ERROR for a failed call and PIP_NULL otherwise.
-func selectPIPValue(bctx rego.BuiltinContext, resp *ast.Term, path *jsonpath.Path) (jsonvalue.Value, spectables.State, error) {
+// selectPIPValue returns in state VALUE what path selects from the answer
+// resp, the whole body for a nil path, as [readPIPValue] takes it: a path that
+// can select several places gives the list of what it selected, as a path to a
+// list in the body does. An answer without a value has no Value either: its
+// state is ERROR for a failed call and for a selection that stopped at the work
+// limit, and PIP_NULL otherwise, also where the path selects nothing.
+func selectPIPValue(bctx rego.BuiltinContext, resp *ast.Term, path *jsonpath.Path) (Resolved, error) {
 	ans, err := regobuiltins.ReadAnswer(bctx, resp)
 	if err != nil {
-		return nil, "", fmt.Errorf("nc.pip.record: %w", err)
+		return Resolved{}, fmt.Errorf("nc.pip.record: %w", err)
 	}
 	if ans.Failed {
-		return nil, spectables.StateError, nil
+		return Resolved{State: spectables.StateError}, nil
 	}
-	if ans.Body == nil {
-		return nil, spectables.StatePIPNull, nil
-	}
-	if path != nil {
-		sel := path.Select(ans.Body)
-		if sel.Kind != jsonpath.KindOne || sel.Value == nil {
-			return nil, spectables.StatePIPNull, nil
+	v := ans.Body
+	if path == nil {
+		switch v.(type) {
+		case *jsonvalue.Object, string:
+			// an object or a string as the whole body reads as a null body
+			v = nil
 		}
-		return sel.Value, "", nil
+	} else if v != nil {
+		sel := path.Select(v)
+		l, _ := sel.Value.([]jsonvalue.Value)
+		switch {
+		case sel.Kind == jsonpath.KindTooLarge:
+			return Resolved{State: spectables.StateError, refusedBy: readRefusal{kind: refusedWork}}, nil
+		case sel.Kind == jsonpath.KindOne, sel.Kind == jsonpath.KindMany && len(l) > 0:
+			v = sel.Value
+		default:
+			v = nil
+		}
 	}
-	switch ans.Body.(type) {
-	case *jsonvalue.Object, string:
-		// an object or a string as the whole body reads as a null body
-		return nil, spectables.StatePIPNull, nil
+	if v == nil {
+		return Resolved{State: spectables.StatePIPNull}, nil
 	}
-	return ans.Body, "", nil
+	return Resolved{State: spectables.StateValue, Value: v}, nil
 }
 
 // readPIPValue reads v, the value that the answer of a PIP or a claim gives an

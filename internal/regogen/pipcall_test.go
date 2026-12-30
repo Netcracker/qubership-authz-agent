@@ -1336,13 +1336,28 @@ func TestAPIPSendsAResourceThatIsAList(t *testing.T) {
 			"body": {"requestAttributes": {"r": ["r1", "r2"]}}}`}})
 }
 
-// A jsonPath that can select several places of the body, such as $.a[*], gives
-// no value, as one that selects nothing does.
-func TestPIPFunction_ReadsAJSONPathOfSeveralPlacesAsNull(t *testing.T) {
-	checkPIPCases(t, `{"name": "subject.g", "pipType": "GENERAL", "url": "http://g", "type": "JSON",
-		"jsonPath": "$.a[*]"}`, Request{Values: map[string]Resolved{}}, []pipCase{{name: "several places",
-		response: `{"status_code": 200, "raw_body": "{\"a\": [\"acc-7\", \"acc-8\"]}", "body": {"a": ["acc-7", "acc-8"]}}`,
-		state:    "PIP_NULL"}})
+func TestPIPFunction_ReadsWhatAJSONPathOfSeveralPlacesSelectsAsAList(t *testing.T) {
+	for _, tc := range []struct{ name, jsonPath, body, state, allow string }{
+		{"members of several rows", "$.a[*].id", `{"a": [{"id": "acc-7"}, {"id": "acc-8"}]}`, "VALUE", "false"},
+		{"one value repeated", "$.a[*].id", `{"a": [{"id": "acc-7"}, {"id": "acc-7"}]}`, "VALUE", "true"},
+		{"one value", "$.a[*].id", `{"a": [{"id": "acc-7"}]}`, "VALUE", "true"},
+		{"one value and rows without the member", "$.a[*].id", `{"a": [{}, {"id": "acc-7"}]}`, "VALUE", "true"},
+		{"one number", "$.a[*].id", `{"a": [{"id": 5}]}`, "SINGLE_ODD", "false"},
+		{"one object", "$.a[*]", `{"a": [{"id": "acc-7"}]}`, "SINGLE_ODD", "false"},
+		{"one null", "$.a[*].id", `{"a": [{"id": null}]}`, "SINGLE_ODD", "false"},
+		{"one list", "$.a[*]", `{"a": [["acc-7"]]}`, "SINGLE_ODD", "false"},
+		{"any depth", "$..id", `{"a": {"id": "acc-7"}, "b": [{"id": "acc-7"}]}`, "VALUE", "true"},
+		{"a filter", "$.a[?(@.on == true)].id", `{"a": [{"id": "acc-7", "on": true}, {"id": "x", "on": false}]}`, "VALUE", "true"},
+		{"a slice", "$.a[0:2]", `{"a": ["acc-7", "acc-7", "x"]}`, "VALUE", "true"},
+		{"a union", "$.a[0,2]", `{"a": ["acc-7", "x", "acc-7"]}`, "VALUE", "true"},
+		{"no row", "$.a[*].id", `{"a": []}`, "PIP_NULL", "false"},
+		{"no row with the member", "$.a[*].id", `{"a": [{}]}`, "PIP_NULL", "false"},
+	} {
+		checkPIPCases(t, fmt.Sprintf(`{"name": "subject.g", "pipType": "GENERAL", "url": "http://g", "type": "JSON",
+			"jsonPath": %q}`, tc.jsonPath), Request{Values: map[string]Resolved{}}, []pipCase{{name: tc.name,
+			response: fmt.Sprintf(`{"status_code": 200, "raw_body": %q, "body": %s}`, tc.body, tc.body),
+			state:    tc.state, allow: tc.allow}})
+	}
 }
 
 // Without a base url, the call that appends the subject to it is not made, and

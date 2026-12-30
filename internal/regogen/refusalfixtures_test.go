@@ -186,6 +186,9 @@ func TestEveryLimitAndReadPlaceHasACase(t *testing.T) {
 		// (TestACallWithAPlaceholderTheAgentCannotFillIsNotMade of the snapshot package)
 		"(authz-agent/internal/regogen.sourceFit).resolved",
 		"authz-agent/internal/regogen.newLocalSource",
+		// the answer of a call, which no requestAttributes read
+		// (TestAnAnswerWhoseSelectionStopsAtTheWorkLimitFailsItsPIP)
+		"authz-agent/internal/regogen.selectPIPValue",
 		"authz-agent/internal/regogen.selectedToken",
 		"authz-agent/internal/regogen.selection",
 	}

@@ -73,7 +73,8 @@ const (
 	// time.
 	RefusedIndex = "index"
 	// RefusedTooBigValue is a value over a limit on its elements, on the
-	// length of each of its texts, or on its texts together.
+	// length of each of its texts, or on its texts together, or an answer in
+	// which the selection of a jsonPath stopped at its work limit.
 	RefusedTooBigValue = "too_big_value"
 )
 

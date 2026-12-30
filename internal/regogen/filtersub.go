@@ -481,14 +481,18 @@ func (s *substituter) callGeneral(decl *policyir.PIP, expr string) (sourceValue,
 	if plan.replyErr != nil {
 		return sourceValue{}, errDenyAll
 	}
-	selected, st, err := selectPIPValue(rego.BuiltinContext{Context: s.ctx}, resp, plan.reply)
+	selected, err := selectPIPValue(rego.BuiltinContext{Context: s.ctx}, resp, plan.reply)
 	if err != nil {
 		return sourceValue{}, errDenyAll
 	}
-	if st != "" {
-		return filterForm(noValue(nvRemote, st, inFilter), expr)
+	if selected.refusedBy.kind == refusedWork {
+		refusal{regobuiltins.RefusedTooBigValue, refusedSelection}.note(s.ctx, decl.Name)
+		noteFailedCall(s.ctx, q)
 	}
-	switch selected.(type) {
+	if selected.Value == nil {
+		return filterForm(noValue(nvRemote, selected.State, inFilter), expr)
+	}
+	switch selected.Value.(type) {
 	case bool, jsonvalue.Number:
 		if decl.JSONPath == "" && decl.ReturnType != "JSON" {
 			// a number or a boolean as the whole body of a declaration
@@ -497,7 +501,7 @@ func (s *substituter) callGeneral(decl *policyir.PIP, expr string) (sourceValue,
 			return sourceValue{kind: valKeep, text: expr}, nil
 		}
 	}
-	r := readPIPValue(selected, 0)
+	r := readPIPValue(selected.Value, 0)
 	if f := noValue(nvRemote, r.State, inFilter); f != formValue {
 		return filterForm(f, expr)
 	}

@@ -813,6 +813,12 @@ var refusedValue = map[overLimit]string{
 	overTotal:    aSourceValue + limitWords[overTotal] + refusedValueEnd,
 }
 
+// refusedSelection is the warning of an answer in which the jsonPath of the PIP
+// stopped at its work limit, after the name of the source.
+const refusedSelection = "its jsonPath selection stopped at the work limit, so the source fails for this decision " +
+	"request; the limit keeps the time of a selection linear in the size of the answer, so select a member of the " +
+	"nested values, as $..children[*].id does, instead of the values that hold each other, as $..children does"
+
 // refusedValueEnd ends each warning of refusedValue.
 const refusedValueEnd = ", so the source fails for this decision request; the limit bounds the memory that " +
 	"comparing a value takes, so "

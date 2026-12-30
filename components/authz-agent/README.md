@@ -361,7 +361,8 @@ read and then refused, though the call that brought it counts `ok`. The reasons 
 would take what the decision request keeps past its limit, see [Limits](#limits)), `index` (a list too big to look up,
 see [The limit on looking up spellings of one number](#the-limit-on-looking-up-spellings-of-one-number)), and
 `too_big_value` (too many elements or too many bytes in strings, member keys and numbers, individually or in total, see
-[The limits on the size of a value](#the-limits-on-the-size-of-a-value)). A refusal fails the source for the decision
+[The limits on the size of a value](#the-limits-on-the-size-of-a-value), or an answer in which the `jsonPath` of the PIP
+stopped at its work limit, see [Limits](#limits)). A refusal fails the source for the decision
 request, except that `index` fails a source other than the permission scope only for the decisions that need the lookup
 in this list, which a list on the left of `IS SUBSET` or `IS NOT SUBSET` can need
 ([the table](#the-limit-on-looking-up-spellings-of-one-number) says when); the other items of a bulk request read the
@@ -839,7 +840,7 @@ body of a response bounds one answer, and the memory of one request bounds how m
 | Limit | Value | Over the limit | Constant |
 | --- | --- | --- | --- |
 | Steps of looking a value up among the elements of a list on the left of `IS SUBSET` or `IS NOT SUBSET` whose right side can change while the list stays the same | 16 | 400 for a value the request carries; the source fails for a value a source gives, counted under `authz_agent_pip_answers_refused_total` with the reason `index`: [The limit on looking up spellings of one number](#the-limit-on-looking-up-spellings-of-one-number) | `internal/regogen.maxLookup` |
-| Work of one jsonPath selection over the resource: a multiple of the weight of the resource, one for each value plus the length of each string, member key, and number, and an amount added to it | 4; 4096 | The path reads as a failed source, so a resource whose decision depends on it is denied with a reason that starts with `PIP resolution failed`. A PIP whose `requestAttributes` read it is not called | `internal/jsonpath.budgetFactor`, `internal/jsonpath.budgetFloor` |
+| Work of one jsonPath selection over the resource or the answer of a PIP: a multiple of the weight of the document, one for each value plus the length of each string, member key, and number, and an amount added to it | 4; 4096 | The path reads as a failed source, so a resource whose decision depends on it is denied with a reason that starts with `PIP resolution failed`. A PIP whose `requestAttributes` read it is not called. A PIP whose answer it reads fails, counted under `authz_agent_pip_answers_refused_total` with the reason `too_big_value` | `internal/jsonpath.budgetFactor`, `internal/jsonpath.budgetFloor` |
 
 **The shape of what the agent reads.** These limits refuse a document nested too deep to be a real one.
 
