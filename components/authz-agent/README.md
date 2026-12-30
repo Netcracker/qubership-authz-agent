@@ -753,15 +753,16 @@ policies: tenant default: set "s" > policy "p" > rule "r": the DENY rule lacks s
 
 Give the `DENY` rule a predicate in each dialect that the warning names, or remove that dialect from the other rules if
 no client reads it. The warning names one other rule, and more rules can have the same dialect. When a filter is `DENY`
-for this reason, the `debug` line of the decision names the fields of the answer that cannot be written and the `DENY`
-rules that lack a predicate:
+for this reason, the `debug` line of the decision names the fields of the answer that cannot be written and, for each of
+them, at most one `ALLOW` and one `DENY` rule whose missing predicate causes it:
 
 ```text
 decision path=authorize tenant=default result=DENY reason="the filter cannot be written in sqlFilterCondition: the DENY rule set \"s\" > policy \"p\" > rule \"r\" has no sqlPredicate"
 ```
 
-The reason names no rule where a predicate in that dialect would not help, such as where the `rsqlPredicate` of the
-`DENY` rule compares with `=like=`, which has no negation.
+More rules than these two can lack a predicate, so after you add it, the next reason can name others. The reason names no
+rule where a predicate in that dialect would not help, such as where the `rsqlPredicate` of the `DENY` rule compares with
+`=like=`, which has no negation, or where the target of a policy that can deny reads the resource.
 
 An `ALLOW` rule has a predicate, but not in a dialect in which a `DENY` rule has one, such as an `ALLOW` rule with
 `rsqlPredicate` beside a `DENY` rule with `rsqlPredicate` and `sqlPredicate`. Where the `DENY` rule can apply to the

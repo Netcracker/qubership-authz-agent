@@ -816,43 +816,6 @@ func (a rows) unwritten(declared [len(outputs)]bool) []int {
 	return needed
 }
 
-// unwrittenReason is the reason of the DENY of a filter whose allowed rows a
-// have no text in the dialects at the indexes of unwritten: the fields of the
-// answer, and then, by rule, the predicates that the DENY rules of
-// [rows.lacks] lack.
-func (a rows) unwrittenReason(unwritten []int) string {
-	field := func(i int) policyir.Text {
-		for _, f := range filterFields {
-			if f.d == outputs[i] {
-				return policyir.Clip(f.field)
-			}
-		}
-		return policyir.Clip("customFilterCondition")
-	}
-	var fields []policyir.Text
-	var rules []*fnode
-	lacks := map[*fnode][]policyir.Text{}
-	for _, i := range unwritten {
-		fields = append(fields, field(i))
-		if r := a.lacks[i]; r != nil {
-			if lacks[r] == nil {
-				rules = append(rules, r)
-			}
-			lacks[r] = append(lacks[r], policyir.Clip(outputs[i].Field()))
-		}
-	}
-	reason := policyir.Textf("the filter cannot be written in %s", policyir.Join(", ", fields...))
-	var causes []policyir.Text
-	for _, r := range rules {
-		causes = append(causes, policyir.Textf("the DENY rule set %s > policy %s > rule %s has no %s",
-			policyir.Quote(r.setID), policyir.Quote(r.policyID), policyir.Quote(r.ruleID), policyir.Join(", ", lacks[r]...)))
-	}
-	if len(causes) > 0 {
-		reason = policyir.Textf("%s: %s", reason, policyir.Join("; ", causes...))
-	}
-	return reason.String()
-}
-
 func customObject(logic jsonvalue.Value, data *jsonvalue.Object) *jsonvalue.Object {
 	o := jsonvalue.NewObject()
 	o.Set("logic", logic)

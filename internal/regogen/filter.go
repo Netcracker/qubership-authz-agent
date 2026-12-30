@@ -530,7 +530,7 @@ func (m *Module) Filter(ctx context.Context, st *Statuses, req *Request) (Filter
 	}
 	if a.kind == rowsSome {
 		if unwritten := a.unwritten(e.declared); len(unwritten) > 0 {
-			return FilterAnswer{Result: FilterDeny, Reason: a.unwrittenReason(unwritten)}, nil
+			return FilterAnswer{Result: FilterDeny, Reason: e.unwrittenReason(unwritten)}, nil
 		}
 	}
 	out := filterAnswer(a)
