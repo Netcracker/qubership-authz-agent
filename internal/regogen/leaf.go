@@ -1326,7 +1326,7 @@ var rightListOp = map[spectables.Operator]bool{spectables.OpContains: true, spec
 // rowSide builds the side of a resource operand of check/filter, named name
 // among the sides of its comparison: the points the path can be at on a row,
 // over a reference the request does not carry. Every row is a resource, so the
-// whole resource is never ABSENT or null, and a path that ends in a dot is on
+// whole resource is never ABSENT, and a path that ends in a dot is on
 // every row in the state the knob trailing_dot_path gives it. A path the
 // package stops as too large is left out: that ERROR is a failure of the row,
 // not of the comparison.
@@ -1358,7 +1358,6 @@ func (g *gen) rowSide(o policyir.Resource, name string) (*side, error) {
 	}
 	if kind == spectables.KindResource {
 		dom.States = without(dom.States, spectables.StateAbsent)
-		dom.Classes = without(dom.Classes, spectables.ClassNull)
 	}
 	return rowOver(kind, name, dom), nil
 }

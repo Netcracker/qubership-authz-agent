@@ -719,8 +719,7 @@ func TestContainsAnyOfAGeneralListAndAnOddBodyComparesTheirValues(t *testing.T) 
 
 // A value of the request body whose class lies outside the domain of its kind
 // fails the request, as a state outside it does: the rails of a leaf over the
-// body cover its domain alone. A whole resource that is JSON null lies in the
-// domain of kind resource.
+// body cover its domain alone.
 func TestAClassOutsideTheDomainOfABodyOperandFailsTheRequest(t *testing.T) {
 	list := func(items ...string) []jsonvalue.Value {
 		out := make([]jsonvalue.Value, len(items))
@@ -742,7 +741,8 @@ func TestAClassOutsideTheDomainOfABodyOperandFailsTheRequest(t *testing.T) {
 		{"resource.a a list", "resource.a CONTAINS 'x'", keyA, Resolved{State: spectables.StateValue, Value: list("y", "z")},
 			""},
 		{"resource.a a string", "resource.a == 'x'", keyA, Resolved{State: spectables.StateValue, Value: "x"}, ""},
-		{"the whole resource null", "resource == 'x'", `["res",""]`, Resolved{State: spectables.StateValue}, ""},
+		{"the whole resource null in state VALUE", "resource == 'x'", `["res",""]`, Resolved{State: spectables.StateValue},
+			"the value of resource is of class null, outside the domain of kind resource"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			m, err := Generate(tenantWithSet(t, "DENY_UNLESS_PERMIT", "ALLOW", tc.condition), table(t), DefaultOptions())

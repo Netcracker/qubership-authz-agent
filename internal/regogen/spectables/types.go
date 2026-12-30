@@ -188,8 +188,7 @@ const (
 	ClassNested Class = "nested_list"
 	// ClassObject is an object.
 	ClassObject Class = "object"
-	// ClassNull is a null value in state VALUE, such as a whole resource that
-	// is JSON null; it differs from state NULL.
+	// ClassNull is a null value in state VALUE; it differs from state NULL.
 	ClassNull Class = "null"
 )
 

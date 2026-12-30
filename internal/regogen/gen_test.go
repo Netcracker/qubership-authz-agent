@@ -250,7 +250,6 @@ func TestAWholeResourceStringComparesByValue(t *testing.T) {
 		{"the named string allows", `"btn"`, true},
 		{"another string denies", `"menu"`, false},
 		{"an object denies", `{"id": "btn"}`, false},
-		{"null in state VALUE denies", `null`, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := decide(t, tree, DefaultOptions(), `["res",""]`, resolved(t, "VALUE", tc.value)); got != tc.want {
@@ -1286,25 +1285,6 @@ func TestMatchInASubjectGroupAnswersAsTheFlatModule(t *testing.T) {
 	}
 }
 
-func TestANullResourceIsInNoSingleOddList(t *testing.T) {
-	tree := tenantWithSetAndPIPs(t, "PERMIT_UNLESS_DENY", "DENY", "resource IN subject.g", generalPIPs)
-	for _, tc := range []struct {
-		name, g string
-		want    bool
-	}{
-		{"a list of a boolean is false and permits", `[true]`, true},
-		{"a list of null is false and permits", `[null]`, true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			values := map[string]Resolved{`["res",""]`: resolved(t, "VALUE", "null"),
-				`["subj","g"]`: resolved(t, "SINGLE_ODD", tc.g)}
-			if got := decideValues(t, tree, DefaultOptions(), values); got != tc.want {
-				t.Errorf("allow(resource = null, subject.g = SINGLE_ODD %s) = %v, want %v", tc.g, got, tc.want)
-			}
-		})
-	}
-}
-
 // A string on the left of CONTAINS equals a list or an object element of a
 // subject list by the element's text, under equalsIgnoreCase.
 func TestAStringEqualsAStructureElementByItsText(t *testing.T) {
@@ -1455,23 +1435,6 @@ func TestAResourceListOnTheRightIsOneValue(t *testing.T) {
 			if got := decideValues(t, tree, DefaultOptions(), values); !got {
 				t.Errorf("allow(resource.a = %s CONTAINS resource.b = %s) = false, want true: the condition is false",
 					tc.a, tc.b)
-			}
-		})
-	}
-}
-
-// A null whole resource is in no list without a null, and NOT IN holds.
-func TestANullResourceIsInNoList(t *testing.T) {
-	for _, tc := range []struct {
-		op   string
-		want bool
-	}{{"IN", false}, {"NOT IN", true}} {
-		t.Run(tc.op, func(t *testing.T) {
-			tree := tenantWithSet(t, "DENY_UNLESS_PERMIT", "ALLOW", "resource "+tc.op+" subject.id")
-			values := map[string]Resolved{`["res",""]`: resolved(t, "VALUE", "null"),
-				`["subj","id"]`: resolved(t, "VALUE", `["x"]`)}
-			if got := decideValues(t, tree, DefaultOptions(), values); got != tc.want {
-				t.Errorf("allow(resource = null %s subject.id = [\"x\"]) = %v, want %v", tc.op, got, tc.want)
 			}
 		})
 	}
