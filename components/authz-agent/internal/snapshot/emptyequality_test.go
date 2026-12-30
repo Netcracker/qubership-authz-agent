@@ -94,7 +94,7 @@ func TestEqualityTellsAnEmptyListFromNoValueOnEitherSide(t *testing.T) {
 		{"tenantId": "a", "name": "subject.filterednone", "pipType": "FILTERED", "url": "http://pip/none"},
 		{"tenantId": "a", "name": "subject.filteredempty", "pipType": "FILTERED", "url": "http://pip/emptylist"}`
 	for _, inTarget := range []bool{false, true} {
-		set := loadComparisons(t, &bulkSources{answer: answer}, cs, inTarget, pips, "")
+		set := loadComparisons(t, &bulkSources{answer: answer}, cs, inTarget, !inTarget, pips, "")
 		for _, place := range outcomePlaces {
 			if place.inTarget != inTarget {
 				continue

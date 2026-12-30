@@ -51,7 +51,7 @@ func loadListsOf(t *testing.T, lists []string, cs []comparison, inTarget bool) (
 		}
 		return answerOfOperand(path, "")
 	}
-	return loadComparisons(t, &bulkSources{answer: answer}, cs, inTarget, `
+	return loadComparisons(t, &bulkSources{answer: answer}, cs, inTarget, !inTarget, `
 		{"tenantId": "a", "name": "subject.scalar", "pipType": "GENERAL", "url": "http://pip/scalar/${subject.id}", "httpMethod": "GET", "type": "JSON", "jsonPath": "$.k"},
 		{"tenantId": "a", "name": "subject.strings", "pipType": "GENERAL", "url": "http://pip/strings", "httpMethod": "GET"},
 		{"tenantId": "a", "name": "subject.string", "pipType": "GENERAL", "url": "http://pip/string", "httpMethod": "GET"},

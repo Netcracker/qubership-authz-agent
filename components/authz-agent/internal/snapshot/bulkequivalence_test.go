@@ -29,10 +29,13 @@ import (
 	"testing"
 	"unsafe"
 
+	"github.com/open-policy-agent/opa/v1/rego"
+
 	"authz-agent/components/authz-agent/internal/legacy"
 	"authz-agent/internal/badrequest"
 	"authz-agent/internal/policyir"
 	"authz-agent/internal/regobuiltins"
+	"authz-agent/internal/regogen"
 	"authz-agent/internal/regogen/spectables"
 )
 
@@ -340,6 +343,35 @@ func bulkRegistry(t *testing.T, src *bulkSources, workers int, pips string, sets
 	return r
 }
 
+// checkOnlyRegistry is bulkRegistry without generating or compiling the filter
+// module, for tests that call Decide alone.
+func checkOnlyRegistry(t *testing.T, src *bulkSources, workers int, pips string, sets ...string) *Registry {
+	t.Helper()
+	r := New(Config{BulkWorkers: workers, Entitlements: "http://pip/ent", HTTP: &regobuiltins.HTTP{Transport: src,
+		Token: func() (string, error) { return "own", nil }}}, tab(t), quiet{})
+	r.generateFilter = func(*policyir.Tree, *spectables.Table, regogen.Options) (*regogen.Module, error) {
+		return &regogen.Module{}, nil
+	}
+	r.prepareQuery = func(ctx context.Context, query, file, text string) (rego.PreparedEvalQuery, error) {
+		if file == "filter.rego" {
+			return rego.PreparedEvalQuery{}, nil
+		}
+		return prepareQuery(ctx, query, file, text)
+	}
+	load(t, r, pips, sets...)
+	return r
+}
+
+// withBulkWorkers returns a registry sharing r's published snapshots with
+// another BulkWorkers count.
+func withBulkWorkers(r *Registry, workers int) *Registry {
+	cfg := r.cfg
+	cfg.BulkWorkers = workers
+	out := New(cfg, r.tab, r.log)
+	out.cur.Store(r.cur.Load())
+	return out
+}
+
 // decideAs decides what req asks for the subject u1 of tenant a.
 func decideAs(t *testing.T, r *Registry, src *bulkSources, req Request) decision {
 	t.Helper()
@@ -463,9 +495,9 @@ func TestABulkRequestDecidesEachElementAsItsRequestAlone(t *testing.T) {
 				t.Parallel()
 				set := conditionsSet("s", "doc", string(rule.algorithm), rule.effect, tree.extra, tree.conditions)
 				src := &bulkSources{}
-				lone := bulkRegistry(t, src, 1, bulkPIPs, set)
-				beside := bulkRegistry(t, src, 1, bulkPIPs, set, inapplicableSet)
-				parallel := bulkRegistry(t, src, 4, bulkPIPs, set, inapplicableSet)
+				lone := checkOnlyRegistry(t, src, 1, bulkPIPs, set)
+				beside := checkOnlyRegistry(t, src, 1, bulkPIPs, set, inapplicableSet)
+				parallel := withBulkWorkers(beside, 4)
 				alone := map[bulkElement]decision{}
 				rng := rand.New(rand.NewPCG(1, 2))
 				for first := 0; first < len(tree.conditions); first += operations {
@@ -522,7 +554,8 @@ func TestABulkRequestDecidesTheOperationsOfAnEntrySideBySideAsAlone(t *testing.T
 			}
 			src := &bulkSources{}
 			set := conditionsSet("s", "doc", "DENY_UNLESS_PERMIT", "ALLOW", "", conditions)
-			lone, parallel := bulkRegistry(t, src, 1, bulkPIPs, set), bulkRegistry(t, src, 4, bulkPIPs, set)
+			lone := checkOnlyRegistry(t, src, 1, bulkPIPs, set)
+			parallel := withBulkWorkers(lone, 4)
 			alone := map[bulkElement]decision{}
 			var elements []bulkElement
 			for _, res := range bulkResources {
@@ -549,7 +582,8 @@ func TestABulkRequestReadsEachTypeAndOperationAsTheRequestAlone(t *testing.T) {
 		sets = append(sets, conditionsSet("s"+typ, typ, "DENY_UNLESS_PERMIT", "ALLOW", "", conditions))
 	}
 	src := &bulkSources{}
-	lone, parallel := bulkRegistry(t, src, 1, bulkPIPs, sets...), bulkRegistry(t, src, 4, bulkPIPs, sets...)
+	lone := checkOnlyRegistry(t, src, 1, bulkPIPs, sets...)
+	parallel := withBulkWorkers(lone, 4)
 	alone := map[bulkElement]decision{}
 	var all []bulkElement
 	for _, typ := range []string{`"doc"`, `"DOC"`, `75`, `"75"`, `7.5e1`, `true`, `"True"`} {
