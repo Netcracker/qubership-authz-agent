@@ -421,9 +421,9 @@ func TestModule_PlaceholdersAreThoseOfTheDecodedRequestAttributes(t *testing.T) 
 // TestPIPFunction_ReadsATokenPlaceholderFromTheClaims: a TOKEN PIP that only
 // a placeholder reads takes its value from the subject's claims: the claim,
 // the default value split at commas, and [] for a claim path that selects no
-// element. A null claim sends what an absent one sends. A default that is false, 0, "", [], or {} applies to no claim, so
-// an absent claim with it sends null and a claim path that selects no element
-// sends [].
+// element. A null claim sends what an absent one sends. A default that is
+// false, 0, "", [], or {} applies to no claim, so an absent claim with it sends
+// null and a claim path that selects no element sends [].
 func TestPIPFunction_ReadsATokenPlaceholderFromTheClaims(t *testing.T) {
 	claims, ok := mustDecode(t, `{"department": "finance", "groups": [], "nulled": null}`).(*jsonvalue.Object)
 	if !ok {
@@ -447,6 +447,61 @@ func TestPIPFunction_ReadsATokenPlaceholderFromTheClaims(t *testing.T) {
 		want: `{"method": "POST", "url": "http://g", "headers": {}, "raise_error": false, "pip": "subject.g",
 			"body": {"requestAttributes": {"v": "finance", "x": ["d1", "d2"], "d": [], "e": null,
 				"f": null, "z": [], "n": null, "nd": "d3", "dd": "d4"}}}`}})
+}
+
+func TestRequestAttributes_CarryTheValueOfALocalPIP(t *testing.T) {
+	const none = ""
+	claims, ok := mustDecode(t, `{"nulled": null, "empty": [], "one": "v", "several": ["v", "w"]}`).(*jsonvalue.Object)
+	if !ok {
+		t.Fatal("the claims are not an object")
+	}
+	req := &Request{Claims: claims, Headers: map[string]string{"x-sent": "v,w"}}
+	token := func(claim string) policyir.PIP {
+		return policyir.PIP{Type: policyir.PIPToken, Name: "subject.p", Claim: claim}
+	}
+	header := func(name string) policyir.PIP {
+		return policyir.PIP{Type: policyir.PIPHeader, Name: "subject.p", Header: name}
+	}
+	tests := []struct {
+		name string
+		pip  policyir.PIP
+		// defaultValue is the JSON text of the declaration's defaultValue
+		defaultValue string
+		want         string
+	}{
+		{"an absent claim, no default", token("absent"), none, `null`},
+		{"an absent claim, an empty default", token("absent"), `""`, `null`},
+		{"an absent claim, a default", token("absent"), `"d"`, `"d"`},
+		{"a null claim, no default", token("nulled"), none, `null`},
+		{"a null claim, an empty default", token("nulled"), `""`, `null`},
+		{"a null claim, a default", token("nulled"), `"d"`, `"d"`},
+		{"an empty list, no default", token("empty"), none, `[]`},
+		{"an empty list, an empty default", token("empty"), `""`, `[]`},
+		{"an empty list, a default", token("empty"), `"d"`, `"d"`},
+		{"an empty list, a default of two values", token("empty"), `"d,e"`, `["d","e"]`},
+		{"a path that selects nothing, no default", token("$..x"), none, `[]`},
+		{"a path that selects nothing, an empty default", token("$..x"), `""`, `[]`},
+		{"a path that selects nothing, a default", token("$..x"), `"d"`, `"d"`},
+		{"a claim of one value, a default", token("one"), `"d"`, `"v"`},
+		{"a claim of a list, a default", token("several"), `"d"`, `["v","w"]`},
+		{"an absent header, no default", header("X-Absent"), none, `null`},
+		{"an absent header, a default", header("X-Absent"), `"d"`, `"d"`},
+		{"a header, a default", header("X-Sent"), `"d"`, `"v,w"`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			pip := tt.pip
+			pip.DefaultValue = tt.defaultValue
+			fit := bodySource("subject.p", func(name string) (*policyir.PIP, bool) { return &pip, name == pip.Name })
+			v, refusal := placeholderValue("subject.p", req, fit)
+			if refusal.kind != "" {
+				t.Fatalf("the value is refused: %+v", refusal)
+			}
+			if got := string(jsonvalue.Encode(v)); got != tt.want {
+				t.Errorf("${subject.p} = %s, want %s", got, tt.want)
+			}
+		})
+	}
 }
 
 // TestPIPFunction_ReadsABracketPlaceholderFromTheMemberResource: a

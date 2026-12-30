@@ -911,9 +911,7 @@ func placeholderValue(expr string, req *Request, ph bodyFit) (jsonvalue.Value, r
 		}
 		return d, readRefusal{}
 	}
-	// the claim, whether or not a condition reads the PIP; a claim path
-	// that selects no element, without a default, is an empty selection
-	// (request_attr_token_empty_selection=empty)
+	// the claim, whether or not a condition reads the PIP
 	return bodyValue(nvToken, ph.local.token(req.Claims, claimBody))
 }
 

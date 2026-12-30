@@ -27,9 +27,8 @@ import (
 type localSources map[*policyir.PIP]*localSource
 
 type localSource struct {
-	claim      *jsonpath.Path
-	fallback   Resolved
-	hasDefault bool
+	claim    *jsonpath.Path
+	fallback Resolved
 	// refusal is the reason the fallback is refused for, one of the Refused
 	// constants of regobuiltins, and "" for one within the limits; why says
 	// which limit it is over, after the name of the value.
@@ -43,8 +42,10 @@ const (
 	// claimValue is a mapping key or a placeholder of a predicate, which read
 	// a claim [5] as the value 5.
 	claimValue claimUse = iota
-	// claimBody is a placeholder of requestAttributes, which reads a selection
-	// of nothing as an empty list where the PIP has no default.
+	// claimBody is a placeholder of requestAttributes. It reads an empty list,
+	// whether the claim holds it or the path selects nothing, as the
+	// defaultValue of the PIP, or as [] where that gives no value (ADR-0098
+	// R20). The other uses keep the empty list that a claim holds.
 	claimBody
 	// claimOperand is an operand of a comparison, which reads one element
 	// other than a string as a list of one, as [readPIPValue] reads the answer
@@ -71,7 +72,6 @@ func newLocalSource(p *policyir.PIP) *localSource {
 	case policyir.PIPToken:
 		src.claim, _ = claimPath(p)
 		if text, ok := tokenDefault(p); ok {
-			src.hasDefault = true
 			src.fallback = pipList(splitItems(text))
 		}
 	}

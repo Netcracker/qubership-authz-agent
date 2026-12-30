@@ -154,27 +154,22 @@ func latin1(s string) string {
 // selectedToken returns the value that use reads from the TOKEN PIP of source
 // for the selection sel of its claim.
 func selectedToken(sel jsonpath.Result, source *localSource, use claimUse) Resolved {
-	missing := false
 	switch sel.Kind {
-	case jsonpath.KindMissing, jsonpath.KindNullParent, jsonpath.KindIndexOutOfBounds:
-		missing = true
-	case jsonpath.KindMany:
-		l, _ := sel.Value.([]jsonvalue.Value)
-		missing = len(l) == 0
-	case jsonpath.KindOne:
-		missing = sel.Value == nil
+	case jsonpath.KindMissing, jsonpath.KindNullParent, jsonpath.KindIndexOutOfBounds,
+		jsonpath.KindMany, jsonpath.KindOne:
 	case jsonpath.KindTooLarge:
 		return Resolved{State: spectables.StateError, refusedBy: readRefusal{kind: refusedWork}}
 	default:
 		return Resolved{State: spectables.StateError}
 	}
-	if missing {
-		if use == claimBody && sel.Kind == jsonpath.KindMany && !source.hasDefault {
-			return Resolved{State: spectables.StateEmptySel}
-		}
+	l, isList := sel.Value.([]jsonvalue.Value)
+	empty := isList && len(l) == 0
+	switch {
+	case empty && use == claimBody && source.fallback.State == spectables.StatePIPEmpty:
+		return Resolved{State: spectables.StateEmptySel}
+	case sel.Value == nil, empty && (use == claimBody || sel.Kind == jsonpath.KindMany):
 		return source.fallback
-	}
-	if l, ok := sel.Value.([]jsonvalue.Value); ok && use != claimOperand {
+	case isList && use != claimOperand:
 		return pipList(l)
 	}
 	return readPIPValue(sel.Value, 0)
