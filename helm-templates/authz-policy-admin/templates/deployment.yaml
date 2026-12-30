@@ -17,18 +17,18 @@
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: '{{ .Values.SERVICE_NAME }}'
+  name: {{ .Values.SERVICE_NAME | quote }}
   labels:
-    name: '{{ .Values.SERVICE_NAME }}'
-    app.kubernetes.io/name: '{{ .Values.SERVICE_NAME }}'
-    app.kubernetes.io/instance: '{{ cat .Values.SERVICE_NAME "-" .Values.NAMESPACE | nospace | trunc 63 | trimSuffix "-" }}'
-    app.kubernetes.io/version: '{{ .Values.ARTIFACT_DESCRIPTOR_VERSION }}'
+    name: {{ .Values.SERVICE_NAME | quote }}
+    app.kubernetes.io/name: {{ .Values.SERVICE_NAME | quote }}
+    app.kubernetes.io/instance: {{ cat .Values.SERVICE_NAME "-" (.Values.NAMESPACE | default "") | nospace | trunc 63 | trimSuffix "-" | quote }}
+    app.kubernetes.io/version: {{ .Values.ARTIFACT_DESCRIPTOR_VERSION | default "" | quote }}
     app.kubernetes.io/component: 'test-double'
-    app.kubernetes.io/part-of: '{{ .Values.APPLICATION_NAME }}'
-    app.kubernetes.io/managed-by: '{{ .Values.MANAGED_BY }}'
+    app.kubernetes.io/part-of: {{ .Values.APPLICATION_NAME | quote }}
+    app.kubernetes.io/managed-by: {{ .Values.MANAGED_BY | quote }}
     app.kubernetes.io/technology: 'go'
     {{- if .Values.DEPLOYMENT_SESSION_ID }}
-    deployment.netcracker.com/sessionId: '{{ .Values.DEPLOYMENT_SESSION_ID }}'
+    deployment.netcracker.com/sessionId: {{ .Values.DEPLOYMENT_SESSION_ID | quote }}
     {{- end }}
 spec:
   # Exactly one Pod, by design. The uploaded policies live on the Pod's volume
@@ -42,16 +42,16 @@ spec:
     type: Recreate
   selector:
     matchLabels:
-      name: '{{ .Values.SERVICE_NAME }}'
+      name: {{ .Values.SERVICE_NAME | quote }}
   template:
     metadata:
       labels:
-        name: '{{ .Values.SERVICE_NAME }}'
-        app.kubernetes.io/name: '{{ .Values.SERVICE_NAME }}'
-        app.kubernetes.io/instance: '{{ cat .Values.SERVICE_NAME "-" .Values.NAMESPACE | nospace | trunc 63 | trimSuffix "-" }}'
-        app.kubernetes.io/version: '{{ .Values.ARTIFACT_DESCRIPTOR_VERSION }}'
+        name: {{ .Values.SERVICE_NAME | quote }}
+        app.kubernetes.io/name: {{ .Values.SERVICE_NAME | quote }}
+        app.kubernetes.io/instance: {{ cat .Values.SERVICE_NAME "-" (.Values.NAMESPACE | default "") | nospace | trunc 63 | trimSuffix "-" | quote }}
+        app.kubernetes.io/version: {{ .Values.ARTIFACT_DESCRIPTOR_VERSION | default "" | quote }}
         app.kubernetes.io/component: 'test-double'
-        app.kubernetes.io/part-of: '{{ .Values.APPLICATION_NAME }}'
+        app.kubernetes.io/part-of: {{ .Values.APPLICATION_NAME | quote }}
         app.kubernetes.io/technology: 'go'
     spec:
       # No serviceAccountName and no token mounted: the stub calls no
@@ -73,7 +73,7 @@ spec:
       volumes:
         - name: data
           persistentVolumeClaim:
-            claimName: '{{ .Values.SERVICE_NAME }}-data'
+            claimName: {{ printf "%v-data" .Values.SERVICE_NAME | quote }}
         # Provides an empty read-only /tmp/cert directory inside the /tmp
         # emptyDir, so the base image's entrypoint finds /tmp/cert when it
         # scans it at start.
@@ -99,25 +99,25 @@ spec:
         - name: ca-certificates
           emptyDir: {}
       containers:
-        - name: '{{ .Values.SERVICE_NAME }}'
-          image: '{{ .Values.IMAGE_REPOSITORY }}:{{ .Values.TAG }}'
-          imagePullPolicy: '{{ .Values.IMAGE_PULL_POLICY }}'
+        - name: {{ .Values.SERVICE_NAME | quote }}
+          image: {{ printf "%v:%v" (.Values.IMAGE_REPOSITORY | default "") (.Values.TAG | default "") | quote }}
+          imagePullPolicy: {{ .Values.IMAGE_PULL_POLICY | quote }}
           ports:
             - name: web
-              containerPort: {{ .Values.AUTHZ_POLICY_ADMIN_PORT }}
+              containerPort: {{ .Values.AUTHZ_POLICY_ADMIN_PORT | int }}
               protocol: TCP
           env:
             - name: LOGGING_LEVEL_ROOT
-              value: '{{ .Values.LOG_LEVEL }}'
+              value: {{ .Values.LOG_LEVEL | quote }}
             - name: AUTHZ_POLICY_ADMIN_PORT
               value: {{ .Values.AUTHZ_POLICY_ADMIN_PORT | int64 | quote }}
             # Uploaded policies and PIPs are written here as policies.json /
             # pips.json and reloaded at startup.
             - name: AUTHZ_POLICY_ADMIN_DATA_DIR
-              value: '{{ .Values.AUTHZ_POLICY_ADMIN_DATA_DIR }}'
+              value: {{ .Values.AUTHZ_POLICY_ADMIN_DATA_DIR | quote }}
           volumeMounts:
             - name: data
-              mountPath: '{{ .Values.AUTHZ_POLICY_ADMIN_DATA_DIR }}'
+              mountPath: {{ .Values.AUTHZ_POLICY_ADMIN_DATA_DIR | quote }}
             - name: tmp
               mountPath: /tmp
             - name: tmp-cert
@@ -139,31 +139,31 @@ spec:
           startupProbe:
             httpGet:
               path: /authz-policy-admin/hash
-              port: {{ .Values.AUTHZ_POLICY_ADMIN_PORT }}
+              port: {{ .Values.AUTHZ_POLICY_ADMIN_PORT | int }}
             periodSeconds: 2
             failureThreshold: 15
           readinessProbe:
             httpGet:
               path: /authz-policy-admin/hash
-              port: {{ .Values.AUTHZ_POLICY_ADMIN_PORT }}
+              port: {{ .Values.AUTHZ_POLICY_ADMIN_PORT | int }}
             periodSeconds: 5
             timeoutSeconds: 3
           livenessProbe:
             httpGet:
               path: /authz-policy-admin/hash
-              port: {{ .Values.AUTHZ_POLICY_ADMIN_PORT }}
+              port: {{ .Values.AUTHZ_POLICY_ADMIN_PORT | int }}
             initialDelaySeconds: 15
             periodSeconds: 15
             timeoutSeconds: 3
           resources:
             requests:
-              cpu: '{{ .Values.CPU_REQUEST }}'
-              memory: '{{ .Values.MEMORY_REQUEST }}'
-              ephemeral-storage: '{{ .Values.AUTHZ_POLICY_ADMIN_EPHEMERAL_STORAGE_REQUEST }}'
+              cpu: {{ .Values.CPU_REQUEST | quote }}
+              memory: {{ .Values.MEMORY_REQUEST | quote }}
+              ephemeral-storage: {{ .Values.AUTHZ_POLICY_ADMIN_EPHEMERAL_STORAGE_REQUEST | quote }}
             limits:
-              cpu: '{{ .Values.CPU_LIMIT }}'
-              memory: '{{ .Values.MEMORY_LIMIT }}'
-              ephemeral-storage: '{{ .Values.AUTHZ_POLICY_ADMIN_EPHEMERAL_STORAGE_LIMIT }}'
+              cpu: {{ .Values.CPU_LIMIT | quote }}
+              memory: {{ .Values.MEMORY_LIMIT | quote }}
+              ephemeral-storage: {{ .Values.AUTHZ_POLICY_ADMIN_EPHEMERAL_STORAGE_LIMIT | quote }}
           securityContext:
             allowPrivilegeEscalation: false
             {{- if eq .Values.PAAS_PLATFORM "KUBERNETES" }}
@@ -174,7 +174,7 @@ spec:
             # entrypoint only to the writable emptyDir volumes listed by the
             # qubership-core-base usage guide and
             # /usr/local/share/ca-certificates.
-            readOnlyRootFilesystem: {{ and .Values.READONLY_CONTAINER_FILE_SYSTEM_ENABLED (eq .Values.PAAS_PLATFORM "KUBERNETES") }}
+            readOnlyRootFilesystem: {{ and .Values.READONLY_CONTAINER_FILE_SYSTEM_ENABLED (eq .Values.PAAS_PLATFORM "KUBERNETES") | toJson }}
             seccompProfile:
               type: RuntimeDefault
             capabilities:

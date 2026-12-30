@@ -25,16 +25,16 @@ apiVersion: core.netcracker.com/v1
 kind: Mesh
 subKind: RouteConfiguration
 metadata:
-  name: '{{ .Values.SERVICE_NAME }}-internal-routes'
-  namespace: '{{ .Values.NAMESPACE }}'
+  name: {{ printf "%v-internal-routes" .Values.SERVICE_NAME | quote }}
+  namespace: {{ .Values.NAMESPACE | default "" | quote }}
   labels:
-    app.kubernetes.io/name: '{{ .Values.SERVICE_NAME }}'
-    app.kubernetes.io/part-of: '{{ .Values.APPLICATION_NAME }}'
-    app.kubernetes.io/managed-by: '{{ .Values.MANAGED_BY }}'
+    app.kubernetes.io/name: {{ .Values.SERVICE_NAME | quote }}
+    app.kubernetes.io/part-of: {{ .Values.APPLICATION_NAME | quote }}
+    app.kubernetes.io/managed-by: {{ .Values.MANAGED_BY | quote }}
     app.kubernetes.io/processed-by-operator: 'core-operator'
     deployer.cleanup/allow: 'true'
     {{- if .Values.DEPLOYMENT_SESSION_ID }}
-    deployment.netcracker.com/sessionId: '{{ .Values.DEPLOYMENT_SESSION_ID }}'
+    deployment.netcracker.com/sessionId: {{ .Values.DEPLOYMENT_SESSION_ID | quote }}
     {{- end }}
 spec:
   gateways:
@@ -47,12 +47,12 @@ spec:
       hosts: [ "*" ]
       routeConfiguration:
         {{- if .Values.DEPLOYMENT_VERSION }}
-        version: '{{ .Values.DEPLOYMENT_VERSION }}'
+        version: {{ .Values.DEPLOYMENT_VERSION | quote }}
         {{- end }}
         routes:
           - destination:
-              cluster: '{{ .Values.SERVICE_NAME }}'
-              endpoint: 'http://{{ .Values.SERVICE_NAME }}:8080'
+              cluster: {{ .Values.SERVICE_NAME | quote }}
+              endpoint: {{ printf "http://%v:8080" .Values.SERVICE_NAME | quote }}
             rules:
               {{- include "authz-agent.meshCheckRules" . | nindent 14 }}
               # Record-level filtering is internal-only in access-control too:
@@ -66,16 +66,16 @@ apiVersion: core.netcracker.com/v1
 kind: Mesh
 subKind: RouteConfiguration
 metadata:
-  name: '{{ .Values.SERVICE_NAME }}-private-routes'
-  namespace: '{{ .Values.NAMESPACE }}'
+  name: {{ printf "%v-private-routes" .Values.SERVICE_NAME | quote }}
+  namespace: {{ .Values.NAMESPACE | default "" | quote }}
   labels:
-    app.kubernetes.io/name: '{{ .Values.SERVICE_NAME }}'
-    app.kubernetes.io/part-of: '{{ .Values.APPLICATION_NAME }}'
-    app.kubernetes.io/managed-by: '{{ .Values.MANAGED_BY }}'
+    app.kubernetes.io/name: {{ .Values.SERVICE_NAME | quote }}
+    app.kubernetes.io/part-of: {{ .Values.APPLICATION_NAME | quote }}
+    app.kubernetes.io/managed-by: {{ .Values.MANAGED_BY | quote }}
     app.kubernetes.io/processed-by-operator: 'core-operator'
     deployer.cleanup/allow: 'true'
     {{- if .Values.DEPLOYMENT_SESSION_ID }}
-    deployment.netcracker.com/sessionId: '{{ .Values.DEPLOYMENT_SESSION_ID }}'
+    deployment.netcracker.com/sessionId: {{ .Values.DEPLOYMENT_SESSION_ID | quote }}
     {{- end }}
 spec:
   gateways:
@@ -86,12 +86,12 @@ spec:
       hosts: [ "*" ]
       routeConfiguration:
         {{- if .Values.DEPLOYMENT_VERSION }}
-        version: '{{ .Values.DEPLOYMENT_VERSION }}'
+        version: {{ .Values.DEPLOYMENT_VERSION | quote }}
         {{- end }}
         routes:
           - destination:
-              cluster: '{{ .Values.SERVICE_NAME }}'
-              endpoint: 'http://{{ .Values.SERVICE_NAME }}:8080'
+              cluster: {{ .Values.SERVICE_NAME | quote }}
+              endpoint: {{ printf "http://%v:8080" .Values.SERVICE_NAME | quote }}
             rules:
               {{- include "authz-agent.meshCheckRules" . | nindent 14 }}
 ---
@@ -99,16 +99,16 @@ apiVersion: core.netcracker.com/v1
 kind: Mesh
 subKind: RouteConfiguration
 metadata:
-  name: '{{ .Values.SERVICE_NAME }}-public-routes'
-  namespace: '{{ .Values.NAMESPACE }}'
+  name: {{ printf "%v-public-routes" .Values.SERVICE_NAME | quote }}
+  namespace: {{ .Values.NAMESPACE | default "" | quote }}
   labels:
-    app.kubernetes.io/name: '{{ .Values.SERVICE_NAME }}'
-    app.kubernetes.io/part-of: '{{ .Values.APPLICATION_NAME }}'
-    app.kubernetes.io/managed-by: '{{ .Values.MANAGED_BY }}'
+    app.kubernetes.io/name: {{ .Values.SERVICE_NAME | quote }}
+    app.kubernetes.io/part-of: {{ .Values.APPLICATION_NAME | quote }}
+    app.kubernetes.io/managed-by: {{ .Values.MANAGED_BY | quote }}
     app.kubernetes.io/processed-by-operator: 'core-operator'
     deployer.cleanup/allow: 'true'
     {{- if .Values.DEPLOYMENT_SESSION_ID }}
-    deployment.netcracker.com/sessionId: '{{ .Values.DEPLOYMENT_SESSION_ID }}'
+    deployment.netcracker.com/sessionId: {{ .Values.DEPLOYMENT_SESSION_ID | quote }}
     {{- end }}
 spec:
   gateways:
@@ -119,12 +119,12 @@ spec:
       hosts: [ "*" ]
       routeConfiguration:
         {{- if .Values.DEPLOYMENT_VERSION }}
-        version: '{{ .Values.DEPLOYMENT_VERSION }}'
+        version: {{ .Values.DEPLOYMENT_VERSION | quote }}
         {{- end }}
         routes:
           - destination:
-              cluster: '{{ .Values.SERVICE_NAME }}'
-              endpoint: 'http://{{ .Values.SERVICE_NAME }}:8080'
+              cluster: {{ .Values.SERVICE_NAME | quote }}
+              endpoint: {{ printf "http://%v:8080" .Values.SERVICE_NAME | quote }}
             rules:
               {{- include "authz-agent.meshCheckRules" . | nindent 14 }}
 {{- end }}
