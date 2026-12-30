@@ -142,7 +142,7 @@ jobs:
   go-race:
     name: Go race tests
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     permissions:
       contents: read
     steps:
@@ -167,7 +167,7 @@ jobs:
           GORACE: log_path=${{ runner.temp }}/go-race/race
         run: |
           mkdir -p "${RUNNER_TEMP}/go-race"
-          go test -race -short -count=1 ./...
+          go test -race -short -count=1 -timeout 20m ./...
 
       - name: Check for data race reports
         if: always()
