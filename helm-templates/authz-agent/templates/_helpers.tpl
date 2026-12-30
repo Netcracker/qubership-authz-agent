@@ -21,7 +21,7 @@ from the other one.
 {{- $values := index (.Values.trustedProviders | default dict) "identity-provider" | default dict -}}
 {{- $realm := printf "%v/auth/realms/{realm}" (.Values.IDENTITY_PROVIDER_URL | default "" | toString | trimSuffix "/") -}}
 {{- if not (kindIs "slice" $values.readinessRealms) -}}
-{{- fail (printf "trustedProviders.identity-provider.readinessRealms must be a list of realm names, or [] to wait for no realm; got %s" ($values.readinessRealms | toJson)) -}}
+{{- fail (printf "trustedProviders.identity-provider.readinessRealms must be a list of realm names, or [] to wait for no realm; got %v" ($values.readinessRealms | toJson)) -}}
 {{- end -}}
 {{- $provider := dict
       "type" "realms"
@@ -46,7 +46,7 @@ for the API server unless jwksAuthentication is none.
 {{- if eq (toString $values.jwksAuthentication) "serviceAccountToken" -}}
 {{- $_ := set $provider "jwksBearerTokenFile" "/var/run/secrets/tokens/kubernetes/token" -}}
 {{- else if ne (toString $values.jwksAuthentication) "none" -}}
-{{- fail (printf "trustedProviders.kubernetes.jwksAuthentication must be serviceAccountToken or none, got %s" ($values.jwksAuthentication | toJson)) -}}
+{{- fail (printf "trustedProviders.kubernetes.jwksAuthentication must be serviceAccountToken or none, got %v" ($values.jwksAuthentication | toJson)) -}}
 {{- end -}}
 {{- dict "providers" (dict "kubernetes" $provider) | toPrettyJson -}}
 {{- end -}}
@@ -124,14 +124,31 @@ sets it.
 {{- fail "HPA_ENABLED=true requires HPA_MAX_REPLICAS: maxReplicas has no default in the platform's HorizontalPodAutoscaler template, and the API server rejects an autoscaler without it. The resource profiles set it." -}}
 {{- end -}}
 {{/*
-The template renders a scaling policy whenever its *_VALUE is set and takes
-the period as 0 when *_PERIOD_SECONDS is not, which leaves periodSeconds empty
-in the render. The API server rejects that, with the autoscaler enabled or
-not, since the policies render either way.
+The template renders a scaling policy whenever its *_VALUE is set and casts
+*_PERIOD_SECONDS through int, which renders periodSeconds: 0 when
+*_PERIOD_SECONDS is unset. The API server rejects periodSeconds < 1, with the
+autoscaler enabled or not, since the policies render either way.
 */}}
 {{- range list "HPA_SCALING_UP_PODS" "HPA_SCALING_UP_PERCENT" "HPA_SCALING_DOWN_PODS" "HPA_SCALING_DOWN_PERCENT" -}}
-{{- if and (index $.Values (printf "%s_VALUE" .)) (not (hasKey $.Values (printf "%s_PERIOD_SECONDS" .))) -}}
-{{- fail (printf "%s_VALUE is set without %s_PERIOD_SECONDS: the platform's HorizontalPodAutoscaler template then renders the policy with an empty periodSeconds, which the API server rejects." . .) -}}
+{{- if and (index $.Values (printf "%v_VALUE" .)) (not (hasKey $.Values (printf "%v_PERIOD_SECONDS" .))) -}}
+{{- fail (printf "%v_VALUE is set without %v_PERIOD_SECONDS: the platform's HorizontalPodAutoscaler template then renders the policy with periodSeconds: 0, which the API server rejects." . .) -}}
+{{- end -}}
+{{- end -}}
+{{/*
+Under custom_rollout, DEPLOYMENT_STRATEGY_MAXSURGE and
+DEPLOYMENT_STRATEGY_MAXUNAVAILABLE are typed as strings in values.schema.json
+(matching the platform common properties schema), so deployment.yaml renders
+them bare as YAML integers or percent strings. Refuse any value that is not a
+canonical non-negative decimal integer or percentage so invalid sizes such as
+"08", "+2", or "abc" fail fast with the setting name instead of reaching the
+API server or breaking YAML syntax.
+*/}}
+{{- if eq (.Values.DEPLOYMENT_STRATEGY_TYPE | default "") "custom_rollout" -}}
+{{- range list "DEPLOYMENT_STRATEGY_MAXSURGE" "DEPLOYMENT_STRATEGY_MAXUNAVAILABLE" -}}
+{{- $size := index $.Values . | default "25%" | toString -}}
+{{- if not (regexMatch "^(0|[1-9][0-9]*)%?$" $size) -}}
+{{- fail (printf "%v is %q. Set it to a count of Pods such as 2 or a percentage such as 25%%." . $size) -}}
+{{- end -}}
 {{- end -}}
 {{- end -}}
 {{/*
@@ -184,7 +201,7 @@ address of a provider.
 {{- $problem = "has no host" -}}
 {{- end -}}
 {{- if $problem -}}
-{{- fail (printf "IDENTITY_PROVIDER_URL %s. %s Set it to an http or https URL with a host: the base URL of the platform identity provider, without a realm, such as http://identity-provider:8080." $problem (join " " $uses)) -}}
+{{- fail (printf "IDENTITY_PROVIDER_URL %v. %v Set it to an http or https URL with a host: the base URL of the platform identity provider, without a realm, such as http://identity-provider:8080." $problem (join " " $uses)) -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}
