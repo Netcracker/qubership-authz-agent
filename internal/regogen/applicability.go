@@ -249,10 +249,12 @@ type readSet struct {
 	// a target over a failed source.
 	failedDenial bool
 	refs         []Read
-	// access holds the operations whose decision the conditions name, and
-	// asks those of them that the decision for an operation, its key, reads
-	// where another decision names it.
-	access         []string
+	// access holds the operations whose decisions the conditions name.
+	access []string
+	// asks maps an operation to the operations whose decisions its own
+	// decision reads in these conditions. It serves the decisions that another
+	// decision reads. For them access is too broad, as it also holds what only
+	// the decisions for other operations read.
 	asks           map[string][]string
 	placeholders   []string
 	iterate, roles bool

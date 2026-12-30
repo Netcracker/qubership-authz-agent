@@ -344,9 +344,10 @@ type gen struct {
 	// unevaluated holds the [operationPart] of each operation whose decision
 	// lies deeper than [Options.AccessDepth].
 	unevaluated map[string]bool
-	// asks holds, for each condition, the operations whose decision the
-	// copies of the tree for an operation, its key, read in the condition. A
-	// decision that the copy excludes ([gen.excluded]) is not among them.
+	// asks maps a condition, and then an operation, to the operations whose
+	// decisions the decision for that operation reads in the condition. The
+	// copies of the tree for the operation give them, without a decision that
+	// the copy excludes ([gen.excluded]).
 	asks map[*policyir.Condition]map[string]map[string]bool
 	// copyPrefix starts the node IDs of the copy of the tree a decision for
 	// another operation reads: the decision's name and _; empty in the tree

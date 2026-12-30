@@ -227,9 +227,10 @@ func (ks *keyReads) unevaluated(x *readIndex, pairs []keyPair) []string {
 	return slices.Compact(out)
 }
 
-// nested returns the pairs, each once, of the decisions that the decisions of
-// pairs read. asked gives the operations of those that a decision, its second
-// argument, reads in the conditions of a set.
+// nested returns the decisions that the decisions of pairs read, one level
+// deeper. A pair stands for a decision, and the result holds each pair once.
+// asked returns the operations whose decisions the decision of its second
+// argument reads in the conditions of its first.
 func (ks *keyReads) nested(x *readIndex, pairs []keyPair, asked func(*readSet, keyPair) []string) []keyPair {
 	var out []keyPair
 	seen := map[keyPair]bool{}
