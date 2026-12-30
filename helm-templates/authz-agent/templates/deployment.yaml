@@ -21,7 +21,11 @@ metadata:
     deployment.netcracker.com/sessionId: {{ .Values.DEPLOYMENT_SESSION_ID | quote }}
     {{- end }}
 spec:
-  replicas: {{ .Values.REPLICAS | default 1 | int }}
+  {{- if not (kindIs "invalid" .Values.REPLICAS) }}
+  replicas: {{ .Values.REPLICAS | int }}
+  {{- else }}
+  replicas: 1
+  {{- end }}
   strategy:
       {{- if eq (default "" .Values.DEPLOYMENT_STRATEGY_TYPE) "recreate" }}
     type: Recreate
