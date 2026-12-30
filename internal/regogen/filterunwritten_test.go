@@ -16,6 +16,7 @@ package regogen
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -108,6 +109,7 @@ func withPredicateRead(tr *genTree, cond string) *genTree {
 // ALLOW.
 func TestAnUnwritablePredicateUnderAnUnknownTargetIsCombinedWithItsSiblings(t *testing.T) {
 	subject := newDiffSubject(t, "x", "x", "x")
+	var cases []unwrittenTree
 	for _, rootAlg := range []string{"DENY_UNLESS_PERMIT", "PERMIT_UNLESS_DENY"} {
 		for _, setAlg := range filterAlgorithms {
 			for _, policyAlg := range filterAlgorithms {
@@ -118,11 +120,7 @@ func TestAnUnwritablePredicateUnderAnUnknownTargetIsCombinedWithItsSiblings(t *t
 								if sibling == "" && first {
 									continue
 								}
-								u := unwrittenTree{rootAlg, setAlg, policyAlg, unknown, effect, sibling, first}
-								t.Run(u.String(), func(t *testing.T) {
-									t.Parallel()
-									checkUnwritten(t, u, subject)
-								})
+								cases = append(cases, unwrittenTree{rootAlg, setAlg, policyAlg, unknown, effect, sibling, first})
 							}
 						}
 					}
@@ -130,64 +128,113 @@ func TestAnUnwritablePredicateUnderAnUnknownTargetIsCombinedWithItsSiblings(t *t
 			}
 		}
 	}
+	batchIdx := 0
+	for chunk := range slices.Chunk(cases, 64) {
+		batch := chunk
+		name := fmt.Sprintf("batch-%d", batchIdx)
+		batchIdx++
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			checkUnwrittenBatch(t, batch, subject)
+		})
+	}
 }
 
-func checkUnwritten(t *testing.T, u unwrittenTree, s diffSubject) {
-	tr := u.tree()
-	tree, err := tr.export()
+func checkUnwrittenBatch(t *testing.T, batch []unwrittenTree, s diffSubject) {
+	combined := &genTree{}
+	for i, u := range batch {
+		tr := u.tree()
+		prefix := fmt.Sprintf("u%d_", i)
+		tr.eachSet(func(st *genSet) {
+			st.id = prefix + st.id
+			for _, p := range st.policies {
+				p.id = prefix + p.id
+				for _, r := range p.rules {
+					r.id = prefix + r.id
+				}
+			}
+		})
+		tr.sets[0].target = fmt.Sprintf("resourceType == 'doc' AND operation == 'op%d'", i)
+		combined.sets = append(combined.sets, tr.sets[0])
+	}
+	tree, err := combined.export()
 	if err != nil {
-		t.Fatalf("export: %v\n%s", err, tr.policySets())
+		t.Fatalf("export: %v\n%s", err, combined.policySets())
 	}
 	m, err := GenerateFilter(tree, table(t), DefaultOptions())
 	if err != nil {
-		t.Fatalf("GenerateFilter: %v\n%s", err, tr.policySets())
+		t.Fatalf("GenerateFilter: %v\n%s", err, combined.policySets())
 	}
-	fa := evalFilter(t, m, prepareFilter(t, m), Request{Body: Body{Operation: "read", ResourceType: "doc"},
-		Values: s.values, Roles: s.mmSubject.roles})
-	// allowed[i] holds whether check/resource allows row i whatever the
-	// predicate holds
-	allowed := make([]bool, len(diffRows))
-	for i := range allowed {
-		allowed[i] = true
-	}
+	fq := prepareFilter(t, m)
+	checkPairs := make([]diffCheck, 0, 2)
 	for _, cond := range []string{"true", "false"} {
-		checks, ok := checksOf(t, withPredicateRead(tr, cond), nil)
+		checks, ok := checksOf(t, withPredicateRead(combined, cond), nil)
 		if !ok {
-			t.Fatalf("Generate refused the tree with the predicate read as %s\n%s", cond, tr.policySets())
+			t.Fatalf("Generate refused the batch with the predicate read as %s", cond)
 		}
-		for i, r := range diffRows {
-			allowed[i] = allowed[i] && checks[0].allows(t, s, r)
-		}
+		checkPairs = append(checkPairs, checks[0])
 	}
-	all := true
-	for _, a := range allowed {
-		all = all && a
-	}
-	for _, d := range filterDialects {
-		f, ok, err := answerFormula(fa, d)
-		if err != nil {
-			t.Fatalf("check/filter(read) = %s: %v", filterText(fa, d), err)
-		}
+	// u.tree() reads only resource.d, so check/resource depends only on d ("y", "z", or "").
+	var dRows []diffRow
+	dIdx := map[string]int{}
+	rowToD := make([]int, len(diffRows))
+	for ri, r := range diffRows {
+		d := r.cols["d"]
+		idx, ok := dIdx[d]
 		if !ok {
-			continue
+			idx = len(dRows)
+			dIdx[d] = idx
+			dRows = append(dRows, r)
 		}
-		admits, err := compileFormula(f, func(a string) (rowPredicate, error) { return compileAtom(d, a) })
-		if err != nil {
-			t.Fatalf("check/filter(read) = %s: %v", filterText(fa, d), err)
+		rowToD[ri] = idx
+	}
+	for i, u := range batch {
+		op := fmt.Sprintf("op%d", i)
+		fa := evalFilter(t, m, fq, Request{Body: Body{Operation: op, ResourceType: "doc"},
+			Values: s.values, Roles: s.mmSubject.roles})
+		// allowed[ri] holds whether check/resource allows row ri whatever the
+		// predicate holds
+		allowedD := make([]bool, len(dRows))
+		for di := range allowedD {
+			allowedD[di] = true
 		}
-		for i, r := range diffRows {
-			if admits(r.text()) == isTrue && !allowed[i] {
-				t.Errorf("check/filter(read) = %s admits %s in %s, which check/resource(read) denies with the "+
-					"predicate read as true or as false", filterText(fa, d), r.name, d)
+		for _, chk := range checkPairs {
+			for di, r := range dRows {
+				allowedD[di] = allowedD[di] && chk.allowsTo(t, op, s, r)
 			}
 		}
-	}
-	switch {
-	case u.unknown == "" && fa.Result != FilterDeny:
-		t.Errorf("check/filter(read) = %s, want %s: no target above the predicate is unknown (ADR-0099 R6)",
-			filterText(fa, policyir.DialectRSQL), FilterDeny)
-	case u.unknown != "" && all && fa.Result != FilterAllow:
-		t.Errorf("check/filter(read) = %s, want %s: check/resource(read) allows every row with the predicate "+
-			"read as true and as false (ADR-0099 R1, R9)", filterText(fa, policyir.DialectRSQL), FilterAllow)
+		allowed := make([]bool, len(diffRows))
+		all := true
+		for ri := range diffRows {
+			allowed[ri] = allowedD[rowToD[ri]]
+			all = all && allowed[ri]
+		}
+		for _, d := range filterDialects {
+			f, ok, err := answerFormula(fa, d)
+			if err != nil {
+				t.Fatalf("%s: check/filter(%s) = %s: %v", u, op, filterText(fa, d), err)
+			}
+			if !ok {
+				continue
+			}
+			admits, err := compileFormula(f, func(a string) (rowPredicate, error) { return compileAtom(d, a) })
+			if err != nil {
+				t.Fatalf("%s: check/filter(%s) = %s: %v", u, op, filterText(fa, d), err)
+			}
+			for ri, r := range diffRows {
+				if admits(r.text()) == isTrue && !allowed[ri] {
+					t.Errorf("%s: check/filter(%s) = %s admits %s in %s, which check/resource(%s) denies with the "+
+						"predicate read as true or as false", u, op, filterText(fa, d), r.name, d, op)
+				}
+			}
+		}
+		switch {
+		case u.unknown == "" && fa.Result != FilterDeny:
+			t.Errorf("%s: check/filter(%s) = %s, want %s: no target above the predicate is unknown (ADR-0099 R6)",
+				u, op, filterText(fa, policyir.DialectRSQL), FilterDeny)
+		case u.unknown != "" && all && fa.Result != FilterAllow:
+			t.Errorf("%s: check/filter(%s) = %s, want %s: check/resource(%s) allows every row with the predicate "+
+				"read as true and as false (ADR-0099 R1, R9)", u, op, filterText(fa, policyir.DialectRSQL), FilterAllow, op)
+		}
 	}
 }

@@ -24,7 +24,6 @@ import (
 	"net/http"
 	"os"
 	"path"
-	"runtime/debug"
 	"slices"
 	"strings"
 	"sync"
@@ -1109,9 +1108,6 @@ func (a specAnswer) outcome() string {
 // Every operator is asked over every pair of points of the tables, each by the
 // values specOperands gives it.
 func TestEveryComparisonDecidesAsTheSpecification(t *testing.T) {
-	// the check allocates much and keeps little: fewer collections halve its time
-	percent := debug.SetGCPercent(200)
-	t.Cleanup(func() { debug.SetGCPercent(percent) })
 	var mu sync.Mutex
 	decided := 0
 	outcomes := map[string]bool{} // the operators beside each outcome one got

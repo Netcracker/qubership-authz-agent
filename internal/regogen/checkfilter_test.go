@@ -191,11 +191,20 @@ func (r diffRow) values(t *testing.T) map[string]Resolved {
 	return out
 }
 
+type decodedJSON struct{ v jsonvalue.Value }
+
+var decodedResources sync.Map // string -> decodedJSON
+
 // body is the request for operation on the row.
 func (r diffRow) body(t *testing.T, operation string) Body {
 	t.Helper()
 	if r.resource != "" {
-		return inappItem(t, operation, r.resource)
+		v, ok := decodedResources.Load(r.resource)
+		if !ok {
+			v = decodedJSON{mustDecode(t, r.resource)}
+			decodedResources.Store(r.resource, v)
+		}
+		return Body{Operation: operation, ResourceType: "doc", HasResource: true, Resource: v.(decodedJSON).v}
 	}
 	o := jsonvalue.NewObject()
 	for k, v := range r.cols {

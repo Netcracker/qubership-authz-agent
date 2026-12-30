@@ -500,6 +500,10 @@ func (m *rowModel) onRows(atom string, target bool, pass int) valueSet {
 	case !readsRow(atom):
 		return m.probe(atom, target, pass, diffRows[0])
 	}
+	cacheKey := onRowsKey{probeKey{atom, target, pass >= 0}, m.s.name, pass}
+	if v, ok := onRowsCache.Load(cacheKey); ok {
+		return v.(valueSet)
+	}
 	var out valueSet
 	for _, row := range diffRows {
 		if len(row.cols) == 4 {
@@ -507,16 +511,37 @@ func (m *rowModel) onRows(atom string, target bool, pass int) valueSet {
 		}
 	}
 	if out == canBeFailed {
+		onRowsCache.Store(cacheKey, out)
 		return out
 	}
+	if bits.OnesCount8(uint8(out)) > 1 {
+		res := out | canHold | canFail
+		onRowsCache.Store(cacheKey, res)
+		return res
+	}
 	every := out
-	for _, row := range append(slices.Clone(diffRows), witnessRows...) {
-		every |= m.probe(atom, target, pass, row)
+	for _, row := range diffRows {
+		if len(row.cols) != 4 {
+			every |= m.probe(atom, target, pass, row)
+			if bits.OnesCount8(uint8(every)) > 1 {
+				break
+			}
+		}
 	}
 	if bits.OnesCount8(uint8(every)) == 1 {
-		return every
+		for _, row := range witnessRows {
+			every |= m.probe(atom, target, pass, row)
+			if bits.OnesCount8(uint8(every)) > 1 {
+				break
+			}
+		}
 	}
-	return out | canHold | canFail
+	res := every
+	if bits.OnesCount8(uint8(every)) != 1 {
+		res = out | canHold | canFail
+	}
+	onRowsCache.Store(cacheKey, res)
+	return res
 }
 
 // access is the value of subject allowed or subject denied 'write' on
@@ -594,9 +619,19 @@ type probeValue struct {
 	pass    int
 }
 
+// onRowsKey names a cached onRows result. Its subject key matches probeValue:
+// every diffSubject constructor assigns a disjoint name namespace, and newProbe
+// always exports with the fixed generalPIPs.
+type onRowsKey struct {
+	probe   probeKey
+	subject string
+	pass    int
+}
+
 var (
 	probes      sync.Map // probeKey to func() *diffCheck
 	probeValues sync.Map // probeValue to valueSet
+	onRowsCache sync.Map // onRowsKey to valueSet
 )
 
 // probeRowKey identifies row by the columns that atom reads, so probes that do

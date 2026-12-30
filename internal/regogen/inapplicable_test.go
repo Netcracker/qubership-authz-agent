@@ -323,10 +323,22 @@ const (
 
 var inappModes = []string{inappCheck, inappBulk, inappOperations, inappFilter}
 
-// answer answers r in the steps of the agent: the reads are selected, the
+// answer is [inappModule.answerOpt] that counts no evaluated expressions.
+func (m *inappModule) answer(t *testing.T, mode string, r inappRequest) inappSeen {
+	t.Helper()
+	return m.answerOpt(t, mode, r, false)
+}
+
+// answerTraced is answer that also counts the evaluated expressions.
+func (m *inappModule) answerTraced(t *testing.T, mode string, r inappRequest) inappSeen {
+	t.Helper()
+	return m.answerOpt(t, mode, r, true)
+}
+
+// answerOpt answers r in the steps of the agent: the reads are selected, the
 // subject is resolved, the input is projected, and maybe is evaluated only
 // for a denial.
-func (m *inappModule) answer(t *testing.T, mode string, r inappRequest) inappSeen {
+func (m *inappModule) answerOpt(t *testing.T, mode string, r inappRequest, trace bool) inappSeen {
 	t.Helper()
 	mod, items := m.check, r.items
 	switch mode {
@@ -361,7 +373,11 @@ func (m *inappModule) answer(t *testing.T, mode string, r inappRequest) inappSee
 	}
 	var seen inappSeen
 	eval := func(q rego.PreparedEvalQuery, in *Input) (any, error) {
-		rs, err := q.Eval(in.Context(ctx), rego.EvalParsedInput(in.Value()), rego.EvalQueryTracer(&seen.work))
+		opts := []rego.EvalOption{rego.EvalParsedInput(in.Value())}
+		if trace {
+			opts = append(opts, rego.EvalQueryTracer(&seen.work))
+		}
+		rs, err := q.Eval(in.Context(ctx), opts...)
 		if err != nil {
 			if !r.mayFail {
 				t.Errorf("%s: the evaluation failed: %v", mode, err)
@@ -524,14 +540,23 @@ func inappCompare(t *testing.T, sets func(n int) []string, r inappRequest) (base
 
 func inappCompareWithBase(t *testing.T, base *inappModule, sets func(n int) []string, r inappRequest) (*inappModule, map[string]string) {
 	t.Helper()
+	baseSeen := make(map[string]inappSeen, len(inappModes))
+	for _, mode := range inappModes {
+		baseSeen[mode] = base.answer(t, mode, r)
+	}
+	return base, inappCompareWithBaseSeen(t, baseSeen, sets, r)
+}
+
+func inappCompareWithBaseSeen(t *testing.T, baseSeen map[string]inappSeen, sets func(n int) []string, r inappRequest) map[string]string {
+	t.Helper()
 	one, nine, thirteen := inappLoad(t, sets(1)), inappLoad(t, sets(9)), inappLoad(t, sets(13))
 	out := map[string]string{}
 	for _, mode := range inappModes {
-		for k, v := range inappChanges(base.answer(t, mode, r), one.answer(t, mode, r), nine.answer(t, mode, r), thirteen.answer(t, mode, r)) {
+		for k, v := range inappChanges(baseSeen[mode], one.answer(t, mode, r), nine.answerTraced(t, mode, r), thirteen.answerTraced(t, mode, r)) {
 			out[mode+" | "+k] = v
 		}
 	}
-	return base, out
+	return out
 }
 
 const inappDoc = "resourceType == 'doc'"
@@ -590,6 +615,7 @@ type inappExclusion struct {
 	target      string
 	byOperation bool
 	request     inappRequest
+	reqIdx      int
 }
 
 // inappExclusions returns one exclusion for each operator over the type and
@@ -614,7 +640,7 @@ func inappExclusions(t *testing.T) []inappExclusion {
 	for _, key := range []string{"resourceType", "operation"} {
 		for _, op := range policyir.Operators() {
 			found := false
-			for _, r := range inappRequests(t) {
+			for reqIdx, r := range inappRequests(t) {
 				for _, right := range rights {
 					target := strings.TrimSpace(key + " " + operatorSpelling(op) + " " + right)
 					pattern := op == policyir.OpMatch || op == policyir.OpNotMatch
@@ -622,7 +648,7 @@ func inappExclusions(t *testing.T) []inappExclusion {
 						!inappParses(target) || !excludes(target, r) {
 						continue
 					}
-					out, found = append(out, inappExclusion{target, key == "operation", r}), true
+					out, found = append(out, inappExclusion{target, key == "operation", r, reqIdx}), true
 				}
 			}
 			if !found {
@@ -823,6 +849,7 @@ func TestAPolicyTheTypeOrTheOperationExcludesLeavesARequestUnchanged(t *testing.
 		group   string
 		sets    func(n int) []string
 		request inappRequest
+		reqIdx  int
 	}
 	exclusions, reads := inappExclusions(t), inappReads(t)
 	algorithms := []string{inappDO, inappPO, inappDUP, inappPUD}
@@ -852,12 +879,18 @@ func TestAPolicyTheTypeOrTheOperationExcludesLeavesARequestUnchanged(t *testing.
 						added = added.with(way.build(fmt.Sprintf("s%d", 5+i), e.target, r, alg))
 					}
 					return slices.Concat(base.build(r, added), other)
-				}, e.request})
+				}, e.request, e.reqIdx})
 			}
 		}
 	}
+	type baseAnsKey struct {
+		baseKey string
+		reqIdx  int
+	}
 	var mu sync.Mutex
-	var baseCache sync.Map
+	var baseCache sync.Map    // baseKey -> func() *inappModule
+	var baseAnsCache sync.Map // baseAnsKey -> func() map[string]inappSeen
+	var wholeChecked sync.Map // baseAnsKey -> bool
 	found := map[string]inappExample{}
 	t.Run("cases", func(t *testing.T) {
 		for w := range workers {
@@ -867,19 +900,31 @@ func TestAPolicyTheTypeOrTheOperationExcludesLeavesARequestUnchanged(t *testing.
 					c := cases[i]
 					s0 := c.sets(0)
 					baseKey := strings.Join(s0, "\n")
-					var base *inappModule
-					if v, ok := baseCache.Load(baseKey); ok {
-						base = v.(*inappModule)
-					} else {
-						base = inappLoad(t, s0)
-						if actual, loaded := baseCache.LoadOrStore(baseKey, base); loaded {
-							base = actual.(*inappModule)
+					loader, _ := baseCache.LoadOrStore(baseKey, sync.OnceValue(func() *inappModule {
+						return inappLoad(t, s0)
+					}))
+					base := loader.(func() *inappModule)()
+					ansKey := baseAnsKey{baseKey, c.reqIdx}
+					ansLoader, _ := baseAnsCache.LoadOrStore(ansKey, sync.OnceValue(func() map[string]inappSeen {
+						out := make(map[string]inappSeen, len(inappModes))
+						for _, mode := range inappModes {
+							out[mode] = base.answer(t, mode, c.request)
 						}
-					}
-					base, changes := inappCompareWithBase(t, base, c.sets, c.request)
+						return out
+					}))
+					baseSeen := ansLoader.(func() map[string]inappSeen)()
+					changes := inappCompareWithBaseSeen(t, baseSeen, c.sets, c.request)
 					// a field that the selection loses is lost with and without
 					// the added policies alike
-					inappSameAsWhole(t, base, c.request, strings.Join(c.sets(0), "\n"))
+					if _, checked := wholeChecked.LoadOrStore(ansKey, true); !checked {
+						whole := base.withoutIndex()
+						for _, mode := range inappModes {
+							got, want := baseSeen[mode], whole.answer(t, mode, c.request)
+							if !slices.Equal(got.answers, want.answers) || !maps.Equal(got.calls, want.calls) {
+								t.Errorf("%s, %s: %q after the calls %v, want %q after %v as with every field", mode, baseKey, got.answers, got.calls, want.answers, want.calls)
+							}
+						}
+					}
 					for change, detail := range changes {
 						key := change + " | " + c.group
 						text := "without:\n" + strings.Join(c.sets(0), "\n") + "\nwith:\n" + strings.Join(c.sets(1), "\n")
@@ -1090,7 +1135,7 @@ func TestPoliciesThatDoNotApplyAddNoEvaluatedExpressions(t *testing.T) {
 		r := inappRequest{claims: inappClaims, items: []Body{inappItem(t, "read", `{"id": "i", "a": "n", "b": "y"}`),
 			inappItem(t, "read", `{"id": "j", "a": "n", "b": "y"}`)}}
 		for _, mode := range tc.modes {
-			want, got := tc.count(one.answer(t, mode, r).work), tc.count(two.answer(t, mode, r).work)
+			want, got := tc.count(one.answerTraced(t, mode, r).work), tc.count(two.answerTraced(t, mode, r).work)
 			if want == 0 {
 				t.Errorf("%s | %s: no expression counted", tc.name, mode)
 			}

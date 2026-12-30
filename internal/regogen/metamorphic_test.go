@@ -235,10 +235,14 @@ func metamorphicViolations(t *testing.T, tr *genTree, subjects []mmSubject, seed
 	if err != nil {
 		return nil, false
 	}
+	baseText := tr.policySets()
 	out := map[string]string{}
 	for i, rel := range append([]genRelation{reverse}, genRelations...) {
 		rnd := rand.New(rand.NewPCG(seed, uint64(i)))
 		other := rel.apply(tr, rnd)
+		if other.policySets() == baseText {
+			continue
+		}
 		got, err := metamorphicAnswers(t, other, subjects)
 		if err != nil {
 			out[rel.name] = fmt.Sprintf("the tree generates, the transformed one does not: %v", err)
