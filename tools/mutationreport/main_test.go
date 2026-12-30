@@ -28,9 +28,9 @@ func TestRun_WritesTheWholeReportAndPrintsTheShortOne(t *testing.T) {
 	dir := writeRun(t,
 		`{"totalMutantsCount":1,"escapedCount":1}`,
 		`{"mutants":[{"file":"a.go","line":1,"mutator":"branch/if","diff":"--- Original\n+++ New\n@@ -1,1 +1,1 @@\n-if ok {\n+if true {\n"}]}`,
-		"ESCAPED a.go:1 (branch/if)\n")
+		"Git diff filter active against \"abc\" (1 changed files)\nMutate \"a.go\"\nESCAPED a.go:1 (branch/if)\n")
 	var stdout, stderr bytes.Buffer
-	status := run([]string{"-dir", dir, "-base", "origin/main", "-merge-base", "abc", "-status", "4", "a.go"}, &stdout, &stderr)
+	status := run([]string{"-dir", dir, "-base", "origin/main", "-merge-base", "abc", "-status", "4", "-diff-files", "1", "a.go"}, &stdout, &stderr)
 	if status != 0 {
 		t.Errorf("run() = %d, want 0 for a completed run; stderr: %s", status, stderr.String())
 	}
@@ -47,6 +47,127 @@ func TestRun_WritesTheWholeReportAndPrintsTheShortOne(t *testing.T) {
 	}
 }
 
+func TestRun_ReturnsThreeWhenAChangedFileWasNotReadByMutago(t *testing.T) {
+	cfg := filepath.Join(t.TempDir(), ".mutago.yml")
+	if err := os.WriteFile(cfg, []byte("exclude_dirs: [test/]\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dir := writeRun(t,
+		`{"totalMutantsCount":1,"killedCount":1}`,
+		"",
+		"Git diff filter active against \"abc\" (3 changed files)\nMutate \"a.go\"\n")
+	var stdout, stderr bytes.Buffer
+	status := run([]string{"-dir", dir, "-base", "origin/main", "-status", "0", "-config", cfg, "-diff-files", "3", "a.go", "b.go", "test/skip.go"}, &stdout, &stderr)
+	if status != 3 {
+		t.Errorf("run() = %d, want 3 when b.go was not read; stdout:\n%s", status, stdout.String())
+	}
+	if !strings.Contains(stdout.String(), "Not mutated: mutago did not read these changed files:\n  b.go\n") {
+		t.Errorf("stdout =\n%s\nwant b.go listed as not read", stdout.String())
+	}
+	if strings.Contains(stdout.String(), "test/skip.go") {
+		t.Errorf("stdout =\n%s\nwant excluded test/skip.go omitted from unread files", stdout.String())
+	}
+}
+
+func TestRun_ReturnsThreeWhenGitDiffWasTruncated(t *testing.T) {
+	dir := writeRun(t,
+		`{"totalMutantsCount":1,"killedCount":1}`,
+		"",
+		"Git diff filter active against \"abc\" (2 changed files)\nMutate \"a.go\"\n")
+	var stdout, stderr bytes.Buffer
+	status := run([]string{"-dir", dir, "-base", "origin/main", "-status", "0", "-diff-files", "5", "a.go"}, &stdout, &stderr)
+	if status != 3 {
+		t.Errorf("run() = %d, want 3 when mutago saw 2 of 5 diff files; stdout:\n%s", status, stdout.String())
+	}
+	if !strings.Contains(stdout.String(), "saw 2 of 5 changed files") {
+		t.Errorf("stdout =\n%s\nwant truncation count message", stdout.String())
+	}
+}
+
+func TestRun_CheckComplexityRunsOnlyWhenRequestedAndMutated(t *testing.T) {
+	writeTestModule(t, map[string]string{
+		"go.mod":      "module example.com/demo\n\ngo 1.26.8\n",
+		"pkg/work.go": "package pkg\n\nfunc F() int {\n\treturn 1\n}\n",
+		"pkg/cost_test.go": `//go:build complexity
+
+package pkg
+import "testing"
+func TestCost(t *testing.T) {
+	if F() != 1 {
+		t.Fatal("unexpected")
+	}
+}
+`,
+	})
+	dir := writeRun(t,
+		`{"totalMutantsCount":1,"escapedCount":1}`,
+		`{"mutants":[{"file":"pkg/work.go","line":4,"mutator":"statement/return","diff":"--- Original\n+++ New\n@@ -4,1 +4,1 @@\n-\treturn 1\n+\treturn 0\n"}]}`,
+		"Mutate \"pkg/work.go\"\nESCAPED pkg/work.go:4 (statement/return)\n")
+
+	t.Run("flag off leaves survivor unmarked", func(t *testing.T) {
+		var stdout, stderr bytes.Buffer
+		if status := run([]string{"-dir", dir, "-base", "origin/main", "-status", "4", "pkg/work.go"}, &stdout, &stderr); status != 0 {
+			t.Fatalf("run(without -check-complexity) = %d, want 0, stderr: %s", status, stderr.String())
+		}
+		if strings.Contains(stdout.String(), "covered by complexity tests") {
+			t.Errorf("without -check-complexity, stdout =\n%s\nwant no complexity annotation", stdout.String())
+		}
+	})
+
+	t.Run("flag on marks covered survivor on mutated run", func(t *testing.T) {
+		var stdout, stderr bytes.Buffer
+		if status := run([]string{"-dir", dir, "-base", "origin/main", "-status", "4", "-check-complexity", "pkg/work.go"}, &stdout, &stderr); status != 0 {
+			t.Fatalf("run(-check-complexity) = %d, want 0, stderr: %s", status, stderr.String())
+		}
+		if !strings.Contains(stdout.String(), "survived (covered by complexity tests)") {
+			t.Errorf("with -check-complexity, stdout =\n%s\nwant complexity annotation", stdout.String())
+		}
+	})
+
+	t.Run("flag on skips complexity tests on incomplete run", func(t *testing.T) {
+		marker := filepath.Join(t.TempDir(), "ran")
+		writeTestModule(t, map[string]string{
+			"go.mod":      "module example.com/demo\n\ngo 1.26.8\n",
+			"pkg/work.go": "package pkg\n\nfunc F() int { return 1 }\n",
+			"pkg/cost_test.go": `//go:build complexity
+
+package pkg
+import (
+	"os"
+	"testing"
+)
+func TestFailsIfInvoked(t *testing.T) {
+	_ = os.WriteFile(` + "`" + marker + "`" + `, []byte("ran"), 0o600)
+	t.Fatal("must not run on incomplete run")
+}
+`,
+		})
+		incDir := writeRun(t,
+			`{"totalMutantsCount":1,"escapedCount":1,"errorCount":1}`,
+			`{"mutants":[{"file":"pkg/work.go","line":3,"mutator":"statement/return"}]}`,
+			"mutago: 1 mutant(s) could not be tested\n")
+		var stdout, stderr bytes.Buffer
+		if status := run([]string{"-dir", incDir, "-base", "origin/main", "-status", "3", "-check-complexity", "pkg/work.go"}, &stdout, &stderr); status != 3 {
+			t.Fatalf("run(incomplete) = %d, want 3; stderr: %s", status, stderr.String())
+		}
+		if _, err := os.Stat(marker); err == nil {
+			t.Errorf("incomplete run invoked complexity tests (marker file created)")
+		}
+	})
+}
+
+func TestRun_ReturnsTwoWhenConfigCannotBeRead(t *testing.T) {
+	dir := writeRun(t, `{"totalMutantsCount":1,"killedCount":1}`, "", "Mutate \"a.go\"\n")
+	var stdout, stderr bytes.Buffer
+	missingCfg := filepath.Join(t.TempDir(), "missing.yml")
+	if status := run([]string{"-dir", dir, "-base", "origin/main", "-status", "0", "-config", missingCfg, "a.go"}, &stdout, &stderr); status != 2 {
+		t.Errorf("run() = %d, want 2", status)
+	}
+	if !strings.Contains(stderr.String(), "missing.yml") {
+		t.Errorf("stderr = %q, want missing config path", stderr.String())
+	}
+}
+
 // failingWriter fails every write, as a closed pipe does.
 type failingWriter struct{}
 
@@ -55,7 +176,7 @@ func (failingWriter) Write([]byte) (int, error) {
 }
 
 func TestRun_ReturnsTwoWhenTheReportCannotBePrinted(t *testing.T) {
-	dir := writeRun(t, `{"totalMutantsCount":1,"killedCount":1}`, "", "x\n")
+	dir := writeRun(t, `{"totalMutantsCount":1,"killedCount":1}`, "", "Mutate \"a.go\"\n")
 	var stderr bytes.Buffer
 	if status := run([]string{"-dir", dir, "-base", "origin/main", "-status", "0", "a.go"}, failingWriter{}, &stderr); status != 2 {
 		t.Errorf("run() = %d, want 2", status)

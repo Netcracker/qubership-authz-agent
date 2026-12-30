@@ -21,6 +21,7 @@ import (
 	"go/parser"
 	"go/token"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 )
@@ -184,4 +185,107 @@ func buildTag(path string) string {
 		}
 	}
 	return "its file name"
+}
+
+// normalizeRelPath turns p into a clean forward-slash relative path without a
+// leading "./".
+func normalizeRelPath(p string) string {
+	return path.Clean(strings.ReplaceAll(strings.TrimSpace(p), `\`, `/`))
+}
+
+// readExcludeDirs reads the exclude_dirs list from a .mutago.yml file,
+// supporting both flow lists ("exclude_dirs: [test/]") and block sequences.
+func readExcludeDirs(configPath string) ([]string, error) {
+	data, err := os.ReadFile(configPath)
+	if err != nil {
+		return nil, err
+	}
+	var dirs []string
+	inBlock := false
+	for _, raw := range strings.Split(string(data), "\n") {
+		trimmed := strings.TrimSpace(stripYAMLComment(raw))
+		if trimmed == "" {
+			continue
+		}
+		if inBlock {
+			if item, ok := strings.CutPrefix(trimmed, "- "); ok {
+				if v := unquoteYAMLScalar(item); v != "" {
+					dirs = append(dirs, v)
+				}
+				continue
+			}
+			inBlock = false
+		}
+		rest, ok := strings.CutPrefix(trimmed, "exclude_dirs:")
+		if !ok {
+			continue
+		}
+		rest = strings.TrimSpace(rest)
+		if rest == "" {
+			inBlock = true
+			continue
+		}
+		if inner, ok := cutPair(rest, "[", "]"); ok {
+			for _, part := range strings.Split(inner, ",") {
+				if v := unquoteYAMLScalar(part); v != "" {
+					dirs = append(dirs, v)
+				}
+			}
+		}
+	}
+	return dirs, nil
+}
+
+// stripYAMLComment removes a "#" comment outside single or double quotes.
+func stripYAMLComment(line string) string {
+	var quote byte
+	for i := 0; i < len(line); i++ {
+		c := line[i]
+		if quote != 0 {
+			if c == quote {
+				quote = 0
+			}
+			continue
+		}
+		if c == '\'' || c == '"' {
+			quote = c
+			continue
+		}
+		if c == '#' && (i == 0 || line[i-1] == ' ' || line[i-1] == '\t') {
+			return line[:i]
+		}
+	}
+	return line
+}
+
+func cutPair(s, prefix, suffix string) (string, bool) {
+	rest, ok := strings.CutPrefix(s, prefix)
+	if !ok {
+		return "", false
+	}
+	return strings.CutSuffix(rest, suffix)
+}
+
+func unquoteYAMLScalar(s string) string {
+	s = strings.TrimSpace(s)
+	if u, ok := cutPair(s, `"`, `"`); ok {
+		return u
+	}
+	if u, ok := cutPair(s, "'", "'"); ok {
+		return u
+	}
+	return s
+}
+
+// isExcluded reports whether file matches any prefix in excludeDirs, using the
+// same slash-prefix rule mutago applies to exclude_dirs.
+func isExcluded(file string, excludeDirs []string) bool {
+	slashFile := normalizeRelPath(file)
+	for _, ex := range excludeDirs {
+		prefix := strings.TrimPrefix(strings.ReplaceAll(strings.TrimSpace(ex), `\`, `/`), "./")
+		if prefix != "" && strings.HasPrefix(slashFile, prefix) {
+			return true
+		}
+	}
+	return false
 }

@@ -143,7 +143,8 @@ make mutation-diff MUTATION_BASE=origin/<target-branch>
 
 The target runs [mutago](https://github.com/quality-gates/mutago) at the version `tools/mutago/go.mod` pins, built
 with `go tool`, so it needs only Go. It takes its file and mutator settings from `.mutago.yml`. It mutates the packages
-of the changed files, excludes `test/` (`exclude_dirs` in `.mutago.yml`), and does not mutate `_test.go` files.
+of the changed files, excludes `test/` (`exclude_dirs` in `.mutago.yml`) and `testdata/` directories, and does not
+mutate `_test.go` files.
 
 Before any mutation, the tests of each changed package run once without the test cache, within 300 seconds. A
 mutant's tests may then run 5 times as long as the slowest of those runs, and a mutant whose tests run longer counts as
@@ -163,26 +164,27 @@ reported as unresolved. `test/artifacts/mutation/report.txt` holds the whole rep
 `mutago.log` beside it holds mutago's own output. `tools/mutationreport` writes the report from mutago's files.
 
 When the changed files get no mutant, the report lists them and says why that can be: no enabled mutator changes the
-lines, as with comments, imports, declarations, and number literals, or the git config sets `diff.external`, and mutago
-cannot read the diff an external tool prints. For `diff.external`, the report names the scope that sets it and the
-step that reruns the target without it. A changed file that the default build leaves out, behind a build tag such as
-the one of `testroutes_paritytest.go`, is named in every report, since mutago never sees its lines.
+lines, as with comments, imports, declarations, and number literals. A changed file that the default build leaves out,
+behind a build tag such as the one of `testroutes_paritytest.go`, is named in every report, since mutago never sees its
+lines. Any other changed Go file outside `.mutago.yml`'s `exclude_dirs` that mutago did not read, or a git diff in which
+mutago's filter saw fewer changed files than `git diff` reports, is flagged and causes the target to exit 3 so a
+truncated run does not pass as a short one. When a package with surviving mutants has `complexity`-tagged test files,
+the report runs those tests once with `-coverprofile` and marks each survivor whose line they cover as
+`covered by complexity tests`.
 
-The target exits 0 when mutago completed its run, whether or not a mutant survived, so that the report rather than
-the exit status decides what happens to each mutant. It also exits 0 when no file of the changed packages is built,
-since that run has nothing to mutate. When the run did not complete, the target exits with mutago's own status, or 3
-when mutago exited 0 without its summary, and the report shows the first and the last lines of mutago's output, such
-as `Baseline test failed for "<package>"` when the tests of a changed package fail before any mutation. Status 2 comes
-from the target itself, for a `MUTATION_BASE` that is not a commit in the clone or for a build that failed. `make`
-turns a non-zero status into its own exit status 2 and prints the target's status after `Error` in its last line.
+The target exits 0 when mutago completed its run over every changed built file, whether or not a mutant survived, so
+that the report rather than the exit status decides what happens to each mutant. It also exits 0 when no file of the
+changed packages is built, since that run has nothing to mutate. When the run did not complete, the target exits with
+mutago's own status, or 3 when mutago exited 0 without its summary, skipped a changed built file outside
+`exclude_dirs`, or read fewer diff files than `git diff` reports. For an incomplete mutago run, the report shows the
+first diagnostic line past mutago's verbose output (such as `Baseline test failed for "<package>"` when the tests of a
+changed package fail before any mutation) and the last lines of mutago's output. Status 2 comes from the target itself,
+for a `MUTATION_BASE` that is not a commit in the clone or for a build that failed. `make` turns a non-zero status into
+its own exit status 2 and prints the target's status after `Error` in its last line.
 
 Do not accept survivors with `--update-baseline`; the target reads no baseline file. mutago also skips the lines that
 a `// mutator-disable-next-line`, `// mutator-disable-func`, or `// mutator-disable-regexp` comment marks, so such a
 comment hides survivors the same way and does not belong in the code.
-
-mutago reads the output of a plain `git diff`, so the target overrides the git settings that change its colors, its
-prefixes, or the quoting of its paths, and unsets `GIT_CONFIG_PARAMETERS`, through which `git -c` passes settings to
-commands it starts.
 
 ### jsonPath against Jayway
 

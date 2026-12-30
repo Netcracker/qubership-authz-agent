@@ -47,28 +47,40 @@ var (
 // did not complete shows.
 const logTail = 20
 
-// The texts of mutago's output the report reads, with erroredLine below.
-// mutago v2.10.40 prints them; renovate.json keeps a mutago update from merging
-// before someone checks them against the new version.
+// The texts of mutago's output the report reads, together with erroredLine,
+// gitDiffFilterLine, and verbosePrefixes. mutago v2.10.47 prints them;
+// renovate.json keeps a mutago update from merging before someone checks them
+// against the new version.
 const (
-	noSourceFiles  = "Could not find any suitable Go source files"
-	baselineFailed = "Baseline test failed for "
-	internalError  = "INTERNAL ERROR "
+	noSourceFiles    = "Could not find any suitable Go source files"
+	baselineFailed   = "Baseline test failed for "
+	internalError    = "INTERNAL ERROR "
+	mutateFilePrefix = "Mutate "
 )
 
 var (
-	erroredLine = regexp.MustCompile(`^UNKNOWN exit code for (.+):(\d+) \(([^)]+)\)$`)
-	ansiCode    = regexp.MustCompile("\x1b\\[[0-9;]*m")
+	erroredLine       = regexp.MustCompile(`^UNKNOWN exit code for (.+):(\d+) \(([^)]+)\)(?: \[checksum: [0-9a-f]+\])?$`)
+	gitDiffFilterLine = regexp.MustCompile(`^Git diff filter active against ".+" \((\d+) changed files\)$`)
+	ansiCode          = regexp.MustCompile("\x1b\\[[0-9;]*m")
+	// verbosePrefixes are the --verbose progress and skipped-mutant lines
+	// mutago v2.10.47 prints (console.Verbose and TerminalReporter.render), so
+	// renderIncomplete can locate the diagnostic line past them.
+	verbosePrefixes = []string{
+		"Git diff filter active ",
+		"Running with ",
+		"Save mutations into ",
+		"Enable mutator ",
+		"Baseline check passed",
+		"Adaptive timeout: ",
+		mutateFilePrefix,
+		"Mutation did not compile",
+		"Save summary into ",
+		"Save agentic report into ",
+		"Save report into ",
+		"Save GitLab report into ",
+		"Per-test coverage ",
+	}
 )
-
-// hintFixes replaces the kill hints of mutago v2.10.40 that misdescribe their
-// mutator. The hint of expression/remove asks for a side effect, while the
-// mutator replaces an operand of && with true or of || with false
-// (quality-gates/mutago#369).
-var hintFixes = map[string]string{
-	"expression/remove": "Write a test in which this operand alone decides the condition: " +
-		"it is false and the other operands of && are true, or it is true and the other operands of || are false",
-}
 
 // whatToDo tells the reader of surviving mutants how to settle each one.
 const whatToDo = `For each surviving mutant, decide which case it is:
@@ -89,14 +101,15 @@ type summary struct {
 // mutant is a mutant the report lists: one that survived, from
 // mutago-agentic.json, or one that errored, from mutago's output.
 type mutant struct {
-	File        string   `json:"file"`
-	Line        int      `json:"line"`
-	Mutator     string   `json:"mutator"`
-	Description string   `json:"description"`
-	KillHint    string   `json:"kill_hint"`
-	Diff        string   `json:"diff"`
-	TestFiles   []string `json:"test_files"`
-	errored     bool
+	File                string   `json:"file"`
+	Line                int      `json:"line"`
+	Mutator             string   `json:"mutator"`
+	Description         string   `json:"description"`
+	KillHint            string   `json:"kill_hint"`
+	Diff                string   `json:"diff"`
+	TestFiles           []string `json:"test_files"`
+	errored             bool
+	coveredByComplexity bool
 	// change is the code the mutant changes, as changeOf finds it in Diff,
 	// or nil when Diff shows none. group sets it on the mutants it returns,
 	// not on those of result.mutants.
@@ -105,27 +118,34 @@ type mutant struct {
 
 // result is one mutago run as make mutation-diff started it.
 type result struct {
-	dir          string
-	base         string
-	mergeBase    string
-	status       int
-	diffExternal string
-	changed      []string
+	dir               string
+	base              string
+	mergeBase         string
+	status            int
+	excludeDirs       []string
+	expectedDiffFiles int
+	changed           []string
 
-	summary        *summary
-	mutants        []mutant
-	internalErrors []string
-	log            []string
-	noSourceFiles  bool
+	summary            *summary
+	mutants            []mutant
+	internalErrors     []string
+	log                []string
+	noSourceFiles      bool
+	readFiles          map[string]bool
+	gitDiffFiles       int
+	hasGitDiffFiles    bool
+	complexityCovered  coverSet
+	complexityWarnings []string
 }
 
 // load reads the files mutago wrote into dir. A missing summary or agentic
 // report is not an error, since mutago writes them only when its run
 // completes; mutago.log has to be there.
-func load(dir, base, mergeBase string, status int, diffExternal string, changed []string) (*result, error) {
+func load(dir, base, mergeBase string, status int, excludeDirs []string, expectedDiffFiles int, changed []string) (*result, error) {
 	r := &result{
 		dir: dir, base: base, mergeBase: mergeBase, status: status,
-		diffExternal: strings.TrimSpace(diffExternal), changed: changed,
+		excludeDirs: excludeDirs, expectedDiffFiles: expectedDiffFiles,
+		changed: changed, readFiles: map[string]bool{},
 	}
 	var s summary
 	switch err := readJSON(filepath.Join(dir, "mutago-summary.json"), &s); {
@@ -158,6 +178,17 @@ func load(dir, base, mergeBase string, status int, diffExternal string, changed 
 		if strings.Contains(line, noSourceFiles) {
 			r.noSourceFiles = true
 		}
+		if quoted, ok := strings.CutPrefix(line, mutateFilePrefix); ok {
+			if unquoted, err := strconv.Unquote(quoted); err == nil {
+				r.readFiles[normalizeRelPath(unquoted)] = true
+			}
+		}
+		if m := gitDiffFilterLine.FindStringSubmatch(line); m != nil {
+			if n, err := strconv.Atoi(m[1]); err == nil {
+				r.gitDiffFiles = n
+				r.hasGitDiffFiles = true
+			}
+		}
 	}
 	return r, nil
 }
@@ -182,7 +213,7 @@ const (
 	incomplete                // mutago stopped before it reported every mutant
 )
 
-// outcome returns what r produced. mutago v2.10.40 exits 0 for a run that
+// outcome returns what r produced. mutago v2.10.47 exits 0 for a run that
 // completed, or 4 when a mutant of it survived.
 func (r *result) outcome() outcome {
 	switch {
@@ -196,17 +227,50 @@ func (r *result) outcome() outcome {
 	return mutated
 }
 
-// exitStatus is 0 for a run that completed, whatever survived, and for one in
-// which mutago found no built file to mutate. For a run that did not complete
-// it is mutago's own status, or 3 when mutago exited 0 without a summary.
+// notReadFiles returns the changed Go files outside excludeDirs that the
+// default build includes, yet mutago did not read.
+func (r *result) notReadFiles() []string {
+	if r.readFiles == nil || r.outcome() == incomplete {
+		return nil
+	}
+	var missing []string
+	for _, f := range r.changed {
+		if isExcluded(f, r.excludeDirs) || buildTag(f) != "" {
+			continue
+		}
+		if !r.readFiles[normalizeRelPath(f)] {
+			missing = append(missing, f)
+		}
+	}
+	return missing
+}
+
+// diffTruncated reports whether mutago's git-diff filter saw fewer changed
+// files than git diff reported, or failed to report its count on a run that
+// progressed past target discovery.
+func (r *result) diffTruncated() bool {
+	if r.outcome() == incomplete || r.noSourceFiles || r.expectedDiffFiles <= 0 {
+		return false
+	}
+	return r.gitDiffFiles < r.expectedDiffFiles
+}
+
+// exitStatus is 0 for a run that completed over every changed built file,
+// whatever survived, and for one in which mutago found no built file to mutate.
+// For a run that did not complete it is mutago's own status, or 3 when mutago
+// exited 0 without a summary, skipped a changed built file outside
+// exclude_dirs, or read fewer diff files than git reports.
 func (r *result) exitStatus() int {
-	if r.outcome() != incomplete {
-		return 0
+	if r.outcome() == incomplete {
+		if r.status != 0 {
+			return r.status
+		}
+		return 3
 	}
-	if r.status != 0 {
-		return r.status
+	if len(r.notReadFiles()) > 0 || r.diffTruncated() {
+		return 3
 	}
-	return 3
+	return 0
 }
 
 // render returns the report, with as much of it as lim allows. Without limits
@@ -224,6 +288,7 @@ func (r *result) render(lim limits, src sources) string {
 		r.renderMutants(&b, lim, src)
 	}
 	r.renderNotBuilt(&b)
+	r.renderNotRead(&b)
 	b.WriteString("\n\n")
 	if lim != noLimits && r.outcome() == mutated && len(r.mutants) > 0 {
 		fmt.Fprintf(&b, "Full report, with each mutant's diff: %s\n", path.Join(r.dir, "report.txt"))
@@ -268,7 +333,7 @@ func packages(files []string) []string {
 
 func (r *result) renderIncomplete(b *strings.Builder) {
 	fmt.Fprintf(b, "  the run did not complete: mutago exited with status %d\n", r.status)
-	first, at := firstLine(r.log)
+	first, at := reasonLine(r.log)
 	if at >= 0 {
 		b.WriteString("\n  " + first + "\n")
 	}
@@ -287,9 +352,36 @@ func (r *result) renderIncomplete(b *strings.Builder) {
 	case at < 0:
 		b.WriteString("mutago printed nothing before it stopped.\n")
 	default:
-		b.WriteString("The first line of mutago's output gives the reason.\n")
+		b.WriteString("The first diagnostic line of mutago's output gives the reason.\n")
 	}
 	b.WriteString("Report the run as not completed, not as one without survivors.")
+}
+
+// reasonLine returns the diagnostic line that explains why a mutago run did not
+// complete and its index: a baseline failure line if present, otherwise the
+// first non-blank line outside mutago's --verbose lines, falling back to the
+// first non-blank line (or "" and -1 when all lines are blank).
+func reasonLine(lines []string) (string, int) {
+	for i, l := range lines {
+		if strings.HasPrefix(l, baselineFailed) {
+			return l, i
+		}
+	}
+	for i, l := range lines {
+		if strings.TrimSpace(l) != "" && !isVerboseLine(l) {
+			return l, i
+		}
+	}
+	return firstLine(lines)
+}
+
+func isVerboseLine(line string) bool {
+	for _, p := range verbosePrefixes {
+		if strings.HasPrefix(line, p) {
+			return true
+		}
+	}
+	return false
 }
 
 // firstLine returns the first line of lines that is not blank, and its index,
@@ -307,9 +399,13 @@ func (r *result) renderNoMutant(b *strings.Builder) {
 	b.WriteString("  no mutant: mutago generated none on the changed lines")
 	var built []string
 	for _, f := range r.changed {
-		if buildTag(f) == "" {
-			built = append(built, f)
+		if isExcluded(f, r.excludeDirs) || buildTag(f) != "" {
+			continue
 		}
+		if r.readFiles != nil && !r.readFiles[normalizeRelPath(f)] {
+			continue
+		}
+		built = append(built, f)
 	}
 	if len(built) == 0 {
 		return
@@ -318,38 +414,23 @@ func (r *result) renderNoMutant(b *strings.Builder) {
 	for _, f := range built {
 		b.WriteString("    " + f + "\n")
 	}
-	b.WriteString("\n")
-	if r.diffExternal != "" {
-		b.WriteString(diffExternalAdvice(r.diffExternal))
+	if r.diffTruncated() {
 		return
 	}
+	b.WriteString("\n")
 	b.WriteString("That is expected when no enabled mutator changes the changed lines, as with comments, imports, " +
 		"declarations, and number literals. No test was shown able to fail on them: say so in the pull request.")
 }
 
-// diffExternalAdvice tells the reader how to rerun without diff.external,
-// from the scope and value git config --show-scope --get prints.
-func diffExternalAdvice(scopeAndValue string) string {
-	scope, value, _ := strings.Cut(scopeAndValue, "\t")
-	step := map[string]string{
-		"global":   "rerun it as GIT_CONFIG_GLOBAL=/dev/null make mutation-diff",
-		"system":   "rerun it as GIT_CONFIG_NOSYSTEM=1 make mutation-diff",
-		"local":    "run git config --local --unset diff.external, or rerun it from a clone without it",
-		"worktree": "run git config --worktree --unset diff.external, or rerun it from a clone without it",
-	}[scope]
-	if step == "" {
-		step = "rerun it without the setting"
-	}
-	return fmt.Sprintf("The %s git config sets diff.external to %q, and mutago cannot read the diff an external tool "+
-		"prints, so it found no changed line. To mutate these lines, %s. Until then, report the run as not "+
-		"completed.", scope, value, step)
-}
-
-// renderNotBuilt names the changed files the default build leaves out, whose
-// lines mutago never sees, whatever happened to the other files.
+// renderNotBuilt names the changed files outside excludeDirs that the default
+// build leaves out, whose lines mutago never sees, whatever happened to the
+// other files.
 func (r *result) renderNotBuilt(b *strings.Builder) {
 	var notBuilt []string
 	for _, f := range r.changed {
+		if isExcluded(f, r.excludeDirs) {
+			continue
+		}
 		if tag := buildTag(f); tag != "" {
 			notBuilt = append(notBuilt, f+" ("+tag+")")
 		}
@@ -362,6 +443,33 @@ func (r *result) renderNotBuilt(b *strings.Builder) {
 		b.WriteString("  " + f + "\n")
 	}
 	b.WriteString("Say so in the pull request.")
+}
+
+// renderNotRead names the changed built Go files outside excludeDirs that
+// mutago did not read, and reports when mutago's git-diff filter saw fewer
+// files than git diff reported or omitted its count.
+func (r *result) renderNotRead(b *strings.Builder) {
+	notRead := r.notReadFiles()
+	truncated := r.diffTruncated()
+	if len(notRead) == 0 && !truncated {
+		return
+	}
+	if len(notRead) > 0 {
+		b.WriteString("\n\nNot mutated: mutago did not read these changed files:\n")
+		for _, f := range notRead {
+			b.WriteString("  " + f + "\n")
+		}
+	}
+	if truncated {
+		if r.hasGitDiffFiles {
+			fmt.Fprintf(b, "\n\nNot mutated: mutago's git diff filter saw %d of %d changed files in the diff; "+
+				"changed files past the cutoff may have been skipped.\n", r.gitDiffFiles, r.expectedDiffFiles)
+		} else {
+			fmt.Fprintf(b, "\n\nNot mutated: mutago's output did not report its git diff filter file count "+
+				"(git diff has %d changed files); check mutago.log.\n", r.expectedDiffFiles)
+		}
+	}
+	b.WriteString("Report the run as not completed, not as one without survivors.")
 }
 
 // fileMutants is one file of the report with its lines that have a listed
@@ -382,12 +490,16 @@ type lineMutants struct {
 // group returns the listed mutants by file and line: the files with the most
 // mutants first, then by path; the lines in order; on a line, the survivors
 // before the errored ones, each by mutator, the text that describes it, and
-// diff. The first file of each package carries the test files of the
-// package's mutants.
+// diff. Each mutant on a line covered by complexity tests has
+// coveredByComplexity set. The first file of each package carries the test
+// files of the package's mutants.
 func (r *result) group() []fileMutants {
 	byFile := map[string]*fileBuilder{}
 	tests := map[string]map[string]struct{}{}
 	for _, m := range r.mutants {
+		if r.complexityCovered.has(m.File, m.Line) {
+			m.coveredByComplexity = true
+		}
 		f := byFile[m.File]
 		if f == nil {
 			f = &fileBuilder{lines: map[int]*lineMutants{}}
@@ -496,12 +608,27 @@ func (r *result) renderMutants(b *strings.Builder, lim limits, src sources) {
 	}
 	if s.Escaped > 0 {
 		b.WriteString(whatToDo + "\n")
+		if r.hasComplexityCoveredSurvivor() {
+			b.WriteString("Survivors marked as covered by complexity tests were tested without -tags complexity; check them with go test -tags complexity <package>.\n")
+		}
+		for _, w := range r.complexityWarnings {
+			b.WriteString(w + "\n")
+		}
 		r.renderHints(b)
 	}
 	if s.Errored > 0 {
 		b.WriteString("Report each errored mutant as unresolved: no test was shown able to kill it.\n")
 	}
 	b.WriteString("Quote the counts above in the pull request.")
+}
+
+func (r *result) hasComplexityCoveredSurvivor() bool {
+	for _, m := range r.mutants {
+		if !m.errored && r.complexityCovered.has(m.File, m.Line) {
+			return true
+		}
+	}
+	return false
 }
 
 // renderFiles writes the listed mutants by file and line, with as many of them
@@ -511,8 +638,7 @@ func renderFiles(b *strings.Builder, files []fileMutants, internalErrors []strin
 	b.WriteString("  ordered by listed mutants per file, then by line\n")
 	full := lim == noLimits
 	if full && slices.ContainsFunc(files, hasDiff) {
-		b.WriteString("  mutago prints each diff from the syntax node it mutated: a diff can span more lines than the " +
-			"change, and its added lines can lose the file's indentation (quality-gates/mutago#354)\n")
+		b.WriteString("  mutago prints each diff from the syntax node it mutated, so a diff can span more lines than the change\n")
 	}
 	rowsLeft, shownFiles, lines := lim.lines, 0, 0
 	for _, f := range files {
@@ -585,12 +711,16 @@ func runLength(ms []mutant) int {
 	return n
 }
 
-// statusWord returns "survived" or "errored" for m, after their number n when
-// more than one of them print the same way.
+// statusWord returns "survived", "survived (covered by complexity tests)", or
+// "errored" for m, after their number n when more than one of them print the
+// same way.
 func statusWord(m mutant, n int) string {
 	word := "survived"
-	if m.errored {
+	switch {
+	case m.errored:
 		word = "errored"
+	case m.coveredByComplexity:
+		word = "survived (covered by complexity tests)"
 	}
 	if n > 1 {
 		return fmt.Sprintf("%d %s", n, word)
@@ -611,8 +741,7 @@ func describe(m mutant, full bool) string {
 // description when the diff shows none. Unless full is set, the text is cut.
 //
 // mutago's description is the whole line before and after when the diff
-// replaces one line, and the mutator's general text otherwise, which for
-// expression/remove names a different mutation (quality-gates/mutago#369).
+// replaces one line, and the mutator's general text otherwise.
 func (m mutant) text(full bool) string {
 	switch {
 	case m.change != nil:
@@ -633,7 +762,7 @@ func renderDetails(b *strings.Builder, m mutant) {
 }
 
 // sameKind reports whether two mutants of one line print the same way on the
-// console.
+// console. Two non-errored mutants on the same line share coveredByComplexity.
 func sameKind(a, b mutant) bool {
 	return a.errored == b.errored && a.Mutator == b.Mutator && a.text(false) == b.text(false)
 }
@@ -649,13 +778,12 @@ func hasDiff(f fileMutants) bool {
 }
 
 // renderHints writes the kill hint of each mutator of the survivors once, in
-// the order of the mutators' names, taking it from hintFixes where that has
-// one.
+// the order of the mutators' names.
 func (r *result) renderHints(b *strings.Builder) {
 	hints := map[string]string{}
 	for _, m := range r.mutants {
-		if hint := cmp.Or(hintFixes[m.Mutator], m.KillHint); !m.errored && hint != "" {
-			hints[m.Mutator] = hint
+		if !m.errored && m.KillHint != "" {
+			hints[m.Mutator] = m.KillHint
 		}
 	}
 	if len(hints) == 0 {
