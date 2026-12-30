@@ -5,6 +5,7 @@
 #   rego                 Rego policy tests with the OPA CLI
 #   chart                static checks of the charts, on Helm 3 and on Helm 4,
 #                        and of the Dockerfiles; needs no cluster
+#   go-race              go test -race over the product module (.)
 #   integration-compile  go vet with -tags integration, so a broken integration
 #                        test file fails here instead of after a cluster boot
 #   jsonpath-jayway      internal/jsonpath against Jayway JsonPath on the JVM,
@@ -64,7 +65,7 @@ jobs:
       - name: Install OPA
         uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
         with:
-          version: 2026.12.12
+          version: 2026.12.15
           install_args: aqua:open-policy-agent/opa
 
       - name: Run policy tests
@@ -131,10 +132,51 @@ jobs:
       - name: Install hadolint, kubeconform, and trivy
         uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
         with:
-          version: 2026.12.12
+          version: 2026.12.15
 
       - name: Lint the Dockerfiles and the rendered charts
         run: bash test/scripts/lint-images-and-charts.sh
+
+  go-race:
+    name: Go race tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Matches the Go 1.27 toolchain that the Dockerfiles and
+      # generic-go-build.yaml build and test with; remove this pin and switch
+      # back to go-version-file: go.mod once #560 fixes the two tests that fail
+      # on the Go version go.mod declares.
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.27.5'
+
+      - name: Run Go tests with the race detector
+        env:
+          GORACE: log_path=${{ runner.temp }}/go-race/race
+        run: |
+          mkdir -p "${RUNNER_TEMP}/go-race"
+          go test -race -count=1 ./...
+
+      - name: Check for data race reports
+        if: always()
+        run: |
+          shopt -s nullglob
+          reports=("${RUNNER_TEMP}/go-race"/race.*)
+          if (( ${#reports[@]} > 0 )); then
+            for report in "${reports[@]}"; do
+              echo "::error::Data race report in ${report}"
+              cat "${report}"
+            done
+            exit 1
+          fi
 
   integration-compile:
     name: Vet tagged suites
@@ -378,7 +420,7 @@ jobs:
     permissions: {}
     # kind-parity is left out until #205 replaces the decision path, so a
     # parity failure on the current one does not block a merge.
-    needs: [rego, chart, integration-compile, jsonpath-jayway, kind-e2e, docker-e2e]
+    needs: [rego, chart, go-race, integration-compile, jsonpath-jayway, kind-e2e, docker-e2e]
     if: always()
     steps:
       - name: Check job results

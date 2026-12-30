@@ -33,6 +33,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -139,6 +140,10 @@ func New(cfg Config, store Putter, log Logger) *Source {
 		client: &http.Client{Timeout: 30 * time.Second},
 		ready:  make(chan struct{}),
 	}
+}
+
+func noRedirect(*http.Request, []*http.Request) error {
+	return http.ErrUseLastResponse
 }
 
 // Token is the current token, "" before the first one arrived.
@@ -320,11 +325,22 @@ func fetchToken(ctx context.Context, client *http.Client, tokenURL, clientID, cl
 		return "", 0, err
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	resp, err := client.Do(req)
+	// net/http sends the POST body, which holds the client secret, to the
+	// Location of a 307 or 308 on any host, and follows 301, 302, and 303 as
+	// GET.
+	reqClient := *client
+	reqClient.CheckRedirect = noRedirect
+	resp, err := reqClient.Do(req)
 	if err != nil {
 		return "", 0, fmt.Errorf("POST %s: %w", tokenURL, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
+		if loc := resp.Header.Get("Location"); loc != "" {
+			return "", 0, fmt.Errorf("POST %s: HTTP %d to %s: redirects are not followed, so set AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL to the address that answers", tokenURL, resp.StatusCode, quoted(loc, maxLocationRunes))
+		}
+		return "", 0, fmt.Errorf("POST %s: HTTP %d without a Location: redirects are not followed, so set AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL to the address that answers", tokenURL, resp.StatusCode)
+	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if err != nil {
 		return "", 0, fmt.Errorf("read response: %w", err)
@@ -354,6 +370,23 @@ func fetchToken(ctx context.Context, client *http.Client, tokenURL, clientID, cl
 		return "", 0, fmt.Errorf("JWT exp is in the past: %v", exp)
 	}
 	return tr.AccessToken, lifetime, nil
+}
+
+// maxLocationRunes limits a redirect Location header in a warning so a long
+// response header cannot bloat the log while still showing ordinary token URLs
+// whole.
+const maxLocationRunes = 200
+
+// quoted quotes s, cut to its first limit runes with "..." after the cut.
+func quoted(s string, limit int) string {
+	n := 0
+	for i := range s {
+		if n == limit {
+			return strconv.Quote(s[:i]) + "..."
+		}
+		n++
+	}
+	return strconv.Quote(s)
 }
 
 // jwtExpiry reads the exp claim of a token without verifying it; the token
