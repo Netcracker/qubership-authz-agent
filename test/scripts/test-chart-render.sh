@@ -80,15 +80,15 @@ yq_providers() {
 # it instead of ending the script.
 hpa_of() { helm template t "${CHART_DIR}" -f "${SIZING}" "$@" --show-only templates/horizontalpodautoscaler.yaml 2>&1 || true; }
 deployment_of() { helm template t "${CHART_DIR}" -f "${SIZING}" "$@" --show-only templates/deployment.yaml 2>&1 || true; }
-# Decodes a chart's rendered Deployment through Helm's YAML parser and prints
-# its JSON object on stdout, or returns non-zero with the error on stderr.
-decoded_deployment() {
+# Decodes all manifests of a chart render through Helm's YAML parser and prints
+# {"docs": [...]} on stdout, or returns non-zero with the error on stderr.
+decoded_all() {
   local chart="$1"
   shift
-  local d out doc s=0
+  local d out s=0
   d="$(mktemp -d)"
   mkdir "${d}/templates"
-  helm template t "${chart}" -f "${SIZING}" "$@" --show-only templates/deployment.yaml >"${d}/render.yaml" 2>"${d}/err" || s=$?
+  helm template t "${chart}" -f "${SIZING}" "$@" >"${d}/render.yaml" 2>"${d}/err" || s=$?
   if [[ "${s}" -ne 0 ]]; then
     cat "${d}/err" >&2
     rm -rf "${d}"
@@ -109,12 +109,21 @@ EOF
     return "${s}"
   fi
   rm -rf "${d}"
-  doc="$(printf '%s\n' "${out##*$'\n'}" | jq -c '.docs[0]')"
-  if jq -e 'type != "object" or has("Error")' >/dev/null <<<"${doc}"; then
-    printf 'YAML decode failed: %s\n' "${doc}" >&2
+  out="${out##*$'\n'}"
+  if ! jq -e '(.docs | length) > 0 and all(.docs[]; type == "object" and (has("Error") | not))' >/dev/null <<<"${out}"; then
+    printf 'YAML decode failed: %s\n' "${out}" >&2
     return 1
   fi
-  printf '%s\n' "${doc}"
+  printf '%s\n' "${out}"
+}
+# Decodes a chart's rendered Deployment through Helm's YAML parser and prints
+# its JSON object on stdout, or returns non-zero with the error on stderr.
+decoded_deployment() {
+  local chart="$1"
+  shift
+  local all
+  all="$(decoded_all "${chart}" "$@" --show-only templates/deployment.yaml)" || return $?
+  jq -c '.docs[0]' <<<"${all}"
 }
 field() {
   local document="$1"
@@ -153,20 +162,20 @@ expect_block() {
 # autoscaler disabled, with no policy and the target 75% of the 400m limit over
 # the 350m request; the chart's part-of label and no session label.
 plain_hpa="$(hpa_of)"
-plain_summary="replicas=$(field "$(deployment_of)" replicas:) min=$(field "${plain_hpa}" minReplicas:) max=$(field "${plain_hpa}" maxReplicas:) target=$(field "${plain_hpa}" averageUtilization:) disabled=$(grep -c 'selectPolicy: Disabled' <<<"${plain_hpa}" || true) policies=$(grep -c 'type: P' <<<"${plain_hpa}" || true)"
+plain_summary="replicas=$(field "$(deployment_of)" replicas:) min=$(field "${plain_hpa}" minReplicas:) max=$(field "${plain_hpa}" maxReplicas:) target=$(field "${plain_hpa}" averageUtilization:) disabled=$(grep -c 'selectPolicy: "Disabled"' <<<"${plain_hpa}" || true) policies=$(grep -c 'type: P' <<<"${plain_hpa}" || true)"
 if [[ "${plain_summary}" == "replicas=1 min=1 max=9999 target=85 disabled=2 policies=0" ]]; then
   pass "an install with only the sizing renders one replica and a disabled autoscaler (${plain_summary})"
 else
   fail "an install with only the sizing renders ${plain_summary}, expected replicas=1 min=1 max=9999 target=85 disabled=2 policies=0"
 fi
-if [[ "${plain_hpa}" == *"app.kubernetes.io/part-of: 'Platform-Core-Security'"* && "${plain_hpa}" != *"sessionId"* ]]; then
+if [[ "${plain_hpa}" == *'app.kubernetes.io/part-of: "Platform-Core-Security"'* && "${plain_hpa}" != *"sessionId"* ]]; then
   pass "the autoscaler carries the chart's part-of label and no session label by default"
 else
   fail "the autoscaler's default labels are off: $(grep -E 'part-of|sessionId' <<<"${plain_hpa}" | tr -d ' ' | paste -sd, - || true)"
 fi
 
 labelled="$(hpa_of --set APPLICATION_NAME=billing --set DEPLOYMENT_SESSION_ID=s-42)"
-if [[ "${labelled}" == *"app.kubernetes.io/part-of: 'billing'"* && "${labelled}" == *"deployment.netcracker.com/sessionId: 's-42'"* ]]; then
+if [[ "${labelled}" == *'app.kubernetes.io/part-of: "billing"'* && "${labelled}" == *'deployment.netcracker.com/sessionId: "s-42"'* ]]; then
   pass "the autoscaler takes part-of from APPLICATION_NAME and the session label from DEPLOYMENT_SESSION_ID"
 else
   fail "the autoscaler's labels do not follow APPLICATION_NAME and DEPLOYMENT_SESSION_ID: $(grep -E 'part-of|sessionId' <<<"${labelled}" | tr -d ' ' | paste -sd, - || true)"
@@ -193,19 +202,19 @@ fi
 behavior_on='  behavior:
     scaleUp:
       stabilizationWindowSeconds: 60
-      selectPolicy: Max
+      selectPolicy: "Max"
       policies:
         - type: Pods
           value: 1
           periodSeconds: 60
     scaleDown:
       stabilizationWindowSeconds: 300
-      selectPolicy: Max
+      selectPolicy: "Max"
       policies:
         - type: Pods
           value: 1
           periodSeconds: 60'
-behavior_off="${behavior_on//selectPolicy: Max/selectPolicy: Disabled}"
+behavior_off="${behavior_on//selectPolicy: \"Max\"/selectPolicy: \"Disabled\"}"
 printf 'MEMORY_LIMIT: 1Mi\n' >"${sentinel}"
 for row in "dev:700Mi:1:1:9999:85:off" "dev-ha:700Mi:2:2:5:85:on" "prod:13Gi:2:2:5:150:on" "prod-nonha:13Gi:1:1:5:150:on"; do
   IFS=: read -r profile mem_limit replicas floor ceiling target mode <<<"${row}"
@@ -214,7 +223,7 @@ for row in "dev:700Mi:1:1:9999:85:off" "dev-ha:700Mi:2:2:5:85:on" "prod:13Gi:2:2
     fail "the ${profile} profile does not render: ${rendered}"
     continue
   fi
-  if [[ "${rendered}" == *"memory: '${mem_limit}'"* ]]; then
+  if [[ "${rendered}" == *"memory: \"${mem_limit}\""* ]]; then
     pass "the ${profile} profile sizes the agent container (memory limit ${mem_limit})"
   else
     fail "the ${profile} profile does not set the memory limit ${mem_limit}; the render has: $(grep -E '^ +memory: ' <<<"${rendered}" | tr -d ' ' | paste -sd, - || true)"
@@ -264,7 +273,7 @@ for row in "dev:128Mi" "dev-ha:128Mi" "prod:512Mi" "prod-nonha:512Mi"; do
   IFS=: read -r profile mem_limit <<<"${row}"
   if ! rendered="$(helm template t "${STUB_CHART_DIR}" -f "${sentinel}" -f "${STUB_CHART_DIR}/resource-profiles/${profile}.yaml" 2>&1)"; then
     fail "the stub's ${profile} profile does not render: $(head -3 <<<"${rendered}")"
-  elif [[ "${rendered}" == *"memory: '${mem_limit}'"* ]]; then
+  elif [[ "${rendered}" == *"memory: \"${mem_limit}\""* ]]; then
     pass "the stub's ${profile} profile sizes its container (memory limit ${mem_limit})"
   else
     fail "the stub's ${profile} profile does not set the memory limit ${mem_limit}; the render has: $(grep -E '^ +memory: ' <<<"${rendered}" | tr -d ' ' | paste -sd, - || true)"
@@ -469,7 +478,7 @@ all_manifests="$(helm template t "${CHART_DIR}" -f "${SIZING}")"
 # replaced stay in the pattern, so a return of any of them is counted.
 agent_containers() {
   local rendered=$1
-  echo "${rendered}" | grep -cE "^        - name: '?(authz-agent|envoy|opa|pap-client|collector|token-fetcher)'?$" || true
+  echo "${rendered}" | grep -cE "^        - name: [\"']?(authz-agent|envoy|opa|pap-client|collector|token-fetcher)[\"']?$" || true
 }
 
 containers=$(agent_containers "${all_manifests}")
@@ -491,16 +500,16 @@ for row in "${CHART_DIR}:ghcr.io/netcracker/qubership-authz-agent" "${STUB_CHART
   repository="${row#*:}"
   name="$(basename "${chart}")"
   default_image="$(field "$(helm template t "${chart}" -f "${SIZING}" --show-only templates/deployment.yaml 2>&1 || true)" image:)"
-  if [[ "${default_image}" == "'${repository}:'" ]]; then
+  if [[ "${default_image}" == "\"${repository}:\"" ]]; then
     pass "${name}: the image repository defaults to ${repository}"
   else
-    fail "${name}: expected the default image '${repository}:', got ${default_image}"
+    fail "${name}: expected the default image \"${repository}:\", got ${default_image}"
   fi
   got_image="$(field "$(helm template t "${chart}" -f "${SIZING}" --set IMAGE_REPOSITORY=reg/img --set TAG=1.2.3 --show-only templates/deployment.yaml 2>&1 || true)" image:)"
-  if [[ "${got_image}" == "'reg/img:1.2.3'" ]]; then
+  if [[ "${got_image}" == '"reg/img:1.2.3"' ]]; then
     pass "${name}: the image is IMAGE_REPOSITORY:TAG"
   else
-    fail "${name}: expected image 'reg/img:1.2.3', got ${got_image}"
+    fail "${name}: expected image \"reg/img:1.2.3\", got ${got_image}"
   fi
 done
 
@@ -532,6 +541,172 @@ else
   fail "the agent Pod does not take the client-credentials Secret in M2M_AUTH_MODE legacy"
 fi
 
+# ADR-0096 R4, R17, R19, R20, R24: additional M2M render assertions (#450).
+# hybrid and k8s mount projected-tokens with expirationSeconds 1200, mount no
+# client-credentials Secret, and pass no AUTHZ_CLIENT_CREDENTIALS_* env var,
+# whether AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL is empty or set.
+for m2m_token_url in "" "https://idp.example/realms/a/protocol/openid-connect/token"; do
+  if [[ -z "${m2m_token_url}" ]]; then
+    m2m_token_label="AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL empty"
+  else
+    m2m_token_label="AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL set"
+  fi
+  for non_legacy_mode in k8s hybrid; do
+    if ! m2m_doc="$(decoded_deployment "${CHART_DIR}" \
+      --set "M2M_AUTH_MODE=${non_legacy_mode}" \
+      --set "AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL=${m2m_token_url}" 2>&1)"; then
+      fail "M2M_AUTH_MODE=${non_legacy_mode} (${m2m_token_label}) failed render: $(head -3 <<<"${m2m_doc}" | paste -sd ' ' -)"
+    elif jq -e --arg mode "${non_legacy_mode}" '
+        .spec.template.spec as $pod
+        | ([$pod.containers[] | select(.name == "authz-agent")] | first) as $c
+        | (($c.env // []) | map({key: .name, value: .value}) | from_entries) as $env
+        | ($env.M2M_AUTH_MODE == $mode)
+        and (($env | keys | map(select(startswith("AUTHZ_CLIENT_CREDENTIALS_"))) | length) == 0)
+        and ((($pod.volumes // []) | map(select(.name == "client-credentials")) | length) == 0)
+        and ((($c.volumeMounts // []) | map(select(.name == "client-credentials")) | length) == 0)
+        and ((($pod.volumes // []) | map(select(.name == "projected-tokens") | .projected.sources[]?.serviceAccountToken | select(.path == "netcracker/token" and .audience == "netcracker" and .expirationSeconds == 1200)) | length) == 1)
+        and ((($c.volumeMounts // []) | map(select(.name == "projected-tokens" and .mountPath == "/var/run/secrets/tokens" and .readOnly == true)) | length) == 1)
+      ' >/dev/null <<<"${m2m_doc}"; then
+      pass "M2M_AUTH_MODE=${non_legacy_mode} (${m2m_token_label}) mounts projected-tokens (1200s) and omits client-credentials volume and env"
+    else
+      got_m2m="$(jq -c '
+        .spec.template.spec as $pod
+        | ([$pod.containers[] | select(.name == "authz-agent")] | first) as $c
+        | {mode: (($c.env // []) | map(select(.name == "M2M_AUTH_MODE")) | first | .value),
+           cc_env: (($c.env // []) | map(select(.name | startswith("AUTHZ_CLIENT_CREDENTIALS_")) | .name)),
+           volumes: (($pod.volumes // []) | map(select(.name == "client-credentials" or .name == "projected-tokens"))),
+           mounts: (($c.volumeMounts // []) | map(select(.name == "client-credentials" or .name == "projected-tokens")))}
+      ' <<<"${m2m_doc}")"
+      fail "M2M_AUTH_MODE=${non_legacy_mode} (${m2m_token_label}) rendered ${got_m2m}, expected mode ${non_legacy_mode}, no client-credentials env/volume/mount, and projected-tokens (1200s) mounted read-only at /var/run/secrets/tokens"
+    fi
+  done
+done
+
+# legacy builds AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL from IDENTITY_PROVIDER_URL
+# with and without a trailing slash (#310, ADR-0096 R19).
+for idp_url in "https://identity-provider.example" "https://identity-provider.example/"; do
+  want_token_url="https://identity-provider.example/auth/realms/cloud-common/protocol/openid-connect/token"
+  if ! m2m_slash="$(decoded_deployment "${CHART_DIR}" --set "IDENTITY_PROVIDER_URL=${idp_url}" 2>&1)"; then
+    fail "M2M_AUTH_MODE=legacy with IDENTITY_PROVIDER_URL=${idp_url} failed render: $(head -3 <<<"${m2m_slash}" | paste -sd ' ' -)"
+  else
+    got_token_url="$(jq -r '((([.spec.template.spec.containers[] | select(.name == "authz-agent")] | first).env // []) | map(select(.name == "AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL")) | first | .value) // "none"' <<<"${m2m_slash}")"
+    if [[ "${got_token_url}" == "${want_token_url}" ]]; then
+      pass "M2M_AUTH_MODE=legacy builds AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL from IDENTITY_PROVIDER_URL=${idp_url}"
+    else
+      fail "M2M_AUTH_MODE=legacy with IDENTITY_PROVIDER_URL=${idp_url} rendered AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL='${got_token_url}', expected '${want_token_url}'"
+    fi
+  fi
+done
+
+# legacy passes an explicit AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL unchanged (R19).
+want_explicit_url="https://idp.example/realms/a/protocol/openid-connect/token"
+if ! m2m_explicit="$(decoded_deployment "${CHART_DIR}" --set "AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL=${want_explicit_url}" 2>&1)"; then
+  fail "M2M_AUTH_MODE=legacy with explicit AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL failed render: $(head -3 <<<"${m2m_explicit}" | paste -sd ' ' -)"
+else
+  got_explicit_url="$(jq -r '((([.spec.template.spec.containers[] | select(.name == "authz-agent")] | first).env // []) | map(select(.name == "AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL")) | first | .value) // "none"' <<<"${m2m_explicit}")"
+  if [[ "${got_explicit_url}" == "${want_explicit_url}" ]]; then
+    pass "M2M_AUTH_MODE=legacy passes explicit AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL unchanged"
+  else
+    fail "M2M_AUTH_MODE=legacy rendered AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL='${got_explicit_url}', expected '${want_explicit_url}'"
+  fi
+fi
+
+# KUBERNETES_M2M_ENABLED is retired and ignored (R17): setting it as a boolean
+# or a string succeeds and leaves M2M_AUTH_MODE at legacy.
+for k8s_flag in "--set" "--set-string"; do
+  if ! m2m_retired="$(decoded_deployment "${CHART_DIR}" "${k8s_flag}" KUBERNETES_M2M_ENABLED=true 2>&1)"; then
+    fail "retired KUBERNETES_M2M_ENABLED (${k8s_flag}) failed render: $(head -3 <<<"${m2m_retired}" | paste -sd ' ' -)"
+  elif jq -e '
+      .spec.template.spec as $pod
+      | ([$pod.containers[] | select(.name == "authz-agent")] | first) as $c
+      | (($c.env // []) | map({key: .name, value: .value}) | from_entries) as $env
+      | ($env.M2M_AUTH_MODE == "legacy")
+      and ((($pod.volumes // []) | map(select(.name == "client-credentials")) | length) == 1)
+      and ((($pod.volumes // []) | map(select(.name == "projected-tokens")) | length) == 0)
+    ' >/dev/null <<<"${m2m_retired}"; then
+    pass "retired KUBERNETES_M2M_ENABLED (${k8s_flag}) is accepted and ignored, keeping M2M_AUTH_MODE=legacy"
+  else
+    got_m2m="$(jq -c '
+      .spec.template.spec as $pod
+      | ([$pod.containers[] | select(.name == "authz-agent")] | first) as $c
+      | {mode: (($c.env // []) | map(select(.name == "M2M_AUTH_MODE")) | first | .value),
+         volumes: (($pod.volumes // []) | map(.name))}
+    ' <<<"${m2m_retired}")"
+    fail "retired KUBERNETES_M2M_ENABLED (${k8s_flag}) altered M2M config: got ${got_m2m}, expected mode legacy with client-credentials and no projected-tokens"
+  fi
+done
+
+# The schema refuses uppercase and empty M2M_AUTH_MODE (R4), and when schema
+# validation is skipped authz-agent.m2mAuthMode lowercases M2M_AUTH_MODE=K8S so
+# the chart and agent agree.
+for bad_mode in K8S ""; do
+  if m2m_bad_schema="$(helm template t "${CHART_DIR}" -f "${SIZING}" --set "M2M_AUTH_MODE=${bad_mode}" 2>&1)"; then
+    fail "values schema accepted M2M_AUTH_MODE='${bad_mode}' instead of refusing it"
+  elif [[ "${m2m_bad_schema}" == *"M2M_AUTH_MODE"* ]]; then
+    pass "values schema refuses M2M_AUTH_MODE='${bad_mode}' naming the key"
+  else
+    fail "values schema refused M2M_AUTH_MODE='${bad_mode}' without naming it: $(head -3 <<<"${m2m_bad_schema}" | paste -sd ' ' -)"
+  fi
+done
+if ! m2m_upper="$(decoded_deployment "${CHART_DIR}" --set M2M_AUTH_MODE=K8S --skip-schema-validation 2>&1)"; then
+  fail "authz-agent.m2mAuthMode with M2M_AUTH_MODE=K8S --skip-schema-validation failed render: $(head -3 <<<"${m2m_upper}" | paste -sd ' ' -)"
+elif jq -e '
+    .spec.template.spec as $pod
+    | ([$pod.containers[] | select(.name == "authz-agent")] | first) as $c
+    | (($c.env // []) | map({key: .name, value: .value}) | from_entries) as $env
+    | ($env.M2M_AUTH_MODE == "k8s")
+    and ((($pod.volumes // []) | map(select(.name == "projected-tokens")) | length) == 1)
+  ' >/dev/null <<<"${m2m_upper}"; then
+  pass "authz-agent.m2mAuthMode lowercases M2M_AUTH_MODE=K8S when schema validation is skipped"
+else
+  got_upper="$(jq -c '
+    .spec.template.spec as $pod
+    | ([$pod.containers[] | select(.name == "authz-agent")] | first) as $c
+    | {mode: (($c.env // []) | map(select(.name == "M2M_AUTH_MODE")) | first | .value),
+       volumes: (($pod.volumes // []) | map(.name))}
+  ' <<<"${m2m_upper}")"
+  fail "authz-agent.m2mAuthMode with M2M_AUTH_MODE=K8S rendered ${got_upper}, expected mode k8s with projected-tokens"
+fi
+
+# IDENTITY_PROVIDER_URL may be empty in k8s and hybrid (or in legacy with an
+# explicit AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL) when explicit
+# AUTHZ_TRUSTED_PROVIDERS are set, while legacy still refuses it when
+# AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL is empty (R19, R20).
+for non_legacy_mode in k8s hybrid; do
+  if ! err="$(decoded_deployment "${CHART_DIR}" \
+    --set "M2M_AUTH_MODE=${non_legacy_mode}" \
+    --set IDENTITY_PROVIDER_URL= \
+    --set-json 'AUTHZ_TRUSTED_PROVIDERS=[{"id":"p","issuer":"https://idp.example/realms/a"}]' 2>&1)"; then
+    fail "M2M_AUTH_MODE=${non_legacy_mode} rejected empty IDENTITY_PROVIDER_URL with explicit AUTHZ_TRUSTED_PROVIDERS: $(head -3 <<<"${err}" | paste -sd ' ' -)"
+  else
+    pass "M2M_AUTH_MODE=${non_legacy_mode} renders with empty IDENTITY_PROVIDER_URL when AUTHZ_TRUSTED_PROVIDERS is set"
+  fi
+done
+if ! m2m_legacy_explicit="$(decoded_deployment "${CHART_DIR}" \
+  --set M2M_AUTH_MODE=legacy \
+  --set IDENTITY_PROVIDER_URL= \
+  --set "AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL=${want_explicit_url}" \
+  --set-json 'AUTHZ_TRUSTED_PROVIDERS=[{"id":"p","issuer":"https://idp.example/realms/a"}]' 2>&1)"; then
+  fail "M2M_AUTH_MODE=legacy rejected empty IDENTITY_PROVIDER_URL even with explicit AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL and AUTHZ_TRUSTED_PROVIDERS: $(head -3 <<<"${m2m_legacy_explicit}" | paste -sd ' ' -)"
+else
+  got_legacy_explicit="$(jq -r '((([.spec.template.spec.containers[] | select(.name == "authz-agent")] | first).env // []) | map(select(.name == "AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL")) | first | .value) // "none"' <<<"${m2m_legacy_explicit}")"
+  if [[ "${got_legacy_explicit}" == "${want_explicit_url}" ]]; then
+    pass "M2M_AUTH_MODE=legacy renders with empty IDENTITY_PROVIDER_URL when AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL and AUTHZ_TRUSTED_PROVIDERS are set"
+  else
+    fail "M2M_AUTH_MODE=legacy with empty IDENTITY_PROVIDER_URL and explicit token URL rendered '${got_legacy_explicit}', expected '${want_explicit_url}'"
+  fi
+fi
+if err="$(helm template t "${CHART_DIR}" -f "${SIZING}" \
+  --set M2M_AUTH_MODE=legacy \
+  --set IDENTITY_PROVIDER_URL= \
+  --set-json 'AUTHZ_TRUSTED_PROVIDERS=[{"id":"p","issuer":"https://idp.example/realms/a"}]' 2>&1)"; then
+  fail "M2M_AUTH_MODE=legacy accepted empty IDENTITY_PROVIDER_URL without AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL"
+elif [[ "${err}" == *"IDENTITY_PROVIDER_URL is empty"* ]]; then
+  pass "M2M_AUTH_MODE=legacy refuses empty IDENTITY_PROVIDER_URL without AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL"
+else
+  fail "M2M_AUTH_MODE=legacy with empty IDENTITY_PROVIDER_URL failed with unexpected error: $(head -3 <<<"${err}" | paste -sd ' ' -)"
+fi
+
 # Every setting the service reads has to reach it, and the objects it reads
 # them from have to be mounted.
 for env_name in AUTHZ_PUBLIC_ADDR AUTHZ_HTTP_ADDR \
@@ -542,6 +717,21 @@ for env_name in AUTHZ_PUBLIC_ADDR AUTHZ_HTTP_ADDR \
   else
     fail "the agent Pod does not set ${env_name}"
   fi
+done
+
+# The chart fixes AUTHZ_HTTP_ADDR and AUTHZ_PUBLIC_ADDR to match its fixed
+# container ports, probes, Service, PodMonitor, and mesh routes; setting either
+# key in chart values must fail schema validation naming the key (#440).
+for fixed_addr_key in AUTHZ_HTTP_ADDR AUTHZ_PUBLIC_ADDR; do
+  for val in ":9999" "" "0.0.0.0:8181" "0.0.0.0:8080" "null"; do
+    if err="$(helm template t "${CHART_DIR}" -f "${SIZING}" --set "${fixed_addr_key}=${val}" 2>&1)"; then
+      fail "the agent chart accepted ${fixed_addr_key}='${val}' instead of refusing it"
+    elif grep -qF "invalid propertyName '${fixed_addr_key}'" <<<"${err}"; then
+      pass "the agent chart refuses ${fixed_addr_key}='${val}' as an invalid propertyName"
+    else
+      fail "the agent chart error for ${fixed_addr_key}='${val}' did not report invalid propertyName '${fixed_addr_key}': ${err}"
+    fi
+  done
 done
 
 for volume in "authz-agent-trusted-providers" "authz-agent-client-credentials"; do
@@ -660,11 +850,11 @@ fi
 # Every gateway route ends on the public port and reaches it under the path the
 # caller sent: a gateway publishes nothing on the internal port.
 mesh="$(helm template t "${CHART_DIR}" -f "${SIZING}" --set MESH_ROUTES_ENABLED=true --show-only templates/mesh-routes.yaml 2>&1 || true)"
-mesh_endpoints="$(grep -oE "endpoint: '[^']*'" <<<"${mesh}" | sort -u | paste -sd, - || true)"
-if [[ "${mesh_endpoints}" == "endpoint: 'http://authz-agent:8080'" && "${mesh}" != *"prefixRewrite"* ]]; then
+mesh_endpoints="$(grep -oE 'endpoint: "[^"]*"' <<<"${mesh}" | sort -u | paste -sd, - || true)"
+if [[ "${mesh_endpoints}" == 'endpoint: "http://authz-agent:8080"' && "${mesh}" != *"prefixRewrite"* ]]; then
   pass "every mesh route ends on the agent's public port 8080, with no path rewrite"
 else
-  fail "the mesh routes render the endpoints ${mesh_endpoints}$([[ "${mesh}" == *"prefixRewrite"* ]] && echo ' and a prefixRewrite'), expected endpoint: 'http://authz-agent:8080' alone and no prefixRewrite"
+  fail "the mesh routes render the endpoints ${mesh_endpoints}$([[ "${mesh}" == *"prefixRewrite"* ]] && echo ' and a prefixRewrite'), expected endpoint: \"http://authz-agent:8080\" alone and no prefixRewrite"
 fi
 # The agent serves the check API and no decision route of its
 # own, so no gateway registers /access/v1/authorize.
@@ -719,7 +909,7 @@ done
 sized="$(helm template t "${CHART_DIR}" -f "${SIZING}" \
   --set CPU_REQUEST=123m --set CPU_LIMIT=456m \
   --set MEMORY_REQUEST=111Mi --set MEMORY_LIMIT=999Mi)"
-for pair in "CPU_REQUEST:cpu: '123m'" "CPU_LIMIT:cpu: '456m'" "MEMORY_REQUEST:memory: '111Mi'" "MEMORY_LIMIT:memory: '999Mi'"; do
+for pair in 'CPU_REQUEST:cpu: "123m"' 'CPU_LIMIT:cpu: "456m"' 'MEMORY_REQUEST:memory: "111Mi"' 'MEMORY_LIMIT:memory: "999Mi"'; do
   key="${pair%%:*}"
   line="${pair#*:}"
   if [[ "${sized}" == *"${line}"* ]]; then
@@ -741,9 +931,9 @@ else
   fail "HPA_ENABLED without HPA_MAX_REPLICAS must be refused, got: $(head -3 <<<"${hpa_alone}")"
 fi
 
-# A scaling policy renders whenever its *_VALUE is set, with periodSeconds
-# empty when *_PERIOD_SECONDS is not, and the API server rejects that whether
-# or not the autoscaler is enabled.
+# A scaling policy renders whenever its *_VALUE is set, with periodSeconds: 0
+# when *_PERIOD_SECONDS is not, and the API server rejects that whether or not
+# the autoscaler is enabled.
 half_policy="$(helm template t "${CHART_DIR}" -f "${SIZING}" --set HPA_SCALING_UP_PODS_VALUE=1 2>&1 || true)"
 if [[ "${half_policy}" == *"HPA_SCALING_UP_PODS_VALUE is set without HPA_SCALING_UP_PODS_PERIOD_SECONDS"* ]]; then
   pass "a scaling policy value without its period is refused at render time"
@@ -775,6 +965,10 @@ expect_strategy "custom_rollout takes DEPLOYMENT_STRATEGY_MAXSURGE and DEPLOYMEN
       maxSurge: 2
       maxUnavailable: 1" --set DEPLOYMENT_STRATEGY_TYPE=custom_rollout \
   --set-string DEPLOYMENT_STRATEGY_MAXSURGE=2 --set-string DEPLOYMENT_STRATEGY_MAXUNAVAILABLE=1
+expect_strategy "custom_rollout takes 0%" "${rolling}
+      maxSurge: 2
+      maxUnavailable: 0%" --set DEPLOYMENT_STRATEGY_TYPE=custom_rollout \
+  --set-string DEPLOYMENT_STRATEGY_MAXSURGE=2 --set-string DEPLOYMENT_STRATEGY_MAXUNAVAILABLE=0%
 expect_strategy "custom_rollout defaults each size on its own" "${rolling}
       maxSurge: 2
       maxUnavailable: 25%" --set DEPLOYMENT_STRATEGY_TYPE=custom_rollout --set-string DEPLOYMENT_STRATEGY_MAXSURGE=2
@@ -803,28 +997,28 @@ spread_of() { deployment_of "$@" | sed -n '/^      topologySpreadConstraints:/,/
 expect_spread() { expect_block spread_of "$@"; }
 expect_spread "no CLOUD_TOPOLOGIES spreads over CLOUD_TOPOLOGY_KEY with skew 1 and ScheduleAnyway" '      topologySpreadConstraints:
         - maxSkew: 1
-          topologyKey: kubernetes.io/hostname
+          topologyKey: "kubernetes.io/hostname"
           whenUnsatisfiable: ScheduleAnyway
           labelSelector:
             matchLabels:
               name: "authz-agent"'
 expect_spread "CLOUD_TOPOLOGY_KEY sets the default constraint's key" '      topologySpreadConstraints:
         - maxSkew: 1
-          topologyKey: topology.kubernetes.io/zone
+          topologyKey: "topology.kubernetes.io/zone"
           whenUnsatisfiable: ScheduleAnyway
           labelSelector:
             matchLabels:
               name: "authz-agent"' --set CLOUD_TOPOLOGY_KEY=topology.kubernetes.io/zone
 expect_spread "CLOUD_TOPOLOGIES gives one constraint per entry, defaulting maxSkew and whenUnsatisfiable per entry" '      topologySpreadConstraints:
-        - topologyKey: topology.kubernetes.io/zone
+        - topologyKey: "topology.kubernetes.io/zone"
           maxSkew: 2
-          whenUnsatisfiable: DoNotSchedule
+          whenUnsatisfiable: "DoNotSchedule"
           labelSelector:
             matchLabels:
               name: "authz-agent"
-        - topologyKey: kubernetes.io/hostname
+        - topologyKey: "kubernetes.io/hostname"
           maxSkew: 1
-          whenUnsatisfiable: ScheduleAnyway
+          whenUnsatisfiable: "ScheduleAnyway"
           labelSelector:
             matchLabels:
               name: "authz-agent"' \
@@ -869,7 +1063,7 @@ else
   fail "the stub chart renders ${stub_summary}, expected kinds=kind:Deployment,kind:Mesh,kind:PersistentVolumeClaim,kind:Service replicas=1 strategy=Recreate route=1"
 fi
 
-for named in "name: 'authz-policy-admin'" "name: 'authz-policy-admin-data'" "claimName: 'authz-policy-admin-data'" "endpoint: 'http://authz-policy-admin:18090'"; do
+for named in 'name: "authz-policy-admin"' 'name: "authz-policy-admin-data"' 'claimName: "authz-policy-admin-data"' 'endpoint: "http://authz-policy-admin:18090"'; do
   if [[ "${stub_manifests}" == *"${named}"* ]]; then
     pass "the stub chart names its objects after its own service name (${named})"
   else
@@ -888,7 +1082,7 @@ fi
 # Probed with values no profile carries, as for the agent.
 stub_sized="$(helm template t "${STUB_CHART_DIR}" -f "${SIZING}" --set CPU_REQUEST=123m --set CPU_LIMIT=456m --set MEMORY_REQUEST=111Mi --set MEMORY_LIMIT=999Mi \
   --set AUTHZ_POLICY_ADMIN_EPHEMERAL_STORAGE_REQUEST=11Mi --set AUTHZ_POLICY_ADMIN_EPHEMERAL_STORAGE_LIMIT=22Mi 2>&1 || true)"
-for line in "cpu: '123m'" "cpu: '456m'" "memory: '111Mi'" "memory: '999Mi'" "ephemeral-storage: '11Mi'" "ephemeral-storage: '22Mi'"; do
+for line in 'cpu: "123m"' 'cpu: "456m"' 'memory: "111Mi"' 'memory: "999Mi"' 'ephemeral-storage: "11Mi"' 'ephemeral-storage: "22Mi"'; do
   if [[ "${stub_sized}" == *"${line}"* ]]; then
     pass "the stub chart sizes its container from its keys (${line})"
   else
@@ -910,10 +1104,10 @@ else
   fail "the stub chart renders a storageClassName with AUTHZ_POLICY_ADMIN_STORAGE_CLASS empty: $(grep storageClassName <<<"${stub_manifests}" | tr -d ' ')"
 fi
 classed="$(helm template t "${STUB_CHART_DIR}" -f "${SIZING}" --set AUTHZ_POLICY_ADMIN_STORAGE_CLASS=fast 2>&1 || true)"
-if [[ "$(field "${classed}" storageClassName:)" == "'fast'" ]]; then
+if [[ "$(field "${classed}" storageClassName:)" == '"fast"' ]]; then
   pass "the stub chart renders storageClassName from AUTHZ_POLICY_ADMIN_STORAGE_CLASS"
 else
-  fail "expected storageClassName 'fast' from AUTHZ_POLICY_ADMIN_STORAGE_CLASS, got '$(field "${classed}" storageClassName:)'"
+  fail "expected storageClassName \"fast\" from AUTHZ_POLICY_ADMIN_STORAGE_CLASS, got '$(field "${classed}" storageClassName:)'"
 fi
 
 # ── Platform conventions shared by both charts ───────────────────────────
@@ -928,7 +1122,7 @@ fi
 for chart in "${CHART_DIR}" "${STUB_CHART_DIR}"; do
   name="$(basename "${chart}")"
   with_session="$(helm template t "${chart}" -f "${SIZING}" --set MESH_ROUTES_ENABLED=true --set DEPLOYMENT_SESSION_ID=s-42 2>&1 || true)"
-  on_objects=$(grep -c "deployment.netcracker.com/sessionId: 's-42'" <<<"${with_session}" || true)
+  on_objects=$(grep -c 'deployment.netcracker.com/sessionId: "s-42"' <<<"${with_session}" || true)
   objects=$(object_count "${with_session}")
   in_pod_template=$(sed -n '/^  template:/,/^    spec:/p' <<<"$(helm template t "${chart}" -f "${SIZING}" --set DEPLOYMENT_SESSION_ID=s-42 --show-only templates/deployment.yaml 2>&1 || true)" | grep -c sessionId || true)
   if [[ "${on_objects}" -eq "${objects}" && "${in_pod_template}" -eq 0 ]]; then
@@ -943,7 +1137,7 @@ for chart in "${CHART_DIR}" "${STUB_CHART_DIR}"; do
   fi
 
   managed="$(helm template t "${chart}" -f "${SIZING}" --set MESH_ROUTES_ENABLED=true --set MANAGED_BY=mb-x 2>&1 || true)"
-  managed_objects=$(grep -c "app.kubernetes.io/managed-by: 'mb-x'" <<<"${managed}" || true)
+  managed_objects=$(grep -c 'app.kubernetes.io/managed-by: "mb-x"' <<<"${managed}" || true)
   objects=$(object_count "${managed}")
   managed_in_pod_template=$(sed -n '/^  template:/,/^    spec:/p' <<<"$(helm template t "${chart}" -f "${SIZING}" --set MANAGED_BY=mb-x --show-only templates/deployment.yaml 2>&1 || true)" | grep -c 'app.kubernetes.io/managed-by:' || true)
   if [[ "${managed_objects}" -eq "${objects}" && "${managed_in_pod_template}" -eq 0 ]]; then
@@ -954,7 +1148,7 @@ for chart in "${CHART_DIR}" "${STUB_CHART_DIR}"; do
   fi
 
   deployment="$(helm template t "${chart}" -f "${SIZING}" --set APPLICATION_NAME=billing --set SERVICE_NAME=svc-x --show-only templates/deployment.yaml 2>&1 || true)"
-  if [[ "${deployment}" == *"app.kubernetes.io/part-of: 'billing'"* && "${deployment}" == *"        - name: 'svc-x'"* ]]; then
+  if [[ "${deployment}" == *'app.kubernetes.io/part-of: "billing"'* && "${deployment}" == *'        - name: "svc-x"'* ]]; then
     pass "${name}: part-of follows APPLICATION_NAME and the container is named after SERVICE_NAME"
   else
     fail "${name}: part-of or the container name does not follow the values: $(grep -E "part-of|^        - name:" <<<"${deployment}" | tr -d ' ' | sort -u | paste -sd, - || true)"
@@ -1049,7 +1243,7 @@ for chart in "${CHART_DIR}" "${STUB_CHART_DIR}"; do
   all_on=(-f "${SIZING}" --set MESH_ROUTES_ENABLED=true --set MONITORING_ENABLED=true)
   by_resource_name="$(helm template t "${chart}" "${all_on[@]}" --set "DEPLOYMENT_RESOURCE_NAME=${name}-renamed" 2>&1 || true)"
   by_service_name="$(helm template t "${chart}" "${all_on[@]}" --set "SERVICE_NAME=${name}-renamed" 2>&1 || true)"
-  if [[ "${by_resource_name}" == *"kind: Deployment"* && "${by_resource_name}" != *"${name}-renamed"* && "${by_service_name}" == *"name: '${name}-renamed'"* ]]; then
+  if [[ "${by_resource_name}" == *"kind: Deployment"* && "${by_resource_name}" != *"${name}-renamed"* && "${by_service_name}" == *"name: \"${name}-renamed\""* ]]; then
     pass "${name}: DEPLOYMENT_RESOURCE_NAME renames no object, and SERVICE_NAME does"
   else
     fail "${name}: with DEPLOYMENT_RESOURCE_NAME=${name}-renamed the render carries: $(grep -n -- "${name}-renamed" <<<"${by_resource_name}" | head -3 | paste -sd'|' - || true); with SERVICE_NAME renamed the Deployment is $(field "${by_service_name}" name:)"
@@ -1087,46 +1281,46 @@ agent_deployment="$(helm template t "${CHART_DIR}" "${labelled_args[@]}" --show-
 agent_service="$(helm template t "${CHART_DIR}" "${labelled_args[@]}" --show-only templates/service.yaml 2>&1 || true)"
 stub_labelled="$(helm template t "${STUB_CHART_DIR}" "${labelled_args[@]}" --show-only templates/deployment.yaml 2>&1 || true)"
 stub_service="$(helm template t "${STUB_CHART_DIR}" "${labelled_args[@]}" --show-only templates/service.yaml 2>&1 || true)"
-expect_labels "the agent's Deployment carries the full label set and the session id" "    name: 'authz-agent'
-    app.kubernetes.io/name: 'authz-agent'
-    app.kubernetes.io/instance: 'authz-agent-ns1'
-    app.kubernetes.io/version: '0.0.0-feature-a-branch-name-long-enough-to-run-past-the-label-limit-20261013.120000-1'
-    app.kubernetes.io/component: 'backend'
-    app.kubernetes.io/part-of: 'Platform-Core-Security'
-    app.kubernetes.io/managed-by: 'saasDeployer'
-    app.kubernetes.io/technology: 'go'
-    deployment.netcracker.com/sessionId: 's-42'" "$(metadata_labels "${agent_deployment}")"
-expect_labels "the agent's Pod template carries the full label set without managed-by and the session id" "        name: 'authz-agent'
-        app.kubernetes.io/name: 'authz-agent'
-        app.kubernetes.io/instance: 'authz-agent-ns1'
-        app.kubernetes.io/version: '0.0.0-feature-a-branch-name-long-enough-to-run-past-the-label-limit-20261013.120000-1'
-        app.kubernetes.io/component: 'backend'
-        app.kubernetes.io/part-of: 'Platform-Core-Security'
-        app.kubernetes.io/technology: 'go'" "$(pod_template_labels "${agent_deployment}")"
-expect_labels "the agent's Service carries only name, part-of, managed-by and the session id" "    app.kubernetes.io/name: 'authz-agent'
-    app.kubernetes.io/part-of: 'Platform-Core-Security'
-    app.kubernetes.io/managed-by: 'saasDeployer'
-    deployment.netcracker.com/sessionId: 's-42'" "$(metadata_labels "${agent_service}")"
-expect_labels "the stub's Deployment carries the full label set and the session id" "    name: 'authz-policy-admin'
-    app.kubernetes.io/name: 'authz-policy-admin'
-    app.kubernetes.io/instance: 'authz-policy-admin-ns1'
-    app.kubernetes.io/version: '0.0.0-feature-a-branch-name-long-enough-to-run-past-the-label-limit-20261013.120000-1'
-    app.kubernetes.io/component: 'test-double'
-    app.kubernetes.io/part-of: 'Platform-Core-Security'
-    app.kubernetes.io/managed-by: 'saasDeployer'
-    app.kubernetes.io/technology: 'go'
-    deployment.netcracker.com/sessionId: 's-42'" "$(metadata_labels "${stub_labelled}")"
-expect_labels "the stub's Pod template carries the full label set without managed-by and the session id" "        name: 'authz-policy-admin'
-        app.kubernetes.io/name: 'authz-policy-admin'
-        app.kubernetes.io/instance: 'authz-policy-admin-ns1'
-        app.kubernetes.io/version: '0.0.0-feature-a-branch-name-long-enough-to-run-past-the-label-limit-20261013.120000-1'
-        app.kubernetes.io/component: 'test-double'
-        app.kubernetes.io/part-of: 'Platform-Core-Security'
-        app.kubernetes.io/technology: 'go'" "$(pod_template_labels "${stub_labelled}")"
-expect_labels "the stub's Service carries only name, part-of, managed-by and the session id" "    app.kubernetes.io/name: 'authz-policy-admin'
-    app.kubernetes.io/part-of: 'Platform-Core-Security'
-    app.kubernetes.io/managed-by: 'saasDeployer'
-    deployment.netcracker.com/sessionId: 's-42'" "$(metadata_labels "${stub_service}")"
+expect_labels "the agent's Deployment carries the full label set and the session id" '    name: "authz-agent"
+    app.kubernetes.io/name: "authz-agent"
+    app.kubernetes.io/instance: "authz-agent-ns1"
+    app.kubernetes.io/version: "0.0.0-feature-a-branch-name-long-enough-to-run-past-the-label-limit-20261013.120000-1"
+    app.kubernetes.io/component: '\''backend'\''
+    app.kubernetes.io/part-of: "Platform-Core-Security"
+    app.kubernetes.io/managed-by: "saasDeployer"
+    app.kubernetes.io/technology: '\''go'\''
+    deployment.netcracker.com/sessionId: "s-42"' "$(metadata_labels "${agent_deployment}")"
+expect_labels "the agent's Pod template carries the full label set without managed-by and the session id" '        name: "authz-agent"
+        app.kubernetes.io/name: "authz-agent"
+        app.kubernetes.io/instance: "authz-agent-ns1"
+        app.kubernetes.io/version: "0.0.0-feature-a-branch-name-long-enough-to-run-past-the-label-limit-20261013.120000-1"
+        app.kubernetes.io/component: '\''backend'\''
+        app.kubernetes.io/part-of: "Platform-Core-Security"
+        app.kubernetes.io/technology: '\''go'\''' "$(pod_template_labels "${agent_deployment}")"
+expect_labels "the agent's Service carries only name, part-of, managed-by and the session id" '    app.kubernetes.io/name: "authz-agent"
+    app.kubernetes.io/part-of: "Platform-Core-Security"
+    app.kubernetes.io/managed-by: "saasDeployer"
+    deployment.netcracker.com/sessionId: "s-42"' "$(metadata_labels "${agent_service}")"
+expect_labels "the stub's Deployment carries the full label set and the session id" '    name: "authz-policy-admin"
+    app.kubernetes.io/name: "authz-policy-admin"
+    app.kubernetes.io/instance: "authz-policy-admin-ns1"
+    app.kubernetes.io/version: "0.0.0-feature-a-branch-name-long-enough-to-run-past-the-label-limit-20261013.120000-1"
+    app.kubernetes.io/component: '\''test-double'\''
+    app.kubernetes.io/part-of: "Platform-Core-Security"
+    app.kubernetes.io/managed-by: "saasDeployer"
+    app.kubernetes.io/technology: '\''go'\''
+    deployment.netcracker.com/sessionId: "s-42"' "$(metadata_labels "${stub_labelled}")"
+expect_labels "the stub's Pod template carries the full label set without managed-by and the session id" '        name: "authz-policy-admin"
+        app.kubernetes.io/name: "authz-policy-admin"
+        app.kubernetes.io/instance: "authz-policy-admin-ns1"
+        app.kubernetes.io/version: "0.0.0-feature-a-branch-name-long-enough-to-run-past-the-label-limit-20261013.120000-1"
+        app.kubernetes.io/component: '\''test-double'\''
+        app.kubernetes.io/part-of: "Platform-Core-Security"
+        app.kubernetes.io/technology: '\''go'\''' "$(pod_template_labels "${stub_labelled}")"
+expect_labels "the stub's Service carries only name, part-of, managed-by and the session id" '    app.kubernetes.io/name: "authz-policy-admin"
+    app.kubernetes.io/part-of: "Platform-Core-Security"
+    app.kubernetes.io/managed-by: "saasDeployer"
+    deployment.netcracker.com/sessionId: "s-42"' "$(metadata_labels "${stub_service}")"
 
 service_ports="$(helm template t "${CHART_DIR}" -f "${SIZING}" --show-only templates/service.yaml 2>&1 | grep -E '^    - name: |^      port: ' | tr -d ' ' | paste -sd, - || true)"
 if [[ "${service_ports}" == "-name:web,port:8080,-name:internal,port:8181" ]]; then
@@ -1136,10 +1330,10 @@ else
 fi
 
 sa_namespace="$(field "$(helm template t "${CHART_DIR}" -f "${SIZING}" --set NAMESPACE=ns-x --show-only templates/configmap.yaml 2>&1 | sed -n '/^kind: ServiceAccount/,$p' || true)" namespace:)"
-if [[ "${sa_namespace}" == "'ns-x'" ]]; then
+if [[ "${sa_namespace}" == '"ns-x"' ]]; then
   pass "the agent's ServiceAccount names its namespace from NAMESPACE"
 else
-  fail "the agent's ServiceAccount renders namespace ${sa_namespace}, expected 'ns-x'"
+  fail "the agent's ServiceAccount renders namespace ${sa_namespace}, expected \"ns-x\""
 fi
 
 # ── PodMonitor ───────────────────────────────────────────────────────────
@@ -1149,10 +1343,10 @@ fi
 # selects.
 monitor="$(helm template t "${CHART_DIR}" -f "${SIZING}" --show-only templates/podmonitor.yaml 2>&1 || true)"
 monitor_summary="kind=$(field "${monitor}" kind:) operator=$(field "${monitor}" app.kubernetes.io/processed-by-operator:) port=$(field "${monitor}" port:) path=$(field "${monitor}" path:) interval=$(awk '$1 == "-" && $2 == "interval:" {print $3; exit}' <<<"${monitor}") selector=$(field "$(sed -n '/^  selector:/,$p' <<<"${monitor}")" name:) jobLabel=$(field "${monitor}" jobLabel:) k8s-app=$(field "${monitor}" k8s-app:)"
-if [[ "${monitor_summary}" == "kind=PodMonitor operator=victoriametrics-operator port=internal path=/prometheus interval=30s selector='authz-agent' jobLabel= k8s-app=" ]]; then
+if [[ "${monitor_summary}" == 'kind=PodMonitor operator=victoriametrics-operator port=internal path=/prometheus interval=30s selector="authz-agent" jobLabel= k8s-app=' ]]; then
   pass "MONITORING_ENABLED renders a PodMonitor for the VictoriaMetrics operator on internal /prometheus every 30s for the agent's Pods"
 else
-  fail "the PodMonitor renders ${monitor_summary}, expected kind=PodMonitor operator=victoriametrics-operator port=internal path=/prometheus interval=30s selector='authz-agent' jobLabel= k8s-app="
+  fail "the PodMonitor renders ${monitor_summary}, expected kind=PodMonitor operator=victoriametrics-operator port=internal path=/prometheus interval=30s selector=\"authz-agent\" jobLabel= k8s-app="
 fi
 if [[ "$(helm template t "${CHART_DIR}" -f "${SIZING}" --set MONITORING_ENABLED=false 2>&1 || true)" != *"kind: PodMonitor"* ]]; then
   pass "MONITORING_ENABLED false renders no PodMonitor"
@@ -1353,6 +1547,307 @@ else
   fail "test-stand suite.envFile error for empty variable name lacked expected text: ${err}"
 fi
 rm -f "${suite_env_fixture}"
+
+# -- YAML-special quoting (#356, #350), integer rendering, and required stub keys (#350) --
+if ! special_agent="$(decoded_all "${CHART_DIR}" \
+  --set MESH_ROUTES_ENABLED=true --set MONITORING_ENABLED=true \
+  --set-json 'SERVICE_NAME="a'\''b\"c\\d: #e"' \
+  --set-json 'NAMESPACE="ns'\''1: #x"' \
+  --set-json 'APPLICATION_NAME="app'\''1: #x"' \
+  --set-json 'MANAGED_BY="mgr'\''1: #x"' \
+  --set-json 'DEPLOYMENT_SESSION_ID="sid'\''1: #x"' \
+  --set-json 'DEPLOYMENT_VERSION="v'\''1: #x"' \
+  --set-json 'IMAGE_REPOSITORY="reg'\''1/img"' \
+  --set-json 'TAG="t'\''1: #x"' \
+  --set-json 'CLOUD_TOPOLOGY_KEY="zone'\''1: #x"' 2>&1)"; then
+  fail "authz-agent templates failed to render YAML-special values: $(head -5 <<<"${special_agent}")"
+else
+  agent_mismatches="$(jq -r --arg svc 'a'\''b"c\d: #e' '
+    ([.docs[] | select(.kind == "Deployment")][0]) as $dep
+    | ([.docs[] | select(.kind == "Service")][0]) as $service
+    | ([.docs[] | select(.kind == "ConfigMap")][0]) as $cm
+    | ([.docs[] | select(.kind == "ServiceAccount")][0]) as $sa
+    | ([.docs[] | select(.kind == "HorizontalPodAutoscaler")][0]) as $hpa
+    | ([.docs[] | select(.kind == "PodMonitor")][0]) as $pm
+    | [.docs[] | select(.kind == "Mesh")] as $meshes
+    | [
+        ["Deployment.metadata.name", $dep.metadata.name, $svc],
+        ["Deployment.labels.part-of", $dep.metadata.labels["app.kubernetes.io/part-of"], "app'\''1: #x"],
+        ["Deployment.labels.managed-by", $dep.metadata.labels["app.kubernetes.io/managed-by"], "mgr'\''1: #x"],
+        ["Deployment.labels.sessionId", $dep.metadata.labels["deployment.netcracker.com/sessionId"], "sid'\''1: #x"],
+        ["Container.name", $dep.spec.template.spec.containers[0].name, $svc],
+        ["Container.image", $dep.spec.template.spec.containers[0].image, "reg'\''1/img:t'\''1: #x"],
+        ["topologyKey", $dep.spec.template.spec.topologySpreadConstraints[0].topologyKey, "zone'\''1: #x"],
+        ["Service.metadata.name", $service.metadata.name, $svc],
+        ["ConfigMap.metadata.name", $cm.metadata.name, ($svc + "-trusted-providers")],
+        ["ServiceAccount.metadata.namespace", $sa.metadata.namespace, "ns'\''1: #x"],
+        ["HPA.scaleTargetRef.name", $hpa.spec.scaleTargetRef.name, $svc],
+        ["PodMonitor.metadata.name", $pm.metadata.name, ($svc + "-pod-monitor")],
+        ["Mesh.count", ($meshes | length), 3]
+      ] + ($meshes | map(
+        ["Mesh(" + .metadata.name + ").version", .spec.virtualServices[0].routeConfiguration.version, "v'\''1: #x"],
+        ["Mesh(" + .metadata.name + ").endpoint", .spec.virtualServices[0].routeConfiguration.routes[0].destination.endpoint, ("http://" + $svc + ":8080")]
+      ))
+    | map(select(.[1] != .[2]) | "\(.[0]): got=\(.[1] | tojson) want=\(.[2] | tojson)")
+    | join("; ")
+  ' <<<"${special_agent}")"
+  if [[ -z "${agent_mismatches}" ]]; then
+    pass "authz-agent templates preserve apostrophes and YAML-special characters across all manifests"
+  else
+    fail "authz-agent YAML-special mismatches: ${agent_mismatches}"
+  fi
+fi
+
+# CLOUD_TOPOLOGIES loop branch preserves YAML-special characters too.
+if ! topo_doc="$(decoded_deployment "${CHART_DIR}" \
+  --set-json 'CLOUD_TOPOLOGIES=[{"topologyKey":"zone'\''1: #x","maxSkew":2,"whenUnsatisfiable":"DoNotSchedule"}]' 2>&1)"; then
+  fail "authz-agent CLOUD_TOPOLOGIES with YAML-special characters failed render: $(head -3 <<<"${topo_doc}" | paste -sd ' ' -)"
+else
+  topo_got="$(jq -c '.spec.template.spec.topologySpreadConstraints[0] | {topologyKey, maxSkew, whenUnsatisfiable}' <<<"${topo_doc}")"
+  topo_want='{"topologyKey":"zone'\''1: #x","maxSkew":2,"whenUnsatisfiable":"DoNotSchedule"}'
+  if [[ "${topo_got}" == "${topo_want}" ]]; then
+    pass "authz-agent CLOUD_TOPOLOGIES preserves YAML-special characters and integer maxSkew"
+  else
+    fail "authz-agent CLOUD_TOPOLOGIES rendered ${topo_got}, expected ${topo_want}"
+  fi
+fi
+
+# custom_rollout renders canonical non-negative decimal counts (0) as YAML
+# integers and percentages (50%) as strings, and defaults empty strings to 25%.
+if ! strategy_zero="$(decoded_deployment "${CHART_DIR}" \
+  --set DEPLOYMENT_STRATEGY_TYPE=custom_rollout \
+  --set-string DEPLOYMENT_STRATEGY_MAXSURGE=0 \
+  --set-string DEPLOYMENT_STRATEGY_MAXUNAVAILABLE=50% 2>&1)"; then
+  fail "custom_rollout with 0 and 50% failed render: $(head -3 <<<"${strategy_zero}" | paste -sd ' ' -)"
+else
+  got_sz="$(jq -c '.spec.strategy.rollingUpdate | {maxSurge, maxSurgeType: (.maxSurge | type), maxUnavailable, maxUnavailableType: (.maxUnavailable | type)}' <<<"${strategy_zero}")"
+  want_sz='{"maxSurge":0,"maxSurgeType":"number","maxUnavailable":"50%","maxUnavailableType":"string"}'
+  if [[ "${got_sz}" == "${want_sz}" ]]; then
+    pass "custom_rollout renders 0 as integer and 50% as string"
+  else
+    fail "custom_rollout with 0 and 50% rendered ${got_sz}, expected ${want_sz}"
+  fi
+fi
+
+if ! strategy_empty="$(decoded_deployment "${CHART_DIR}" \
+  --set DEPLOYMENT_STRATEGY_TYPE=custom_rollout \
+  --set-string DEPLOYMENT_STRATEGY_MAXSURGE="" \
+  --set-string DEPLOYMENT_STRATEGY_MAXUNAVAILABLE="" 2>&1)"; then
+  fail "custom_rollout with empty sizes failed render: $(head -3 <<<"${strategy_empty}" | paste -sd ' ' -)"
+else
+  got_se="$(jq -c '.spec.strategy.rollingUpdate | {maxSurge, maxUnavailable}' <<<"${strategy_empty}")"
+  want_se='{"maxSurge":"25%","maxUnavailable":"25%"}'
+  if [[ "${got_se}" == "${want_se}" ]]; then
+    pass "custom_rollout defaults empty maxSurge and maxUnavailable strings to 25%"
+  else
+    fail "custom_rollout with empty sizes rendered ${got_se}, expected ${want_se}"
+  fi
+fi
+
+# Under custom_rollout, invalid sizes such as leading-zero numbers, signed
+# numbers, words, YAML-special text, or newlines must fail fast naming the key,
+# while a count >= 2^63 renders verbatim without int64 overflow to 0.
+for bad_pair in \
+  'DEPLOYMENT_STRATEGY_MAXSURGE="08"' \
+  'DEPLOYMENT_STRATEGY_MAXSURGE="010"' \
+  'DEPLOYMENT_STRATEGY_MAXSURGE="+2"' \
+  'DEPLOYMENT_STRATEGY_MAXSURGE="-1"' \
+  'DEPLOYMENT_STRATEGY_MAXSURGE=" 2"' \
+  'DEPLOYMENT_STRATEGY_MAXSURGE="0x10"' \
+  'DEPLOYMENT_STRATEGY_MAXSURGE="%"' \
+  'DEPLOYMENT_STRATEGY_MAXSURGE="25%%"' \
+  'DEPLOYMENT_STRATEGY_MAXUNAVAILABLE="025%"' \
+  'DEPLOYMENT_STRATEGY_MAXSURGE="abc"' \
+  'DEPLOYMENT_STRATEGY_MAXUNAVAILABLE="25'\''%: #x"' \
+  'DEPLOYMENT_STRATEGY_MAXUNAVAILABLE="1\n2"'; do
+  key="${bad_pair%%=*}"
+  if err="$(helm template t "${CHART_DIR}" -f "${SIZING}" \
+    --set DEPLOYMENT_STRATEGY_TYPE=custom_rollout \
+    --set-json "${bad_pair}" 2>&1)"; then
+    fail "custom_rollout accepted invalid ${bad_pair}"
+  elif [[ "${err}" == *"${key}"* ]]; then
+    pass "custom_rollout refuses invalid ${bad_pair} naming ${key}"
+  else
+    fail "custom_rollout refused ${bad_pair} without naming ${key}: $(head -3 <<<"${err}" | paste -sd ' ' -)"
+  fi
+done
+
+if ! large_surge="$(helm template t "${CHART_DIR}" -f "${SIZING}" \
+  --set DEPLOYMENT_STRATEGY_TYPE=custom_rollout \
+  --set-string DEPLOYMENT_STRATEGY_MAXSURGE=9223372036854775808 \
+  --set-string DEPLOYMENT_STRATEGY_MAXUNAVAILABLE=99999999999999999999 \
+  --show-only templates/deployment.yaml 2>&1)"; then
+  fail "custom_rollout with large counts failed render: $(head -3 <<<"${large_surge}" | paste -sd ' ' -)"
+elif [[ "${large_surge}" == *"maxSurge: 9223372036854775808"* && "${large_surge}" == *"maxUnavailable: 99999999999999999999"* ]]; then
+  pass "custom_rollout renders counts >= 2^63 verbatim without int64 overflow to 0"
+else
+  fail "custom_rollout large counts rendered $(grep -E 'maxSurge|maxUnavailable' <<<"${large_surge}" | paste -sd ';' -)"
+fi
+
+if ! ignored_surge="$(decoded_deployment "${CHART_DIR}" --set-string DEPLOYMENT_STRATEGY_MAXSURGE=abc 2>&1)"; then
+  fail "default rollout strategy rejected DEPLOYMENT_STRATEGY_MAXSURGE=abc: $(head -3 <<<"${ignored_surge}" | paste -sd ' ' -)"
+elif [[ "$(jq -r '.spec.strategy.rollingUpdate.maxSurge' <<<"${ignored_surge}")" == "25%" ]]; then
+  pass "without custom_rollout, DEPLOYMENT_STRATEGY_MAXSURGE=abc is ignored and maxSurge stays 25%"
+else
+  fail "without custom_rollout, DEPLOYMENT_STRATEGY_MAXSURGE=abc rendered $(jq -c '.spec.strategy.rollingUpdate' <<<"${ignored_surge}")"
+fi
+
+# CLOUD_TOPOLOGIES[*].maxSkew renders via toJson: 1000000 prints in decimal
+# digits, while non-integer inputs (true, 2.5, "abc") stay as written for the
+# API server to reject instead of being coerced by int into 1, 2, or 0.
+max_skew_values="$(mktemp)"
+cat > "${max_skew_values}" <<'EOF'
+CLOUD_TOPOLOGIES:
+  - topologyKey: topology.kubernetes.io/zone
+    maxSkew: 1000000
+  - topologyKey: kubernetes.io/hostname
+    maxSkew: true
+  - topologyKey: rack
+    maxSkew: 2.5
+  - topologyKey: region
+    maxSkew: "abc"
+EOF
+if ! skew_dep="$(decoded_deployment "${CHART_DIR}" -f "${max_skew_values}" 2>&1)"; then
+  rm -f "${max_skew_values}"
+  fail "CLOUD_TOPOLOGIES maxSkew test failed render: $(head -3 <<<"${skew_dep}" | paste -sd ' ' -)"
+else
+  skew_raw="$(helm template t "${CHART_DIR}" -f "${SIZING}" -f "${max_skew_values}" --show-only templates/deployment.yaml)"
+  rm -f "${max_skew_values}"
+  skew_json="$(jq -c '[.spec.template.spec.topologySpreadConstraints[].maxSkew]' <<<"${skew_dep}")"
+  if [[ "${skew_raw}" == *"maxSkew: 1000000"* && "${skew_json}" == '[1000000,true,2.5,"abc"]' ]]; then
+    pass "CLOUD_TOPOLOGIES maxSkew renders 1000000 in decimal digits and preserves non-integers without int coercion"
+  else
+    fail "CLOUD_TOPOLOGIES maxSkew rendered ${skew_json} (raw: $(grep maxSkew <<<"${skew_raw}" | paste -sd ';' -))"
+  fi
+fi
+
+# Enabled HPA with neither HPA_MIN_REPLICAS nor REPLICAS set omits minReplicas
+# (so Kubernetes defaults to 1) instead of rendering 0, and integers >= 1000000
+# render in decimal digits rather than scientific notation.
+if ! hpa_bounds="$(decoded_all "${CHART_DIR}" --show-only templates/horizontalpodautoscaler.yaml \
+  --set HPA_ENABLED=true \
+  --set-json 'HPA_MAX_REPLICAS=5' \
+  --set-json 'HPA_SCALING_UP_STABILIZATION_WINDOW_SECONDS=1000000' 2>&1)"; then
+  fail "HPA with unset minReplicas and 1000000 window failed render: $(head -3 <<<"${hpa_bounds}" | paste -sd ' ' -)"
+else
+  hpa_raw="$(helm template t "${CHART_DIR}" -f "${SIZING}" --show-only templates/horizontalpodautoscaler.yaml \
+    --set HPA_ENABLED=true --set-json 'HPA_MAX_REPLICAS=5' --set-json 'HPA_SCALING_UP_STABILIZATION_WINDOW_SECONDS=1000000')"
+  got_hpa="$(jq -c '.docs[0].spec | {hasMin: has("minReplicas"), maxReplicas, window: .behavior.scaleUp.stabilizationWindowSeconds}' <<<"${hpa_bounds}")"
+  want_hpa='{"hasMin":false,"maxReplicas":5,"window":1000000}'
+  if [[ "${got_hpa}" == "${want_hpa}" && "${hpa_raw}" == *"stabilizationWindowSeconds: 1000000"* ]]; then
+    pass "enabled HPA omits unset minReplicas and renders 1000000 in decimal digits"
+  else
+    fail "HPA bounds rendered ${got_hpa} (raw window: $(grep stabilizationWindowSeconds <<<"${hpa_raw}" | head -1 | tr -d ' ')), expected ${want_hpa}"
+  fi
+fi
+
+if ! special_stub="$(decoded_all "${STUB_CHART_DIR}" \
+  --set MESH_ROUTES_ENABLED=true \
+  --set-json 'SERVICE_NAME="stub'\''1: #x"' \
+  --set-json 'AUTHZ_POLICY_ADMIN_DATA_DIR="/var/lib/o'\''k\"c\\d: #e"' \
+  --set-json 'AUTHZ_POLICY_ADMIN_STORAGE_CLASS="sc'\''1: #x"' 2>&1)"; then
+  fail "authz-policy-admin templates failed to render YAML-special values: $(head -5 <<<"${special_stub}")"
+else
+  stub_mismatches="$(jq -r --arg dir '/var/lib/o'\''k"c\d: #e' '
+    ([.docs[] | select(.kind == "Deployment")][0]) as $dep
+    | ([.docs[] | select(.kind == "PersistentVolumeClaim")][0]) as $pvc
+    | ([.docs[] | select(.kind == "Mesh")][0]) as $mesh
+    | ($dep.spec.template.spec.containers[0]) as $c
+    | [
+        ["env.AUTHZ_POLICY_ADMIN_DATA_DIR", (($c.env | map(select(.name == "AUTHZ_POLICY_ADMIN_DATA_DIR")) | first).value), $dir],
+        ["volumeMount.data.mountPath", (($c.volumeMounts | map(select(.name == "data")) | first).mountPath), $dir],
+        ["PVC.metadata.name", $pvc.metadata.name, "stub'\''1: #x-data"],
+        ["PVC.spec.storageClassName", $pvc.spec.storageClassName, "sc'\''1: #x"],
+        ["Mesh.endpoint", $mesh.spec.virtualServices[0].routeConfiguration.routes[0].destination.endpoint, "http://stub'\''1: #x:18090"]
+      ]
+    | map(select(.[1] != .[2]) | "\(.[0]): got=\(.[1] | tojson) want=\(.[2] | tojson)")
+    | join("; ")
+  ' <<<"${special_stub}")"
+  if [[ -z "${stub_mismatches}" ]]; then
+    pass "authz-policy-admin templates preserve apostrophes and YAML-special characters in data dir, names, and routes"
+  else
+    fail "authz-policy-admin YAML-special mismatches: ${stub_mismatches}"
+  fi
+fi
+
+# A newline in SERVICE_NAME must not break YAML comments in authz-policy-admin.
+if ! nl_stub="$(decoded_all "${STUB_CHART_DIR}" --set-json 'SERVICE_NAME="svc\ninjected: true"' 2>&1)"; then
+  fail "authz-policy-admin failed to render SERVICE_NAME with a newline: $(head -3 <<<"${nl_stub}" | paste -sd ' ' -)"
+else
+  pass "authz-policy-admin renders SERVICE_NAME with a newline without breaking YAML comments"
+fi
+
+# Required authz-policy-admin keys must fail schema validation when removed with
+# null or given a value of the wrong JSON type (#350), while false remains valid
+# for AUTHZ_POLICY_ADMIN_STORAGE_RETAIN.
+for required_key in \
+  AUTHZ_POLICY_ADMIN_DATA_DIR \
+  AUTHZ_POLICY_ADMIN_STORAGE_SIZE \
+  AUTHZ_POLICY_ADMIN_EPHEMERAL_STORAGE_REQUEST \
+  AUTHZ_POLICY_ADMIN_EPHEMERAL_STORAGE_LIMIT \
+  AUTHZ_POLICY_ADMIN_STORAGE_RETAIN; do
+  if err="$(helm template t "${STUB_CHART_DIR}" -f "${SIZING}" --set "${required_key}=null" 2>&1)"; then
+    fail "authz-policy-admin accepted ${required_key}=null instead of refusing it"
+  elif [[ "${err}" == *"${required_key}"* ]]; then
+    pass "authz-policy-admin refuses ${required_key}=null and names it"
+  else
+    fail "authz-policy-admin refused ${required_key}=null without naming it: $(head -3 <<<"${err}" | paste -sd ' ' -)"
+  fi
+done
+
+for empty_key in \
+  AUTHZ_POLICY_ADMIN_DATA_DIR \
+  AUTHZ_POLICY_ADMIN_STORAGE_SIZE \
+  AUTHZ_POLICY_ADMIN_EPHEMERAL_STORAGE_REQUEST \
+  AUTHZ_POLICY_ADMIN_EPHEMERAL_STORAGE_LIMIT; do
+  if err="$(helm template t "${STUB_CHART_DIR}" -f "${SIZING}" --set-string "${empty_key}=" 2>&1)"; then
+    fail "authz-policy-admin accepted empty ${empty_key} instead of refusing it"
+  elif [[ "${err}" == *"${empty_key}"* ]]; then
+    pass "authz-policy-admin refuses empty ${empty_key} and names it"
+  else
+    fail "authz-policy-admin refused empty ${empty_key} without naming it: $(head -3 <<<"${err}" | paste -sd ' ' -)"
+  fi
+done
+
+if ! int_ephem="$(decoded_all "${STUB_CHART_DIR}" \
+  --set-json 'AUTHZ_POLICY_ADMIN_EPHEMERAL_STORAGE_REQUEST=1024' \
+  --set-json 'AUTHZ_POLICY_ADMIN_EPHEMERAL_STORAGE_LIMIT=2048' 2>&1)"; then
+  fail "authz-policy-admin rejected integer ephemeral storage values: $(head -3 <<<"${int_ephem}" | paste -sd ' ' -)"
+else
+  got_ephem="$(jq -c '([.docs[] | select(.kind == "Deployment")][0].spec.template.spec.containers[0].resources) | {req: .requests["ephemeral-storage"], lim: .limits["ephemeral-storage"]}' <<<"${int_ephem}")"
+  if [[ "${got_ephem}" == '{"req":"1024","lim":"2048"}' ]]; then
+    pass "authz-policy-admin accepts integer ephemeral storage values under minLength schema and renders them as strings"
+  else
+    fail "authz-policy-admin integer ephemeral storage rendered ${got_ephem}, expected {\"req\":\"1024\",\"lim\":\"2048\"}"
+  fi
+fi
+
+for bad_type_pair in \
+  'AUTHZ_POLICY_ADMIN_DATA_DIR=123' \
+  'AUTHZ_POLICY_ADMIN_STORAGE_SIZE=123' \
+  'AUTHZ_POLICY_ADMIN_EPHEMERAL_STORAGE_REQUEST=true' \
+  'AUTHZ_POLICY_ADMIN_EPHEMERAL_STORAGE_LIMIT=true' \
+  'AUTHZ_POLICY_ADMIN_STORAGE_RETAIN="true"'; do
+  key="${bad_type_pair%%=*}"
+  if err="$(helm template t "${STUB_CHART_DIR}" -f "${SIZING}" --set-json "${bad_type_pair}" 2>&1)"; then
+    fail "authz-policy-admin accepted wrong JSON type ${bad_type_pair}"
+  elif [[ "${err}" == *"${key}"* ]]; then
+    pass "authz-policy-admin refuses wrong JSON type ${bad_type_pair} naming ${key}"
+  else
+    fail "authz-policy-admin refused ${bad_type_pair} without naming ${key}: $(head -3 <<<"${err}" | paste -sd ' ' -)"
+  fi
+done
+
+if ! no_retain="$(decoded_all "${STUB_CHART_DIR}" --set AUTHZ_POLICY_ADMIN_STORAGE_RETAIN=false --show-only templates/persistentvolumeclaim.yaml 2>&1)"; then
+  fail "authz-policy-admin refused AUTHZ_POLICY_ADMIN_STORAGE_RETAIN=false: $(head -3 <<<"${no_retain}" | paste -sd ' ' -)"
+else
+  got_policy="$(jq -r '.docs[0].metadata.annotations["helm.sh/resource-policy"] // "absent"' <<<"${no_retain}")"
+  if [[ "${got_policy}" == "absent" ]]; then
+    pass "authz-policy-admin accepts AUTHZ_POLICY_ADMIN_STORAGE_RETAIN=false and omits helm.sh/resource-policy"
+  else
+    fail "authz-policy-admin with AUTHZ_POLICY_ADMIN_STORAGE_RETAIN=false rendered helm.sh/resource-policy='${got_policy}', expected absent"
+  fi
+fi
 
 echo
 if (( failures > 0 )); then

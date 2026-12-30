@@ -33,8 +33,8 @@ The chart assembles the agent Pod as this one container.
 | Variable | Default | Required | Meaning |
 | --- | --- | --- | --- |
 | `LOG_LEVEL` | `info` | No | Level of the platform logger: `debug`, `info`, `warn`, `error`, or `fatal`. A non-empty `LOGGING_LEVEL_ROOT` takes precedence over it. The agent checks no other variable that the logger reads |
-| `AUTHZ_PUBLIC_ADDR` | `0.0.0.0:8080` | No | Listen address of the public surface |
-| `AUTHZ_HTTP_ADDR` | `0.0.0.0:8181` | No | Listen address of the internal surface: the probes, the metrics, and `/api-version` |
+| `AUTHZ_PUBLIC_ADDR` | `0.0.0.0:8080` | No | Listen address of the public surface. The chart sets it to this address and refuses a values key of this name |
+| `AUTHZ_HTTP_ADDR` | `0.0.0.0:8181` | No | Listen address of the internal surface: the probes, the metrics, and `/api-version`. The chart sets it to this address and refuses a values key of this name |
 | `AUTHZ_TRUSTED_PROVIDERS_FILE` | `/etc/authz/trusted-providers.json` | No | The trusted providers; empty runs without them |
 | `AUTHZ_JWKS_BOOTSTRAP_REQUIRED` | `true` | No | Strict mode: every provider has to bootstrap; `false` wants one |
 | `AUTHZ_JWKS_HTTP_TIMEOUT` | `5` | No | Seconds per discovery or JWKS request, at least `1` |
@@ -47,7 +47,7 @@ The chart assembles the agent Pod as this one container.
 | `AUTHZ_ENTITLEMENTS_HTTP_TIMEOUT` | `5` | No | Seconds per call to the entitlements PIP, at least `1` |
 | `AUTHZ_ENTITLEMENTS_HTTP_RETRIES` | `3` | No | An integer from `1` to `100` that has no effect: each call to the aggregator is one attempt |
 | `M2M_AUTH_MODE` | `legacy` | No | `legacy`, `hybrid`, or `k8s`. Chooses the token that the agent sends ([ADR-0096](../../docs/decisions/20261105-authz-agent-adr-0096-token-the-agent-sends.md) R2); in `hybrid` the agent logs its choice at the start (R21) |
-| `AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL` | empty | In `legacy`, and in `hybrid` while no file is present at `/var/run/secrets/tokens/netcracker/token` at the start | Token endpoint of the agent's client credentials token (ADR-0096 R20), a URL. Empty is the same as unset: while the Required condition holds, the start stops with a message that names `IDENTITY_PROVIDER_URL`, from which the chart builds it (R19), and says that a run without the chart sets it whole; otherwise the agent does not use it |
+| `AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL` | empty | In `legacy`, and in `hybrid` while no file is present at `/var/run/secrets/tokens/netcracker/token` at the start | Token endpoint of the agent's client credentials token (ADR-0096 R20), a URL. Empty is the same as unset: while the Required condition holds, the start stops with a message that names `IDENTITY_PROVIDER_URL`, from which the chart builds it (R19), and says that a run without the chart sets it whole; otherwise the agent does not use it. The agent follows no redirect from this endpoint: a 3xx response fails the token request, retries with backoff, and logs `m2m token: fetch failed: POST <url>: HTTP <code> to "<target>": redirects are not followed, so set AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL to the address that answers; retrying in <delay>` (or `without a Location` when no `Location` header is sent). Set `AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL` to the URL that returns the token without a redirect |
 | `AUTHZ_CLIENT_CREDENTIALS_CLIENT_ID_FILE` | `/etc/secret/username` | No | The file that holds the client id; empty takes the default. While the agent sends its client credentials token, a file that it cannot use stops the start (ADR-0096 R20) |
 | `AUTHZ_CLIENT_CREDENTIALS_CLIENT_SECRET_FILE` | `/etc/secret/password` | No | The file that holds the client secret; empty takes the default. While the agent sends its client credentials token, a file that it cannot use stops the start (ADR-0096 R20) |
 | `AUTHZ_CLIENT_CREDENTIALS_RENEW_BEFORE_SECONDS` | `60` | No | Seconds before its expiry at which the client credentials token is renewed, at least `0`; the renewal comes no earlier than half the token's lifetime |
@@ -158,6 +158,13 @@ gives a Kubernetes Service time to stop sending requests to the Pod. The agent t
 requests in flight. Where nothing has to stop routing requests to the agent first, as on the SVT Compose stand, set
 `SIGTERM_EXIT_DELAY` to `0` in the container's environment. The chart does not set `SIGTERM_EXIT_DELAY`, so a Pod waits
 the default 10 seconds.
+
+## Limits
+
+| Limit | Value | What |
+| --- | --- | --- |
+| Refused redirect `Location` in M2M token warnings | 200 runes | Truncated with `"..."` when the token endpoint returns a 3xx response with a longer `Location` header |
+| Provider fetch and JSON-parse error cause in warnings | 200 runes | Quoted and truncated with `...` in trusted-provider discovery and JWKS failure warnings and status |
 
 ## Running it
 

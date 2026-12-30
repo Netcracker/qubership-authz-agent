@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -580,8 +581,14 @@ func TestFromRegularReportsTheFirstBadKeyInSortedOrder(t *testing.T) {
 
 	e := fromRegular(t, `[{"tenantId": "t", "policySetId": "s", "policies": [{"policyId": 1, "name": 2}]}]`, `[]`)
 
-	if err := e.Failed["t"]; err == nil || !strings.Contains(err.Error(), "exportSet.policies.0.name of type string") {
-		t.Errorf("Failed[t] = %v, want the type error of the name key", err)
+	err := e.Failed["t"]
+	var ute *json.UnmarshalTypeError
+	if err == nil || !strings.HasPrefix(err.Error(), "policy set 0: ") || !errors.As(err, &ute) {
+		t.Fatalf(`Failed[t] = %v, want a "policy set 0: " error wrapping *json.UnmarshalTypeError`, err)
+	}
+	last := ute.Field[strings.LastIndexByte(ute.Field, '.')+1:]
+	if !strings.HasPrefix(ute.Field, "policies.") || last != "name" || ute.Type != reflect.TypeFor[string]() {
+		t.Errorf("Failed[t] = %v (Field = %q, Type = %v), want a string type error for the policy name key", err, ute.Field, ute.Type)
 	}
 }
 

@@ -124,7 +124,7 @@ Alternatives considered:
 - **Fork a library and change its filter.** Rejected: the fork would carry the same amount of our code, inside a
   structure designed for a different dialect, and every upstream release would need a merge.
 - **Call Jayway itself, in a JVM next to the agent.** Rejected: the agent is one Go process (ADR-0080), it has to run
-  without Kubernetes, and a decision has a budget of 5 ms, which a call to another process per jsonPath would consume.
+  without Kubernetes, and a call to another process per jsonPath would use up the few milliseconds a decision has.
 
 ## Consequences
 

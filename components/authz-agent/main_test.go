@@ -27,6 +27,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -351,25 +352,128 @@ func childEnvironment() []string {
 	return kept
 }
 
-func TestLogStop_RaisesOnlyTheLevelFatal(t *testing.T) {
-	saved := logger.GetLevel()
-	t.Cleanup(func() { logger.SetLevel(saved) })
-	for _, tt := range []struct {
-		name      string
-		level     logging.Lvl
-		wantLevel logging.Lvl
-	}{
-		{"fatal is raised to error", logging.LvlCrit, logging.LvlError},
-		{"error stays error", logging.LvlError, logging.LvlError},
-		{"debug stays debug", logging.LvlDebug, logging.LvlDebug},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			logger.SetLevel(tt.level)
+func runLogStopChild(t *testing.T, testName string, env ...string) string {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	child := exec.CommandContext(ctx, os.Args[0], "-test.run=^"+testName+"$")
+	child.Env = append(childEnvironment(), env...)
+	var stdout, stderr bytes.Buffer
+	child.Stdout = &stdout
+	child.Stderr = &stderr
+	if err := child.Run(); err != nil {
+		t.Fatalf("%s child (%s) failed: %v\nstdout:\n%s\nstderr:\n%s",
+			testName, strings.Join(env, " "), err, stdout.String(), stderr.String())
+	}
+	return stdout.String()
+}
+
+// Each level case runs in a child process whose LOG_LEVEL matches the level
+// under test, so the asynchronous reset of configloader.Init writes the same
+// level instead of racing with SetLevel. Calling logStop twice catches a level
+// change even if the single init event arrives between the first call and its
+// check.
+func TestLogStop_LeavesTheLoggerLevelUnchanged(t *testing.T) {
+	levels := map[string]logging.Lvl{
+		"fatal": logging.LvlCrit,
+		"error": logging.LvlError,
+		"debug": logging.LvlDebug,
+	}
+	if levelName := os.Getenv("TEST_LOG_STOP_LEVEL"); levelName != "" {
+		want, ok := levels[levelName]
+		if !ok {
+			t.Fatalf("unknown TEST_LOG_STOP_LEVEL %q", levelName)
+		}
+		for call := 1; call <= 2; call++ {
 			logStop("logStop test line")
-			if got := logger.GetLevel(); got != tt.wantLevel {
-				t.Errorf("logger level after logStop() at %v = %v, want %v", tt.level, got, tt.wantLevel)
+			if got := logger.GetLevel(); got != want {
+				t.Errorf("logger level after logStop() call %d at LOG_LEVEL=%s = %v, want %v",
+					call, levelName, got, want)
 			}
+		}
+		return
+	}
+	for _, levelName := range []string{"fatal", "error", "debug"} {
+		t.Run(levelName+" stays "+levelName, func(t *testing.T) {
+			runLogStopChild(t, "TestLogStop_LeavesTheLoggerLevelUnchanged",
+				"TEST_LOG_STOP_LEVEL="+levelName, "LOG_LEVEL="+levelName)
 		})
+	}
+}
+
+func TestLogStop_WritesTheLineOfTheLogger(t *testing.T) {
+	if os.Getenv("TEST_LOG_STOP_FORMAT") == "1" {
+		logStop("format %s", "probe")
+		logger.Errorf("format %s", "probe")
+		return
+	}
+	out := runLogStopChild(t, "TestLogStop_WritesTheLineOfTheLogger",
+		"TEST_LOG_STOP_FORMAT=1", "LOG_LEVEL=error")
+	var lines []string
+	for line := range strings.SplitSeq(out, "\n") {
+		if _, rest, ok := strings.Cut(line, "] "); ok && strings.HasSuffix(line, "format probe") {
+			lines = append(lines, rest)
+		}
+	}
+	if len(lines) != 2 {
+		t.Fatalf("log lines matching \"format probe\" = %q, want 2 (logStop and logger.Errorf)\nstdout:\n%s", lines, out)
+	}
+	if lines[0] != lines[1] {
+		t.Errorf("logStop line without the time = %q, want logger.Errorf line %q", lines[0], lines[1])
+	}
+}
+
+// The goroutine of configloader.Init resets every registered logger to the
+// configured level asynchronously. Calling logStop at LOG_LEVEL=fatal while
+// another goroutine keeps resetting logger to fatal reproduces that window:
+// every call must still write a platform-formatted ERROR line.
+func TestLogStop_WritesEveryLineWhileLoggerResetsToFatal(t *testing.T) {
+	const calls = 5000
+	if os.Getenv("TEST_LOG_STOP_RESET_PROBE") == "1" {
+		logger.SetLevel(logging.LvlCrit)
+		stop := make(chan struct{})
+		var wg sync.WaitGroup
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+					logger.SetLevel(logging.LvlCrit)
+				}
+			}
+		}()
+		for range calls {
+			logStop("reset probe %s", "line")
+		}
+		close(stop)
+		wg.Wait()
+		return
+	}
+	out := runLogStopChild(t, "TestLogStop_WritesEveryLineWhileLoggerResetsToFatal",
+		"TEST_LOG_STOP_RESET_PROBE=1", "LOG_LEVEL=fatal")
+	const wantSuffix = "] [ERROR] [request_id=-] [tenant_id=-] [thread=-] [class=authz-agent] [x_channel_request_id=-] reset probe line"
+	var matched int
+	for line := range strings.SplitSeq(out, "\n") {
+		if !strings.HasSuffix(line, wantSuffix) {
+			continue
+		}
+		ts, ok := strings.CutPrefix(strings.TrimSuffix(line, wantSuffix), "[")
+		if !ok {
+			t.Errorf("logStop line %q lacks leading '['", line)
+			continue
+		}
+		if _, err := time.Parse(logging.TimeFormat, ts); err != nil {
+			t.Errorf("logStop line %q has timestamp %q that does not match %q: %v", line, ts, logging.TimeFormat, err)
+			continue
+		}
+		matched++
+	}
+	if matched != calls {
+		t.Errorf("platform-formatted ERROR lines written by %d logStop calls during concurrent resets to fatal = %d, want %d",
+			calls, matched, calls)
 	}
 }
 

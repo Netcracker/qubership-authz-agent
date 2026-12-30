@@ -390,8 +390,8 @@ Negative:
   R38 is that 404, for as long as the 404 lasts and up to a minute after it ends (R23, R31, R35, R39). A client then
   takes a fault of the path for a bad token. A request whose `Incoming-Token` gets that code does not end with the 503
   that ADR-0095 R3 gives for an outage, and is handled as ADR-0095 handles any user token that fails a check, so while
-  the 404 lasts the decision is made without the user's token. Outside the required sources, nothing shows such a fault
-  at start, and while it lasts the warnings of R81 name the address and the status.
+  the 404 lasts every resource is denied. Outside the required sources, nothing shows such a fault at start, and while
+  it lasts the warnings of R81 name the address and the status.
 - A token of a realm that Keycloak does not hold, as after its tenant is deleted, gets `TOKEN_KID_UNKNOWN` when its
   `kid` matches no loaded key and its result under R38 is a 404. That is the code of a token with an invented `kid`, so
   the audit and the metric of a refusal do not tell the two apart (R23, R39).

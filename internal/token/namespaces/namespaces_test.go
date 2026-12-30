@@ -21,6 +21,7 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"maps"
 	"os"
@@ -201,12 +202,19 @@ func TestAllowlist_RunReadsTheFileAgainOnTheInterval(t *testing.T) {
 	}
 }
 
-// recordingLogger keeps every warning it receives and every error among
-// the warnings' arguments.
+// recordingLogger keeps every warning and informational record it receives,
+// and every error among the warnings' arguments.
 type recordingLogger struct {
 	mu       sync.Mutex
+	infos    []string
 	messages []string
 	causes   []error
+}
+
+func (l *recordingLogger) Infof(format string, args ...any) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.infos = append(l.infos, fmt.Sprintf(format, args...))
 }
 
 func (l *recordingLogger) Warnf(format string, args ...any) {
@@ -218,6 +226,12 @@ func (l *recordingLogger) Warnf(format string, args ...any) {
 			l.causes = append(l.causes, err)
 		}
 	}
+}
+
+func (l *recordingLogger) infoMessages() []string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return slices.Clone(l.infos)
 }
 
 func (l *recordingLogger) count() int {
@@ -337,6 +351,116 @@ func TestAllowlist_WarnsAgainWhenTheCauseChanges(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestAllowlist_LogsOnceWhenTheTopologyRecoversAfterAWarning(t *testing.T) {
+	tests := []struct {
+		name        string
+		namespace   string
+		initial     string // empty means the file is missing initially
+		recovered   string
+		wantAllowed int
+	}{
+		{"missing file to composite", "own", "", composite, 6},
+		{"invalid JSON to composite", "own", "composite: yes", composite, 6},
+		{"empty composite to composite", "own", emptyComposite, composite, 6},
+		{"missing file to file without a composite", "own", "", withoutComposite, 1},
+		{"missing file to empty object with no own namespace", "", "", "{}", 0},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			log := &recordingLogger{}
+			path := filepath.Join(t.TempDir(), "data")
+			if tt.initial != "" {
+				if err := os.WriteFile(path, []byte(tt.initial), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			a := New(Options{TopologyFile: path, Namespace: tt.namespace, Log: log})
+			if got := log.infoMessages(); len(got) != 0 {
+				t.Fatalf("info records before recovery = %q, want none", got)
+			}
+
+			// Repeated read while the same fault persists emits no info record.
+			a.reload()
+			if got := log.infoMessages(); len(got) != 0 {
+				t.Fatalf("info records while fault persists = %q, want none", got)
+			}
+
+			if err := os.WriteFile(path, []byte(tt.recovered), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			a.reload()
+			infos := log.infoMessages()
+			want := fmt.Sprintf("topology file %s: loaded; allowed namespaces: %d", path, tt.wantAllowed)
+			if len(infos) != 1 || infos[0] != want {
+				t.Fatalf("info records after recovery = %q, want [%q]", infos, want)
+			}
+
+			// A second read of the same valid file emits nothing.
+			a.reload()
+			if got := log.infoMessages(); len(got) != 1 {
+				t.Errorf("info records after second valid read = %q, want 1", got)
+			}
+		})
+	}
+
+	t.Run("valid to valid without a prior warning emits nothing", func(t *testing.T) {
+		log := &recordingLogger{}
+		path := writeTopology(t, composite)
+		a := New(Options{TopologyFile: path, Namespace: "own", Log: log})
+		if err := os.WriteFile(path, []byte(withoutComposite), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		a.reload()
+		if got := log.count(); got != 0 {
+			t.Errorf("warnings = %d, want 0", got)
+		}
+		if got := log.infoMessages(); len(got) != 0 {
+			t.Errorf("info records = %q, want none", got)
+		}
+	})
+
+	t.Run("repeated failure and recovery logs each transition once", func(t *testing.T) {
+		log := &recordingLogger{}
+		path := filepath.Join(t.TempDir(), "data")
+		a := New(Options{TopologyFile: path, Namespace: "own", Log: log})
+		if err := os.WriteFile(path, []byte(composite), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		a.reload()
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+		a.reload()
+		if err := os.WriteFile(path, []byte(composite), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		a.reload()
+		if got := log.count(); got != 2 {
+			t.Errorf("warnings = %d, want 2", got)
+		}
+		if got := log.infoMessages(); len(got) != 2 {
+			t.Errorf("info records = %q (len %d), want 2", got, len(got))
+		}
+	})
+
+	t.Run("changing from one fault to another emits no info record", func(t *testing.T) {
+		log := &recordingLogger{}
+		path := filepath.Join(t.TempDir(), "data")
+		a := New(Options{TopologyFile: path, Namespace: "own", Log: log})
+		if err := os.WriteFile(path, []byte("composite: yes"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		a.reload()
+		a.reload()
+		if got := log.count(); got != 2 {
+			t.Errorf("warnings = %d, want 2", got)
+		}
+		if got := log.infoMessages(); len(got) != 0 {
+			t.Errorf("info records after fault change = %q, want none", got)
+		}
+	})
 }
 
 // Run with -race: eight readers call Allows while the file is read again

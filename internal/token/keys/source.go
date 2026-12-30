@@ -28,10 +28,25 @@ import (
 // waits for a load.
 type source struct {
 	fetcher *fetcher
+	// key is the map key in [Set.realms] for a realm source, and zero for a
+	// single provider.
+	key realmKey
 	// required marks a source [Set.Ready] waits for.
 	required bool
+	// lostKeys is signaled when a reload removes the keys of a required
+	// source, waking [Set.loadRequired] while the Set is not yet ready.
+	lostKeys chan struct{}
+	// onStore, set on required sources, stores a new loadResult under
+	// [Set.readyMu], signals lostKeys when keys are removed, and updates Set
+	// readiness when keys are stored.
+	onStore func(*loadResult)
 	// onDemand runs the on-demand loads of [Set.LookupOrReload].
 	onDemand onDemand
+
+	// refreshing counts in-flight [Set.Refresh] operations on this realm so
+	// [Set.dropFailedRealms] does not drop it during a scheduled reload.
+	// Guarded by [Set.realmsMu].
+	refreshing int
 
 	// reloading serializes the fetches of this source.
 	reloading sync.Mutex
@@ -41,6 +56,7 @@ type source struct {
 	// same pointer only when no load stored a result in between.
 	current atomic.Pointer[loadResult]
 	// loaded is set by the first load that finds a usable key, and stays set.
+	// [Set.dropFailedRealms] keeps a non-required realm once loaded is true.
 	loaded atomic.Bool
 }
 
@@ -73,6 +89,19 @@ type loadResult struct {
 
 // last returns what the last load that ended left.
 func (src *source) last() loadResult { return *src.current.Load() }
+
+// hasKeys reports whether the source currently holds at least one usable key.
+func (src *source) hasKeys() bool { return len(src.last().keys) > 0 }
+
+// store publishes r, routing required sources through onStore so readiness
+// checks observe all required-source key transitions atomically.
+func (src *source) store(r *loadResult) {
+	if src.onStore != nil {
+		src.onStore(r)
+		return
+	}
+	src.current.Store(r)
+}
 
 // label names the source in a log line or an error: realm "<name>" of
 // provider "<id>" for a realm, provider "<id>" for a single provider.
@@ -123,13 +152,14 @@ func (src *source) reload(ctx context.Context) error {
 	previous := src.last().keys
 	switch {
 	case errors.Is(err, errNoUsableKey):
-		src.current.Store(&loadResult{result: answer})
+		src.store(&loadResult{result: answer})
 		return fmt.Errorf("%s has no keys, and its tokens are refused until a reload finds a usable key: %w", src.label(), err)
 	case err != nil:
 		result, ended := failedLoad, "a failed load"
 		if isNotFound(err) {
 			result, ended = notFound, "a load that got HTTP 404"
 		}
+		// Keys are unchanged, so readiness cannot change.
 		src.current.Store(&loadResult{keys: previous, result: result})
 		if len(previous) == 0 {
 			return fmt.Errorf("%s has no keys after %s: %w", src.label(), ended, err)
@@ -137,7 +167,7 @@ func (src *source) reload(ctx context.Context) error {
 		return fmt.Errorf("%s keeps its previous keys after %s: %w", src.label(), ended, err)
 	}
 	loaded := byKID(fetched)
-	src.current.Store(&loadResult{keys: loaded, result: answer})
+	src.store(&loadResult{keys: loaded, result: answer})
 	src.loaded.Store(true)
 	if !sameKIDs(previous, loaded) {
 		src.fetcher.log.Infof("trusted providers: %s now publishes %s", src.label(), countOf(len(fetched), "signing key"))
