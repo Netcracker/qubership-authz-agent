@@ -41,10 +41,12 @@ an operand and three different equalities behind those operators:
 - `IS SUBSET` compares with case (`vm-is-subset-strings-alone/upper-case-string`). When a resource attribute or a PIP
   is on its right, an element that is not a string equals nothing, so `5 IS SUBSET resource.y` is false for `y = 5`
   (`v16-is-subset-119`, `k18-is-subset-003`).
-- Two lists or two objects compare as `Set.equals` and `Map.equals` over the values Jackson reads: a list of a
-  resource attribute in any order and without repeats, a list inside an element or a member in order, each string
-  with its case, and a number never equal to a string (`p15-eq-resource-resource`, `v16-eq-049`, `ol69-case-eq`,
-  `on67-number-text-eq`).
+- Two lists or two objects compare as `Set.equals` and `Map.equals` over the values Jackson reads: a list of a resource
+  attribute in any order and without repeats, a list inside an element or a member in order (`ol69-order-eq`,
+  `ol69-repeats-eq`, `ol69-member-list-order-eq`, `l27-strings-in-another-order-in-a-deny-rule`), each string with its
+  case, and a number never equal to a string (`p15-eq-resource-resource`, `v16-eq-049`, `ol69-case-eq`,
+  `on67-number-text-eq`). That legacy compares a list of the subject, and an object of the subject or of a PIP, in the
+  same way is an inference from these goldens.
 - `==` between a list or an object and a string compares the string with the printed text of the structure, `[v, w]` or
   `{k=v}`, ignoring case (`x17-eq-structure-as-text-*`, `q19-list-equals-its-printed-text`). Its JSON text does not
   match (`x17-eq-structure-as-json-*`). The goldens show how a number of the structure prints at four points:
@@ -503,8 +505,9 @@ R2 to R10 decide a comparison only where R11, R14, R15, R16, R17, R18, and R19 d
   generated code looks a list or an object up by one key, where R5 at every depth would make it match the spellings
   of each number inside, at a cost that grows with their product. A number inside compares by value for the reason R2
   gives (R6).
-- Reading every operand once, as legacy reads it, leaves no special case per operator. A number beyond the range of a
-  `Double` needs no rule of its own in `==`, because `Infinity` is not a numeric string (R1, R3).
+- Reading every operand once, as legacy reads it, leaves no special case per operator other than those of R11, R14, R15,
+  R16, R17, R18, and R19. A number beyond the range of a `Double` needs no rule of its own in `==`, because `Infinity`
+  is not a numeric string (R1, R3).
 
 A list whose repeats differ only in how a number is written holds one value for a policy author, so the repeats are
 keyed by value, and a serializer that prints `5` as `5.0` does not change the decision. The owner chose that key (R11).
@@ -576,8 +579,8 @@ list, although the agent then allows some resources that legacy denies (R19).
   on formatting.
 - **A9. Read only the literals as a `Double`.** Rejected by R1 and R2. It makes `5.50` equal `5.5` and keeps `5`
   unequal to `5.0`, which depends on formatting just the same.
-- **A10. Read every number from the text of the document exactly.** Rejected by R1: it makes `1e400 > 5` true and
-  `1e400 == 'Infinity'` false, and the goldens pin both the other way.
+- **A10. Read every number from the text of the document exactly.** Rejected by R1: it makes `1e400 > 5` true, and the
+  golden `r28reach-num-greater` pins it false.
 - **A11. Make an order comparison over a number from a PIP always false.** Rejected by R12: it makes a limit from a PIP
   unusable and gives `<=` another meaning than `==` over one value. This reverses the choice of the owner on 2026-11-29,
   made because such a comparison grants nothing through itself.
@@ -625,19 +628,21 @@ Negative:
   `{"a": [1, 2]}` and `{"a": [2, 1]}`, because a list inside a member compares in order; `[1.0]` and `"[1]"`;
   `[1e-5]` and `"[1.0E-5]"`; `1e400` and `"Infinity"`; `"0.300000000000000010"` and the number
   `0.300000000000000010`, which is the `Double` `0.3`.
-- A number with more digits than a `Double` holds is the `Double` under every operator: `0.300000000000000010` equals
-  `0.3` and is not greater than it, and `1e-400` is `0`. A number beyond the range orders against nothing.
-- The text of a list that R8 compares with a string keeps the order and repeats of the document, where legacy
-  prints a `HashSet` in hash order and without repeats: `[2, 1]` equals `"[2, 1]"` and `[1, 1]` equals `"[1, 1]"`,
-  where legacy prints `[1, 2]` and `[1]`.
-- The agent answers unlike legacy wherever a golden compares a number with a number or a string of another spelling.
-  A replay of the executable specification counts 64 such answers. Two numbers account for 35, among them
-  `c1-number-literal/float`, `vn2-*`, `vm-*-decimal-integral`, and the `sp44` and `sp46` trailing-zero and
-  leading-zero cases. A number and a string account for 27, among them `vm-*-decimal-string`, `vt1-*`,
-  `x16-decimal-text-*`, and the `sp46` HEADER and GENERAL string cases. `r28reach-num-infinity-text` and
-  `r28reach-num-negative-infinity-text` account for the last 2.
-- The agent answers 43 more goldens unlike legacy. 24 of them allow what legacy denies, and ADR-0097 R5 requires each
-  of them to be named:
+- A number that is not written as an integer and has more digits than a `Double` holds is the `Double` under every
+  operator: `0.300000000000000010` equals `0.3` and is not greater than it, and `1e-400` is `0`. A number beyond the
+  range orders against nothing.
+- The text of a list that R8 compares with a string keeps the order and repeats of the document, where legacy prints a
+  `HashSet` in hash order and without repeats: `[2, 1]` equals `"[2, 1]"` and `[1, 1]` equals `"[1, 1]"`, where legacy
+  prints `[1, 2]` and `[1]` (`o72-list-text`, `ol69-text-repeats-eq`).
+- The agent answers unlike legacy wherever a golden compares a number with a number or a string of another spelling. A
+  replay of the executable specification counts 64 such answers. Two numbers account for 35, among them
+  `c1-number-literal/float`, `vn2-*`, `vm-*/decimal-integral`, and the `sp44` and `sp46` trailing-zero and leading-zero
+  cases. A number and a string account for 27, among them `vm-*/decimal-string`, `vt1-*`, `x16-decimal-text-*`, and the
+  `sp46` HEADER and GENERAL string cases. `r28reach-num-infinity-text` and `r28reach-num-negative-infinity-text` account
+  for the last 2.
+- R4, R5, and R7 change the answer to 43 more goldens; the departures of R11 to R19 are not in this count. 24 of the 43
+  allow what legacy denies. ADR-0097 R5 requires a rule that names each departure that allows more, and no rule does so
+  for these yet, as the follow-ups of ADR-0097 record:
   - R4 and R5 in `IS SUBSET`, 7 goldens: `vm-is-subset-strings-alone/upper-case-string`,
     `vm-is-not-subset-strings-alone/upper-case-string`, `h17-is-subset-004/p01`, `h17-is-not-subset-006/p01`,
     `v17-is-subset-038/p01`, `v17-is-not-subset-041/p01`, and `v16-is-subset-119/p01`. The `IS SUBSET` cases allow
@@ -686,4 +691,4 @@ Follow-ups:
 - The documentation of the condition language states that no comparison of two scalars keeps case, that two lists or
   two objects compare exactly, and that `MATCH` is the test with case.
 - The executable specification sets its `agent` profile to these rules, `IS SUBSET` ignoring case among them, and
-  accepts the 43 goldens.
+  accepts these 43 goldens.
