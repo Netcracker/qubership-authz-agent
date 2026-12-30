@@ -844,6 +844,9 @@ type inappExample struct {
 // policies read the decision for another operation, for which each of its cases
 // holds a policy. A failure prints the shortest policies that show it.
 func TestAPolicyTheTypeOrTheOperationExcludesLeavesARequestUnchanged(t *testing.T) {
+	if testing.Short() {
+		t.Skip("a search over many generated policies, which a run without -short makes")
+	}
 	const rounds, workers = 10, 8
 	type example struct {
 		group   string

@@ -654,6 +654,9 @@ func grantOf(ids string) string {
 // one, a key of the permission scope outside an iterate, a failed value, a list
 // of one value that is not a string, and the literal null, in this order.
 func TestAnOperandSettlesItsComparisonByRule(t *testing.T) {
+	if testing.Short() {
+		t.Skip("a search over many generated policies, which a run without -short makes")
+	}
 	attributes := []operand{{text: "resource.text"}, {text: "resource.five"}, {text: "resource.list"}, {text: "resource.null"},
 		{text: "resource.empty"}}
 	absent := []operand{{text: "resource.none", missing: true}, {text: "resource.list[9]", missing: true}}
@@ -833,6 +836,9 @@ func TestMATCHAndNOTMATCHAreUnknownOverAFailedSource(t *testing.T) {
 // attribute (ADR-0083 R12), and check/filter gives a comparison that reads no
 // attribute the outcome of the check.
 func TestAScalarOfAPIPComparesAsTheAttributeThatHoldsIt(t *testing.T) {
+	if testing.Short() {
+		t.Skip("a search over many generated policies, which a run without -short makes")
+	}
 	others := []string{"resource.digits", "resource.infinity", "resource.list", "subject.strings", "subject.failed"}
 	var fromPIP, fromResource []comparison
 	for _, name := range slices.Sorted(maps.Keys(scalarTexts)) {

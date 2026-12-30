@@ -448,6 +448,9 @@ func TestAFailedTargetThatReadsThePassDecidesAsItsTwoReadingsDo(t *testing.T) {
 // readings differ. Half the trees put an iterate of two passes on the first
 // top-level set, with a target in it that reads the pass.
 func TestSubjectAllowedOverAFailedTargetDecidesAsItsTwoReadingsDo(t *testing.T) {
+	if testing.Short() {
+		t.Skip("a search over many generated policies, which a run without -short makes")
+	}
 	r := rand.New(rand.NewPCG(3, 4))
 	passes := []string{"a", "b"}
 	cases := make([]twoReadingsCase, 0, 1000)

@@ -160,12 +160,14 @@ jobs:
         with:
           go-version: '1.27.5'
 
+      # -short leaves the exhaustive searches over generated policies to the
+      # "Go / Test ." check, which runs them without the race detector.
       - name: Run Go tests with the race detector
         env:
           GORACE: log_path=${{ runner.temp }}/go-race/race
         run: |
           mkdir -p "${RUNNER_TEMP}/go-race"
-          go test -race -count=1 ./...
+          go test -race -short -count=1 ./...
 
       - name: Check for data race reports
         if: always()

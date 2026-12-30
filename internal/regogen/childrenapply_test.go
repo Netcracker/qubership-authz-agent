@@ -211,6 +211,9 @@ func (d *childTree) excluded() string {
 // decides which of the sources in the input an evaluation still calls once the
 // answer is known, and the added set may change that order.
 func TestARandomSetThatCannotApplyLeavesTheDecisionsUnchanged(t *testing.T) {
+	if testing.Short() {
+		t.Skip("a search over many generated policies, which a run without -short makes")
+	}
 	const trees, workers = 160, 8
 	seed := rand.Uint64()
 	r := inappRequest{claims: inappClaims, items: []Body{inappItem(t, "ask", `{"a": "x"}`), inappItem(t, "read", `{"a": "x"}`),

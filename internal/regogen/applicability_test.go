@@ -454,6 +454,9 @@ func TestTheSegmentsOfTheTypeArePreparedForAPatternThatMayDecide(t *testing.T) {
 // A request that carries every field the module reads is the reference: the
 // selection may leave out only fields that decide nothing.
 func TestTheFieldsLeftOutOfARequestDecideNothing(t *testing.T) {
+	if testing.Short() {
+		t.Skip("a search over many generated policies, which a run without -short makes")
+	}
 	rights := []string{"'doc'", "'zzz'", "'doc', 'read'", "'zzz', 'yyy'", "d*", "z*/*", "resource.a", "subject.g", "subject.roles", "5"}
 	shapes := []string{"%s", "%s AND subject.bad == 'x'", "subject.bad == 'x' OR %s", "%s AND resource.a == 'x' OR subject.g == 'x'"}
 	var targets []string
@@ -571,6 +574,9 @@ func inappSimplified(id, condition string) string {
 }
 
 func TestADecisionForAnotherOperationReadsTheFieldsOfThatOperation(t *testing.T) {
+	if testing.Short() {
+		t.Skip("a search over many generated policies, which a run without -short makes")
+	}
 	const deleting = "resourceType == 'doc' AND operation == 'delete'"
 	asked := []struct {
 		name  string

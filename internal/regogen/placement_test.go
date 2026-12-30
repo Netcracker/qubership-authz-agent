@@ -233,6 +233,9 @@ func placementOutcome(t *testing.T, sets string) (*Module, string) {
 // for the operation that subject allowed names. A place where the loader,
 // policyir.FromRegular, refuses the form counts as a failure of that place.
 func TestAConditionThatGeneratesInARuleGeneratesAndDecidesAlikeInEveryPlace(t *testing.T) {
+	if testing.Short() {
+		t.Skip("a search over many generated policies, which a run without -short makes")
+	}
 	values := placementValues(t)
 	conds := placementConditions(t)
 	var (

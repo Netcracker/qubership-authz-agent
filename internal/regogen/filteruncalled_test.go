@@ -352,6 +352,9 @@ func uncalledAnswersOf(t *testing.T, side string) []uncalledAnswer {
 // false (ADR-0098 R2), and an ALLOW rule beside one for every row unless the
 // comparison fails with an answer that fails nothing by itself (ADR-0098 R11).
 func TestTheFilterAnswersAComparisonWithAPIPItDoesNotCallByTheAnswersOfTheCheck(t *testing.T) {
+	if testing.Short() {
+		t.Skip("a search over many generated policies, which a run without -short makes")
+	}
 	t.Parallel()
 	for _, kind := range spectables.Kinds {
 		if slices.Contains(specResourceKinds, kind) || kind == spectables.KindNull || kind == spectables.KindPIPGeneral {

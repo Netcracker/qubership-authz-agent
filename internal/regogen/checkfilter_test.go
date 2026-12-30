@@ -716,15 +716,16 @@ func checkFilterNamedTrees() map[string]*genTree {
 // test, since no tree would show that the comparison applies it.
 // REGOGEN_CHECKFILTER_TREES sets how many trees seed 1 draws.
 func TestTheFilterAdmitsTheRowsTheCheckAllows(t *testing.T) {
-	trees, whole := 48, !testing.Short()
+	if testing.Short() {
+		t.Skip("a search over many generated policies, which a run without -short makes")
+	}
+	trees, whole := 48, true
 	if s := os.Getenv("REGOGEN_CHECKFILTER_TREES"); s != "" {
 		v, err := strconv.Atoi(s)
 		if err != nil {
 			t.Fatalf("REGOGEN_CHECKFILTER_TREES=%q: %v", s, err)
 		}
 		trees, whole = v, false
-	} else if testing.Short() {
-		trees = 8
 	}
 	var named []checkFilterCase
 	for name, tr := range checkFilterNamedTrees() {

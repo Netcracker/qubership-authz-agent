@@ -1108,6 +1108,9 @@ func (a specAnswer) outcome() string {
 // Every operator is asked over every pair of points of the tables, each by the
 // values specOperands gives it.
 func TestEveryComparisonDecidesAsTheSpecification(t *testing.T) {
+	if testing.Short() {
+		t.Skip("a search over many generated policies, which a run without -short makes")
+	}
 	var mu sync.Mutex
 	decided := 0
 	outcomes := map[string]bool{} // the operators beside each outcome one got
