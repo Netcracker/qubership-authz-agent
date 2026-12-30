@@ -722,6 +722,12 @@ func (s *Set) Run(ctx context.Context) {
 func (s *Set) loadRequired(ctx context.Context, src *source) {
 	delay := s.opts.firstRetryDelay
 	for {
+		// The select below picks at random between a stop and lost keys.
+		select {
+		case <-s.retriesStopped:
+			return
+		default:
+		}
 		if !src.hasKeys() {
 			err := src.reload(ctx)
 			if ctx.Err() != nil {

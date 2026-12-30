@@ -1121,6 +1121,23 @@ func TestLoadRequired_StopsRetryingOnStopRetriesDuringAPause(t *testing.T) {
 	})
 }
 
+func TestLoadRequired_RequestsNoKeysAfterStopRetries(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		kc := newKeycloakTransport(t)
+		log := &warnRecorder{}
+		cfg := Config{Providers: []Provider{keycloakProvider("a")}}
+		set := bubbleSetOf(t, cfg, Options{Log: log}, kc)
+		set.StopRetries()
+		set.loadRequired(t.Context(), set.required[0])
+		if got := kc.loadsOf("a"); got != 0 {
+			t.Errorf("loadsOf(a) after StopRetries = %d, want 0", got)
+		}
+		if len(log.warnings) != 0 {
+			t.Errorf("warnings after StopRetries = %q, want none", log.warnings)
+		}
+	})
+}
+
 // A required source that fails once (doubling its backoff), then loads keys
 // while another required source is still down, and then loses its keys resets
 // its retry pause to firstRetryDelay.
