@@ -258,12 +258,12 @@ func stripYAMLComment(line string) string {
 	return line
 }
 
-func cutPair(s, open, close string) (string, bool) {
-	rest, ok := strings.CutPrefix(s, open)
+func cutPair(s, prefix, suffix string) (string, bool) {
+	rest, ok := strings.CutPrefix(s, prefix)
 	if !ok {
 		return "", false
 	}
-	return strings.CutSuffix(rest, close)
+	return strings.CutSuffix(rest, suffix)
 }
 
 func unquoteYAMLScalar(s string) string {
