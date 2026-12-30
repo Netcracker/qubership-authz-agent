@@ -23,6 +23,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math/big"
 	"net"
@@ -812,17 +813,48 @@ func TestBootstrap_BoundsAndQuotesFetchErrors(t *testing.T) {
 		}
 	})
 
-	t.Run("quoted keeps exact 200 runes whole and cuts 201 runes with multi-byte rune", func(t *testing.T) {
+	t.Run("Bootstrap keeps exact 200-rune cause whole and cuts 201-rune multi-byte cause", func(t *testing.T) {
 		exact := strings.Repeat("a", 200)
-		if got, want := quoted(exact, 200), fmt.Sprintf("%q", exact); got != want {
-			t.Errorf("quoted(200 runes) = %q, want %q", got, want)
-		}
 		kept := "\u00e9" + strings.Repeat("a", 199)
-		if got, want := quoted(kept+"z", 200), fmt.Sprintf("%q...", kept); got != want {
-			t.Errorf("quoted(201 runes) = %q, want %q", got, want)
+		cases := []struct {
+			name      string
+			cause     string
+			wantQuote string
+		}{
+			{"200 runes uncut", exact, `"` + exact + `"`},
+			{"201 runes cut at 200", kept + "z", `"` + kept + `"...`},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				const addr = "http://idp.example/certs"
+				file := providersFile(t, fmt.Sprintf(`{"providers":[{"id":"p","jwksUri":"%s"}]}`, addr))
+				log := &recordingLogger{}
+				m := New(Config{File: file, HTTPTimeout: 2 * time.Second, HTTPRetries: 1}, &store{}, log)
+				m.client = &http.Client{
+					Timeout: 2 * time.Second,
+					Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+						return nil, errors.New(tc.cause)
+					}),
+				}
+				status := m.Bootstrap(context.Background())
+				if len(status.Providers) != 1 || len(log.warnings()) != 1 {
+					t.Fatalf("status=%+v warnings=%q, want 1 failure", status, log.warnings())
+				}
+				want := fmt.Sprintf("unable to fetch JWKS for provider 'p' from %s: %s", addr, tc.wantQuote)
+				if got := status.Providers[0].FailureReason; got != want {
+					t.Errorf("FailureReason = %q, want %q", got, want)
+				}
+				if got := log.warnings()[0]; got != "trusted providers: "+want {
+					t.Errorf("warning = %q, want %q", got, "trusted providers: "+want)
+				}
+			})
 		}
 	})
 }
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 // TestBootstrap_LogsParseErrorWithAddress: non-JSON 200 answers for OIDC
 // discovery (including after tenant-manager realm resolution) and JWKS report
