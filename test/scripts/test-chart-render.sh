@@ -1427,8 +1427,8 @@ else
   fi
 fi
 
-# custom_rollout renders canonical non-negative decimal counts (0, 2) as YAML
-# integers and percentages (50%) as strings, refusing any other format below.
+# custom_rollout renders canonical non-negative decimal counts (0) as YAML
+# integers and percentages (50%) as strings, and defaults empty strings to 25%.
 if ! strategy_zero="$(decoded_deployment "${CHART_DIR}" \
   --set DEPLOYMENT_STRATEGY_TYPE=custom_rollout \
   --set-string DEPLOYMENT_STRATEGY_MAXSURGE=0 \
@@ -1441,6 +1441,21 @@ else
     pass "custom_rollout renders 0 as integer and 50% as string"
   else
     fail "custom_rollout with 0 and 50% rendered ${got_sz}, expected ${want_sz}"
+  fi
+fi
+
+if ! strategy_empty="$(decoded_deployment "${CHART_DIR}" \
+  --set DEPLOYMENT_STRATEGY_TYPE=custom_rollout \
+  --set-string DEPLOYMENT_STRATEGY_MAXSURGE="" \
+  --set-string DEPLOYMENT_STRATEGY_MAXUNAVAILABLE="" 2>&1)"; then
+  fail "custom_rollout with empty sizes failed render: $(head -3 <<<"${strategy_empty}" | paste -sd ' ' -)"
+else
+  got_se="$(jq -c '.spec.strategy.rollingUpdate | {maxSurge, maxUnavailable}' <<<"${strategy_empty}")"
+  want_se='{"maxSurge":"25%","maxUnavailable":"25%"}'
+  if [[ "${got_se}" == "${want_se}" ]]; then
+    pass "custom_rollout defaults empty maxSurge and maxUnavailable strings to 25%"
+  else
+    fail "custom_rollout with empty sizes rendered ${got_se}, expected ${want_se}"
   fi
 fi
 
