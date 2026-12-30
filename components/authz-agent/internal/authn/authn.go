@@ -483,21 +483,15 @@ func (m *Manager) indexKeys(providerID string, keys []map[string]any) ([]indexed
 }
 
 // fetchWithRetry gets url up to retries times and returns the first 2xx
-// body. A file:// URL is read from disk.
+// body. A file:// URL is read from disk. client.Timeout bounds each attempt,
+// the read of its body included.
 func fetchWithRetry(client *http.Client, url string, retries int) ([]byte, error) {
 	if strings.HasPrefix(url, "file://") {
 		return os.ReadFile(strings.TrimPrefix(url, "file://"))
 	}
 	var lastErr error
 	for attempt := 1; attempt <= retries; attempt++ {
-		ctx, cancel := context.WithTimeout(context.Background(), client.Timeout)
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-		if err != nil {
-			cancel()
-			return nil, err
-		}
-		resp, err := client.Do(req)
-		cancel()
+		resp, err := client.Get(url)
 		if err != nil {
 			lastErr = err
 			continue

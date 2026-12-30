@@ -23,6 +23,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -252,6 +253,61 @@ func TestBootstrap_AJWKSWithoutAUsableKeyFailsItsProvider(t *testing.T) {
 	}
 	if kids := keysOf(st.last(t).JwksByKid); !reflect.DeepEqual(kids, []string{"k1"}) {
 		t.Errorf("jwksByKid kids = %v, want [k1]", kids)
+	}
+}
+
+// inParts answers with status and body: the headers and the first byte at
+// once, the rest of the body 30 ms later, so the client has the headers
+// before the body is complete.
+func inParts(w http.ResponseWriter, status int, body string) {
+	w.Header().Set("Content-Length", strconv.Itoa(len(body)))
+	w.WriteHeader(status)
+	_, _ = w.Write([]byte(body[:1]))
+	w.(http.Flusher).Flush()
+	time.Sleep(30 * time.Millisecond)
+	_, _ = w.Write([]byte(body[1:]))
+}
+
+func TestBootstrap_AnAnswerInPartsBootstrapsItsProvider(t *testing.T) {
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/realms/a/.well-known/openid-configuration":
+			inParts(w, http.StatusOK, fmt.Sprintf(`{"jwks_uri":"%s/a/keys"}`, srv.URL))
+		case "/a/keys":
+			inParts(w, http.StatusOK, `{"keys":[{"kid":"k1","kty":"RSA","alg":"RS256","use":"sig","n":"n1","e":"AQAB"}]}`)
+		case "/b/keys":
+			inParts(w, http.StatusOK, `{"keys":[{"kid":"k2","kty":"EC","alg":"ES256","crv":"P-256"}]}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	file := providersFile(t, fmt.Sprintf(`{"providers":[
+		{"id":"discovered","issuer":"%s/realms/a"},
+		{"id":"direct","jwksUri":"%s/b/keys"}]}`, srv.URL, srv.URL))
+	m, st := newManager(t, file, false, "")
+
+	status := m.Bootstrap(context.Background())
+	for _, p := range status.Providers {
+		if p.Result != "success" {
+			t.Errorf("the result of %s = %+v, want a success", p.ID, p)
+		}
+	}
+	if kids := keysOf(st.last(t).JwksByKid); !reflect.DeepEqual(kids, []string{"k1", "k2"}) {
+		t.Errorf("jwksByKid kids = %v, want [k1 k2]", kids)
+	}
+}
+
+func TestFetchWithRetry_ANon2xxAnswerInPartsReportsItsStatus(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		inParts(w, http.StatusNotFound, "no such realm")
+	}))
+	t.Cleanup(srv.Close)
+
+	_, err := fetchWithRetry(&http.Client{Timeout: 2 * time.Second}, srv.URL, 1)
+	if err == nil || !strings.Contains(err.Error(), "HTTP 404") {
+		t.Errorf("fetchWithRetry() error = %v, want HTTP 404", err)
 	}
 }
 
