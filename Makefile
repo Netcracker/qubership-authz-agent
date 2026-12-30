@@ -23,6 +23,8 @@ lint: test-stand-files
 	cd test/integration/pipstub && golangci-lint run ./...
 	@echo "[lint] Go — test/integration/tenantmanager"
 	cd test/integration/tenantmanager && golangci-lint run ./...
+	@echo "[lint] Go — tools/diffcoverage"
+	cd tools/diffcoverage && golangci-lint run ./...
 	@echo "[lint] Go — tools/mutationreport"
 	cd tools/mutationreport && golangci-lint run ./...
 	@echo "[lint] Shell"
@@ -75,6 +77,35 @@ jayway-suite-calls:
 	    -PrecorderJar=$(CURDIR)/$(JAYWAY_DIR)/recorder/target/recorder.jar \
 	    -PrecorderOut="$(abspath $(JAYWAY_SUITE_CALLS))" \
 	    :json-path:test :json-path-assert:test
+
+# test: run unit tests of the root module and print the changed non-test Go
+# lines that no test executed. Set DIFF_BASE=<ref> to compare against another
+# ref, TEST_PACKAGES=./pkg or TEST_ARGS='-run TestName' to filter the run, or
+# DIFF_COVERAGE=0 to disable coverage instrumentation and the diff report.
+DIFF_COVERAGE ?= 1
+DIFF_BASE ?=
+TEST_PACKAGES ?= ./...
+TEST_ARGS ?=
+export TEST_PACKAGES TEST_ARGS
+
+test:
+	@if [ "$(DIFF_COVERAGE)" = "0" ]; then \
+	  go test -count=1 $(TEST_ARGS) $(TEST_PACKAGES); \
+	  exit $$?; \
+	fi; \
+	mkdir -p test/artifacts/coverage; \
+	rm -f test/artifacts/coverage/cover.out test/artifacts/coverage/diff-coverage.txt; \
+	(cd tools/diffcoverage && go build -o ../../test/artifacts/coverage/diff-coverage .) || exit 2; \
+	if [ -n "$(DIFF_BASE)" ]; then \
+	  test/artifacts/coverage/diff-coverage -repo . -diff-base "$(DIFF_BASE)" -check-base-only || exit $$?; \
+	fi; \
+	go test -count=1 -coverpkg=./... -coverprofile=test/artifacts/coverage/cover.out $(TEST_ARGS) $(TEST_PACKAGES); \
+	status=$$?; \
+	test/artifacts/coverage/diff-coverage -repo . \
+	  -profile test/artifacts/coverage/cover.out \
+	  -report test/artifacts/coverage/diff-coverage.txt \
+	  -diff-base "$(DIFF_BASE)"; \
+	exit $$status
 
 # mutation-diff: run mutago on the Go lines that the working tree changes since
 # the merge base of HEAD and MUTATION_BASE, in the packages of the changed
@@ -432,4 +463,4 @@ docker-e2e-logs:
 docker-e2e-down:
 	$(DOCKER_E2E) down --volumes --remove-orphans
 
-.PHONY: lint install-hooks test-jayway jayway-suite-calls mutation-diff stand-images docker-e2e docker-e2e-up docker-e2e-suite docker-e2e-logs docker-e2e-down e2e e2e-cluster e2e-images test-stand-files e2e-harness e2e-install e2e-suite e2e-restart e2e-logs e2e-down parity parity-harness parity-install parity-suite parity-restart parity-logs
+.PHONY: lint install-hooks test test-jayway jayway-suite-calls mutation-diff stand-images docker-e2e docker-e2e-up docker-e2e-suite docker-e2e-logs docker-e2e-down e2e e2e-cluster e2e-images test-stand-files e2e-harness e2e-install e2e-suite e2e-restart e2e-logs e2e-down parity parity-harness parity-install parity-suite parity-restart parity-logs

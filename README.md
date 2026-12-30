@@ -103,7 +103,13 @@ verified from a clean clone on public images.
 ### Unit tests — Go
 
 ```sh
-# Root module (four binaries + shared packages): 249 tests
+# Root module with diff coverage on changed non-test Go lines
+make test
+make test DIFF_BASE=origin/<target-branch>
+make test TEST_PACKAGES=./internal/pips TEST_ARGS='-run TestValidate'
+make test DIFF_COVERAGE=0
+
+# Root module directly (four binaries + shared packages)
 go test -count=1 ./...
 
 # Parity replay module
@@ -121,9 +127,21 @@ cd test/integration/tenantmanager && go test -count=1 ./...
 # Module of the check both suites run, which fails a run that checked nothing
 cd test/suitecheck && go test -count=1 ./...
 
+# Diff-coverage report module of make test
+cd tools/diffcoverage && go test -count=1 ./...
+
 # Report module of make mutation-diff
 cd tools/mutationreport && go test -count=1 ./...
 ```
+
+`make test` runs the root module's unit tests with `-coverpkg=./...` so a test in one package covers lines it executes
+in another, then prints changed non-test Go lines that no test executed (including uncommitted and untracked files,
+excluding generated files and nested modules) and writes the full uncapped report to
+`test/artifacts/coverage/diff-coverage.txt`. The base ref is `DIFF_BASE` when set, otherwise the branch's upstream
+unless it is a non-default branch's own pushed copy, otherwise `origin/main`. An unresolvable `DIFF_BASE` fails the
+target; the report itself never changes the exit status of `go test`. Mark an intentionally uncovered line with
+`// diff-coverage: ignore -- <reason>` (inline or on the preceding line) to list it separately while still counting it
+as not executed. Set `DIFF_COVERAGE=0` to skip coverage instrumentation and the report.
 
 ### Mutation testing of a change
 
