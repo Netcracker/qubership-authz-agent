@@ -778,6 +778,75 @@ func TestAnOperandSettlesItsComparisonByRule(t *testing.T) {
 	}
 }
 
+// The entitlements service answers x and 5 here, so an outcome that came from it
+// would differ from F under one of the two operators of each pair.
+func TestAComparisonWithTheEntitlementsOnTheRightIsFalseForASubjectThatIsNotAUser(t *testing.T) {
+	const service = `{"sub": "c1", "client_id": "c1", "preferred_username": "svc"`
+	subject := func(claims string, set func(*Subject)) Subject {
+		s := subjectOfClaims(t, claims)
+		set(&s)
+		return s
+	}
+	subjects := []struct {
+		name string
+		Subject
+	}{
+		{"a user", subjectOfClaims(t, `{"sub": "u1", "preferred_username": "alice"}`)},
+		{"a service with an M2M token", subject(service+`, "level": "m2m"}`, func(s *Subject) { s.M2M = true })},
+		{"a service with the level external", subjectOfClaims(t, service+`, "level": "external"}`)},
+		{"an anonymous subject", subject(service+`, "level": "m2m"}`, func(s *Subject) { s.M2M, s.Anonymous = true, true })},
+	}
+	var cs []comparison
+	var ofUser [][2]string // the outcomes for the user in a check and in check/filter
+	for _, row := range []struct {
+		left          string
+		op            string
+		check, filter string
+	}{
+		{"resource.text", "IN", "T", "T or U"},
+		{"resource.text", "NOT IN", "F", "T or U"},
+		{"resource.list", "CONTAINS ANY", "T", "T or U"},
+		{"resource.list", "NOT CONTAINS ANY", "F", "T or U"},
+		{"resource.text", "IS SUBSET", "T", "T or U"},
+		{"resource.text", "IS NOT SUBSET", "F", "T or U"},
+		{"subject.string", "IN", "T", "T or U"},
+		{"subject.string", "NOT IN", "F", "F"},
+		{"subject.string", "CONTAINS ANY", "T", "T or U"},
+		{"subject.string", "NOT CONTAINS ANY", "F", "F"},
+		{"subject.string", "IS SUBSET", "T", "T or U"},
+		{"subject.string", "IS NOT SUBSET", "F", "F"},
+		{"subject.stringv", "IN", "F", "F"},
+		{"subject.stringv", "NOT IN", "T", "T or U"},
+		{"subject.stringv", "IS NOT SUBSET", "T", "T or U"},
+		{"subject.failed", "IN", "U", "T or U"},
+		{"subject.failed", "NOT IN", "U", "T or U"},
+	} {
+		cs = append(cs, comparison{operand{text: row.left}, row.op, operand{text: entitledPairs}})
+		ofUser = append(ofUser, [2]string{row.check, row.filter})
+	}
+	inCondition := loadComparisons(t, &bulkSources{answer: answerOfOperand}, cs, false, true, operandPIPs(), "")
+	inTarget := loadComparisons(t, &bulkSources{answer: answerOfOperand}, cs, true, true, operandPIPs(), "")
+	for _, s := range subjects {
+		for _, place := range []struct {
+			name string
+			set  comparisonSet
+		}{{"condition", inCondition}, {"target", inTarget}} {
+			checked, filtered := place.set.checkedEach(t, s.Subject, operandRow()), place.set.filtered(t, s.Subject)
+			for i, c := range cs {
+				t.Run(s.name+"/"+place.name+"/"+c.String(), func(t *testing.T) {
+					want := [2]string{"F", "F"}
+					if s.name == "a user" {
+						want = ofUser[i]
+					}
+					if got := [2]string{checked[i], filtered[i]}; got != want {
+						t.Errorf("%s = %q in a check and in check/filter, want %q", c, got, want)
+					}
+				})
+			}
+		}
+	}
+}
+
 // Every value that the entitlements or the permissions can have is a list, and a
 // pattern gives F for a list; the F does not extend to a source that failed.
 func TestMATCHAndNOTMATCHAreUnknownOverAFailedSource(t *testing.T) {
