@@ -64,7 +64,7 @@ evaluation.
 - **R2** (`handler`). A token that failed verification and an M2M token do not set the tenant, and the token in
   `Authorization` never does.
 - **R3** (`handler`). An `Incoming-Token` that ADR-0091 R23 refuses with `TOKEN_KEYS_UNAVAILABLE` ends the request with
-  the 503 of ADR-0095 R3, so an outage does not move the tenant of a decision.
+  the 503 of ADR-0095 R3.
 - **R4** (`handler`). The claim, `tenant_id`, and `Tenant` are compared as keys of the policy data, byte for byte.
 - **R5** (`handler`). A value from the request is compared with the default tenant that R11 or R14 gives, never with the
   name in `AUTHZ_DEFAULT_TENANT` before its translation.
@@ -176,6 +176,9 @@ Negative:
   `tenant-claim/tc7-claim-in-the-end-user-token` shows it: `false` today, `true` here.
 - A user token without `tenant-id` reaches the tenant its service names, the default tenant included, when that service
   is M2M. ADR-0092 R4 limits a service that is not.
+- While a valid `Incoming-Token` fails verification with a code other than `TOKEN_KEYS_UNAVAILABLE`, as during a 404
+  from a proxy with no route (Negative consequences of ADR-0091), the tenant of the decision comes from `tenant_id`,
+  `Tenant`, or the default tenant, not from the claim `tenant-id` of that token (R1, R2).
 - A deployment with tenant-manager needs it at start: until it answers, the agent is not ready.
 - Until the agent translates the name of the default tenant, the requests that R22 names get 503, where after the
   translation the same requests get the 403 of ADR-0095 R4 or the answer of policy evaluation. A client that calls the
