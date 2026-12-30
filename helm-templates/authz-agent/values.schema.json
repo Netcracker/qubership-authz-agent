@@ -797,18 +797,14 @@
       ],
       "internal": true,
       "envSpecific": true
-    },
-    "AUTHZ_HTTP_ADDR": {
-      "$id": "#/properties/AUTHZ_HTTP_ADDR",
-      "not": {},
-      "title": "The AUTHZ_HTTP_ADDR schema",
-      "description": "Cannot be set in chart values. The chart fixes the internal listen address at 0.0.0.0:8181 to match the container port, probes, Service, and PodMonitor"
-    },
-    "AUTHZ_PUBLIC_ADDR": {
-      "$id": "#/properties/AUTHZ_PUBLIC_ADDR",
-      "not": {},
-      "title": "The AUTHZ_PUBLIC_ADDR schema",
-      "description": "Cannot be set in chart values. The chart fixes the public listen address at 0.0.0.0:8080 to match the container port, Service, and mesh routes"
+    }
+  },
+  "propertyNames": {
+    "not": {
+      "enum": [
+        "AUTHZ_HTTP_ADDR",
+        "AUTHZ_PUBLIC_ADDR"
+      ]
     }
   },
   "required": [

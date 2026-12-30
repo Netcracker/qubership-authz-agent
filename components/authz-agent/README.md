@@ -33,8 +33,8 @@ The chart assembles the agent Pod as this one container.
 | Variable | Default | Required | Meaning |
 | --- | --- | --- | --- |
 | `LOG_LEVEL` | `info` | No | Level of the platform logger: `debug`, `info`, `warn`, `error`, or `fatal`. A non-empty `LOGGING_LEVEL_ROOT` takes precedence over it. The agent checks no other variable that the logger reads |
-| `AUTHZ_PUBLIC_ADDR` | `0.0.0.0:8080` | No | Listen address of the public surface |
-| `AUTHZ_HTTP_ADDR` | `0.0.0.0:8181` | No | Listen address of the internal surface: the probes, the metrics, and `/api-version` |
+| `AUTHZ_PUBLIC_ADDR` | `0.0.0.0:8080` | No | Listen address of the public surface. The chart sets it to this address and refuses a values key of this name |
+| `AUTHZ_HTTP_ADDR` | `0.0.0.0:8181` | No | Listen address of the internal surface: the probes, the metrics, and `/api-version`. The chart sets it to this address and refuses a values key of this name |
 | `AUTHZ_TRUSTED_PROVIDERS_FILE` | `/etc/authz/trusted-providers.json` | No | The trusted providers; empty runs without them |
 | `AUTHZ_JWKS_BOOTSTRAP_REQUIRED` | `true` | No | Strict mode: every provider has to bootstrap; `false` wants one |
 | `AUTHZ_JWKS_HTTP_TIMEOUT` | `5` | No | Seconds per discovery or JWKS request, at least `1` |

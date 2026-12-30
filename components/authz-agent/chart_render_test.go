@@ -78,8 +78,8 @@ func TestChart_RendersWhatTheAgentReads(t *testing.T) {
 			t.Errorf("the chart sets\n%q\nwant the variables loadConfig reads\n%q", got, want)
 		}
 		for _, name := range got {
-			if !slices.Contains(c.keys, name) && !chartSetVariables[name] {
-				t.Errorf("the chart sets %s, but neither the chart schema nor values.yaml has a key %s, and chartSetVariables does not name it", name, name)
+			if !slices.Contains(c.keys, name) && !chartSetVariables[name] && !chartRefusedVariables[name] {
+				t.Errorf("the chart sets %s, but neither the chart schema nor values.yaml has a key %s, and chartSetVariables and chartRefusedVariables do not name it", name, name)
 			}
 		}
 	})
@@ -91,7 +91,7 @@ func TestChart_RendersWhatTheAgentReads(t *testing.T) {
 		accepted := make([][]probe, len(c.keys))
 		batches := 0
 		for k, key := range c.keys {
-			if chartSetVariables[key] || chartRefusedVariables[key] {
+			if chartSetVariables[key] {
 				continue
 			}
 			for _, p := range c.probes(t, key) {

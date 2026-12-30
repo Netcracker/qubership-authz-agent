@@ -316,6 +316,7 @@ var probedKeywords = map[string]bool{
 var topKeywords = map[string]bool{
 	"$schema": true, "$id": true, "type": true, "title": true, "description": true,
 	"required": true, "additionalProperties": true, "properties": true, "definitions": true,
+	"propertyNames": true,
 }
 
 // urlChecksLeftToTheAgent are the refusals of a URL setting that the pattern
@@ -356,9 +357,6 @@ func TestLoadConfig_AgreesWithTheChartSchema(t *testing.T) {
 		}
 	}
 	for _, key := range slices.Sorted(maps.Keys(chartRefusedVariables)) {
-		if c.properties[key] == nil {
-			t.Errorf("%s: chartRefusedVariables names it, but the chart schema has no property refusing it", key)
-		}
 		if err := c.schema.Validate(c.with(key, probe{unset: true})); err != nil {
 			t.Errorf("%s unset: the chart schema refuses it, want accepted: %v", key, err)
 		}
@@ -368,21 +366,19 @@ func TestLoadConfig_AgreesWithTheChartSchema(t *testing.T) {
 			stringProbe("0.0.0.0:8181"),
 			stringProbe("0.0.0.0:8080"),
 			numberProbe("8080"),
+			{value: true, shown: "true"},
 			{value: nil, shown: "null"},
 		} {
 			err := c.schema.Validate(c.with(key, p))
 			if err == nil {
 				t.Errorf("%s %v: the chart schema accepts a chart-fixed listen address, want refused", key, p)
-			} else if !strings.Contains(err.Error(), key) {
-				t.Errorf("%s %v: schema error %q does not name %q", key, p, err, key)
+			} else if !strings.Contains(err.Error(), key) || !strings.Contains(err.Error(), "propertyName") {
+				t.Errorf("%s %v: schema error %q does not name refused propertyName %q", key, p, err, key)
 			}
 		}
 	}
 	left := map[string]bool{}
 	for _, key := range c.keys {
-		if chartRefusedVariables[key] {
-			continue
-		}
 		if c.properties[key] == nil {
 			t.Errorf("%s: the chart passes it to the agent, but the chart schema has no property for it", key)
 			continue
@@ -427,7 +423,7 @@ func TestLoadConfig_AgreesWithTheChartSchema(t *testing.T) {
 		}
 	}
 	for _, key := range c.keys {
-		if !urlVariable(key) || chartSetVariables[key] || chartRefusedVariables[key] {
+		if !urlVariable(key) || chartSetVariables[key] {
 			continue
 		}
 		for _, reason := range urlChecksLeftToTheAgent {
