@@ -151,6 +151,10 @@ func (f Failure) Part() string {
 	return "set " + f.Set.String()
 }
 
+// operationPart is the name the reason of a denial gives the decision for
+// operation that lies deeper than [maxAccessLevel].
+func operationPart(operation string) string { return "operation " + policyir.Clip(operation).String() }
+
 // note appends the part of a static f to g.failing, from which [gen.cond]
 // takes the parts of the condition whose leaves recorded them.
 func (g *gen) note(f Failure) {

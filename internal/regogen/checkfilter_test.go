@@ -650,6 +650,10 @@ func checkFilterNamedTrees() map[string]*genTree {
 			policy("rp", "operation == 'read'", "DENY_OVERRIDES",
 				rule("rr", "true", "DENY", genAtom("subject allowed 'write' on resource"), &genPredicates[0])),
 			policy("q", "operation == 'read'", "DENY_UNLESS_PERMIT", rule("qr", "true", "ALLOW", nil, nil))),
+		"subject denied over a decision that depends on itself": {sets: []*genSet{set("s", doc, "DENY_OVERRIDES",
+			policy("p", "true", "DENY_OVERRIDES", rule("r1", "true", "ALLOW", nil, aOrB),
+				rule("r2", "true", "DENY", genAtom("subject denied 'write' on resource"), aOrB)),
+			policy("q", "operation == 'read'", "DENY_UNLESS_PERMIT", rule("r3", "true", "ALLOW", nil, nil)))}},
 		"a DENY rule whose predicate RSQL does not write": denyBeside(&diffMixed[1]),
 		"a DENY rule whose RSQL has no negation":          denyBeside(&diffMixed[2]),
 		"subject denied over a decision whose policy target reads the resource": {sets: []*genSet{

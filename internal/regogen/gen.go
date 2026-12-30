@@ -67,8 +67,10 @@ type Options struct {
 	// for a node any of whose children denies some rows by a predicate,
 	// instead of subtracting the predicate.
 	FirstApproximation bool
-	// AccessDepth is the deepest nesting of subject allowed/denied that a copy
-	// of the tree answers; deeper, the leaf is a constant.
+	// AccessDepth is the deepest level of a decision that subject allowed or
+	// denied names and a copy of the tree answers; the decision that a request
+	// asks for is at level 0. The leaf that names a deeper one is an unknown
+	// value (ADR-0098 R32).
 	AccessDepth int
 	// Report fills [Module.Report].
 	Report bool
@@ -93,12 +95,19 @@ type Options struct {
 	negateNotF bool
 }
 
+// maxAccessLevel is the deepest level at which the agent evaluates a decision
+// that subject allowed or subject denied names (ADR-0098 R32). The decision a
+// request asks for is at level 0, and a nested one is one level deeper than the
+// decision that reads it.
+// The Limits section of components/authz-agent/README.md lists this limit.
+const maxAccessLevel = 5
+
 // DefaultOptions returns flat clauses, a product limit of 16, at most 8
-// clauses per rule reference or rule, and access copies to depth 5. Subject
+// clauses per rule reference or rule, and access copies to level 5. Subject
 // groups, the first approximation of the filter, the report, and the decision
 // module are off.
 func DefaultOptions() Options {
-	return Options{Package: "gen", Flat: true, ProductLimit: 16, SharedClauses: 4, RefFanout: 8, AliasClauses: 8, AccessDepth: 5}
+	return Options{Package: "gen", Flat: true, ProductLimit: 16, SharedClauses: 4, RefFanout: 8, AliasClauses: 8, AccessDepth: maxAccessLevel}
 }
 
 // Module holds generated Rego and the data Go needs to evaluate it.
@@ -177,6 +186,8 @@ type Module struct {
 	// failing holds [Module.ApplicableParts].
 	narrowed bool
 	failing  []string
+	// unevaluated holds the names that [Module.UnevaluatedOperations] returns.
+	unevaluated []string
 }
 
 // Stats counts what the generator produced. Clauses, AllowClauses,
@@ -330,6 +341,9 @@ type gen struct {
 	decNames   map[string]string
 	decRoots   map[string]*node
 	decOrder   []string
+	// unevaluated holds the [operationPart] of each operation whose decision
+	// lies deeper than [Options.AccessDepth].
+	unevaluated map[string]bool
 	// copyPrefix starts the node IDs of the copy of the tree a decision for
 	// another operation reads: the decision's name and _; empty in the tree
 	// itself.
@@ -361,6 +375,11 @@ type gen struct {
 	// underFailed is set while the generator translates the subtree of a
 	// node whose target may read a failed source ([node.underFailed]).
 	underFailed bool
+	// excluded is set while the generator translates a part of a copy of the
+	// tree that no request of the copy reaches: the nodes below a target that
+	// is false for the operation of the copy, and a disjunct with a comparison
+	// that is. subject allowed or denied there reads no decision.
+	excluded bool
 	// sharedPasses names the rules <node>_any_<flag> that the items of a bulk
 	// request may share ([gen.anyPass]); [gen.sharedPassesOf] keeps those
 	// the emitted text calls.
@@ -527,7 +546,7 @@ func newGen(tree *policyir.Tree, tab *spectables.Table, opt Options) (*gen, erro
 	g := &gen{taken: map[*policyir.Condition][]dnf{}, targets: map[*policyir.Condition][][]leafRails{},
 		groupUses: map[groupOwner]map[string]bool{}, operands: map[*policyir.Condition][]*side{}, tab: tab, tree: tree, opt: opt, refs: map[string]*Ref{}, vars: map[string]string{}, rules: map[string]dnf{}, classes: map[string]int{}, bounds: map[boundKey]ruleBound{}, passFrees: map[boundKey]dnf{}, factors: map[string]bool{}, elements: map[string][]string{},
 		memo: map[string]string{}, counters: map[string]int{}, anyBodies: map[string]anyBody{},
-		condMemo: map[string]*cond{}, outsides: map[outsideKey]outsideRead{}, applies: map[*node]dnf{}, read: map[*policyir.Condition]bool{}, decNames: map[string]string{}, decRoots: map[string]*node{},
+		condMemo: map[string]*cond{}, outsides: map[outsideKey]outsideRead{}, applies: map[*node]dnf{}, read: map[*policyir.Condition]bool{}, decNames: map[string]string{}, unevaluated: map[string]bool{}, decRoots: map[string]*node{},
 		groups: map[string]Group{}, groupIDs: map[string]string{}, factorIDs: map[string]int{},
 		params: map[string]bool{}, uncertainMemo: map[*node]bool{}, failsMemo: map[*node]bool{},
 		unknownMemo: map[*node]bool{}, failedDenialMemo: map[*node]bool{},
@@ -695,7 +714,8 @@ func (g *gen) newModule() *Module {
 	lookup := func(name string) (*policyir.PIP, bool) { p, ok := declarations[name]; return p, ok }
 	m := &Module{locals: g.locals, network: map[string]*Ref{}, Iterates: g.stats.Iterates > 0, Groups: g.groups, Report: g.report,
 		Failures: g.failures, pips: lookup, permissionsFail: len(mappingDeclFaults(tree.PIPs)) > 0, scopePIP: scopePIPOf(tree.PIPs),
-		ix: newGroupIndex(g.groups), readsRoles: g.readsRoles}
+		ix: newGroupIndex(g.groups), readsRoles: g.readsRoles,
+		unevaluated: slices.Sorted(maps.Keys(g.unevaluated))}
 	if m.ix != nil {
 		m.groupSets = []*groupSet{m.ix.whole()}
 	}
@@ -1017,9 +1037,10 @@ func (g *gen) set(s *policyir.PolicySet, label, parent string) (*node, error) {
 	if err != nil {
 		return nil, err
 	}
-	savedUnder := g.underFailed
+	savedUnder, savedExcluded := g.underFailed, g.excluded
 	g.underFailed = savedUnder || tgt.fails
-	defer func() { g.underFailed = savedUnder }()
+	g.excludeWhere(tgt.neverHolds())
+	defer func() { g.underFailed, g.excluded = savedUnder, savedExcluded }()
 	if reason != "" {
 		f := Failure{Set: policyir.Clip(s.ID), Reason: policyir.Excerpt(reason)}
 		// the part belongs to this node, not to the condition whose subject
@@ -1119,9 +1140,10 @@ func (g *gen) policy(p *policyir.Policy, label, parent string) (*node, error) {
 	if err != nil {
 		return nil, err
 	}
-	savedUnder := g.underFailed
+	savedUnder, savedExcluded := g.underFailed, g.excluded
 	g.underFailed = savedUnder || tgt.fails
-	defer func() { g.underFailed = savedUnder }()
+	g.excludeWhere(tgt.neverHolds())
+	defer func() { g.underFailed, g.excluded = savedUnder, savedExcluded }()
 	if reason != "" {
 		f := Failure{Set: policyir.Clip(set), Policy: policyir.Clip(p.ID), Reason: policyir.Excerpt(reason)}
 		// the part belongs to this node, not to the condition whose subject
@@ -1144,7 +1166,10 @@ func (g *gen) policy(p *policyir.Policy, label, parent string) (*node, error) {
 		if err != nil {
 			return nil, err
 		}
+		savedExcluded := g.excluded
+		g.excludeWhere(rt.neverHolds())
 		rc, err := g.cond(r.Condition, spectables.PlaceRuleCondition, r.Effect)
+		g.excluded = savedExcluded
 		if err != nil {
 			return nil, err
 		}
@@ -1201,7 +1226,7 @@ func (g *gen) cond(c *policyir.Condition, place spectables.Place, effect policyi
 	if g.fixedOp != nil {
 		fixed = fmt.Sprintf("%s/%d", *g.fixedOp, g.fixedDepth)
 	}
-	k := fmt.Sprintf("%p|%s|%s|%s|%t", c, place, effect, fixed, g.pass)
+	k := fmt.Sprintf("%p|%s|%s|%s|%t|%t", c, place, effect, fixed, g.pass, g.excluded)
 	if cc, ok := g.condMemo[k]; ok {
 		return cc, nil
 	}
@@ -1217,10 +1242,16 @@ func (g *gen) cond(c *policyir.Condition, place spectables.Place, effect policyi
 	// subject allowed translates a copy of the tree inside a leaf, and each
 	// condition of the copy takes its own parts off the end of g.failing
 	mark := len(g.failing)
+	excluded := g.excluded
+	defer func() { g.excluded = excluded }()
 	for _, d := range c.Disjuncts {
-		var leaves []leafRails
-		for _, a := range d {
+		leaves := make([]leafRails, len(d))
+		for _, i := range accessLast(d) {
+			a := d[i]
 			l, err := g.leaf(a, ctx)
+			// the comparisons of d come first, so that a nested decision
+			// beside one that is false for the copy is not translated
+			g.excludeWhere(l.f.isTrue())
 			if err != nil {
 				if rej := (*RejectedError)(nil); errors.As(err, &rej) {
 					return nil, err
@@ -1249,8 +1280,9 @@ func (g *gen) cond(c *policyir.Condition, place spectables.Place, effect policyi
 			cc.split = cc.split && !slices.ContainsFunc(l.refs(), func(r *Ref) bool { return r.Pass })
 			cc.failed = union(cc.failed, l.failed)
 			cc.fails = !cc.failed.isFalse()
-			leaves = append(leaves, l)
+			leaves[i] = l
 		}
+		g.excluded = excluded
 		cc.groups = append(cc.groups, leaves)
 	}
 	if len(g.failing) > mark {
@@ -1283,6 +1315,37 @@ func (g *gen) cond(c *policyir.Condition, place spectables.Place, effect policyi
 	}
 	g.condMemo[k] = cc
 	return cc, nil
+}
+
+// excludeWhere sets [gen.excluded] where false holds in a copy of the tree. The
+// tree itself keeps every nested decision, because the index of applicability
+// reads its targets as they are written.
+func (g *gen) excludeWhere(isFalse bool) {
+	g.excluded = g.excluded || isFalse && g.fixedOp != nil
+}
+
+// accessLast returns the indices of d in order, those of subject allowed and
+// denied after the others.
+func accessLast(d []policyir.Atom) []int {
+	var out, access []int
+	for i, a := range d {
+		if _, ok := a.(policyir.Access); ok {
+			access = append(access, i)
+		} else {
+			out = append(out, i)
+		}
+	}
+	return append(out, access...)
+}
+
+// neverHolds reports whether c is false for every request.
+func (c *cond) neverHolds() bool {
+	if c.isTrue != nil {
+		return !*c.isTrue
+	}
+	return !slices.ContainsFunc(c.groups, func(leaves []leafRails) bool {
+		return !slices.ContainsFunc(leaves, func(l leafRails) bool { return l.f.isTrue() })
+	})
 }
 
 // outside returns where the record of r lies at no point of its domain, where
@@ -1356,16 +1419,16 @@ func (g *gen) leaf(a policyir.Atom, ctx spectables.Context) (leafRails, error) {
 
 // access translates subject allowed/denied 'OP' on resource: the interval of
 // the decision for operation OP one level deeper, from a copy of the tree
-// where the operation is the constant OP.
+// where the operation is the constant OP. Deeper than [Options.AccessDepth] it
+// is an unknown value that reads nothing, under both operators.
 func (g *gen) access(a policyir.Access) (leafRails, error) {
+	if g.excluded {
+		return leafRails{t: dnfFalse, f: dnfTrue}, nil
+	}
 	depth := g.fixedDepth + 1
 	if depth > g.opt.AccessDepth {
-		// past the depth legacy evaluates: allowed is false, denied is
-		// denied_without_decision, which is true
-		if a.Denied {
-			return leafRails{t: dnfTrue, f: dnfFalse}, nil
-		}
-		return leafRails{t: dnfFalse, f: dnfTrue}, nil
+		g.unevaluated[operationPart(a.Operation)] = true
+		return leafRails{t: dnfFalse, f: dnfFalse, threeValued: true, undecided: true, unknown: dnfTrue}, nil
 	}
 	if g.probing {
 		// nothing reads the rails a probe gives, and the copy can reject only

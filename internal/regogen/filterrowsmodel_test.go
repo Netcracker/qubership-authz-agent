@@ -145,10 +145,10 @@ type rowModel struct {
 	dialect policyir.Dialect
 	// resource reports that the tree compares an attribute of the resource.
 	resource bool
-	// isolatedWrite reports an isolated policy that no target of it or of a set
-	// above it limits to read.
-	isolatedWrite bool
-	out           *ruledRows
+	// unknownWrite reports that the decision for write can be unknown with no
+	// failed source ([unknownWrite]).
+	unknownWrite bool
+	out          *ruledRows
 	// denyAll is set where the answer is DENY whatever the algorithms give.
 	denyAll bool
 }
@@ -211,7 +211,7 @@ func rowsByRule(t *testing.T, tr *genTree, checks []diffCheck, s diffSubject, ro
 	t.Helper()
 	out := ruledRows{rules: map[string]bool{}}
 	m := &rowModel{t: t, checks: checks, s: s, rows: rows, dialect: dialect, resource: tr.reads("resource."),
-		isolatedWrite: isolatesWrite(tr.sets), out: &out}
+		unknownWrite: unknownWrite(tr.sets), out: &out}
 	var sets []nodeRows
 	for _, set := range tr.sets {
 		sets = append(sets, m.set(set, -1, false))
@@ -246,11 +246,19 @@ func mayBeDenied(byDialect []ruledRows) bool {
 	return slices.ContainsFunc(byDialect, func(r ruledRows) bool { return r.declared && !r.text })
 }
 
-func isolatesWrite(sets []*genSet) bool {
+// unknownWrite reports whether sets hold a part that can leave the decision for
+// write unknown and that no target of it or above it limits to read: an
+// isolated policy, or a rule that reads the decision for write, which then
+// depends on itself down to the level that is not evaluated (ADR-0098 R32).
+func unknownWrite(sets []*genSet) bool {
 	const readOnly = "operation == 'read'"
 	return slices.ContainsFunc(sets, func(s *genSet) bool {
-		return s.target != readOnly && (isolatesWrite(s.nested) ||
-			slices.ContainsFunc(s.policies, func(p *genPolicy) bool { return p.isolated && p.target != readOnly }))
+		return s.target != readOnly && (unknownWrite(s.nested) ||
+			slices.ContainsFunc(s.policies, func(p *genPolicy) bool {
+				return p.target != readOnly && (p.isolated || slices.ContainsFunc(p.rules, func(r *genRule) bool {
+					return r.target != readOnly && strings.Contains(r.cond.text(), "on resource")
+				}))
+			}))
 	})
 }
 
@@ -547,9 +555,9 @@ func (m *rowModel) onRows(atom string, target bool, pass int) valueSet {
 // access is the value of subject allowed or subject denied 'write' on
 // resource: what check/resource reads for write ([diffCheck.accessed]) where
 // that is the same on every row, and unknown otherwise. It is unknown as well
-// beside a failed source, and where check/resource denies write and an isolated
-// policy can apply to it: check/resource denies both a decision that is DENY and
-// one that is unknown.
+// beside a failed source, and where check/resource denies write and a part of
+// the tree can leave the decision for write unknown: check/resource denies both
+// a decision that is DENY and one that is unknown.
 func (m *rowModel) access(atom string) valueSet {
 	if m.resource || len(m.s.failed()) > 0 {
 		return canBeOther
@@ -565,7 +573,7 @@ func (m *rowModel) access(atom string) valueSet {
 		}
 	}
 	switch {
-	case denied && (allowed || m.isolatedWrite):
+	case denied && (allowed || m.unknownWrite):
 		return canBeOther
 	case allowed == strings.HasPrefix(atom, "subject allowed"):
 		return canHold

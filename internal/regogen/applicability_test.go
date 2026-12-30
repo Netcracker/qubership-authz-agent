@@ -645,7 +645,7 @@ func TestADecisionForAnotherOperationMakesTheCallsOfThatOperation(t *testing.T) 
 		calls                     map[string]int
 	}{
 		{"allowed", "subject.roles CONTAINS 'r1'", "allow", nil, nil},
-		{"allowed", "subject.roles CONTAINS 'r2'", "deny", nil, nil},
+		{"allowed", "subject.roles CONTAINS 'r2'", "unknown", nil, nil},
 		{"allowed", "subject.g CONTAINS 'x'", "allow", nil, map[string]int{"/g": 1}},
 		{"denied", "subject.bad == 'x'", "unknown", []string{"subject.bad"}, map[string]int{"/bad": 1}},
 	} {

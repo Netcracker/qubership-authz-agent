@@ -439,11 +439,17 @@ evaluates. The rest of the tenant is served, and the part decides a check reques
 - A set or a policy under `failures` has an unknown decision wherever its target lets it apply: a resource whose answer
   depends on it is denied, and one that the other parts decide whatever it gives is decided by them.
 
+`subject allowed` and `subject denied` ask for the decision of an operation, whose policies may ask for another one. The
+agent evaluates these decisions up to level 5 ([Limits](#limits)). A deeper one, such as the sixth in a cycle where
+reading requires `subject denied 'write' on resource` and writing requires `subject allowed 'read' on resource`, has an
+unknown value under both operators and reads no source. A resource whose answer depends on it is denied.
+
 The internal reason starts with `PIP resolution failed`, followed, where it has names to give, by `:` and a
 sorted list of the sources the denial may rest on: the PIPs whose call failed during the request, the sources that
 failed before evaluation, such as `subject.entitledResources` when no entitlements URL is set and no call is made, and
 every part under `failures` that a policy reads which may apply to the type and the operation of the resource, a policy
-as `policy <id>` and a set as `set <id>`, as in `PIP resolution failed: policy p, subject.g`. A policy may apply where
+as `policy <id>` and a set as `set <id>`, as in `PIP resolution failed: policy p, subject.g`. An operation whose
+decision such policies ask for deeper than level 5 is in the list as `operation <name>`. A policy may apply where
 its targets on the resource type and the operation allow it; what else they test, such as a role or an attribute, is not
 weighed. A policy of another operation of the type counts too where one of those policies asks for that operation with
 `subject allowed` or `subject denied`. A part that fails only on a request that needs a `defaultValue` over a value limit is left out of that list: the
@@ -814,6 +820,7 @@ body of a response bounds one answer, and the memory of one request bounds how m
 | Limit | Value | Over the limit | Constant |
 | --- | --- | --- | --- |
 | Levels of nested lists and objects in a JSON value: the entire body of a check request, the answer of a source, or the groups of the `rsqlPredicate` or `mongodbPredicate` of a rule | 10000 | 400 with the message that lists the rules of a readable body, for a request; the source fails, with the outcome `body`, for an answer; a predicate is refused as one that does not parse | `internal/jsonvalue.MaxDepth` |
+| Levels of the decisions that `subject allowed` and `subject denied` ask for, the decision a request asks for being at level 0 and a decision that such a condition asks for being one level deeper than the decision that reads it <!-- ADR-0098 R32 --> | 5 | The operator gives an unknown value, so a resource whose answer depends on it is denied: [Parts the agent cannot evaluate](#parts-the-agent-cannot-evaluate) | `internal/regogen.maxAccessLevel` |
 | Levels of nested policy sets, a top-level set being at level 1 | 8 | The tenant is rejected whole: [The depth of policy sets](#the-depth-of-policy-sets) | `internal/policyir.MaxSetDepth` |
 
 **The pull, the default tenant, and the stop.** These limits bound the work outside a decision request.

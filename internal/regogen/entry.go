@@ -212,6 +212,46 @@ func (ks *keyReads) closure(x *readIndex, pairs []keyPair) *readSet {
 	return unionAll(all)
 }
 
+// unevaluated returns the names of all, a sorted list of [operationPart]
+// names, whose decision the decisions of pairs may ask for one level deeper
+// than [maxAccessLevel], sorted.
+func (ks *keyReads) unevaluated(x *readIndex, pairs []keyPair, all []string) []string {
+	level := pairs
+	for range maxAccessLevel + 1 {
+		level = ks.nested(x, level)
+	}
+	var out []string
+	for _, p := range level {
+		name := operationPart(p[1].value.(string))
+		if _, found := slices.BinarySearch(all, name); found {
+			out = append(out, name)
+		}
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
+}
+
+// nested returns the pairs, each once, of the decisions that the decisions of
+// pairs name in subject allowed or denied.
+func (ks *keyReads) nested(x *readIndex, pairs []keyPair) []keyPair {
+	var out []keyPair
+	seen := map[keyPair]bool{}
+	for _, p := range pairs {
+		for _, s := range ks.readSets(x, p) {
+			if s == nil {
+				continue
+			}
+			for _, op := range s.access {
+				if k := (keyPair{p[0], ks.ofValue(1, op)}); !seen[k] {
+					seen[k] = true
+					out = append(out, k)
+				}
+			}
+		}
+	}
+	return out
+}
+
 func (g *guardEval) clauseHolds(c []*test) bool {
 	for _, t := range c {
 		if !g.holds(t) {

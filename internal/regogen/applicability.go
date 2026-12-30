@@ -658,13 +658,20 @@ func (g *gen) keyReadSet(m *Module, rails *railReads) *readSet {
 // view of m read, sorted and without duplicates, and true. A policy may apply
 // where the type and the operation of the request allow it, or where subject
 // allowed or denied in such a policy asks about its operation, as for the reads
-// of the view. The missing scope of an iterate is not among them: the
-// projection of a request records it wherever an iterate may apply. It returns
-// false for a module that is not such a view, where every part may apply. The
-// slice must not be changed.
+// of the view. An operation whose decision those policies ask for deeper than
+// the agent evaluates is among them, as "operation <name>". The missing scope
+// of an iterate is not among them: the projection of a request records it
+// wherever an iterate may apply. It returns false for a module that is not such
+// a view, where every part may apply. The slice must not be changed.
 func (m *Module) ApplicableParts() ([]string, bool) {
 	return m.failing, m.narrowed
 }
+
+// UnevaluatedOperations returns "operation <name>" for each operation whose
+// decision some policy of m asks for deeper than the agent evaluates, sorted.
+// [Module.ApplicableParts] of a view holds those its requests may reach. The
+// slice must not be changed.
+func (m *Module) UnevaluatedOperations() []string { return m.unevaluated }
 
 // ForEntries returns m with only the reads that the operations of entries may
 // need, so that a bulk request resolves the subject for their union;
@@ -728,5 +735,8 @@ func (m *Module) forPairs(ks *keyReads, pairs []keyPair) *Module {
 	view := *m
 	view.Refs, view.placeholders, view.Iterates, view.readsRoles, view.groupSets = s.refs, s.placeholders, s.iterate, s.roles, s.groups
 	view.narrowed, view.failing = true, s.failing
+	if len(m.unevaluated) > 0 {
+		view.failing = sortedUnion(s.failing, ks.unevaluated(m.index, pairs, m.unevaluated))
+	}
 	return &view
 }
