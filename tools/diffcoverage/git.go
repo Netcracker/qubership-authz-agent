@@ -64,7 +64,11 @@ type gitRunner struct {
 // run invokes git in g.dir with formatting overrides so user diff settings do
 // not alter hunk headers, prefixes, or path quoting.
 func (g gitRunner) run(args ...string) (string, error) {
-	cmd := exec.Command("git", args...)
+	gitBin, err := exec.LookPath("git")
+	if err != nil {
+		return "", fmt.Errorf("locate git: %w", err)
+	}
+	cmd := exec.Command(gitBin, args...)
 	cmd.Dir = g.dir
 	cmd.Env = sanitizedGitEnv(os.Environ())
 	var stdout, stderr bytes.Buffer

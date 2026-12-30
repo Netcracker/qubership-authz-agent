@@ -66,25 +66,17 @@ type report struct {
 
 // buildReport combines changed line sets with coverage blocks from the profile
 // to produce a deterministic report.
-func buildReport(
-	repoRoot string,
-	base baseResolution,
-	filtered bool,
-	filterNote string,
-	reportPath string,
-	changed map[string][]int,
-	blocksByFile map[string][]coverBlock,
-) (report, error) {
+func buildReport(req reportRequest, changed map[string][]int, blocksByFile map[string][]coverBlock) (report, error) {
 	rep := report{
-		base:       base,
-		filtered:   filtered,
-		filterNote: strings.TrimSpace(filterNote),
-		reportPath: reportPath,
+		base:       req.base,
+		filtered:   req.filtered,
+		filterNote: strings.TrimSpace(req.filterNote),
+		reportPath: req.reportPath,
 	}
 
 	paths := sortedKeys(changed)
 	for _, rel := range paths {
-		src, err := os.ReadFile(filepath.Join(repoRoot, filepath.FromSlash(rel)))
+		src, err := os.ReadFile(filepath.Join(req.repoRoot, filepath.FromSlash(rel)))
 		if err != nil {
 			return report{}, err
 		}

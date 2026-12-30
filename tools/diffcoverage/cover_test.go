@@ -168,75 +168,73 @@ func TestLineCoverage_IgnoresBracesCommentsAndBlankLines(t *testing.T) {
 	}
 }
 
-func TestLineCoverage_BlockCommentsElseIfMultilineCRLFEndCol1AndEmpty(t *testing.T) {
+func TestLineCoverage_EmptyZeroAndCommentsOnly(t *testing.T) {
 	t.Parallel()
 
-	t.Run("empty file and zero-stmt block and comments-only file", func(t *testing.T) {
-		t.Parallel()
-		if got := lineCoverage(nil, []coverBlock{{startLine: 1, startCol: 1, endLine: 1, endCol: 5, numStmt: 1, count: 0}}); len(got) != 0 {
-			t.Errorf("lineCoverage(empty) = %v, want empty", got)
-		}
-		if got := lineCoverage([]byte("package demo\nfunc f() { _ = 1 }\n"), nil); len(got) != 0 {
-			t.Errorf("lineCoverage(no blocks) = %v, want empty", got)
-		}
-		if got := lineCoverage([]byte("// only comment\n"), []coverBlock{{startLine: 1, startCol: 1, endLine: 1, endCol: 10, numStmt: 1, count: 0}}); len(got) != 0 {
-			t.Errorf("lineCoverage(comments only) = %v, want empty", got)
-		}
-		if got := lineCoverage([]byte("package demo\nfunc f() { _ = 1 }\n"), []coverBlock{{startLine: 2, startCol: 12, endLine: 2, endCol: 18, numStmt: 0, count: 0}}); len(got) != 0 {
-			t.Errorf("lineCoverage(numStmt=0) = %v, want empty", got)
-		}
-	})
+	if got := lineCoverage(nil, []coverBlock{{startLine: 1, startCol: 1, endLine: 1, endCol: 5, numStmt: 1, count: 0}}); len(got) != 0 {
+		t.Errorf("lineCoverage(empty) = %v, want empty", got)
+	}
+	if got := lineCoverage([]byte("package demo\nfunc f() { _ = 1 }\n"), nil); len(got) != 0 {
+		t.Errorf("lineCoverage(no blocks) = %v, want empty", got)
+	}
+	if got := lineCoverage([]byte("// only comment\n"), []coverBlock{{startLine: 1, startCol: 1, endLine: 1, endCol: 10, numStmt: 1, count: 0}}); len(got) != 0 {
+		t.Errorf("lineCoverage(comments only) = %v, want empty", got)
+	}
+	if got := lineCoverage([]byte("package demo\nfunc f() { _ = 1 }\n"), []coverBlock{{startLine: 2, startCol: 12, endLine: 2, endCol: 18, numStmt: 0, count: 0}}); len(got) != 0 {
+		t.Errorf("lineCoverage(numStmt=0) = %v, want empty", got)
+	}
+}
 
-	t.Run("multiline block comment, else if, multiline call, endCol=1, and CRLF", func(t *testing.T) {
-		t.Parallel()
-		src := strings.Join([]string{
-			"package demo",         // 1
-			"func g(x int) int {",  // 2
-			"\tif x < 0 {",         // 3
-			"\t\t/*",               // 4
-			"\t\t   multi-line",    // 5
-			"\t\t   comment",       // 6
-			"\t\t*/",               // 7
-			"\t\treturn -1",        // 8
-			"\t} else if x > 10 {", // 9
-			"\t\treturn sum(",      // 10
-			"\t\t\tx,",             // 11
-			"\t\t\t1,",             // 12
-			"\t\t)",                // 13
-			"\t} else {",           // 14
-			"\t\treturn 0",         // 15
-			"\t}",                  // 16
-			"}",                    // 17
-		}, "\r\n") + "\r\n"
+func TestLineCoverage_BlockCommentsElseIfMultilineCRLFAndEndCol1(t *testing.T) {
+	t.Parallel()
 
-		blocks := []coverBlock{
-			{startLine: 2, startCol: 20, endLine: 3, endCol: 12, numStmt: 1, count: 1},  // if x < 0 (covered)
-			{startLine: 3, startCol: 12, endLine: 9, endCol: 1, numStmt: 1, count: 0},   // body with /*...*/ and endCol=1 (uncovered)
-			{startLine: 9, startCol: 9, endLine: 9, endCol: 20, numStmt: 1, count: 1},   // if x > 10 (covered)
-			{startLine: 9, startCol: 20, endLine: 14, endCol: 3, numStmt: 1, count: 1},  // multiline call return sum(...) (covered)
-			{startLine: 14, startCol: 10, endLine: 16, endCol: 3, numStmt: 1, count: 0}, // else body (uncovered)
-		}
+	src := strings.Join([]string{
+		"package demo",         // 1
+		"func g(x int) int {",  // 2
+		"\tif x < 0 {",         // 3
+		"\t\t/*",               // 4
+		"\t\t   multi-line",    // 5
+		"\t\t   comment",       // 6
+		"\t\t*/",               // 7
+		"\t\treturn -1",        // 8
+		"\t} else if x > 10 {", // 9
+		"\t\treturn sum(",      // 10
+		"\t\t\tx,",             // 11
+		"\t\t\t1,",             // 12
+		"\t\t)",                // 13
+		"\t} else {",           // 14
+		"\t\treturn 0",         // 15
+		"\t}",                  // 16
+		"}",                    // 17
+	}, "\r\n") + "\r\n"
 
-		got := lineCoverage([]byte(src), blocks)
-		want := map[int]bool{
-			3:  true,
-			8:  false,
-			9:  true, // endCol=1 on prior block must not contaminate line 9
-			10: true,
-			11: true,
-			12: true,
-			13: true,
-			15: false,
+	blocks := []coverBlock{
+		{startLine: 2, startCol: 20, endLine: 3, endCol: 12, numStmt: 1, count: 1},  // if x < 0 (covered)
+		{startLine: 3, startCol: 12, endLine: 9, endCol: 1, numStmt: 1, count: 0},   // body with /*...*/ and endCol=1 (uncovered)
+		{startLine: 9, startCol: 9, endLine: 9, endCol: 20, numStmt: 1, count: 1},   // if x > 10 (covered)
+		{startLine: 9, startCol: 20, endLine: 14, endCol: 3, numStmt: 1, count: 1},  // multiline call return sum(...) (covered)
+		{startLine: 14, startCol: 10, endLine: 16, endCol: 3, numStmt: 1, count: 0}, // else body (uncovered)
+	}
+
+	got := lineCoverage([]byte(src), blocks)
+	want := map[int]bool{
+		3:  true,
+		8:  false,
+		9:  true, // endCol=1 on prior block must not contaminate line 9
+		10: true,
+		11: true,
+		12: true,
+		13: true,
+		15: false,
+	}
+	if len(got) != len(want) {
+		t.Fatalf("lineCoverage() = %v, want %v", got, want)
+	}
+	for ln, w := range want {
+		if g, ok := got[ln]; !ok || g != w {
+			t.Errorf("lineCoverage()[%d] = (%t, %t), want (%t, true)", ln, g, ok, w)
 		}
-		if len(got) != len(want) {
-			t.Fatalf("lineCoverage() = %v, want %v", got, want)
-		}
-		for ln, w := range want {
-			if g, ok := got[ln]; !ok || g != w {
-				t.Errorf("lineCoverage()[%d] = (%t, %t), want (%t, true)", ln, g, ok, w)
-			}
-		}
-	})
+	}
 }
 
 func TestExtractAcknowledgements(t *testing.T) {

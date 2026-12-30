@@ -78,7 +78,24 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 
 	isFiltered, note := resolveFilter(*filtered, *filterNote, *testPackages, *testArgs)
-	return produceReport(g, repoRoot, base, *profile, *reportPath, isFiltered, note, stdout, stderr)
+	req := reportRequest{
+		repoRoot:    repoRoot,
+		base:        base,
+		profilePath: *profile,
+		reportPath:  *reportPath,
+		filtered:    isFiltered,
+		filterNote:  note,
+	}
+	return produceReport(g, req, stdout, stderr)
+}
+
+type reportRequest struct {
+	repoRoot    string
+	base        baseResolution
+	profilePath string
+	reportPath  string
+	filtered    bool
+	filterNote  string
 }
 
 func resolveFilter(filtered bool, filterNote, testPackages, testArgs string) (bool, string) {
@@ -94,46 +111,38 @@ func resolveFilter(filtered bool, filterNote, testPackages, testArgs string) (bo
 	return detectFilter(testPackages, testArgs)
 }
 
-func produceReport(
-	g gitRunner,
-	repoRoot string,
-	base baseResolution,
-	profilePath, reportPath string,
-	isFiltered bool,
-	note string,
-	stdout, stderr io.Writer,
-) int {
-	modulePath, err := readModulePath(filepath.Join(repoRoot, "go.mod"))
+func produceReport(g gitRunner, req reportRequest, stdout, stderr io.Writer) int {
+	modulePath, err := readModulePath(filepath.Join(req.repoRoot, "go.mod"))
 	if err != nil {
-		msg := fmt.Sprintf("Diff coverage against %s: could not read go.mod (%v); nothing was checked.\n", base.label(), err)
-		writeDiagnostic(stdout, stderr, reportPath, msg)
+		msg := fmt.Sprintf("Diff coverage against %s: could not read go.mod (%v); nothing was checked.\n", req.base.label(), err)
+		writeDiagnostic(stdout, stderr, req.reportPath, msg)
 		return 0
 	}
 
-	blocksByFile, err := loadCoverProfile(profilePath, modulePath)
+	blocksByFile, err := loadCoverProfile(req.profilePath, modulePath)
 	if err != nil {
-		msg := fmt.Sprintf("Diff coverage against %s: %v; nothing was checked.\n", base.label(), err)
-		writeDiagnostic(stdout, stderr, reportPath, msg)
+		msg := fmt.Sprintf("Diff coverage against %s: %v; nothing was checked.\n", req.base.label(), err)
+		writeDiagnostic(stdout, stderr, req.reportPath, msg)
 		return 0
 	}
 
-	changed, err := collectChangedLines(g, repoRoot, base.mergeBase)
+	changed, err := collectChangedLines(g, req.repoRoot, req.base.mergeBase)
 	if err != nil {
-		msg := fmt.Sprintf("Diff coverage against %s: could not collect changed lines (%v); nothing was checked.\n", base.label(), err)
-		writeDiagnostic(stdout, stderr, reportPath, msg)
+		msg := fmt.Sprintf("Diff coverage against %s: could not collect changed lines (%v); nothing was checked.\n", req.base.label(), err)
+		writeDiagnostic(stdout, stderr, req.reportPath, msg)
 		return 0
 	}
 
-	rep, err := buildReport(repoRoot, base, isFiltered, note, reportPath, changed, blocksByFile)
+	rep, err := buildReport(req, changed, blocksByFile)
 	if err != nil {
-		msg := fmt.Sprintf("Diff coverage against %s: could not build report (%v); nothing was checked.\n", base.label(), err)
-		writeDiagnostic(stdout, stderr, reportPath, msg)
+		msg := fmt.Sprintf("Diff coverage against %s: could not build report (%v); nothing was checked.\n", req.base.label(), err)
+		writeDiagnostic(stdout, stderr, req.reportPath, msg)
 		return 0
 	}
 
-	if reportPath != "" {
-		if err := writeReportFile(reportPath, rep.render(noLimits)); err != nil {
-			_, _ = fmt.Fprintf(stderr, "diff-coverage: write full report %s: %v\n", reportPath, err)
+	if req.reportPath != "" {
+		if err := writeReportFile(req.reportPath, rep.render(noLimits)); err != nil {
+			_, _ = fmt.Fprintf(stderr, "diff-coverage: write full report %s: %v\n", req.reportPath, err)
 		}
 	}
 	_, _ = fmt.Fprint(stdout, rep.render(consoleLimits))
