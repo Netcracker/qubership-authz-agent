@@ -152,10 +152,10 @@ func isNotFound(err error) bool {
 
 // fetch downloads the JWKS of the source and returns its signing keys. It
 // fails with a *statusError when the response is not 2xx, and with a
-// *requestError when [http.Client.Do] fails, as it does for a redirect whose
-// Location header does not parse. It also fails when the body is longer than
-// maxResponseBytes or is not the JSON of a JWKS; a JWKS without a usable
-// signing key fails with errNoUsableKey.
+// *requestError when the exchange with the provider fails, as it does for a
+// redirect whose Location header does not parse. It also fails when the body
+// is longer than maxResponseBytes or is not the JSON of a JWKS; a JWKS without
+// a usable signing key fails with errNoUsableKey.
 func (f *fetcher) fetch(ctx context.Context) ([]Key, error) {
 	body, err := f.get(ctx)
 	if err != nil {
@@ -172,7 +172,8 @@ func (f *fetcher) fetch(ctx context.Context) ([]Key, error) {
 // bearer token of the [Provider.JWKSBearerTokenFile] of a provider that sets
 // one. Any other status, a redirect included, is a *statusError, and its body
 // is not read. A request that [http.Client.Do] fails, a redirect whose Location
-// header does not parse included, is a *requestError.
+// header does not parse included, is a *requestError, and so is a body that
+// cannot be read to its end.
 func (f *fetcher) get(ctx context.Context) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, f.address, nil)
 	if err != nil {
@@ -196,7 +197,7 @@ func (f *fetcher) get(ctx context.Context) ([]byte, error) {
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
 	if err != nil {
-		return nil, fmt.Errorf("GET %s: read body: %w", f.address, err)
+		return nil, &requestError{err: &url.Error{Op: "Get", URL: f.address, Err: fmt.Errorf("read body: %w", err)}}
 	}
 	if len(body) > maxResponseBytes {
 		return nil, fmt.Errorf("GET %s: response is longer than %d bytes", f.address, maxResponseBytes)
@@ -209,12 +210,14 @@ func (f *fetcher) get(ctx context.Context) ([]byte, error) {
 // lists this limit.
 const maxCauseRunes = 200
 
-// requestError is err from [http.Client.Do] with the text of its cause cut:
-// the method and the URL as [url.Error] prints them, then the text of the
+// requestError is the error of a failed exchange with the provider, from
+// [http.Client.Do] or from the read of the body, with the text of its cause
+// cut: the method and the URL as [url.Error] prints them, then the text of the
 // cause quoted and cut to its first maxCauseRunes runes. The provider decides
 // how long that text is: net/http parses the Location header of a 3xx before
 // CheckRedirect stops the redirect, quotes an unparsable header twice, and
-// by default accepts response headers up to 10 MiB. Unwrap returns err, so
+// by default accepts response headers up to 10 MiB. The error for a malformed
+// trailer of a chunked body quotes the trailer. Unwrap returns err, so
 // errors.Is and errors.As reach the *url.Error and its cause.
 type requestError struct {
 	err error
@@ -223,8 +226,9 @@ type requestError struct {
 func (e *requestError) Error() string {
 	var urlErr *url.Error
 	if !errors.As(e.err, &urlErr) {
-		// Do documents a *url.Error for every error it returns; an error of
-		// any other type has its whole text quoted and cut.
+		// Do documents a *url.Error for every error it returns, and get wraps
+		// the error of a body in one; an error of any other type has its whole
+		// text quoted and cut.
 		return quoted(e.err.Error(), maxCauseRunes)
 	}
 	return fmt.Sprintf("%s %q: %s", urlErr.Op, urlErr.URL, quoted(urlErr.Err.Error(), maxCauseRunes))

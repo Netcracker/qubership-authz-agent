@@ -358,7 +358,7 @@ func TestRefresh_ReportsABodyItCannotRead(t *testing.T) {
 		return &http.Response{StatusCode: http.StatusOK, Body: errorBody{}}, nil
 	})
 	set := bubbleSetOf(t, Config{Providers: []Provider{provider}}, testOptions(), transport)
-	if err := set.Refresh(t.Context()); err == nil || !strings.Contains(err.Error(), "GET https://idp.test/jwks: read body: connection reset by peer") {
+	if err := set.Refresh(t.Context()); err == nil || !strings.Contains(err.Error(), `Get "https://idp.test/jwks": "read body: connection reset by peer"`) {
 		t.Errorf("Refresh() error = %v, want an error saying that the body of the JWKS could not be read", err)
 	}
 }
@@ -540,6 +540,30 @@ func TestRefresh_CutsTheErrorOfAMalformedRedirect(t *testing.T) {
 	}
 	if !loaded(set, provider, "old") {
 		t.Errorf("Lookup(%q) found nothing, want the key loaded before the redirect", "old")
+	}
+}
+
+func TestRefresh_CutsTheErrorOfAMalformedTrailer(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		conn, buf, err := http.NewResponseController(w).Hijack()
+		if err != nil {
+			t.Errorf("Hijack() error = %v", err)
+			return
+		}
+		defer func() { _ = conn.Close() }()
+		_, _ = buf.WriteString("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n0\r\nbad" + strings.Repeat("z", 3000) + "\r\n\r\n")
+		_ = buf.Flush()
+	}))
+	defer srv.Close()
+	set := mustNew(t, Config{Providers: []Provider{singleOf(IdentityProviderID, &fakeIdP{srv: srv})}}, testOptions())
+
+	err := set.Refresh(t.Context())
+	if err == nil {
+		t.Fatal("Refresh() error = nil, want the error of the malformed trailer")
+	}
+	want := `Get "` + srv.URL + `/jwks": "read body: malformed MIME header`
+	if msg := err.Error(); !strings.Contains(msg, want) || !strings.HasSuffix(msg, `"...`) || len(msg) >= 1000 {
+		t.Errorf("Refresh() error = %s (%d bytes), want one that holds %s and a quoted cut ending in \"..., under 1000 bytes", msg, len(msg), want)
 	}
 }
 
