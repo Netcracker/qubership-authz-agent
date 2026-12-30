@@ -168,8 +168,13 @@ predicate of each rule as its condition on the row, and narrow that set where a 
      `null` beside `USE_FILTER_CONDITION`, so DENY rules that all have a predicate in SQL alone, beside an ALLOW rule
      without a predicate, give an SQL filter. The answer is `DENY` too when no dialect is left.
 
-  Where item 4 gives `DENY`, the denial reason names each dialect that could not be written, and for each of them a DENY
-  rule that has no predicate in it, where such a rule is the cause. An answer of `ALLOW` or `DENY` holds `null` in every
+  Where item 4 gives `DENY`, the denial reason names each dialect in which a rule that counts declares a predicate and
+  the root allows no rows. If no rule that counts declares a predicate in any dialect, it names all five dialects. For
+  each dialect that it names, it also names the cause. The cause is a set of rules that have no predicate in the
+  dialect, none of them a DENY rule to which R3 gives all rows: if each of them declared one, the root would allow rows
+  in the dialect, and if any of them still had none, it would not. The denial reason names one ALLOW rule and one DENY
+  rule of such a set, each where the set holds one. Where no such set exists, such as where the target of a policy that
+  can deny reads the resource (R9), it names the dialect alone. An answer of `ALLOW` or `DENY` holds `null` in every
   dialect.
 - **R6** (`translate`). A placeholder whose value the agent could not read makes the answer `DENY`, with three
   exceptions. In or below a rule, a policy, or a set whose target is false, the placeholder changes nothing, because
@@ -247,14 +252,17 @@ predicate of each rule as its condition on the row, and narrow that set where a 
   departures of this rule that allow more.
 - **R14** (`translate`). The agent writes no text that it derives from the condition or the target of a rule, or from
   the target of a policy or a set above it.
-- **R15** (`snapshot`). When a load brings a DENY rule that can shorten the list, and the previous snapshot of the
-  tenant did not hold the rule or the rule could not shorten the list there, the agent writes one `WARN` line for the
-  rule. The line names the tenant, the policy set, the policy, and the rule, and one of these:
-  - for a rule without a predicate, that it has none, and that `check/filter` can answer `DENY` because of it, whatever
-    dialect the client reads;
-  - for a rule with a predicate, the dialects that it lacks, one other rule that declares such a dialect, and that the
-    list of a client that reads one of these dialects can lack rows because of it. The line always says too that the
-    answer can be `DENY` for the clients of every dialect if nothing else leaves rows in such a dialect.
+- **R15** (`snapshot`). When a load brings a rule that can shorten the list, and the previous snapshot of the tenant did
+  not hold the rule or the rule could not shorten the list there, the agent writes one `WARN` line for the rule. The
+  line names the tenant, the policy set, the policy, and the rule, and one of these:
+  - for a DENY rule without a predicate, that it has none, and that `check/filter` can answer `DENY` because of it,
+    whatever dialect the client reads;
+  - for a DENY rule with a predicate, the dialects that it lacks, one other rule that declares such a dialect, and that
+    the list of a client that reads one of these dialects can lack rows because of it. The line always says too that the
+    answer can be `DENY` for the clients of every dialect if nothing else leaves rows in such a dialect;
+  - for an ALLOW rule, which always has a predicate here, each dialect for which its conditions hold, one DENY rule of
+    item 2 of these conditions for each such dialect, and that `check/filter` can answer `DENY` for the clients of every
+    dialect because the ALLOW rule lacks the dialects that the line names.
 
   The line changes neither the candidate snapshot nor an answer. A DENY rule without a predicate can shorten the list
   when all of these hold:
@@ -277,13 +285,34 @@ predicate of each rule as its condition on the row, and narrow that set where a 
   4. every node between them with the algorithm `DENY_UNLESS_PERMIT` has below it a policy or a set that holds the DENY
      rule and has the algorithm `PERMIT_UNLESS_DENY`, or has `DENY_OVERRIDES` and an ALLOW rule in or as another child.
 
+  An ALLOW rule with a predicate can shorten the list when all of these hold for some dialect in which it has none:
+  1. the rule is a node that can list rows, and no policy or set above it has the algorithm `PERMIT_UNLESS_DENY`;
+  2. some policy or set above the rule also holds, at any depth, a DENY rule that declares a predicate in that dialect,
+     where the target of every policy and set above the DENY rule can hold without the resource. This item holds under
+     every algorithm, also where the DENY rule removes no rows, such as beside the ALLOW rule under
+     `DENY_UNLESS_PERMIT`;
+  3. that policy or set holds none of these nodes that can list rows:
+     - an ALLOW rule that declares a predicate in that dialect;
+     - an ALLOW rule that has no predicate in any dialect and applies wherever the rule that lacks the dialect does: its
+       condition, its target, and the target of each policy and set that holds it and does not hold the rule that lacks
+       the dialect are `true`, `null`, or left out;
+     - a policy or a set with the algorithm `PERMIT_UNLESS_DENY`.
+
   The `combiningAlgorithm` of an `iterate` counts as the algorithm of one more node, with the target of the set that
   holds the `iterate`, between that set and its parent, and each pass counts as another child of that node. The check
-  evaluates no condition and no target, so a rule that it names can leave the answer as it is for some subjects, or for
-  all of them, for example where the targets of the DENY rule and of the node that can list rows never hold together.
-  The line covers no other cause of a shorter list, such as a target of a policy or a set that reads the resource (R9),
-  an ALLOW rule that lacks a dialect which another rule declares, or a DENY rule with a predicate that lacks a dialect
-  which no rule inside a policy or a set of item 1 declares.
+  evaluates no condition and no target and does not compute the rows of other nodes, so a rule that it names can leave
+  the answer as it is for some subjects, or for all of them. Examples are targets of the DENY rule and of the ALLOW rule
+  that never hold together, and, for the line about an ALLOW rule, a node outside the policy or set of item 2 that gives
+  rows in the dialect, or an ALLOW rule without a predicate whose condition or target, or the target of a policy or a
+  set above it, names a role, an operation, or a resource type and holds wherever the named rule applies. The line
+  covers no other cause of a shorter list, such as:
+  - a target of a policy or a set that reads the resource (R9);
+  - a DENY rule with a predicate that lacks a dialect which no rule inside a policy or a set of item 1 of its conditions
+    declares;
+  - an ALLOW rule that lacks a dialect which no DENY rule of item 2 of its conditions declares, such as one that only
+    another ALLOW rule or a DENY rule in another top-level policy set declares;
+  - an ALLOW rule that lacks a dialect beside a node of item 3 of its conditions, or below a node with the algorithm
+    `PERMIT_UNLESS_DENY`, where that node gives the subject no rows in the dialect or another node denies them.
 
 #### Departures that allow more
 
@@ -332,8 +361,11 @@ DENY rule (R5), and that the custom predicate is a dialect as the other four are
 rule can stop the clients of another: under `DENY_OVERRIDES`, a `customPredicate` added to a working ALLOW rule with an
 SQL predicate empties the list of the SQL clients where a DENY rule beside it has no `customPredicate`. A DENY rule with
 an SQL and an RSQL predicate empties it too where every ALLOW rule has an SQL predicate alone, except under
-`PERMIT_UNLESS_DENY`. Nothing in the answer shows this, so the denial reason names the dialect, and where a DENY rule
-that lacks the dialect is the cause, the denial reason names that rule (R5), and so does the load in the cases of R15.
+`PERMIT_UNLESS_DENY`. Nothing in the answer shows this, so the denial reason names the dialect and rules that lack it
+and are the cause (R5). The owner decided on 2026-12-30 that the load warns about such an ALLOW rule too, as it does
+about a DENY rule (R15). An ALLOW rule without a predicate holds this warning back only where it applies wherever the
+rule that lacks the dialect does, because one that applies to administrators alone leaves every other subject with
+`DENY`.
 
 A subtraction that one node cannot write says nothing about the rows of its siblings, so the owner decided on 2026-12-30
 that only that node loses its rows in the dialect. This opens nothing. In each dialect, the allowed rows of a node can
@@ -460,8 +492,8 @@ Negative:
   each dialect that the other rules declare (R5). The load names the DENY rule in the cases of R15.
 - A dialect added to a DENY rule can make the answer `DENY` for the clients of every dialect, as where every ALLOW rule
   has a predicate in another dialect alone and no node has the algorithm `PERMIT_UNLESS_DENY`, until the ALLOW rules
-  declare the new one too. The denial reason names the dialect alone (R5), and the load does not warn of an ALLOW rule
-  that lacks a dialect (R15).
+  declare the new one too. The denial reason names the dialect and an ALLOW rule that lacks it (R5), and the load names
+  each such ALLOW rule in the cases of R15.
 - Where a DENY subtraction cannot be written in a dialect and other nodes still leave rows in it, the client of that
   dialect gets a list without the rows of the node that holds the DENY rule, and the answer does not show this (R5). The
   load names the DENY rule and the dialect in the cases of R15.

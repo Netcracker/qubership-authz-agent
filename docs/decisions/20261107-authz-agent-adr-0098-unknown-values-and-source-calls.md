@@ -131,7 +131,10 @@ it, answer 200, and read each value from its source at most once per request and
        - **no value** is a null attribute, a `subject.id` or a `subject.name` that is `null`, or a HEADER, GENERAL,
          FILTERED, or TOKEN PIP whose value is `null` or an empty list. A HEADER PIP without its header and a TOKEN PIP
          without its claim give an empty list where they declare no `defaultValue` (`es-absent-header-is-empty-alone`,
-         `es-absent-claim-is-empty-alone`). An attribute of the resource that is an empty list is not one, so
+         `es-absent-claim-is-empty-alone`). A TOKEN PIP whose claim is `null` is read as one without its claim, as
+         legacy probably does: it gives its `defaultValue`, or an empty list where it declares none. So where the PIP
+         `subject.token` declares no `defaultValue`, `resource.x CONTAINS ANY subject.token` with an `x` of `null` and a
+         claim `null` is false. An attribute of the resource that is an empty list is not one, so
          `resource.x IN resource.y` with an `x` of `[]` and a `y` of `null` fails.
 
        A list with a `null` element is an ordinary list that is not empty (ADR-0083 R19);
