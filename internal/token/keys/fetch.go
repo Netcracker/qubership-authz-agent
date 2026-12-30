@@ -159,9 +159,9 @@ func isNotFound(err error) bool {
 }
 
 // fetch downloads the JWKS of the source and returns its signing keys. It
-// fails with a *statusError when the response is not 2xx, and with a
-// *requestError when [http.Client.Do] fails, as it does for a redirect whose
-// Location header does not parse. It also fails when the body is longer than
+// fails with a *statusError when the response is not 2xx, a redirect with a
+// malformed Location header included, and with a *requestError when
+// [http.Client.Do] fails. It also fails when the body is longer than
 // maxResponseBytes or is not the JSON of a JWKS; a JWKS without a usable
 // signing key fails with errNoUsableKey.
 func (f *fetcher) fetch(ctx context.Context) ([]Key, error) {
@@ -178,9 +178,9 @@ func (f *fetcher) fetch(ctx context.Context) ([]Key, error) {
 
 // get returns the body of a 2xx response to a GET of the address, with the
 // bearer token of the [Provider.JWKSBearerTokenFile] of a provider that sets
-// one. Any other status, a redirect included, is a *statusError, and its body
-// is not read. A request that [http.Client.Do] fails, a redirect whose Location
-// header does not parse included, is a *requestError.
+// one. Any other status, a redirect with a malformed Location header included,
+// is a *statusError, and its body is not read. A request that [http.Client.Do]
+// fails is a *requestError.
 func (f *fetcher) get(ctx context.Context) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, f.address, nil)
 	if err != nil {
@@ -194,7 +194,9 @@ func (f *fetcher) get(ctx context.Context) ([]byte, error) {
 		}
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
-	resp, err := f.client.Do(req)
+	client := *f.client
+	client.Transport = stripRedirectLocation{next: client.Transport}
+	resp, err := client.Do(req)
 	if err != nil {
 		return nil, &requestError{err: err}
 	}
@@ -212,13 +214,27 @@ func (f *fetcher) get(ctx context.Context) ([]byte, error) {
 	return body, nil
 }
 
+// stripRedirectLocation wraps an [http.RoundTripper] and removes Location
+// before [http.Client.Do] parses it. [http.Client.Do] parses Location on a 3xx
+// before CheckRedirect runs and repeats an unparsable header whole in its
+// error, which can carry credentials from userinfo.
+type stripRedirectLocation struct {
+	next http.RoundTripper
+}
+
+func (t stripRedirectLocation) RoundTrip(req *http.Request) (*http.Response, error) {
+	resp, err := t.next.RoundTrip(req)
+	if resp != nil {
+		resp.Header.Del("Location")
+	}
+	return resp, err
+}
+
 // requestError is err from [http.Client.Do] with the text of its cause cut:
 // the method and the URL as [url.Error] prints them, then the text of the
-// cause quoted and cut to its first 200 runes. The provider decides how long
-// that text is: net/http parses the Location header of a 3xx before
-// CheckRedirect stops the redirect, quotes an unparsable header twice, and
-// by default accepts response headers up to 10 MiB. Unwrap returns err, so
-// errors.Is and errors.As reach the *url.Error and its cause.
+// cause quoted and cut to its first 200 runes, so a verbose transport or
+// peer error cannot bloat a log line. Unwrap returns err, so errors.Is and
+// errors.As reach the *url.Error and its cause.
 type requestError struct {
 	err error
 }

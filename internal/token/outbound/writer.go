@@ -266,9 +266,8 @@ func (w *Writer) request(ctx context.Context, clientID, clientSecret string) (st
 		// whole response body, up to 1 MiB, when the response names no error.
 		return "", 0, fmt.Errorf("POST %s: HTTP %d%s", w.tokenURL, retrieveErr.Response.StatusCode, oauthError(retrieveErr))
 	case errors.As(err, &doErr):
-		// The cause is cut: net/http parses the Location header of a redirect
-		// before CheckRedirect stops it, quotes an unparsable header twice,
-		// and by default accepts response headers up to 10 MiB.
+		// The cause is cut so a verbose transport or peer error cannot bloat a
+		// log line.
 		text := fmt.Sprintf("POST %s: %s", w.tokenURL, quoted(doErr.Err.Error(), 200))
 		return "", 0, &requestError{text: text, errs: append([]error{doErr}, ended(ctx)...)}
 	case err != nil:
@@ -298,7 +297,8 @@ func (w *Writer) request(ctx context.Context, clientID, clientSecret string) (st
 }
 
 // jsonResponses is the transport of the token requests. It asks for JSON
-// with Accept: application/json and sets the Content-Type of every response
+// with Accept: application/json, strips Location from responses before
+// [http.Client.Do] parses it, and sets the Content-Type of every response
 // to application/json before x/oauth2 reads it, so x/oauth2 parses every
 // body as JSON, the type RFC 6749, section 5.1, has the token response sent
 // as. x/oauth2 reads a body sent as text/plain or
@@ -333,6 +333,10 @@ func (t jsonResponses) RoundTrip(req *http.Request) (*http.Response, error) {
 	if resp.Header == nil {
 		resp.Header = http.Header{}
 	}
+	// Remove Location before http.Client.Do parses it: http.Client.Do parses
+	// Location on a 3xx before CheckRedirect runs and repeats an unparsable
+	// header whole in its error, which can carry credentials from userinfo.
+	resp.Header.Del("Location")
 	resp.Header.Set("Content-Type", "application/json")
 	return resp, nil
 }

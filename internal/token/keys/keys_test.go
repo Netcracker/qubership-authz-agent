@@ -518,28 +518,67 @@ func TestRefresh_AProviderBesideAFailingOneTakesItsNewKeys(t *testing.T) {
 	}
 }
 
-// A 3xx whose Location header does not parse fails in http.Client.Do, with a
-// text that holds the header twice. Refresh returns an error that prints the
-// method and the URL, then that text quoted and cut, and the provider keeps
-// its key. The whole text used to reach the log, more than 8 KB for this 4 KB
-// header. The cut leaves under 500 bytes, so the bound of 1000 holds without
-// pinning net/http's wording past its first words.
-func TestRefresh_CutsTheErrorOfAMalformedRedirect(t *testing.T) {
+// A 3xx redirect fails with HTTP 302 without including Location in the error
+// (even when Location is unparsable or carries userinfo credentials), and the
+// provider keeps its previously loaded keys.
+func TestRefresh_OmitsRedirectLocationFromErrors(t *testing.T) {
+	const secret = "hunter2"
+	tests := []struct {
+		name     string
+		location string
+	}{
+		{"valid URL with userinfo", "https://bob:" + secret + "@example.com/login"},
+		{"unparsable URL with userinfo", "https://bob:" + secret + "@example.com/%zz"},
+		{"unparsable oversized Location", "/%zz" + strings.Repeat("é", 2048)},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			idp := newIdP(t, ecJWK(t, "old", nil))
+			provider := singleOf(IdentityProviderID, idp)
+			set := mustLoad(t, testOptions(), provider)
+			idp.redirect(tt.location)
+
+			err := set.Refresh(context.Background())
+			if err == nil {
+				t.Fatal("Refresh() error = nil, want HTTP 302 error")
+			}
+			msg := err.Error()
+			if strings.Contains(msg, secret) {
+				t.Errorf("Refresh() error = %q, leaks redirect secret %q", msg, secret)
+			}
+			want := `provider "identity-provider" keeps its previous keys after a failed load: GET ` + idp.srv.URL + `/jwks: HTTP 302`
+			if msg != want {
+				t.Errorf("Refresh() error = %q, want %q", msg, want)
+			}
+			if !loaded(set, provider, "old") {
+				t.Errorf("Lookup(%q) found nothing, want the key loaded before the redirect", "old")
+			}
+		})
+	}
+}
+
+// A transport error from http.Client.Do has its cause quoted and cut to 200
+// runes by requestError, and the provider keeps its previously loaded keys.
+func TestRefresh_CutsAVerboseTransportErrorTo200Runes(t *testing.T) {
 	idp := newIdP(t, ecJWK(t, "old", nil))
 	provider := singleOf(IdentityProviderID, idp)
 	set := mustLoad(t, testOptions(), provider)
-	idp.redirect("/%zz" + strings.Repeat("é", 2048))
+	for _, src := range set.single {
+		src.fetcher.client.Transport = roundTripper(func(*http.Request) (*http.Response, error) {
+			return nil, errors.New("dial failed: " + strings.Repeat("é", 2048))
+		})
+	}
 
 	err := set.Refresh(context.Background())
 	if err == nil {
-		t.Fatal("Refresh() error = nil, want the error of the malformed redirect")
+		t.Fatal("Refresh() error = nil, want transport error")
 	}
-	prefix := `provider "identity-provider" keeps its previous keys after a failed load: Get "` + idp.srv.URL + `/jwks": "failed to parse Location header `
+	prefix := `provider "identity-provider" keeps its previous keys after a failed load: Get "` + idp.srv.URL + `/jwks": "dial failed: `
 	if msg := err.Error(); !strings.HasPrefix(msg, prefix) || !strings.HasSuffix(msg, `"...`) || len(msg) >= 1000 {
 		t.Errorf("Refresh() error = %s (%d bytes), want %s and a quoted cut ending in \"..., under 1000 bytes", msg, len(msg), prefix)
 	}
 	if !loaded(set, provider, "old") {
-		t.Errorf("Lookup(%q) found nothing, want the key loaded before the redirect", "old")
+		t.Errorf("Lookup(%q) found nothing, want the key loaded before the transport failure", "old")
 	}
 }
 
