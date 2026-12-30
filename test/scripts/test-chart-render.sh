@@ -551,10 +551,10 @@ for fixed_addr_key in AUTHZ_HTTP_ADDR AUTHZ_PUBLIC_ADDR; do
   for val in ":9999" "" "0.0.0.0:8181" "0.0.0.0:8080" "null"; do
     if err="$(helm template t "${CHART_DIR}" -f "${SIZING}" --set "${fixed_addr_key}=${val}" 2>&1)"; then
       fail "the agent chart accepted ${fixed_addr_key}='${val}' instead of refusing it"
-    elif grep -q "${fixed_addr_key}" <<<"${err}"; then
-      pass "the agent chart refuses ${fixed_addr_key}='${val}' naming the key"
+    elif grep -qF "invalid propertyName '${fixed_addr_key}'" <<<"${err}"; then
+      pass "the agent chart refuses ${fixed_addr_key}='${val}' as an invalid propertyName"
     else
-      fail "the agent chart error for ${fixed_addr_key}='${val}' did not name the key: ${err}"
+      fail "the agent chart error for ${fixed_addr_key}='${val}' did not report invalid propertyName '${fixed_addr_key}': ${err}"
     fi
   done
 done
