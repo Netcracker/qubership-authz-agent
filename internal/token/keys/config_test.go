@@ -17,6 +17,7 @@ package keys
 import (
 	"encoding/json"
 	"errors"
+	"io"
 	"io/fs"
 	"maps"
 	"net"
@@ -318,12 +319,12 @@ func TestReadDir_RefusesAFileThatIsNotAProviderFile(t *testing.T) {
 		want          []string
 		schema        bool
 	}{
-		{"text that is not JSON", "providers: {}", []string{"is not a JSON text: invalid character 'p'"}, false},
+		{"text that is not JSON", "providers: {}", []string{"is not a JSON text: "}, false},
 		{"JSON array", `[]`, []string{`is not a JSON object; a provider file holds {"providers": {"<key>": {...}}}`}, true},
-		{"array that does not close", `[`, []string{"is not a JSON text: unexpected end of JSON input"}, false},
-		{"number followed by text", `5 x`, []string{"is not a JSON text: invalid character 'x' after top-level value"}, false},
+		{"array that does not close", `[`, []string{"is not a JSON text: "}, false},
+		{"number followed by text", `5 x`, []string{"is not a JSON text: "}, false},
 		{"second JSON value", `{"providers": {}} {}`, []string{"holds data after the JSON object"}, false},
-		{"object without its closing brace", `{"providers": {}`, []string{"is not a JSON text: unexpected end of JSON input"}, false},
+		{"object without its closing brace", `{"providers": {}`, []string{"is not a JSON text: "}, false},
 		{"member providers twice", `{"providers": {}, "providers": {}}`, []string{`member "providers" appears twice`}, false},
 		{"no member providers", `{}`, []string{`has no member "providers"`}, true},
 		{"no member providers beside $schema", `{"$schema": "provider-file.v1.schema.json"}`, []string{`has no member "providers"`}, true},
@@ -351,6 +352,36 @@ func TestReadDir_RefusesAFileThatIsNotAProviderFile(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestReadDir_WrapsTheJSONDecodeError(t *testing.T) {
+	syntaxCases := []struct {
+		name, content string
+	}{
+		{"text that is not JSON", "providers: {}"},
+		{"array that does not close", `[`},
+		{"number followed by text", `5 x`},
+	}
+	for _, tt := range syntaxCases {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := providerDir(t, map[string]string{"providers.json": tt.content})
+			_, err := ReadDir(dir)
+			var se *json.SyntaxError
+			if !errors.As(err, &se) {
+				t.Errorf("ReadDir() of %s error = %v, want a *json.SyntaxError in the chain", tt.content, err)
+			}
+		})
+	}
+
+	// json.Decoder.Token returns io.EOF on Go 1.26 and *json.SyntaxError on Go 1.27 for a truncated object.
+	t.Run("object without its closing brace", func(t *testing.T) {
+		dir := providerDir(t, map[string]string{"providers.json": `{"providers": {}`})
+		_, err := ReadDir(dir)
+		var se *json.SyntaxError
+		if !errors.As(err, &se) && !errors.Is(err, io.EOF) {
+			t.Errorf(`ReadDir() of {"providers": {} error = %v, want a *json.SyntaxError or io.EOF in the chain`, err)
+		}
+	})
 }
 
 // U+FFFD is the character that encoding/json puts in place of a byte in a
