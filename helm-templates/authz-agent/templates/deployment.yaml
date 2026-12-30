@@ -232,8 +232,10 @@ spec:
               value: /etc/secret/username
             - name: AUTHZ_CLIENT_CREDENTIALS_CLIENT_SECRET_FILE
               value: /etc/secret/password
+            {{- if not (kindIs "invalid" .Values.AUTHZ_CLIENT_CREDENTIALS_RENEW_BEFORE_SECONDS) }}
             - name: AUTHZ_CLIENT_CREDENTIALS_RENEW_BEFORE_SECONDS
-              value: "60"
+              value: {{ .Values.AUTHZ_CLIENT_CREDENTIALS_RENEW_BEFORE_SECONDS | int64 | quote }}
+            {{- end }}
             {{- end }}
             - name: AUTHZ_ENTITLEMENTS_URL
               value: {{ .Values.AUTHZ_ENTITLEMENTS_URL | quote }}

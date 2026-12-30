@@ -719,19 +719,83 @@ for env_name in AUTHZ_PUBLIC_ADDR AUTHZ_HTTP_ADDR \
   fi
 done
 
-# The chart fixes AUTHZ_HTTP_ADDR and AUTHZ_PUBLIC_ADDR to match its fixed
-# container ports, probes, Service, PodMonitor, and mesh routes; setting either
-# key in chart values must fail schema validation naming the key (#440).
-for fixed_addr_key in AUTHZ_HTTP_ADDR AUTHZ_PUBLIC_ADDR; do
-  for val in ":9999" "" "0.0.0.0:8181" "0.0.0.0:8080" "null"; do
-    if err="$(helm template t "${CHART_DIR}" -f "${SIZING}" --set "${fixed_addr_key}=${val}" 2>&1)"; then
-      fail "the agent chart accepted ${fixed_addr_key}='${val}' instead of refusing it"
-    elif grep -qF "invalid propertyName '${fixed_addr_key}'" <<<"${err}"; then
-      pass "the agent chart refuses ${fixed_addr_key}='${val}' as an invalid propertyName"
+# The chart fixes AUTHZ_HTTP_ADDR, AUTHZ_PUBLIC_ADDR, and the mounted
+# client-credentials Secret file paths; setting any of these keys in chart
+# values must fail schema validation naming the key (#440, #568).
+for fixed_key in AUTHZ_HTTP_ADDR AUTHZ_PUBLIC_ADDR \
+  AUTHZ_CLIENT_CREDENTIALS_CLIENT_ID_FILE AUTHZ_CLIENT_CREDENTIALS_CLIENT_SECRET_FILE; do
+  for val in ":9999" "" "0.0.0.0:8181" "0.0.0.0:8080" "/x/id" "/etc/secret/username" "null"; do
+    if err="$(helm template t "${CHART_DIR}" -f "${SIZING}" --set "${fixed_key}=${val}" 2>&1)"; then
+      fail "the agent chart accepted ${fixed_key}='${val}' instead of refusing it"
+    elif grep -qF "invalid propertyName '${fixed_key}'" <<<"${err}"; then
+      pass "the agent chart refuses ${fixed_key}='${val}' as an invalid propertyName"
     else
-      fail "the agent chart error for ${fixed_addr_key}='${val}' did not report invalid propertyName '${fixed_addr_key}': ${err}"
+      fail "the agent chart error for ${fixed_key}='${val}' did not report invalid propertyName '${fixed_key}': ${err}"
     fi
   done
+done
+
+# AUTHZ_CLIENT_CREDENTIALS_RENEW_BEFORE_SECONDS reaches the container in legacy
+# (default 60, custom values including 0 and >= 1000000 in decimal, null omits
+# it, negative refused by schema), and is accepted without being rendered in
+# hybrid and k8s (ADR-0096 R20, #568).
+if ! renew_default="$(decoded_deployment "${CHART_DIR}" 2>&1)"; then
+  fail "legacy default AUTHZ_CLIENT_CREDENTIALS_RENEW_BEFORE_SECONDS failed render: $(head -3 <<<"${renew_default}" | paste -sd ' ' -)"
+else
+  got_renew="$(jq -r '((([.spec.template.spec.containers[] | select(.name == "authz-agent")] | first).env // []) | map(select(.name == "AUTHZ_CLIENT_CREDENTIALS_RENEW_BEFORE_SECONDS")) | first | .value) // "none"' <<<"${renew_default}")"
+  if [[ "${got_renew}" == "60" ]]; then
+    pass "M2M_AUTH_MODE=legacy defaults AUTHZ_CLIENT_CREDENTIALS_RENEW_BEFORE_SECONDS to 60"
+  else
+    fail "M2M_AUTH_MODE=legacy rendered default AUTHZ_CLIENT_CREDENTIALS_RENEW_BEFORE_SECONDS='${got_renew}', expected '60'"
+  fi
+fi
+for renew_val in 300 0 1000000; do
+  if ! renew_doc="$(decoded_deployment "${CHART_DIR}" --set-json "AUTHZ_CLIENT_CREDENTIALS_RENEW_BEFORE_SECONDS=${renew_val}" 2>&1)"; then
+    fail "M2M_AUTH_MODE=legacy with AUTHZ_CLIENT_CREDENTIALS_RENEW_BEFORE_SECONDS=${renew_val} failed render: $(head -3 <<<"${renew_doc}" | paste -sd ' ' -)"
+  else
+    got_renew="$(jq -r '((([.spec.template.spec.containers[] | select(.name == "authz-agent")] | first).env // []) | map(select(.name == "AUTHZ_CLIENT_CREDENTIALS_RENEW_BEFORE_SECONDS")) | first | .value) // "none"' <<<"${renew_doc}")"
+    if [[ "${got_renew}" == "${renew_val}" ]]; then
+      pass "M2M_AUTH_MODE=legacy renders AUTHZ_CLIENT_CREDENTIALS_RENEW_BEFORE_SECONDS=${renew_val}"
+    else
+      fail "M2M_AUTH_MODE=legacy with AUTHZ_CLIENT_CREDENTIALS_RENEW_BEFORE_SECONDS=${renew_val} rendered '${got_renew}', expected '${renew_val}'"
+    fi
+  fi
+done
+if ! renew_null="$(decoded_deployment "${CHART_DIR}" --set AUTHZ_CLIENT_CREDENTIALS_RENEW_BEFORE_SECONDS=null 2>&1)"; then
+  fail "M2M_AUTH_MODE=legacy with AUTHZ_CLIENT_CREDENTIALS_RENEW_BEFORE_SECONDS=null failed render: $(head -3 <<<"${renew_null}" | paste -sd ' ' -)"
+else
+  got_renew="$(jq -r '((([.spec.template.spec.containers[] | select(.name == "authz-agent")] | first).env // []) | map(select(.name == "AUTHZ_CLIENT_CREDENTIALS_RENEW_BEFORE_SECONDS")) | first | .value) // "none"' <<<"${renew_null}")"
+  if [[ "${got_renew}" == "none" ]]; then
+    pass "M2M_AUTH_MODE=legacy omits AUTHZ_CLIENT_CREDENTIALS_RENEW_BEFORE_SECONDS when null"
+  else
+    fail "M2M_AUTH_MODE=legacy with AUTHZ_CLIENT_CREDENTIALS_RENEW_BEFORE_SECONDS=null rendered '${got_renew}', expected omitted"
+  fi
+fi
+if err="$(helm template t "${CHART_DIR}" -f "${SIZING}" --set AUTHZ_CLIENT_CREDENTIALS_RENEW_BEFORE_SECONDS=-1 2>&1)"; then
+  fail "the agent chart accepted AUTHZ_CLIENT_CREDENTIALS_RENEW_BEFORE_SECONDS=-1 instead of refusing it"
+elif [[ "${err}" == *"AUTHZ_CLIENT_CREDENTIALS_RENEW_BEFORE_SECONDS"* ]]; then
+  pass "the agent chart refuses AUTHZ_CLIENT_CREDENTIALS_RENEW_BEFORE_SECONDS=-1 naming the key"
+else
+  fail "the agent chart refused AUTHZ_CLIENT_CREDENTIALS_RENEW_BEFORE_SECONDS=-1 without naming it: $(head -3 <<<"${err}" | paste -sd ' ' -)"
+fi
+if err="$(helm template t "${CHART_DIR}" -f "${SIZING}" --set-json 'AUTHZ_CLIENT_CREDENTIALS_RENEW_BEFORE_SECONDS="2s"' 2>&1)"; then
+  fail 'the agent chart accepted AUTHZ_CLIENT_CREDENTIALS_RENEW_BEFORE_SECONDS="2s" instead of refusing it'
+elif [[ "${err}" == *"at '/AUTHZ_CLIENT_CREDENTIALS_RENEW_BEFORE_SECONDS'"* ]]; then
+  pass 'the agent chart refuses wrong-type AUTHZ_CLIENT_CREDENTIALS_RENEW_BEFORE_SECONDS="2s" naming the key'
+else
+  fail "the agent chart refused AUTHZ_CLIENT_CREDENTIALS_RENEW_BEFORE_SECONDS=\"2s\" without naming it: $(head -3 <<<"${err}" | paste -sd ' ' -)"
+fi
+for mode in hybrid k8s; do
+  if ! renew_ignored="$(decoded_deployment "${CHART_DIR}" --set "M2M_AUTH_MODE=${mode}" --set AUTHZ_CLIENT_CREDENTIALS_RENEW_BEFORE_SECONDS=300 2>&1)"; then
+    fail "M2M_AUTH_MODE=${mode} with AUTHZ_CLIENT_CREDENTIALS_RENEW_BEFORE_SECONDS=300 failed render: $(head -3 <<<"${renew_ignored}" | paste -sd ' ' -)"
+  else
+    cc_count="$(jq -r '((([.spec.template.spec.containers[] | select(.name == "authz-agent")] | first).env // []) | map(select(.name | startswith("AUTHZ_CLIENT_CREDENTIALS_"))) | length)' <<<"${renew_ignored}")"
+    if [[ "${cc_count}" == "0" ]]; then
+      pass "M2M_AUTH_MODE=${mode} accepts AUTHZ_CLIENT_CREDENTIALS_RENEW_BEFORE_SECONDS=300 and passes no client-credentials env"
+    else
+      fail "M2M_AUTH_MODE=${mode} with AUTHZ_CLIENT_CREDENTIALS_RENEW_BEFORE_SECONDS=300 rendered ${cc_count} AUTHZ_CLIENT_CREDENTIALS_* env vars, expected 0"
+    fi
+  fi
 done
 
 for volume in "authz-agent-trusted-providers" "authz-agent-client-credentials"; do

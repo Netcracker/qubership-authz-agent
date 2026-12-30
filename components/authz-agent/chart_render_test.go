@@ -41,6 +41,13 @@ import (
 // read (ADR-0107 R7).
 var oneProvider = []any{map[string]any{"id": "probe", "issuer": "https://idp.example/realms/probe"}}
 
+// legacyOnlyVariables are values keys that the chart passes to the container
+// in legacy alone and omits in hybrid and k8s (ADR-0096 R20), while validating
+// them with the same schema as the agent in every mode.
+var legacyOnlyVariables = map[string]bool{
+	"AUTHZ_CLIENT_CREDENTIALS_RENEW_BEFORE_SECONDS": true,
+}
+
 // TestChart_RendersWhatTheAgentReads renders the chart with helm template and
 // checks ADR-0107 R1 against the agent. The chart is rendered once with each
 // value of M2M_AUTH_MODE. Together these renders set exactly the variables the
@@ -48,7 +55,9 @@ var oneProvider = []any{map[string]any{"id": "probe", "issuer": "https://idp.exa
 // chartSetVariables and chartRefusedVariables. A values key outside
 // chartSetVariables and chartRefusedVariables is probed with each value that
 // the chart schema accepts, and the agent builds from the rendered variable
-// the configuration it builds from the probe set by hand, or refuses both.
+// the configuration it builds from the probe set by hand, or refuses both;
+// keys in legacyOnlyVariables are checked that way under M2M_AUTH_MODE=legacy
+// and checked to be omitted under hybrid and k8s (ADR-0096 R20).
 // Rendered from values.yaml alone, each variable leaves the agent at its
 // default, except the address of a service, which ADR-0107 R3 lets differ and
 // which the agent only has to accept.
@@ -91,7 +100,7 @@ func TestChart_RendersWhatTheAgentReads(t *testing.T) {
 		accepted := make([][]probe, len(c.keys))
 		batches := 0
 		for k, key := range c.keys {
-			if chartSetVariables[key] {
+			if chartSetVariables[key] || legacyOnlyVariables[key] {
 				continue
 			}
 			for _, p := range c.probes(t, key) {
@@ -145,6 +154,37 @@ func TestChart_RendersWhatTheAgentReads(t *testing.T) {
 					compareRendered(t, urls, key, batch[key], env)
 				}
 			})
+		}
+	})
+
+	t.Run("renders legacy-only values in legacy and omits them in hybrid and k8s", func(t *testing.T) {
+		for _, key := range slices.Sorted(maps.Keys(legacyOnlyVariables)) {
+			for _, p := range c.probes(t, key) {
+				if c.schema.Validate(c.with(key, p)) != nil {
+					continue
+				}
+				t.Run(key+"="+p.String(), func(t *testing.T) {
+					t.Parallel()
+					val := p.value
+					if p.unset {
+						val = nil
+					}
+					env, err := renderEnv(t, map[string]any{"M2M_AUTH_MODE": "legacy", key: val})
+					if err != nil {
+						t.Fatalf("helm refused %s=%v in legacy: %v", key, p, err)
+					}
+					compareRendered(t, urls, key, p, env)
+					for _, mode := range []string{hybridMode, k8sMode} {
+						nonLegacyEnv, err := renderEnv(t, map[string]any{"M2M_AUTH_MODE": mode, key: val})
+						if err != nil {
+							t.Fatalf("helm refused %s=%v in %s: %v", key, p, mode, err)
+						}
+						if got, set := nonLegacyEnv[key]; set {
+							t.Errorf("%s=%v in %s: chart rendered %q, want omitted (ADR-0096 R20)", key, p, mode, got)
+						}
+					}
+				})
+			}
 		}
 	})
 

@@ -292,6 +292,12 @@ M2M_AUTH_MODE: legacy
 #   The agent follows no redirect from the token endpoint, so set this to the
 #   URL that returns the token without a redirect.
 AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL: ''
+# AUTHZ_CLIENT_CREDENTIALS_RENEW_BEFORE_SECONDS: seconds before its expiry at
+#   which the agent renews its client credentials token, passed in legacy alone
+#   (authz-agent-ADR-0096 R20). At least 0; the renewal comes no earlier than
+#   half the token's lifetime. Setting a valid integer in hybrid or k8s has no
+#   effect and does not fail the render.
+AUTHZ_CLIENT_CREDENTIALS_RENEW_BEFORE_SECONDS: 60
 
 # Policy delivery configuration (authz-agent-ADR-0071).
 #
