@@ -352,6 +352,22 @@ func childEnvironment() []string {
 	return kept
 }
 
+func runLogStopChild(t *testing.T, testName string, env ...string) string {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	child := exec.CommandContext(ctx, os.Args[0], "-test.run=^"+testName+"$")
+	child.Env = append(childEnvironment(), env...)
+	var stdout, stderr bytes.Buffer
+	child.Stdout = &stdout
+	child.Stderr = &stderr
+	if err := child.Run(); err != nil {
+		t.Fatalf("%s child (%s) failed: %v\nstdout:\n%s\nstderr:\n%s",
+			testName, strings.Join(env, " "), err, stdout.String(), stderr.String())
+	}
+	return stdout.String()
+}
+
 // Each level case runs in a child process whose LOG_LEVEL matches the level
 // under test, so the asynchronous reset of configloader.Init writes the same
 // level instead of racing with SetLevel. Calling logStop twice catches a level
@@ -379,17 +395,8 @@ func TestLogStop_LeavesTheLoggerLevelUnchanged(t *testing.T) {
 	}
 	for _, levelName := range []string{"fatal", "error", "debug"} {
 		t.Run(levelName+" stays "+levelName, func(t *testing.T) {
-			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-			defer cancel()
-			child := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestLogStop_LeavesTheLoggerLevelUnchanged$")
-			child.Env = append(childEnvironment(), "TEST_LOG_STOP_LEVEL="+levelName, "LOG_LEVEL="+levelName)
-			var stdout, stderr bytes.Buffer
-			child.Stdout = &stdout
-			child.Stderr = &stderr
-			if err := child.Run(); err != nil {
-				t.Fatalf("level probe child at LOG_LEVEL=%s failed: %v\nstdout:\n%s\nstderr:\n%s",
-					levelName, err, stdout.String(), stderr.String())
-			}
+			runLogStopChild(t, "TestLogStop_LeavesTheLoggerLevelUnchanged",
+				"TEST_LOG_STOP_LEVEL="+levelName, "LOG_LEVEL="+levelName)
 		})
 	}
 }
@@ -400,24 +407,19 @@ func TestLogStop_WritesTheLineOfTheLogger(t *testing.T) {
 		logger.Errorf("format %s", "probe")
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	child := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestLogStop_WritesTheLineOfTheLogger$")
-	child.Env = append(childEnvironment(), "TEST_LOG_STOP_FORMAT=1", "LOG_LEVEL=error")
-	var stdout, stderr bytes.Buffer
-	child.Stdout = &stdout
-	child.Stderr = &stderr
-	if err := child.Run(); err != nil {
-		t.Fatalf("format probe child failed: %v\nstdout:\n%s\nstderr:\n%s", err, stdout.String(), stderr.String())
-	}
+	out := runLogStopChild(t, "TestLogStop_WritesTheLineOfTheLogger",
+		"TEST_LOG_STOP_FORMAT=1", "LOG_LEVEL=error")
 	var lines []string
-	for line := range strings.SplitSeq(stdout.String(), "\n") {
+	for line := range strings.SplitSeq(out, "\n") {
 		if _, rest, ok := strings.Cut(line, "] "); ok && strings.HasSuffix(line, "format probe") {
 			lines = append(lines, rest)
 		}
 	}
-	if len(lines) != 2 || lines[0] != lines[1] {
-		t.Errorf("lines of logStop and logger.Errorf without the time = %q, want two equal lines", lines)
+	if len(lines) != 2 {
+		t.Fatalf("log lines matching \"format probe\" = %q, want 2 (logStop and logger.Errorf)\nstdout:\n%s", lines, out)
+	}
+	if lines[0] != lines[1] {
+		t.Errorf("logStop line without the time = %q, want logger.Errorf line %q", lines[0], lines[1])
 	}
 }
 
@@ -450,19 +452,11 @@ func TestLogStop_WritesEveryLineWhileLoggerResetsToFatal(t *testing.T) {
 		wg.Wait()
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	child := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestLogStop_WritesEveryLineWhileLoggerResetsToFatal$")
-	child.Env = append(childEnvironment(), "TEST_LOG_STOP_RESET_PROBE=1", "LOG_LEVEL=fatal")
-	var stdout, stderr bytes.Buffer
-	child.Stdout = &stdout
-	child.Stderr = &stderr
-	if err := child.Run(); err != nil {
-		t.Fatalf("reset probe child failed: %v\nstdout:\n%s\nstderr:\n%s", err, stdout.String(), stderr.String())
-	}
+	out := runLogStopChild(t, "TestLogStop_WritesEveryLineWhileLoggerResetsToFatal",
+		"TEST_LOG_STOP_RESET_PROBE=1", "LOG_LEVEL=fatal")
 	const wantSuffix = "] [ERROR] [request_id=-] [tenant_id=-] [thread=-] [class=authz-agent] [x_channel_request_id=-] reset probe line"
 	var matched int
-	for line := range strings.SplitSeq(stdout.String(), "\n") {
+	for line := range strings.SplitSeq(out, "\n") {
 		if !strings.HasSuffix(line, wantSuffix) {
 			continue
 		}
