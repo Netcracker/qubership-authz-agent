@@ -156,7 +156,8 @@ it, answer 200, and read each value from its source at most once per request and
 - **Subject without roles**: a subject whose token has no claim `realm_access.roles`, or has `null` in it, or a user
   that a `userId` names and whose answer of User Management has no field `realmRoles`, or has `null` in it. A subject
   whose claim or field is `[]` is not one: its roles are an empty list.
-- **Subject without scopes**: a subject whose token has no claim `scope`, or an empty one.
+- **Subject without scopes**: a subject whose token has no claim `scope`, or an empty one. A claim `scope` that is
+  `null` is read as an absent one, as legacy probably does.
 - **Key**: a source together with the request it sends: the URL, the method, the headers, and the body.
 - **Requester**: for a request with a `userId`, the subject that the same request has without it. The requester's token
   is the token that gives this subject, whether it came in `Authorization` or in `Incoming-Token`.
@@ -445,8 +446,13 @@ it, answer 200, and read each value from its source at most once per request and
   call, and sends no `null` in place of the value. Such a value is one of item 1, 6, 9, or 10 of the unknown values,
   such as `subject.id` where the User Management lookup failed or a `defaultValue` over one of these limits. Where the
   User Management lookup fails, legacy answers the whole request with an error (`r63ob-failures`), so no decision reads
-  the PIP. A value the agent does not have, such as a claim that the token lacks, goes in as `null`. So does an object
-  that a placeholder of the resource reads as the whole value, such as `${resource.obj}`, as in legacy
+  the PIP. A value the agent does not have goes in as `null`. For a HEADER or TOKEN PIP without its header or claim, its
+  `defaultValue` goes in where it declares one, and `null` where it declares none. Legacy does so for a TOKEN PIP
+  (`r29pipfield-ra-token-default-list`, `r35gaps-request-attribute-empty-token`), and probably for a HEADER PIP. The
+  exception is a TOKEN PIP in the decision for a user that a `userId` names, where R29 applies no `defaultValue`. Where
+  a `claim` such as `$..x` gives an empty list because it selects nothing, the `defaultValue` goes in too, as legacy
+  probably does, and `[]` where the PIP declares none (`r36gaps-ra-descendant-claim-selects-nothing`). An object that a
+  placeholder of the resource reads as the whole value goes in as `null` too, such as `${resource.obj}`, as in legacy
   (`ra-resource-object`), or `${resource}`, where legacy probably does the same. The exception is a placeholder of the
   resource during `check/filter`, which R31 decides. A PIP also has a source failure, without a call, where the whole
   value of one of its `requestAttributes` is a placeholder that starts with `${subject.` and names neither one of the
