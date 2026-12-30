@@ -7,21 +7,21 @@
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: '{{ .Values.SERVICE_NAME }}'
+  name: {{ .Values.SERVICE_NAME | quote }}
   labels:
-    name: '{{ .Values.SERVICE_NAME }}'
-    app.kubernetes.io/name: '{{ .Values.SERVICE_NAME }}'
-    app.kubernetes.io/instance: '{{ cat .Values.SERVICE_NAME "-" .Values.NAMESPACE | nospace | trunc 63 | trimSuffix "-" }}'
-    app.kubernetes.io/version: '{{ .Values.ARTIFACT_DESCRIPTOR_VERSION }}'
+    name: {{ .Values.SERVICE_NAME | quote }}
+    app.kubernetes.io/name: {{ .Values.SERVICE_NAME | quote }}
+    app.kubernetes.io/instance: {{ cat .Values.SERVICE_NAME "-" (.Values.NAMESPACE | default "") | nospace | trunc 63 | trimSuffix "-" | quote }}
+    app.kubernetes.io/version: {{ .Values.ARTIFACT_DESCRIPTOR_VERSION | default "" | quote }}
     app.kubernetes.io/component: 'backend'
-    app.kubernetes.io/part-of: '{{ .Values.APPLICATION_NAME }}'
-    app.kubernetes.io/managed-by: '{{ .Values.MANAGED_BY }}'
+    app.kubernetes.io/part-of: {{ .Values.APPLICATION_NAME | quote }}
+    app.kubernetes.io/managed-by: {{ .Values.MANAGED_BY | quote }}
     app.kubernetes.io/technology: 'go'
     {{- if .Values.DEPLOYMENT_SESSION_ID }}
-    deployment.netcracker.com/sessionId: '{{ .Values.DEPLOYMENT_SESSION_ID }}'
+    deployment.netcracker.com/sessionId: {{ .Values.DEPLOYMENT_SESSION_ID | quote }}
     {{- end }}
 spec:
-  replicas: {{ .Values.REPLICAS | default 1 }}
+  replicas: {{ .Values.REPLICAS | default 1 | int }}
   strategy:
       {{- if eq (default "" .Values.DEPLOYMENT_STRATEGY_TYPE) "recreate" }}
     type: Recreate
@@ -38,6 +38,9 @@ spec:
       {{- else if eq (default "" .Values.DEPLOYMENT_STRATEGY_TYPE) "custom_rollout" }}
     type: RollingUpdate
     rollingUpdate:
+      {{- /* authz-agent.validateValues limits both values under custom_rollout to
+             canonical non-negative decimal digits with an optional trailing %, so
+             bare rendering decodes counts as integers and percentages as strings. */}}
       maxSurge: {{ .Values.DEPLOYMENT_STRATEGY_MAXSURGE | default "25%" }}
       maxUnavailable: {{ .Values.DEPLOYMENT_STRATEGY_MAXUNAVAILABLE | default "25%" }}
       {{- else }}
@@ -48,19 +51,19 @@ spec:
       {{- end }}
   selector:
     matchLabels:
-      name: '{{ .Values.SERVICE_NAME }}'
+      name: {{ .Values.SERVICE_NAME | quote }}
   template:
     metadata:
       labels:
-        name: '{{ .Values.SERVICE_NAME }}'
-        app.kubernetes.io/name: '{{ .Values.SERVICE_NAME }}'
-        app.kubernetes.io/instance: '{{ cat .Values.SERVICE_NAME "-" .Values.NAMESPACE | nospace | trunc 63 | trimSuffix "-" }}'
-        app.kubernetes.io/version: '{{ .Values.ARTIFACT_DESCRIPTOR_VERSION }}'
+        name: {{ .Values.SERVICE_NAME | quote }}
+        app.kubernetes.io/name: {{ .Values.SERVICE_NAME | quote }}
+        app.kubernetes.io/instance: {{ cat .Values.SERVICE_NAME "-" (.Values.NAMESPACE | default "") | nospace | trunc 63 | trimSuffix "-" | quote }}
+        app.kubernetes.io/version: {{ .Values.ARTIFACT_DESCRIPTOR_VERSION | default "" | quote }}
         app.kubernetes.io/component: 'backend'
-        app.kubernetes.io/part-of: '{{ .Values.APPLICATION_NAME }}'
+        app.kubernetes.io/part-of: {{ .Values.APPLICATION_NAME | quote }}
         app.kubernetes.io/technology: 'go'
     spec:
-      serviceAccountName: '{{ .Values.SERVICE_NAME }}'
+      serviceAccountName: {{ .Values.SERVICE_NAME | quote }}
       # The service calls no Kubernetes API. The projected token below, where
       # the platform provisions the M2M identity that way, is a volume of its
       # own and is unaffected.
@@ -78,20 +81,20 @@ spec:
       topologySpreadConstraints:
       {{- if .Values.CLOUD_TOPOLOGIES }}
       {{- range $v := .Values.CLOUD_TOPOLOGIES }}
-        - topologyKey: {{ $v.topologyKey }}
-          maxSkew: {{ $v.maxSkew | default 1 }}
-          whenUnsatisfiable: {{ $v.whenUnsatisfiable | default "ScheduleAnyway" }}
+        - topologyKey: {{ $v.topologyKey | quote }}
+          maxSkew: {{ $v.maxSkew | default 1 | toJson }}
+          whenUnsatisfiable: {{ $v.whenUnsatisfiable | default "ScheduleAnyway" | quote }}
           labelSelector:
             matchLabels:
-              name: "{{ $.Values.SERVICE_NAME }}"
+              name: {{ $.Values.SERVICE_NAME | quote }}
       {{- end }}
       {{- else }}
         - maxSkew: 1
-          topologyKey: {{ .Values.CLOUD_TOPOLOGY_KEY }}
+          topologyKey: {{ .Values.CLOUD_TOPOLOGY_KEY | quote }}
           whenUnsatisfiable: ScheduleAnyway
           labelSelector:
             matchLabels:
-              name: "{{ .Values.SERVICE_NAME }}"
+              name: {{ .Values.SERVICE_NAME | quote }}
       {{- end }}
       volumes:
         # Mounted as a directory, deliberately not with subPath: the kubelet
@@ -101,14 +104,14 @@ spec:
         # (authz-agent-ADR-0070).
         - name: trusted-providers
           configMap:
-            name: '{{ .Values.SERVICE_NAME }}-trusted-providers'
+            name: {{ printf "%v-trusted-providers" .Values.SERVICE_NAME | quote }}
         {{- $mode := include "authz-agent.m2mAuthMode" . }}
         {{- if eq $mode "legacy" }}
         # The client credentials of the agent's own token in legacy
         # (authz-agent-ADR-0096 R20).
         - name: client-credentials
           secret:
-            secretName: '{{ .Values.SERVICE_NAME }}-client-credentials'
+            secretName: {{ printf "%v-client-credentials" .Values.SERVICE_NAME | quote }}
             defaultMode: 292
         {{- else }}
         # The token the agent sends in hybrid and k8s (authz-agent-ADR-0096
@@ -167,9 +170,9 @@ spec:
         - name: ca-certificates
           emptyDir: {}
       containers:
-        - name: '{{ .Values.SERVICE_NAME }}'
-          image: '{{ .Values.IMAGE_REPOSITORY }}:{{ .Values.TAG }}'
-          imagePullPolicy: '{{ .Values.IMAGE_PULL_POLICY }}'
+        - name: {{ .Values.SERVICE_NAME | quote }}
+          image: {{ printf "%v:%v" (.Values.IMAGE_REPOSITORY | default "") (.Values.TAG | default "") | quote }}
+          imagePullPolicy: {{ .Values.IMAGE_PULL_POLICY | quote }}
           ports:
             - name: web
               containerPort: 8080
@@ -309,13 +312,13 @@ spec:
             timeoutSeconds: 3
           resources:
             requests:
-              cpu: '{{ .Values.CPU_REQUEST }}'
-              memory: '{{ .Values.MEMORY_REQUEST }}'
-              ephemeral-storage: '{{ .Values.AUTHZ_AGENT_EPHEMERAL_STORAGE_REQUEST }}'
+              cpu: {{ .Values.CPU_REQUEST | quote }}
+              memory: {{ .Values.MEMORY_REQUEST | quote }}
+              ephemeral-storage: {{ .Values.AUTHZ_AGENT_EPHEMERAL_STORAGE_REQUEST | quote }}
             limits:
-              cpu: '{{ .Values.CPU_LIMIT }}'
-              memory: '{{ .Values.MEMORY_LIMIT }}'
-              ephemeral-storage: '{{ .Values.AUTHZ_AGENT_EPHEMERAL_STORAGE_LIMIT }}'
+              cpu: {{ .Values.CPU_LIMIT | quote }}
+              memory: {{ .Values.MEMORY_LIMIT | quote }}
+              ephemeral-storage: {{ .Values.AUTHZ_AGENT_EPHEMERAL_STORAGE_LIMIT | quote }}
           securityContext:
             allowPrivilegeEscalation: false
             # Read-only on Kubernetes only, as on the platform's charts. The
@@ -323,7 +326,7 @@ spec:
             # volumes listed by the qubership-core-base usage guide (ADR-0106
             # R8) and /usr/local/share/ca-certificates, and the agent writes
             # nothing.
-            readOnlyRootFilesystem: {{ and .Values.READONLY_CONTAINER_FILE_SYSTEM_ENABLED (eq .Values.PAAS_PLATFORM "KUBERNETES") }}
+            readOnlyRootFilesystem: {{ and .Values.READONLY_CONTAINER_FILE_SYSTEM_ENABLED (eq .Values.PAAS_PLATFORM "KUBERNETES") | toJson }}
             seccompProfile:
               type: RuntimeDefault
             capabilities:
