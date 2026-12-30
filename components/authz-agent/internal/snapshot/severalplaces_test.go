@@ -17,7 +17,6 @@ package snapshot
 import (
 	"net/http"
 	"slices"
-	"strings"
 	"testing"
 
 	"authz-agent/internal/policyir"
@@ -71,11 +70,14 @@ func TestAPredicateWritesTheValuesAJSONPathOfSeveralPlacesSelects(t *testing.T) 
 
 func TestAnAnswerWhoseSelectionStopsAtTheWorkLimitFailsItsPIP(t *testing.T) {
 	const wantReason = "PIP resolution failed: subject.g"
-	const wantWarning = `PIP "subject.g" of tenant "t": its jsonPath selection stopped at the work limit`
+	const wantWarning = `PIP "subject.g" of tenant "t": its jsonPath selection stopped at the work limit, ` +
+		"so the source fails for this decision request; the limit keeps the time of a selection linear in the size of the " +
+		"answer, so select a member of the nested values, as $..children[*].id does, instead of the values that hold each " +
+		"other, as $..children does, or make the source return only the values the policies read"
 	warned := func(t *testing.T, log *lockedWarnings) {
 		t.Helper()
-		if got := log.all(); len(got) != 1 || !strings.HasPrefix(got[0], wantWarning) {
-			t.Errorf("warnings = %q, want one that starts with %q", got, wantWarning)
+		if got := log.all(); !slices.Equal(got, []string{wantWarning}) {
+			t.Errorf("warnings = %q, want %q alone", got, wantWarning)
 		}
 	}
 	t.Run("in a condition", func(t *testing.T) {
