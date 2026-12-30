@@ -247,9 +247,13 @@ type readSet struct {
 	forFailedDenial *readSet
 	// failedDenial reports whether a node in this set may deny under
 	// a target over a failed source.
-	failedDenial   bool
-	refs           []Read
+	failedDenial bool
+	refs         []Read
+	// access holds the operations whose decision the conditions name, and
+	// asks those of them that the decision for an operation, its key, reads
+	// where another decision names it.
 	access         []string
+	asks           map[string][]string
 	placeholders   []string
 	iterate, roles bool
 	groups         []*groupSet
@@ -271,6 +275,7 @@ func (a *readSet) union(b *readSet) *readSet {
 		failedDenial:    a.failedDenial || b.failedDenial,
 		refs:            make([]Read, 0, len(a.refs)+len(b.refs)),
 		access:          sortedUnion(a.access, b.access),
+		asks:            unionAsks(a.asks, b.asks),
 		placeholders:    sortedUnion(a.placeholders, b.placeholders),
 		iterate:         a.iterate || b.iterate,
 		roles:           a.roles || b.roles,
@@ -316,6 +321,22 @@ func sortedUnion(a, b []string) []string {
 	out := slices.Concat(a, b)
 	slices.Sort(out)
 	return slices.Compact(out)
+}
+
+// unionAsks returns the [readSet.asks] of two sets read together. It changes
+// neither.
+func unionAsks(a, b map[string][]string) map[string][]string {
+	if len(a) == 0 {
+		return b
+	}
+	if len(b) == 0 {
+		return a
+	}
+	out := maps.Clone(a)
+	for by, asked := range b {
+		out[by] = sortedUnion(out[by], asked)
+	}
+	return out
 }
 
 // indexSite is where the index files read sets: under the requests that guard
@@ -397,6 +418,7 @@ type readSetBuilder struct {
 	failedDenial         bool
 	refs                 map[*Ref]Read
 	access, placeholders map[string]bool
+	asks                 map[string]map[string]bool
 	iterate, roles       bool
 	groups               map[string]bool
 	failing              []string
@@ -430,6 +452,12 @@ func (b *readSetBuilder) build(m *Module) *readSet {
 	}
 	s := &readSet{access: slices.Sorted(maps.Keys(b.access)), placeholders: slices.Sorted(maps.Keys(b.placeholders)),
 		iterate: b.iterate, roles: b.roles}
+	if len(b.asks) > 0 {
+		s.asks = make(map[string][]string, len(b.asks))
+		for by, asked := range b.asks {
+			s.asks[by] = slices.Sorted(maps.Keys(asked))
+		}
+	}
 	s.failedDenial = b.failedDenial
 	if b.forFailedDenial != nil {
 		s.forFailedDenial = b.forFailedDenial.build(m)
@@ -521,6 +549,15 @@ func (g *gen) readIndex(m *Module, tops []*node) *readIndex {
 		}
 		for r, input := range rails.conditions[c] {
 			dst.add(r, input, input)
+		}
+		for by, asked := range g.asks[c] {
+			if dst.asks == nil {
+				dst.asks = map[string]map[string]bool{}
+			}
+			if dst.asks[by] == nil {
+				dst.asks[by] = map[string]bool{}
+			}
+			maps.Copy(dst.asks[by], asked)
 		}
 		for _, d := range c.Disjuncts {
 			for _, a := range d {
@@ -736,7 +773,7 @@ func (m *Module) forPairs(ks *keyReads, pairs []keyPair) *Module {
 	view.Refs, view.placeholders, view.Iterates, view.readsRoles, view.groupSets = s.refs, s.placeholders, s.iterate, s.roles, s.groups
 	view.narrowed, view.failing = true, s.failing
 	if len(m.unevaluated) > 0 {
-		view.failing = sortedUnion(s.failing, ks.unevaluated(m.index, pairs, m.unevaluated))
+		view.failing = sortedUnion(s.failing, ks.unevaluated(m.index, pairs))
 	}
 	return &view
 }

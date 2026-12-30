@@ -344,6 +344,10 @@ type gen struct {
 	// unevaluated holds the [operationPart] of each operation whose decision
 	// lies deeper than [Options.AccessDepth].
 	unevaluated map[string]bool
+	// asks holds, for each condition, the operations whose decision the
+	// copies of the tree for an operation, its key, read in the condition. A
+	// decision that the copy excludes ([gen.excluded]) is not among them.
+	asks map[*policyir.Condition]map[string]map[string]bool
 	// copyPrefix starts the node IDs of the copy of the tree a decision for
 	// another operation reads: the decision's name and _; empty in the tree
 	// itself.
@@ -546,7 +550,7 @@ func newGen(tree *policyir.Tree, tab *spectables.Table, opt Options) (*gen, erro
 	g := &gen{taken: map[*policyir.Condition][]dnf{}, targets: map[*policyir.Condition][][]leafRails{},
 		groupUses: map[groupOwner]map[string]bool{}, operands: map[*policyir.Condition][]*side{}, tab: tab, tree: tree, opt: opt, refs: map[string]*Ref{}, vars: map[string]string{}, rules: map[string]dnf{}, classes: map[string]int{}, bounds: map[boundKey]ruleBound{}, passFrees: map[boundKey]dnf{}, factors: map[string]bool{}, elements: map[string][]string{},
 		memo: map[string]string{}, counters: map[string]int{}, anyBodies: map[string]anyBody{},
-		condMemo: map[string]*cond{}, outsides: map[outsideKey]outsideRead{}, applies: map[*node]dnf{}, read: map[*policyir.Condition]bool{}, decNames: map[string]string{}, unevaluated: map[string]bool{}, decRoots: map[string]*node{},
+		condMemo: map[string]*cond{}, outsides: map[outsideKey]outsideRead{}, applies: map[*node]dnf{}, read: map[*policyir.Condition]bool{}, decNames: map[string]string{}, unevaluated: map[string]bool{}, asks: map[*policyir.Condition]map[string]map[string]bool{}, decRoots: map[string]*node{},
 		groups: map[string]Group{}, groupIDs: map[string]string{}, factorIDs: map[string]int{},
 		params: map[string]bool{}, uncertainMemo: map[*node]bool{}, failsMemo: map[*node]bool{},
 		unknownMemo: map[*node]bool{}, failedDenialMemo: map[*node]bool{},
@@ -1248,6 +1252,9 @@ func (g *gen) cond(c *policyir.Condition, place spectables.Place, effect policyi
 		leaves := make([]leafRails, len(d))
 		for _, i := range accessLast(d) {
 			a := d[i]
+			if access, ok := a.(policyir.Access); ok && g.fixedOp != nil && !g.excluded {
+				g.ask(c, *g.fixedOp, access.Operation)
+			}
 			l, err := g.leaf(a, ctx)
 			// the comparisons of d come first, so that a nested decision
 			// beside one that is false for the copy is not translated
@@ -1322,6 +1329,18 @@ func (g *gen) cond(c *policyir.Condition, place spectables.Place, effect policyi
 // reads its targets as they are written.
 func (g *gen) excludeWhere(isFalse bool) {
 	g.excluded = g.excluded || isFalse && g.fixedOp != nil
+}
+
+// ask records in g.asks that the decision for the operation by reads in c the
+// decision for the operation asked.
+func (g *gen) ask(c *policyir.Condition, by, asked string) {
+	if g.asks[c] == nil {
+		g.asks[c] = map[string]map[string]bool{}
+	}
+	if g.asks[c][by] == nil {
+		g.asks[c][by] = map[string]bool{}
+	}
+	g.asks[c][by][asked] = true
 }
 
 // accessLast returns the indices of d in order, those of subject allowed and

@@ -212,28 +212,25 @@ func (ks *keyReads) closure(x *readIndex, pairs []keyPair) *readSet {
 	return unionAll(all)
 }
 
-// unevaluated returns the names of all, a sorted list of [operationPart]
-// names, whose decision the decisions of pairs may ask for one level deeper
-// than [maxAccessLevel], sorted.
-func (ks *keyReads) unevaluated(x *readIndex, pairs []keyPair, all []string) []string {
-	level := pairs
-	for range maxAccessLevel + 1 {
-		level = ks.nested(x, level)
+// unevaluated returns the [operationPart] of each operation whose decision the
+// decisions of pairs may ask for one level deeper than [maxAccessLevel], sorted.
+func (ks *keyReads) unevaluated(x *readIndex, pairs []keyPair) []string {
+	level := ks.nested(x, pairs, func(s *readSet, _ keyPair) []string { return s.access })
+	for range maxAccessLevel {
+		level = ks.nested(x, level, func(s *readSet, p keyPair) []string { return s.asks[p[1].value.(string)] })
 	}
-	var out []string
-	for _, p := range level {
-		name := operationPart(p[1].value.(string))
-		if _, found := slices.BinarySearch(all, name); found {
-			out = append(out, name)
-		}
+	out := make([]string, len(level))
+	for i, p := range level {
+		out[i] = operationPart(p[1].value.(string))
 	}
 	slices.Sort(out)
 	return slices.Compact(out)
 }
 
 // nested returns the pairs, each once, of the decisions that the decisions of
-// pairs name in subject allowed or denied.
-func (ks *keyReads) nested(x *readIndex, pairs []keyPair) []keyPair {
+// pairs read. asked gives the operations of those that a decision, its second
+// argument, reads in the conditions of a set.
+func (ks *keyReads) nested(x *readIndex, pairs []keyPair, asked func(*readSet, keyPair) []string) []keyPair {
 	var out []keyPair
 	seen := map[keyPair]bool{}
 	for _, p := range pairs {
@@ -241,7 +238,7 @@ func (ks *keyReads) nested(x *readIndex, pairs []keyPair) []keyPair {
 			if s == nil {
 				continue
 			}
-			for _, op := range s.access {
+			for _, op := range asked(s, p) {
 				if k := (keyPair{p[0], ks.ofValue(1, op)}); !seen[k] {
 					seen[k] = true
 					out = append(out, k)

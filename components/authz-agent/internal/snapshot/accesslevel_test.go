@@ -146,6 +146,25 @@ func TestADecisionBelowLevelFiveStaysUnknownInASetWhoseTargetReadsAFailedPIP(t *
 	}
 }
 
+func TestASetOfAnotherTypeAddsNoOperationToTheReason(t *testing.T) {
+	ofType := func(typ, operation, condition string) string {
+		return fmt.Sprintf(`{"policySetId": "s-%[1]s", "name": "s-%[1]s", "status": "ACTIVE", "tenantId": "a",
+			"target": %[2]s, "combiningAlgorithm": "DENY_UNLESS_PERMIT",
+			"policies": [{"policyId": "p-%[1]s", "target": "true", "combiningAlgorithm": "DENY_UNLESS_PERMIT", "tenantId": "a",
+				"rules": [{"ruleId": "r", "target": "true", "condition": %[3]s, "effect": "ALLOW", "tenantId": "a"}]}]}`,
+			typ, quote("resourceType == '"+typ+"'"+operation), quote(condition))
+	}
+	const write = "subject allowed 'write' on resource"
+	src := &bulkSources{}
+	r := checkOnlyRegistry(t, src, 1, bulkPIPs, operationRule("read", write+" AND subject.failing CONTAINS 'y'"),
+		ofType("doc", "", "operation == 'read' AND "+write+" OR subject.failing CONTAINS 'y'"),
+		ofType("other", " AND operation == 'write'", write))
+	want := []Result{{Reason: `PIP resolution failed: subject.failing; PIP "subject.failing" answered 500; only 200 is read`}}
+	if got := decideAs(t, r, src, readDoc(t, "a", "x", 1)).results; !slices.Equal(got, want) {
+		t.Errorf("Decide(read) = %+v, want %+v", got, want)
+	}
+}
+
 func TestEachItemOfABulkRequestStartsAtLevelZero(t *testing.T) {
 	src := &bulkSources{}
 	r := checkOnlyRegistry(t, src, 1, "", chainTo(6, "allowed", "true")...)

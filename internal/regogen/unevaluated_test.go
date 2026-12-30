@@ -73,3 +73,41 @@ func TestADecisionIsUnevaluatedOnlyWhereItsOperationReachesTheNodeThatAsksForIt(
 		})
 	}
 }
+
+// The set docs names the decision for writing in a condition that holds for
+// reading alone, so the decision for writing a doc reads no other one there.
+func TestAnUnevaluatedOperationIsNamedOnlyForATypeWhoseSetsAskForIt(t *testing.T) {
+	t.Parallel()
+	const write = "subject allowed 'write' on resource"
+	set := func(id, target, condition string) string {
+		return inappSet(id, target, inappDO, inappPolicy("p-"+id, "true", inappDO, inappRule("r", "true", condition, "ALLOW")))
+	}
+	docs := set("docs", "resourceType == 'doc'", "operation == 'read' AND "+write+" OR subject.id == 'u1'")
+	for _, tc := range []struct {
+		name, set, typ string
+		want           []string
+	}{
+		{"writing the other type asks for itself", set("s", "resourceType == 'other' AND operation == 'write'", write), "doc", nil},
+		{"every operation on the other type asks for writing", set("s", "resourceType == 'other'", write), "doc", nil},
+		{"every operation on the requested type asks for writing", set("s", "resourceType == 'other'", write), "other",
+			[]string{"operation write"}},
+		{"writing a doc asks for itself", set("s", "resourceType == 'doc' AND operation == 'write'", write), "doc",
+			[]string{"operation write"}},
+		{"two policies for writing a doc ask for two operations", inappSet("s", "resourceType == 'doc'", inappDO,
+			inappPolicy("p1", "operation == 'write'", inappDO, inappRule("r", "true", "subject allowed 'share' on resource", "ALLOW")),
+			inappPolicy("p2", "operation == 'write' OR operation == 'copy'", inappDO, inappRule("r", "true", write, "ALLOW"))),
+			"doc", []string{"operation share", "operation write"}},
+		{"writing any type asks for itself", set("s", "operation == 'write'", write), "doc", []string{"operation write"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			m, err := Generate(specLoad(t, []string{docs, tc.set}, uncalledPIPList), table(t), DefaultOptions())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got, _ := m.ForBody(Body{ResourceType: tc.typ, Operation: "read"}).ApplicableParts(); !slices.Equal(got, tc.want) {
+				t.Errorf("ApplicableParts for reading a resource of type %s = %q, want %q", tc.typ, got, tc.want)
+			}
+		})
+	}
+}
