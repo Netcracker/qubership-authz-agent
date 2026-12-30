@@ -87,9 +87,10 @@ the agent cannot accept gets a 400 with a message instead, or a 413 where the bo
      except where R5, R18, or R20 gives a denial instead.
 - **R2** (`handler`). A refusal in step 1 is a 401, or a 503 for `TOKEN_KEYS_UNAVAILABLE`.
 - **R22** (`handler`). The agent checks the parameters and the body of the request after step 1 of R1 and before
-  step 2. A request that step 1 refuses gets the refusal of R2 whatever its parameters and its body hold. A request that
-  passes step 1 and that this rule refuses gets the status of its item, and no later step runs, whatever that step would
-  answer, such as a 503, a 403, or the denial of every resource:
+  step 2. A request that step 1 refuses gets the refusal of R2 whatever its parameters and its body hold. The exception
+  is a body that item 3 refuses before step 1. A request that passes step 1 and that this rule refuses gets the status
+  of its item, and no later step runs, whatever that step would answer, such as a 503, a 403, or the denial of every
+  resource:
   1. 400 with a message under ADR-0097 R12, ADR-0097 R13, or ADR-0097 R14, and where legacy answers 400 to the request
      whatever the policies hold, such as a request to `check/filter` without `resourceType`, a body of another route
      with no value in `type`, `operation`, or `operations` (`rp44-088`, `g75-types-bulk`), or a bulk body with two items
@@ -106,9 +107,12 @@ the agent cannot accept gets a 400 with a message instead, or a 413 where the bo
 - **R18** (`handler`). In step 5, a request that is not refused and whose `Incoming-Token` failed in step 2 with a
   reason code other than `TOKEN_KEYS_UNAVAILABLE` gets, instead of policy evaluation, status 200 and the denial of every
   resource of ADR-0103 R1, with the reason code as the denial reason. This holds on every check route of ADR-0092,
-  `check/filter` and the bulk routes included.
+  `check/filter` and the bulk routes included. This rule comes before item 1 of R20: the agent does not read the claim
+  `tenant-id` of an `Incoming-Token` that failed in step 2.
 - **R4** (`handler`). A refusal in step 4 is a 403, or a 503 for `DEFAULT_TENANT_NOT_TRANSLATED` of ADR-0093 R22.
-- **R5** (`handler`). In step 5 a tenant without a snapshot, as ADR-0103 defines it, gets the denial of ADR-0103 R1.
+- **R5** (`handler`). In step 5 a request whose tenant of the decision is a tenant without a snapshot, as ADR-0103
+  defines it, gets the denial of ADR-0103 R1 with the denial reason of ADR-0103 R2, where neither R18 nor R20 answers
+  the request.
 - **R20** (`handler`). A claim `tenant-id` that is a number, a boolean, a list, or an object is a non-empty claim that
   names a tenant equal to no other tenant, the default tenant included, and equal to no key of the policy data. A claim
   that is `null` counts as absent. Two results follow:
@@ -123,9 +127,10 @@ the agent cannot accept gets a 400 with a message instead, or a 413 where the bo
 - **R19** (`verify`, `handler`). A token in `Authorization` or in `Incoming-Token` fails with `TOKEN_ROLES_INVALID` when
   its claim `realm_access` is present, is not `null`, and is not an object, or when `realm_access.roles` is a string, a
   number, a boolean, or an object, or a list with a `null`, a list, or an object among its elements. A `realm_access` or
-  a `realm_access.roles` that is missing or `null`, and a list without such an element, pass this check. A token in
-  `Authorization` that fails it is refused under R2, and a request whose `Incoming-Token` fails it gets the denial of
-  R18. The check is a narrowing departure under ADR-0097 R6.
+  a `realm_access.roles` that is missing or `null`, and a list without such an element, pass this check. So a number or
+  a boolean among the elements passes it, as in `[123, true]`. A token in `Authorization` that fails it is refused under
+  R2, and a request whose `Incoming-Token` fails it gets the denial of R18. The check is a narrowing departure under
+  ADR-0097 R6.
 
 #### The subject of a token
 
@@ -220,7 +225,9 @@ fell from 56744 to 5968. The decision modules shrank by 17%. None of the answers
 request gets no resource, so R19 allows nothing that legacy denies. The measurement keeps a claim that is a number, a
 boolean, or an object, and a list or an object among the elements, so refusing these forms gains no speed. The owner
 chose to refuse them, and a `null` element too, so that the roles reach policy evaluation only as a flat list without a
-`null`, as Keycloak issues them by default.
+`null`, as Keycloak issues them by default. A number or a boolean among the elements passes, because policy evaluation
+reads it as a value and compares it under ADR-0083. A comparison such as `subject.roles CONTAINS '123'` over the role
+`123` has one definite result there, so refusing such a role would simplify nothing (R19).
 
 A number, a boolean, a list, or an object in `sub` makes the token malformed, and one rule for all four is simpler to
 predict than a separate result for each. A refused request gets no resource, so R21 allows nothing that legacy denies. A

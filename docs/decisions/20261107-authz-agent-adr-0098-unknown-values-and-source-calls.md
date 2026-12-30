@@ -274,9 +274,9 @@ it, answer 200, and read each value from its source at most once per request and
   11. a request that legacy answers with 400, or a `check/filter` that it answers with `DENY`, because the
       `requestAttributes` of a PIP hold `${subject.isM2M}`, gets the decision of the policies (R20);
   12. a GENERAL or FILTERED PIP whose `requestAttributes` take the `defaultValue` of a TOKEN PIP, where the `claim` of
-      the TOKEN PIP, such as `$..x`, gives an empty list because it selects nothing, can answer otherwise than for the
-      `[]` that legacy probably sends. An ALLOW rule over that answer can then apply, or a DENY rule not apply, where
-      legacy denies (R20).
+      the TOKEN PIP gives an empty list, because the claim is `[]` or because a path such as `$..x` selects nothing, can
+      answer otherwise than for the `[]` that legacy probably sends. An ALLOW rule over that answer can then apply, or a
+      DENY rule not apply, where legacy denies (R20).
 
 #### Telemetry
 
@@ -453,30 +453,33 @@ it, answer 200, and read each value from its source at most once per request and
   the PIP. A value the agent does not have goes in as `null`. For a HEADER or TOKEN PIP without its header or claim, its
   `defaultValue` goes in where it declares one, and `null` where it declares none. Legacy does so for a TOKEN PIP
   (`r29pipfield-ra-token-default-list`, `r35gaps-request-attribute-empty-token`), and probably for a HEADER PIP. The
-  exception is a TOKEN PIP in the decision for a user that a `userId` names, where R29 applies no `defaultValue`. Where
-  a `claim` such as `$..x` gives an empty list because it selects nothing, `[]` goes in where the PIP declares no
-  `defaultValue`, as in legacy (`r36gaps-ra-descendant-claim-selects-nothing`). Where it declares one, the
-  `defaultValue` goes in, which is the value that a condition over the same TOKEN PIP reads. Legacy probably sends `[]`
-  there too, so the called PIP can answer otherwise. R12 item 12 names the departure. An object that a placeholder of
-  the resource reads as the whole value goes in as `null` too, such as `${resource.obj}`, as in legacy
-  (`ra-resource-object`), or `${resource}`, where legacy probably does the same. The exception is a placeholder of the
-  resource during `check/filter`, which R31 decides. A PIP also has a source failure, without a call, where the whole
-  value of one of its `requestAttributes` is a placeholder that starts with `${subject.` and names neither one of the
-  attributes `subject.id`, `subject.name`, `subject.type`, `subject.roles`, `subject.scopes`, `subject.serviceAccount`,
-  and `subject.isM2M` nor a HEADER or TOKEN PIP that the tenant declares, such as `{"a": "${subject.inner}"}` over a
-  GENERAL PIP `subject.inner`. It does not matter whether the agent could read the value. A placeholder with the name of
-  one of these attributes means the attribute also where the tenant declares a PIP of that name, so such a PIP does not
-  prevent the call. The tenant still loads, and the internal `/health` names the PIP and the reason among the failures
-  of the load. The PAP of legacy refuses the upload of such a PIP with 400, whether the placeholder names a remote PIP
-  (`r29pipfield-ra-general`, `r30open-ra-filtered`), a MAPPING PIP (`r29pipfield-ra-mapping`), the permissions
-  (`r36gaps-ra-empty-permissions`), the entitlements (`r37open-ra-entitled-resources`), the permission scope
-  (`r37open-ra-permission-scope`), or a PIP that the tenant does not declare
-  (`r35gaps-request-attribute-undeclared`). Legacy does not substitute `${subject.isM2M}`, and it accepts the upload of
-  a PIP whose attribute has that whole value. Where a condition in a top-level set of the status ACTIVE reads the PIP,
-  legacy answers 400 to every check of the tenant (`r37open-ra-is-m2m`, `r39open-m2m-simplified-other-operation`,
-  `r40open-m2m-held-simplified-frontend`). A set of the status INACTIVE, DRAFT, or ARCHIVED does not cause the 400
-  (`r40open-m2m-held-inactive`, `r40open-m2m-held-draft`, `r40open-m2m-held-archived`). Where only a predicate reads the
-  PIP, legacy answers `DENY` to `check/filter` (`r38open-m2m-filter`). R12 item 11 names the departure. A placeholder of
+  exception is a TOKEN PIP in the decision for a user that a `userId` names, where R29 applies no `defaultValue`. In
+  `requestAttributes`, a `defaultValue` of `""` counts as not declared, which allows more under ADR-0097 R5 if legacy
+  sends `""`. Where the `claim` of a TOKEN PIP gives an empty list, because the claim is `[]` or because a path such as
+  `$..x` selects nothing, `[]` goes in where the PIP declares no `defaultValue`. Legacy does so for such a path
+  (`r36gaps-ra-descendant-claim-selects-nothing`), and probably for a claim that is `[]`. Where the PIP declares a
+  `defaultValue`, the `defaultValue` goes in for the claim `[]` and for such a path. For the path, that is the value
+  that a condition over the same TOKEN PIP reads. Legacy probably sends `[]` in both cases, so the called PIP can answer
+  otherwise. R12 item 12 names the departure. An object that a placeholder of the resource reads as the whole value goes
+  in as `null` too, such as `${resource.obj}`, as in legacy (`ra-resource-object`), or `${resource}`, where legacy
+  probably does the same. The exception is a placeholder of the resource during `check/filter`, which R31 decides. A PIP
+  also has a source failure, without a call, where the whole value of one of its `requestAttributes` is a placeholder
+  that starts with `${subject.` and names neither one of the attributes `subject.id`, `subject.name`, `subject.type`,
+  `subject.roles`, `subject.scopes`, `subject.serviceAccount`, and `subject.isM2M` nor a HEADER or TOKEN PIP that the
+  tenant declares, such as `{"a": "${subject.inner}"}` over a GENERAL PIP `subject.inner`. It does not matter whether
+  the agent could read the value. A placeholder with the name of one of these attributes means the attribute also where
+  the tenant declares a PIP of that name, so such a PIP does not prevent the call. The tenant still loads, and the
+  internal `/health` names the PIP and the reason among the failures of the load. The PAP of legacy refuses
+  the upload of such a PIP with 400, whether the placeholder names a remote PIP (`r29pipfield-ra-general`,
+  `r30open-ra-filtered`), a MAPPING PIP (`r29pipfield-ra-mapping`), the permissions (`r36gaps-ra-empty-permissions`),
+  the entitlements (`r37open-ra-entitled-resources`), the permission scope (`r37open-ra-permission-scope`), or a PIP
+  that the tenant does not declare (`r35gaps-request-attribute-undeclared`). Legacy does not substitute
+  `${subject.isM2M}`, and it accepts the upload of a PIP whose attribute has that whole value. Where a condition in a
+  top-level set of the status ACTIVE reads the PIP, legacy answers 400 to every check of the tenant
+  (`r37open-ra-is-m2m`, `r39open-m2m-simplified-other-operation`, `r40open-m2m-held-simplified-frontend`). A set of the
+  status INACTIVE, DRAFT, or ARCHIVED does not cause the 400 (`r40open-m2m-held-inactive`, `r40open-m2m-held-draft`,
+  `r40open-m2m-held-archived`). Where only a predicate reads the PIP, legacy answers `DENY` to `check/filter`
+  (`r38open-m2m-filter`). R12 item 11 names the departure. A placeholder of
   the subject or of the resource inside a longer text, such as `id-${resource.id}`, is not such a value and reads none,
   in `check/filter` too: the agent sends the text as written. Legacy does so for the subject (`r37open-ra-id-in-text`,
   `r37open-ra-permissions-in-text`, `r36gaps-ra-undeclared-inside-a-text`), and for the resource it is an inference from

@@ -112,15 +112,16 @@ follows five rules.
   item 2. An isolated name with no PERMISSION_SCOPE PIP among its declarations does not affect the permission scope.
   Each isolation, and each repeat of which the reader keeps one, is listed in `Export.Dropped`. An element the reader
   cannot read, such as a policy or a set with an unknown combining algorithm that is not blank, or a rule whose effect
-  is not blank and is none of `ALLOW`, `DENY`, `NOT_APPLICABLE`, and `USE_FILTER_CONDITION`, fails the tenant's
-  candidate snapshot (`Export.Failed`) and keeps the previous snapshot. So does a `type` of a set, a `status` of a
-  nested set, or a `ruleType` of a rule that is not blank and that legacy does not know: legacy then probably answers
-  every request with an error. A condition or a target that is not blank and does not parse, such as
-  `resource.a ==`, is read into the tree as an unsupported form, which rejects the candidate and keeps the previous
-  snapshot too. None of these faults rejects the candidate inside an isolated node or a set that legacy never evaluates:
-  ADR-0100 R15 decides them there. An `iterate` whose `foreach` or combining algorithm legacy cannot evaluate is read,
-  and makes its set one that legacy never evaluates, as ADR-0100 defines it. The Rego generator and the evaluator rely
-  on these invariants and carry no fallback rule such as "the first declaration wins".
+  is present, is not blank, and is none of `ALLOW`, `DENY`, `NOT_APPLICABLE`, and `USE_FILTER_CONDITION`, fails the
+  tenant's candidate snapshot (`Export.Failed`) and keeps the previous snapshot. So does a `type` of a set, a `status`
+  of a nested set, or a `ruleType` of a rule that is present, is not blank, and is unknown to legacy: legacy then
+  probably answers every request with an error. A field that is `null` counts as absent, as in ADR-0100 R13. A condition
+  or a target that is not blank and does not parse, such as `resource.a ==`, is read into the tree as an unsupported
+  form, which rejects the candidate and keeps the previous snapshot too. None of these faults rejects the candidate
+  inside an isolated node or a set that legacy never evaluates: ADR-0100 R15 decides them there. An `iterate` whose
+  `foreach` or combining algorithm legacy cannot evaluate is read, and makes its set one that legacy never evaluates, as
+  ADR-0100 defines it. The Rego generator and the evaluator rely on these invariants and carry no fallback rule such as
+  "the first declaration wins".
 - **R3** (`translate`). Text is normalized once, in the reader. A whole condition or a whole target equal to `true` or
   `false`, ignoring ASCII case and the characters up to U+0020 around it, which Java's `String.trim` removes, becomes a
   constant node. One that is blank after that trim isolates its node under ADR-0100 R13; every other one is parsed into

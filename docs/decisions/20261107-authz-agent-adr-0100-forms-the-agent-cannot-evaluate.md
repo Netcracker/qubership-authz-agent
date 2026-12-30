@@ -135,23 +135,23 @@ the one node that holds a blank field, a `MATCH` pattern that does not compile i
   1. the policy, where the text is one of these fields of the policy or of one of its rules;
   2. the policy set, where the text is one of these fields of the set.
 
-  The `combiningAlgorithm` of `iterate` is not one of these fields. A field that the export leaves out is not blank. R15
-  states what is left of the isolated node, and the node is reported as R11 reports a node isolated under R10, with the
-  field, prefixed by its rule where a rule holds it, and a reason that says the field is blank, in place of the pattern
-  and the error. Where legacy answers 400 to every check of the tenant, as it does for a condition it cannot parse, the
-  agent lets the other nodes decide, and this departure allows more under ADR-0097 R5, as R12 item 2 does. The PAP
-  refuses such text in each of these fields with 400, as in `q20-blank-rule-condition`, `q20-empty-set-target`,
-  `p50f-rule-effect-blank-space`, and `p50f-set-status-blank-space`, so it reaches the agent only from data that an
-  older PAP stored.
+  The `combiningAlgorithm` of `iterate` is not one of these fields. A field that the export leaves out or gives as
+  `null` is absent, not blank. R15 states what is left of the isolated node, and the node is reported as R11 reports a
+  node isolated under R10, with the field, prefixed by its rule where a rule holds it, and a reason that says the field
+  is blank, in place of the pattern and the error. Where legacy answers 400 to every check of the tenant, as it does for
+  a condition it cannot parse, the agent lets the other nodes decide, and this departure allows more under ADR-0097 R5,
+  as R12 item 2 does. The PAP refuses such text in each of these fields with 400, as in `q20-blank-rule-condition`,
+  `q20-empty-set-target`, `p50f-rule-effect-blank-space`, and `p50f-set-status-blank-space`, so it reaches the agent
+  only from data that an older PAP stored.
 - **R14** (`translate`, `snapshot`). A candidate snapshot whose policy data holds a policy set nested deeper than level
   8, where a top-level set is at level 1, is rejected whole, as R1 rejects one, and is reported under R2, naming the
   first such set, with the reason `nested-sets` and the text `a set at depth 9, deeper than 8`. A top-level set whose
-  `status` is neither ACTIVE nor blank is dropped before any check. Where that `status` is not INACTIVE, DRAFT, or
-  ARCHIVED either, legacy probably leaves the set out too, and the log of the agent names the set and the `status`. A
-  set without a `status` is not dropped (`r29structure-status-absent-top-deny-unless-permit`). Every set that is not
-  dropped counts, whatever its target, its `status`, or its `iterate`, except a set inside a top-level set that
-  ADR-0090 R2 isolates. Legacy probably evaluates a set at any depth. The list of R5 names this bound with the forms
-  the agent cannot evaluate.
+  `status` is present and is neither ACTIVE nor blank is dropped before any check. Where that `status` is not INACTIVE,
+  DRAFT, or ARCHIVED either, legacy probably leaves the set out too, and the log of the agent names the set and the
+  `status`. A set without a `status` is not dropped (`r29structure-status-absent-top-deny-unless-permit`). Every set
+  that is not dropped counts, whatever its target, its `status`, or its `iterate`, except a set inside a top-level set
+  that ADR-0090 R2 isolates. Legacy probably evaluates a set at any depth. The list of R5 names this bound with the
+  forms the agent cannot evaluate.
 - **R15** (`translate`, `snapshot`). These nodes keep nothing but their target: a policy set that legacy never
   evaluates, and a node isolated under ADR-0100 R10, ADR-0100 R13, ADR-0100 R16, or ADR-0090 R2. The decision of such a
   node is an unknown value of ADR-0098, item 5 or 7, in `check/resource` and in `check/filter` alike, and the other
