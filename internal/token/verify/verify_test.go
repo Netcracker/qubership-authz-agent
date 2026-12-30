@@ -265,7 +265,6 @@ func TestToken_IsM2MFollowsTheLevelTheRolesAndTheProvider(t *testing.T) {
 		{"level that is an array", realm, map[string]any{"level": []string{"m2m"}}, false},
 		{"the role among others", realm, roles("offline_access", "ROLE_M2M"), true},
 		{"the role beside a value that is not a string", realm, roles(1, "ROLE_M2M"), true},
-		{"the role inside an array", realm, roles([]any{"ROLE_M2M"}), false},
 		{"the role in lower case", realm, roles("role_m2m"), false},
 		{"a longer role that starts with it", realm, roles("ROLE_M2M_ADMIN"), false},
 		{"the role beside the level of a user", realm, map[string]any{"level": "user", "realm_access": map[string]any{"roles": []string{"ROLE_M2M"}}}, true},
@@ -274,8 +273,7 @@ func TestToken_IsM2MFollowsTheLevelTheRolesAndTheProvider(t *testing.T) {
 		{"level m2m beside the role", realm, map[string]any{"level": "m2m", "realm_access": map[string]any{"roles": []string{"ROLE_M2M"}}}, true},
 		{"no roles in the array", realm, roles([]any{}...), false},
 		{"roles that are null", realm, roles(), false},
-		{"roles that are a string", realm, map[string]any{"realm_access": map[string]any{"roles": "ROLE_M2M"}}, false},
-		{"realm_access that is not an object", realm, map[string]any{"realm_access": "ROLE_M2M"}, false},
+		{"realm_access that is null", realm, map[string]any{"realm_access": json.RawMessage("null")}, false},
 		{"the role at the top level", realm, map[string]any{"roles": []string{"ROLE_M2M"}}, false},
 		{"service account sub on a realm token", realm, map[string]any{"sub": serviceAccountSub}, false},
 		{"single identity-provider token with level m2m", single, map[string]any{"level": "m2m"}, true},
@@ -355,13 +353,14 @@ func TestToken_StandardHoldsEachClaimAsThePayloadCarriesIt(t *testing.T) {
 			},
 		},
 		{
-			"roles that is a string",
-			`"realm_access":{"roles":"admin"},`,
-			Standard{Roles: json.RawMessage(`"admin"`)},
+			"roles with numbers and booleans",
+			`"realm_access":{"roles":[123, true]},`,
+			Standard{Roles: json.RawMessage(`[123, true]`)},
 		},
 		{"no claim present", ``, Standard{}},
-		{"realm_access that is an array", `"realm_access":["admin"],`, Standard{}},
+		{"realm_access that is null", `"realm_access":null,`, Standard{}},
 		{"realm_access without roles", `"realm_access":{"role":"admin"},`, Standard{}},
+		{"realm_access with null roles", `"realm_access":{"roles":null},`, Standard{Roles: json.RawMessage(`null`)}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -1048,6 +1047,96 @@ func TestVerify_RefusesOnTheLifetimeBeforeTheSub(t *testing.T) {
 	}
 }
 
+// ADR-0095 R19 accepts a missing or null realm_access or realm_access.roles,
+// and an array whose elements are strings, numbers, or booleans; it refuses
+// every other shape with TOKEN_ROLES_INVALID for both identity-provider and
+// Kubernetes tokens.
+func TestVerify_EnforcesTheShapeOfRealmAccessRoles(t *testing.T) {
+	idp := keys.Source{Provider: providerOf(keys.IdentityProviderID), Realm: "r"}
+	kubernetes := keys.Source{Provider: providerOf(keys.KubernetesID)}
+
+	accepted := []struct {
+		name    string
+		source  keys.Source
+		members string
+	}{
+		{"absent realm_access", idp, ``},
+		{"null realm_access", idp, `"realm_access":null,`},
+		{"empty realm_access object", idp, `"realm_access":{},`},
+		{"realm_access without roles", idp, `"realm_access":{"other":"x"},`},
+		{"null roles", idp, `"realm_access":{"roles":null},`},
+		{"empty roles array", idp, `"realm_access":{"roles":[]},`},
+		{"string roles", idp, `"realm_access":{"roles":["admin","viewer"]},`},
+		{"number and boolean elements", idp, `"realm_access":{"roles":[123,true,false,1.5]},`},
+		{"mixed string, number, and boolean elements", idp, `"realm_access":{"roles":["admin",123,true]},`},
+		{"Kubernetes token with absent realm_access", kubernetes, `"aud":"netcracker","sub":"` + serviceAccountSub + `",`},
+		{"Kubernetes token with valid roles", kubernetes, `"aud":"netcracker","sub":"` + serviceAccountSub + `","realm_access":{"roles":["admin",123,true]},`},
+	}
+	for _, tt := range accepted {
+		t.Run("accepts/"+tt.name, func(t *testing.T) {
+			s := newSignerFrom(t, "k1", tt.source)
+			v := newAdmittingVerifier(newFakeKeys(s))
+			payload := `{` + tt.members + `"iss":"` + testIssuer + `","iat":1792065600,"exp":1792069200}`
+			if _, err := v.Verify(t.Context(), s.signPayload(t, []byte(payload), nil)); err != nil {
+				t.Errorf("Verify() error = %v, want nil", err)
+			}
+		})
+	}
+
+	refused := []struct {
+		name    string
+		source  keys.Source
+		members string
+	}{
+		{"realm_access is a string", idp, `"realm_access":"admin",`},
+		{"realm_access is a number", idp, `"realm_access":1,`},
+		{"realm_access is a boolean", idp, `"realm_access":true,`},
+		{"realm_access is an array", idp, `"realm_access":["admin"],`},
+		{"roles is a string", idp, `"realm_access":{"roles":"admin"},`},
+		{"roles is a number", idp, `"realm_access":{"roles":1},`},
+		{"roles is a boolean", idp, `"realm_access":{"roles":true},`},
+		{"roles is an object", idp, `"realm_access":{"roles":{"admin":true}},`},
+		{"roles holds null", idp, `"realm_access":{"roles":[null]},`},
+		{"roles holds null after a string", idp, `"realm_access":{"roles":["admin",null]},`},
+		{"roles holds an array", idp, `"realm_access":{"roles":[["ROLE_M2M"]]},`},
+		{"roles holds an object", idp, `"realm_access":{"roles":["admin",{"role":"x"}]},`},
+		{"Kubernetes token with string roles", kubernetes, `"aud":"netcracker","sub":"` + serviceAccountSub + `","realm_access":{"roles":"admin"},`},
+		{"Kubernetes token with null element", kubernetes, `"aud":"netcracker","sub":"` + serviceAccountSub + `","realm_access":{"roles":[null]},`},
+	}
+	for _, tt := range refused {
+		t.Run("refuses/"+tt.name, func(t *testing.T) {
+			s := newSignerFrom(t, "k1", tt.source)
+			v := newAdmittingVerifier(newFakeKeys(s))
+			payload := `{` + tt.members + `"iss":"` + testIssuer + `","iat":1792065600,"exp":1792069200}`
+			raw := s.signPayload(t, []byte(payload), nil)
+			for _, call := range []string{"first", "second"} {
+				if _, err := v.Verify(t.Context(), raw); codeOf(err) != CodeRolesInvalid {
+					t.Errorf("Verify(), %s call: error = %v, want code %s", call, err, CodeRolesInvalid)
+				}
+			}
+		})
+	}
+
+	t.Run("signature is checked before realm_access.roles", func(t *testing.T) {
+		s := newSignerFrom(t, "k1", idp)
+		attacker := newSignerFrom(t, "k1", idp)
+		v := newAdmittingVerifier(newFakeKeys(s))
+		payload := `{"realm_access":{"roles":"admin"},"iss":"` + testIssuer + `","iat":1792065600,"exp":1792069200}`
+		if _, err := v.Verify(t.Context(), attacker.signPayload(t, []byte(payload), nil)); codeOf(err) != CodeSignatureInvalid {
+			t.Errorf("Verify() error = %v, want code %s", err, CodeSignatureInvalid)
+		}
+	})
+
+	t.Run("sub is checked before realm_access.roles on a Kubernetes token", func(t *testing.T) {
+		s := newSignerFrom(t, "k1", kubernetes)
+		v := newAdmittingVerifier(newFakeKeys(s))
+		payload := `{"aud":"netcracker","sub":"user-1","realm_access":{"roles":"admin"},"iss":"` + testIssuer + `","iat":1792065600,"exp":1792069200}`
+		if _, err := v.Verify(t.Context(), s.signPayload(t, []byte(payload), nil)); codeOf(err) != CodeSubjectInvalid {
+			t.Errorf("Verify() error = %v, want code %s", err, CodeSubjectInvalid)
+		}
+	})
+}
+
 // Every token holds the claim kubernetes.io. The verifier has no Admit, so a
 // token of the provider kubernetes whose sub passes is refused by the
 // namespace check.
@@ -1530,6 +1619,8 @@ func TestError_NamesTheProviderOnceTheSignatureVerifies(t *testing.T) {
 		{"nbf in the future", s.sign(t, valid(map[string]any{"nbf": start.Add(time.Minute).Unix()})), CodeNotYetValid, "kubernetes", ""},
 		{"iat in the future", s.sign(t, valid(map[string]any{"iat": start.Add(time.Minute).Unix()})), CodeIATInvalid, "kubernetes", ""},
 		{"sub", s.sign(t, valid(map[string]any{"sub": "user-1"})), CodeSubjectInvalid, "kubernetes", ""},
+		{"roles, kubernetes", s.sign(t, valid(map[string]any{"realm_access": map[string]any{"roles": "admin"}})), CodeRolesInvalid, "kubernetes", ""},
+		{"roles, key of a realm", realm.sign(t, claimsAt(start, map[string]any{"realm_access": map[string]any{"roles": "admin"}})), CodeRolesInvalid, "identity-provider", "r"},
 		{"no namespace check", s.sign(t, valid(nil)), CodeNamespaceNotAllowed, "kubernetes", ""},
 		{"exp in the past, key of a realm", realm.sign(t, claimsAt(start, map[string]any{"iat": start.Add(-2 * time.Hour).Unix(), "exp": start.Add(-time.Hour).Unix()})), CodeExpired, "identity-provider", "r"},
 	}
