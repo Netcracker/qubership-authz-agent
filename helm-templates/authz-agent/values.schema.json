@@ -799,6 +799,14 @@
       "envSpecific": true
     }
   },
+  "propertyNames": {
+    "not": {
+      "enum": [
+        "AUTHZ_HTTP_ADDR",
+        "AUTHZ_PUBLIC_ADDR"
+      ]
+    }
+  },
   "required": [
     "CPU_REQUEST",
     "CPU_LIMIT",
