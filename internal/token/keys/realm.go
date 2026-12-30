@@ -151,7 +151,14 @@ func (s *Set) dropFailedRealms(now time.Time) {
 	}
 	next := noDrop
 	for key, src := range s.realms {
-		if src.required || src.loaded.Load() {
+		if src.required {
+			continue
+		}
+		// Read loaded after onDemand.idle: onDemand.run sets loaded before
+		// clearing running under onDemand.mu, so a load that ended with keys
+		// before idle observed running == nil is visible here (ADR-0091 R36).
+		idle, due := src.onDemand.idle(now)
+		if src.loaded.Load() {
 			continue
 		}
 		if src.refreshing > 0 {
@@ -160,7 +167,6 @@ func (s *Set) dropFailedRealms(now time.Time) {
 			}
 			continue
 		}
-		idle, due := src.onDemand.idle(now)
 		if idle {
 			delete(s.realms, key)
 			continue
