@@ -53,9 +53,9 @@ func (s *Set) knownRealmOrStart(ctx context.Context, t *trusted, name, kid strin
 	return nil, src, src.onDemand.startOrJoin(ctx), false
 }
 
-// lookupRealmOrStart checks the realm name of the realms provider t for kid,
-// using [Set.knownRealmOrStart] under RLock for held realms and delegating to
-// [Set.realmSource] when the realm is not yet held.
+// lookupRealmOrStart returns the loaded keys of the realm name of the realms
+// provider t for kid when already present, or else the realm's source and its
+// [onDemandPlan] to await, adding the realm when it is not yet held.
 func (s *Set) lookupRealmOrStart(ctx context.Context, t *trusted, name, kid string) ([]Key, *source, onDemandPlan, bool, error) {
 	keys, src, plan, hit := s.knownRealmOrStart(ctx, t, name, kid)
 	if src != nil {
@@ -68,7 +68,7 @@ func (s *Set) lookupRealmOrStart(ctx context.Context, t *trusted, name, kid stri
 // together with its [onDemandPlan], adding it and starting its first load when
 // no token named that realm before. When another goroutine added the realm
 // before realmsMu was acquired and kid is already loaded, it returns the cached
-// keys with hit=true without starting or joining a load. It returns an
+// keys and true without starting or joining a load. It returns an
 // [*UnavailableError] when the limit of [maxLoadsPerMinute] on-demand loads of
 // t refuses another, and when the Set already holds [Options.maxRealms] realms.
 // A realm that is not required and never loaded a usable key stays for a minute

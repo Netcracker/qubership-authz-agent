@@ -1251,28 +1251,48 @@ func (c *blockingDeadlineContext) Deadline() (time.Time, bool) {
 // refuses it or a caller blocks while deriving its wait context) keeps no
 // realm in the Set across dropFailedRealms (ADR-0091 R35).
 func TestLookupOrReload_ALookupThatStartsNoLoadKeepsNoRealm(t *testing.T) {
+	newExhaustedGhostSet := func(t *testing.T, log Logger) *Set {
+		t.Helper()
+		kc := newKeycloakTransport(t)
+		required := make([]string, 10)
+		for i := range required {
+			required[i] = fmt.Sprintf("tenant-%d", i)
+			kc.publishRealm(required[i], ecJWK(t, "k1", nil))
+		}
+		kc.publishRealm("new-tenant", ecJWK(t, "k1", nil))
+		opts := testOptions()
+		if log != nil {
+			opts.Log = log
+		}
+		opts.maxRealms = 11
+		set := bubbleSetOf(t, Config{Providers: []Provider{keycloakProvider(required...)}}, opts, kc)
+		if err := set.Refresh(t.Context()); err != nil {
+			t.Fatalf("Refresh() error = %v", err)
+		}
+		_, _ = lookupRealm(t, set, "ghost")
+		time.Sleep(61 * time.Second)
+		for _, realm := range required {
+			_, _ = set.LookupOrReload(t.Context(), Query{Issuer: iss(realm), KID: "rotated"})
+		}
+		return set
+	}
+
+	assertGhostDroppedAndNewTenantLoads := func(t *testing.T, set *Set) {
+		t.Helper()
+		_ = set.Refresh(t.Context())
+		if held := len(set.realmSources()); held != 10 {
+			t.Errorf("after Refresh the Set holds %d realms, want 10: ghost started no load for 61 s", held)
+		}
+		time.Sleep(61 * time.Second)
+		if _, err := lookupRealm(t, set, "new-tenant"); err != nil {
+			t.Errorf("LookupOrReload(new-tenant) error = %v, want its key", err)
+		}
+	}
+
 	t.Run("slow refusal warning", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
-			kc := newKeycloakTransport(t)
-			required := make([]string, 10)
-			for i := range required {
-				required[i] = fmt.Sprintf("tenant-%d", i)
-				kc.publishRealm(required[i], ecJWK(t, "k1", nil))
-			}
-			kc.publishRealm("new-tenant", ecJWK(t, "k1", nil))
 			log := &hookedLog{onWarn: func(string) {}}
-			opts := testOptions()
-			opts.Log = log
-			opts.maxRealms = 11
-			set := bubbleSetOf(t, Config{Providers: []Provider{keycloakProvider(required...)}}, opts, kc)
-			if err := set.Refresh(t.Context()); err != nil {
-				t.Fatalf("Refresh() error = %v", err)
-			}
-			_, _ = lookupRealm(t, set, "ghost")
-			time.Sleep(61 * time.Second)
-			for _, realm := range required {
-				_, _ = set.LookupOrReload(t.Context(), Query{Issuer: iss(realm), KID: "rotated"})
-			}
+			set := newExhaustedGhostSet(t, log)
 			writing, written := make(chan struct{}), make(chan struct{})
 			releaseWrite := sync.OnceFunc(func() { close(written) })
 			defer releaseWrite()
@@ -1288,14 +1308,7 @@ func TestLookupOrReload_ALookupThatStartsNoLoadKeepsNoRealm(t *testing.T) {
 				_, _ = lookupRealm(t, set, "ghost")
 			}()
 			<-writing
-			_ = set.Refresh(t.Context())
-			if held := len(set.realmSources()); held != 10 {
-				t.Errorf("after Refresh the Set holds %d realms, want 10: ghost started no load for 61 s", held)
-			}
-			time.Sleep(61 * time.Second)
-			if _, err := lookupRealm(t, set, "new-tenant"); err != nil {
-				t.Errorf("LookupOrReload(new-tenant) error = %v, want its key", err)
-			}
+			assertGhostDroppedAndNewTenantLoads(t, set)
 			releaseWrite()
 			<-done
 		})
@@ -1303,24 +1316,7 @@ func TestLookupOrReload_ALookupThatStartsNoLoadKeepsNoRealm(t *testing.T) {
 
 	t.Run("blocking context Deadline", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
-			kc := newKeycloakTransport(t)
-			required := make([]string, 10)
-			for i := range required {
-				required[i] = fmt.Sprintf("tenant-%d", i)
-				kc.publishRealm(required[i], ecJWK(t, "k1", nil))
-			}
-			kc.publishRealm("new-tenant", ecJWK(t, "k1", nil))
-			opts := testOptions()
-			opts.maxRealms = 11
-			set := bubbleSetOf(t, Config{Providers: []Provider{keycloakProvider(required...)}}, opts, kc)
-			if err := set.Refresh(t.Context()); err != nil {
-				t.Fatalf("Refresh() error = %v", err)
-			}
-			_, _ = lookupRealm(t, set, "ghost")
-			time.Sleep(61 * time.Second)
-			for _, realm := range required {
-				_, _ = set.LookupOrReload(t.Context(), Query{Issuer: iss(realm), KID: "rotated"})
-			}
+			set := newExhaustedGhostSet(t, nil)
 			entered, release := make(chan struct{}), make(chan struct{})
 			releaseDeadline := sync.OnceFunc(func() { close(release) })
 			defer releaseDeadline()
@@ -1331,14 +1327,7 @@ func TestLookupOrReload_ALookupThatStartsNoLoadKeepsNoRealm(t *testing.T) {
 				_, _ = set.LookupOrReload(bctx, Query{Issuer: iss("ghost"), KID: "k1"})
 			}()
 			<-entered
-			_ = set.Refresh(t.Context())
-			if held := len(set.realmSources()); held != 10 {
-				t.Errorf("after Refresh the Set holds %d realms, want 10: ghost started no load for 61 s", held)
-			}
-			time.Sleep(61 * time.Second)
-			if _, err := lookupRealm(t, set, "new-tenant"); err != nil {
-				t.Errorf("LookupOrReload(new-tenant) error = %v, want its key", err)
-			}
+			assertGhostDroppedAndNewTenantLoads(t, set)
 			releaseDeadline()
 			<-done
 		})
@@ -1559,7 +1548,7 @@ func TestLookupOrReload_KeepsAnIdleRealmOnlyWhileALoadRuns(t *testing.T) {
 				t.Fatalf("realmSource(raced, k1) error = %v", err)
 			}
 			if !hit || src != existing || plan.running != nil || len(keys) != 1 || keys[0].ID != "k1" {
-				t.Fatalf("realmSource(raced, k1) = (keys=%v, src=%p, running=%v, hit=%v), want ([k1], %p, nil, true)", keys, src, plan.running != nil, hit, existing)
+				t.Fatalf("realmSource(raced, k1) = (keys=%v, src=%p, running=%v, hit=%v), want ([k1], %p, false, true)", keys, src, plan.running != nil, hit, existing)
 			}
 			if loads := kc.loadsOf("raced"); loads != 1 {
 				t.Fatalf("loads of raced after cached hit = %d, want 1", loads)

@@ -52,8 +52,8 @@ type onDemand struct {
 	from *loadResult
 }
 
-// onDemandPlan is the outcome of [onDemand.startOrJoin] or [onDemand.begin],
-// passed to [onDemand.await] once any outer lock is released.
+// onDemandPlan holds the follow-up work of an on-demand lookup: a running load
+// to wait for, a load-limit refusal to log, or zero when no load is due.
 type onDemandPlan struct {
 	running   <-chan struct{}
 	from      *loadResult
