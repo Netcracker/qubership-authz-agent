@@ -352,24 +352,72 @@ func childEnvironment() []string {
 	return kept
 }
 
+// Each level case runs in a child process whose LOG_LEVEL matches the level
+// under test, so the asynchronous reset of configloader.Init writes the same
+// level instead of racing with SetLevel. Calling logStop twice catches a level
+// change even if the single init event arrives between the first call and its
+// check.
 func TestLogStop_LeavesTheLoggerLevelUnchanged(t *testing.T) {
-	saved := logger.GetLevel()
-	t.Cleanup(func() { logger.SetLevel(saved) })
-	for _, tt := range []struct {
-		name  string
-		level logging.Lvl
-	}{
-		{"fatal stays fatal", logging.LvlCrit},
-		{"error stays error", logging.LvlError},
-		{"debug stays debug", logging.LvlDebug},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			logger.SetLevel(tt.level)
+	levels := map[string]logging.Lvl{
+		"fatal": logging.LvlCrit,
+		"error": logging.LvlError,
+		"debug": logging.LvlDebug,
+	}
+	if levelName := os.Getenv("TEST_LOG_STOP_LEVEL"); levelName != "" {
+		want, ok := levels[levelName]
+		if !ok {
+			t.Fatalf("unknown TEST_LOG_STOP_LEVEL %q", levelName)
+		}
+		for call := 1; call <= 2; call++ {
 			logStop("logStop test line")
-			if got := logger.GetLevel(); got != tt.level {
-				t.Errorf("logger level after logStop() at %v = %v, want %v", tt.level, got, tt.level)
+			if got := logger.GetLevel(); got != want {
+				t.Errorf("logger level after logStop() call %d at LOG_LEVEL=%s = %v, want %v",
+					call, levelName, got, want)
+			}
+		}
+		return
+	}
+	for _, levelName := range []string{"fatal", "error", "debug"} {
+		t.Run(levelName+" stays "+levelName, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			child := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestLogStop_LeavesTheLoggerLevelUnchanged$")
+			child.Env = append(childEnvironment(), "TEST_LOG_STOP_LEVEL="+levelName, "LOG_LEVEL="+levelName)
+			var stdout, stderr bytes.Buffer
+			child.Stdout = &stdout
+			child.Stderr = &stderr
+			if err := child.Run(); err != nil {
+				t.Fatalf("level probe child at LOG_LEVEL=%s failed: %v\nstdout:\n%s\nstderr:\n%s",
+					levelName, err, stdout.String(), stderr.String())
 			}
 		})
+	}
+}
+
+func TestLogStop_WritesTheLineOfTheLogger(t *testing.T) {
+	if os.Getenv("TEST_LOG_STOP_FORMAT") == "1" {
+		logStop("format %s", "probe")
+		logger.Errorf("format %s", "probe")
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	child := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestLogStop_WritesTheLineOfTheLogger$")
+	child.Env = append(childEnvironment(), "TEST_LOG_STOP_FORMAT=1", "LOG_LEVEL=error")
+	var stdout, stderr bytes.Buffer
+	child.Stdout = &stdout
+	child.Stderr = &stderr
+	if err := child.Run(); err != nil {
+		t.Fatalf("format probe child failed: %v\nstdout:\n%s\nstderr:\n%s", err, stdout.String(), stderr.String())
+	}
+	var lines []string
+	for line := range strings.SplitSeq(stdout.String(), "\n") {
+		if _, rest, ok := strings.Cut(line, "] "); ok && strings.HasSuffix(line, "format probe") {
+			lines = append(lines, rest)
+		}
+	}
+	if len(lines) != 2 || lines[0] != lines[1] {
+		t.Errorf("lines of logStop and logger.Errorf without the time = %q, want two equal lines", lines)
 	}
 }
 
