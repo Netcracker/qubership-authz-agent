@@ -33,12 +33,12 @@ func rsql(text string) Predicates {
 	return Predicates{Text: map[Dialect]PredicateTemplate{DialectRSQL: NewPredicateTemplate(text)}}
 }
 
-// emptyListWarnings returns the nodes that EmptyListWarnings names in the tree
+// emptyListWarnings returns the DENY rules that EmptyListWarnings names in the tree
 // of sets, read as loadWarnings reads it.
 func emptyListWarnings(t *testing.T, absent Algorithm, sets ...*PolicySet) []string {
 	t.Helper()
 	var got []string
-	for _, w := range loadWarnings(t, absent, sets...) {
+	for _, w := range ofKind(loadWarnings(t, absent, sets...), WarnEmptiesList) {
 		got = append(got, w.Where.String())
 	}
 	return got
@@ -53,7 +53,7 @@ func loadWarnings(t *testing.T, absent Algorithm, sets ...*PolicySet) []Warning 
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := tree.EmptyListWarnings(func(a Algorithm) Algorithm {
+	return tree.EmptyListWarnings(func(a Algorithm) Algorithm {
 		if a == AlgorithmAbsent {
 			return absent
 		}
@@ -64,12 +64,11 @@ func loadWarnings(t *testing.T, absent Algorithm, sets ...*PolicySet) []Warning 
 		}
 		return e
 	}, func(pip string) bool { return pip == "subject.sends" })
-	for _, w := range got {
-		if w.Kind != WarnEmptiesList {
-			t.Errorf("warning %v has the kind %s, want %s", w, w.Kind, WarnEmptiesList)
-		}
-	}
-	return got
+}
+
+// ofKind returns the warnings of kind in ws.
+func ofKind(ws []Warning, kind WarningKind) []Warning {
+	return slices.DeleteFunc(ws, func(w Warning) bool { return w.Kind != kind })
 }
 
 // Each rule stands in a DENY_OVERRIDES policy beside a rule that allows every
@@ -286,24 +285,27 @@ func TestEmptyListWarningsNamesNothingPastTheDepthLimit(t *testing.T) {
 	}
 }
 
-// In each tree the DENY rule r of policy p has an rsqlPredicate alone.
-func TestEmptyListWarningsNamesADenyRuleThatLacksADialectOfAnAllowRule(t *testing.T) {
-	t.Parallel()
-	in := func(dialects ...Dialect) Predicates {
-		p := Predicates{Text: map[Dialect]PredicateTemplate{}}
-		for _, d := range dialects {
-			if d == DialectCustom {
-				p.Custom = &CustomPredicate{Predicate: "p"}
-				continue
-			}
-			p.Text[d] = NewPredicateTemplate("a")
+// in returns a predicate in each of dialects.
+func in(dialects ...Dialect) Predicates {
+	p := Predicates{Text: map[Dialect]PredicateTemplate{}}
+	for _, d := range dialects {
+		if d == DialectCustom {
+			p.Custom = &CustomPredicate{Predicate: "p"}
+			continue
 		}
-		return p
+		p.Text[d] = NewPredicateTemplate("a")
 	}
+	return p
+}
+
+// In each tree the DENY rule r of policy p has an rsqlPredicate alone.
+func TestEmptyListWarningsNamesADenyRuleThatLacksADialectOfAnotherRule(t *testing.T) {
+	t.Parallel()
 	deny := &Rule{ID: "r", Effect: EffectDeny, Predicates: in(DialectRSQL)}
 	allow := func(dialects ...Dialect) *Rule {
 		return &Rule{ID: "a", Effect: EffectAllow, Predicates: in(dialects...)}
 	}
+	denySQL := &Rule{ID: "d", Effect: EffectDeny, Predicates: in(DialectRSQL, DialectSQL)}
 	policy := func(id string, a Algorithm, rules ...*Rule) *Policy {
 		return &Policy{ID: id, Algorithm: a, Rules: rules}
 	}
@@ -345,7 +347,7 @@ func TestEmptyListWarningsNamesADenyRuleThatLacksADialectOfAnAllowRule(t *testin
 		{"an ALLOW rule whose condition reads the resource", alone(policy("p", do, &allowWhere, deny)), inSet, sqlOfPolicy},
 		{"an ALLOW rule whose target reads the resource", alone(policy("p", do, &allowOverResource, deny)), "", ""},
 		{"an ALLOW rule after one whose target reads the resource",
-			alone(policy("p", do, deny, &allowOverResource, allow(DialectSQL))), inSet, sqlOfPolicy + " #2"},
+			alone(policy("p", do, deny, &allowOverResource, allow(DialectSQL))), inSet, sqlOfPolicy + " #1"},
 		{"two ALLOW rules of one ID", alone(policy("p", do, allow(DialectRSQL), allow(DialectSQL), deny)), inSet, sqlOfPolicy + " #1"},
 		{"an ALLOW rule with each dialect", alone(policy("p", do, allow(append(Dialects(), DialectCustom)...), deny)), inSet,
 			`sqlPredicate, mongodbPredicate, predicate, customPredicate of set "s" > policy "p" > rule "a"`},
@@ -357,7 +359,17 @@ func TestEmptyListWarningsNamesADenyRuleThatLacksADialectOfAnAllowRule(t *testin
 		{"an ALLOW rule of another policy", beside(policy("p", do, deny)), inSet, sqlOfQ},
 		{"ALLOW rules of the same PERMIT_OVERRIDES policy and of two others",
 			set("s", do, []*Policy{policy("p", po, allow(DialectSQL), deny), policy("q", dup, allow(DialectSQL)),
-				policy("z", dup, allow(DialectSQL))}), inSet, sqlOfQ},
+				policy("z", dup, allow(DialectSQL))}), inSet, sqlOfPolicy},
+		{"an ALLOW rule of the same PERMIT_OVERRIDES policy beside a policy without rows",
+			set("s", do, []*Policy{policy("p", po, allow(DialectSQL), deny), policy("q", dup, denySQL)}), "", ""},
+		{"a DENY rule beside an ALLOW rule without a predicate",
+			alone(policy("p", do, &Rule{ID: "a", Effect: EffectAllow}, deny, denySQL)), inSet,
+			`sqlPredicate of set "s" > policy "p" > rule "d"`},
+		{"a DENY rule in a PERMIT_UNLESS_DENY policy without an ALLOW rule", alone(policy("p", pud, deny, denySQL)), inSet,
+			`sqlPredicate of set "s" > policy "p" > rule "d"`},
+		{"a rule of an outer set, where the policy subtracts too",
+			set("s", do, []*Policy{policy("p", do, allow(DialectRSQL), deny), policy("q", dup, allow(DialectRSQL), denySQL)}), inSet,
+			`sqlPredicate of set "s" > policy "q" > rule "d"`},
 		{"an ALLOW rule of another policy, and a policy target over the resource", beside(overResource), "", ""},
 		{"an ALLOW rule of another policy, and a DENY_UNLESS_PERMIT policy", beside(policy("p", dup, allow(DialectRSQL), deny)), "", ""},
 		{"a DENY_UNLESS_PERMIT set over DENY_OVERRIDES without an ALLOW rule", under(policy("p", do, deny)), "", ""},
@@ -378,7 +390,7 @@ func TestEmptyListWarningsNamesADenyRuleThatLacksADialectOfAnAllowRule(t *testin
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			var rule, lacks string
-			got := loadWarnings(t, AlgorithmAbsent, tc.set)
+			got := ofKind(loadWarnings(t, AlgorithmAbsent, tc.set), WarnEmptiesList)
 			for _, w := range got {
 				rule, lacks = w.Where.String(), w.Lacks.String()+" of "+w.Rival.String()
 			}
@@ -386,5 +398,129 @@ func TestEmptyListWarningsNamesADenyRuleThatLacksADialectOfAnAllowRule(t *testin
 				t.Errorf("EmptyListWarnings = %v, want the rule %q without %q", got, tc.rule, tc.lacks)
 			}
 		})
+	}
+}
+
+// In each tree the ALLOW rule r of policy p has an rsqlPredicate alone.
+func TestEmptyListWarningsNamesAnAllowRuleThatLacksADialectOfADenyRule(t *testing.T) {
+	t.Parallel()
+	const (
+		do, po, dup, pud = AlgorithmDenyOverrides, AlgorithmPermitOverrides, AlgorithmDenyUnlessPermit, AlgorithmPermitUnlessDeny
+	)
+	overResource, overName := resourceAt(PlaceRuleTarget), nameAt(PlaceRuleTarget)
+	constant := func(place Place, v bool) *Condition { return one(place, Const{Value: v}) }
+	r := &Rule{ID: "r", Effect: EffectAllow, Predicates: in(DialectRSQL)}
+	rule := func(id string, e Effect, target, condition *Condition, dialects ...Dialect) *Rule {
+		return &Rule{ID: id, Effect: e, Target: target, Condition: condition, Predicates: in(dialects...)}
+	}
+	deny := rule("d", EffectDeny, nil, nil, DialectSQL)
+	every := rule("e", EffectAllow, nil, nil)
+	policyOver := func(target *Condition, id string, a Algorithm, rules ...*Rule) *Policy {
+		return &Policy{ID: id, Algorithm: a, Target: target, Rules: rules}
+	}
+	policy := func(id string, a Algorithm, rules ...*Rule) *Policy { return policyOver(nil, id, a, rules...) }
+	set := func(id string, a Algorithm, policies []*Policy, sets ...*PolicySet) *PolicySet {
+		return &PolicySet{ID: id, Algorithm: a, Policies: policies, Sets: sets}
+	}
+	policies := func(ps ...*Policy) *PolicySet { return set("s", po, ps) }
+	inPasses := func(a Algorithm) *PolicySet {
+		s := policies(policy("p", do, r, deny))
+		s.Iterate = &Iterate{Var: "v", Algorithm: a}
+		return s
+	}
+	const (
+		sqlOfP = `sqlPredicate, which the DENY rule set "s" > policy "p" > rule "d" has`
+		sqlOfQ = `sqlPredicate, which the DENY rule set "s" > policy "q" > rule "d" has`
+	)
+	for _, tc := range []struct {
+		name  string
+		set   *PolicySet
+		lacks string
+	}{
+		{"a DENY rule of the same policy", policies(policy("p", do, r, deny)), sqlOfP},
+		{"a DENY rule without effect under DENY_UNLESS_PERMIT", policies(policy("p", dup, r, deny)), sqlOfP},
+		{"a DENY rule in the dialect of the ALLOW rule",
+			policies(policy("p", do, r, rule("d", EffectDeny, nil, nil, DialectRSQL))), ""},
+		{"a PERMIT_UNLESS_DENY policy", policies(policy("p", pud, r, deny)), ""},
+		{"a PERMIT_UNLESS_DENY set over the policy of both", set("s", pud, []*Policy{policy("p", do, r, deny)}), ""},
+		{"a DENY rule of another policy", policies(policy("p", do, r), policy("q", do, deny)), sqlOfQ},
+		{"DENY rules of the same policy and of one before it",
+			policies(policy("q", do, deny), policy("p", do, r, deny)), sqlOfP},
+		{"two DENY rules with three dialects", policies(policy("p", do, r,
+			rule("d", EffectDeny, nil, nil, DialectSQL, DialectCustom), rule("d2", EffectDeny, nil, nil, DialectSQL, DialectMongoDB))),
+			`sqlPredicate, customPredicate, which the DENY rule set "s" > policy "p" > rule "d" has, ` +
+				`and mongodbPredicate, which the DENY rule set "s" > policy "p" > rule "d2" has`},
+		{"a DENY rule whose target reads the resource",
+			policies(policy("p", do, r, rule("d", EffectDeny, overResource, nil, DialectSQL))), sqlOfP},
+		{"a DENY rule of a policy whose target reads the resource",
+			policies(policy("p", do, r), policyOver(resourceAt(PlacePolicyTarget), "q", do, deny)), ""},
+		{"an ALLOW rule whose condition reads the resource",
+			policies(policy("p", do, rule("r", EffectAllow, nil, resourceAt(PlaceRuleCondition), DialectRSQL), deny)), sqlOfP},
+		{"an ALLOW rule whose target reads the resource",
+			policies(policy("p", do, rule("r", EffectAllow, overResource, nil, DialectRSQL), deny)), ""},
+		{"an ALLOW rule of a policy whose target reads the resource",
+			policies(policyOver(resourceAt(PlacePolicyTarget), "p", do, r), policy("q", do, deny)), ""},
+		{"an ALLOW rule with the dialect beside it",
+			policies(policy("p", do, r, deny, rule("a", EffectAllow, overName, nil, DialectSQL, DialectRSQL))), ""},
+		{"an ALLOW rule with the dialect whose target reads the resource",
+			policies(policy("p", do, r, deny, rule("a", EffectAllow, overResource, nil, DialectSQL))), sqlOfP},
+		{"an ALLOW rule with the dialect outside the policy of both",
+			policies(policy("p", do, r, deny), policy("a", do, rule("a", EffectAllow, nil, nil, DialectSQL, DialectRSQL))), sqlOfP},
+		{"an ALLOW rule without a predicate beside it", policies(policy("p", do, r, deny, every)), ""},
+		{"an ALLOW rule without a predicate whose condition is true",
+			policies(policy("p", do, r, deny, rule("e", EffectAllow, constant(PlaceRuleTarget, true), constant(PlaceRuleCondition, true)))), ""},
+		{"an ALLOW rule without a predicate whose condition is false",
+			policies(policy("p", do, r, deny, rule("e", EffectAllow, nil, constant(PlaceRuleCondition, false)))), sqlOfP},
+		{"an ALLOW rule without a predicate whose condition reads the subject",
+			policies(policy("p", do, r, deny, rule("e", EffectAllow, nil, nameAt(PlaceRuleCondition)))), sqlOfP},
+		{"an ALLOW rule without a predicate whose target reads the subject",
+			policies(policy("p", do, r, deny, rule("e", EffectAllow, overName, nil))), sqlOfP},
+		{"an ALLOW rule without a predicate in the same policy with a target over the subject",
+			policies(policyOver(nameAt(PlacePolicyTarget), "p", do, r, deny, every)), ""},
+		{"an ALLOW rule without a predicate in another policy",
+			policies(policy("p", do, r), policy("q", do, deny), policy("e", do, every)), ""},
+		{"an ALLOW rule without a predicate in another policy with a target over the subject",
+			policies(policy("p", do, r), policy("q", do, deny), policyOver(nameAt(PlacePolicyTarget), "e", do, every)), sqlOfQ},
+		{"an ALLOW rule without a predicate in the policy alone, and a DENY rule of another policy",
+			policies(policyOver(nameAt(PlacePolicyTarget), "p", do, r, every), policy("q", do, deny)), ""},
+		{"an ALLOW rule without a predicate outside the policy of both",
+			policies(policy("p", do, r, deny), policy("e", do, every)), sqlOfP},
+		{"a PERMIT_UNLESS_DENY policy beside the policy of the rule",
+			policies(policy("p", do, r), policy("q", do, deny), policy("u", pud)), ""},
+		{"a PERMIT_UNLESS_DENY policy in a nested set beside the policy of the rule",
+			set("s", po, []*Policy{policy("p", do, r), policy("q", do, deny)}, set("n", po, []*Policy{policy("u", pud)})), ""},
+		{"a PERMIT_UNLESS_DENY policy whose target reads the resource",
+			policies(policy("p", do, r), policy("q", do, deny), policyOver(resourceAt(PlacePolicyTarget), "u", pud)), sqlOfQ},
+		{"an iterate with DENY_OVERRIDES", inPasses(do), sqlOfP},
+		{"an iterate with PERMIT_UNLESS_DENY", inPasses(pud), ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var named, lacks []string
+			all := loadWarnings(t, AlgorithmAbsent, tc.set)
+			for _, w := range ofKind(slices.Clone(all), WarnLacksDialect) {
+				named, lacks = append(named, w.Where.String()), append(lacks, w.Lacks.String())
+			}
+			var wantNamed, wantLacks []string
+			if tc.lacks != "" {
+				wantNamed, wantLacks = []string{`set "s" > policy "p" > rule "r"`}, []string{tc.lacks}
+			}
+			if !slices.Equal(named, wantNamed) || !slices.Equal(lacks, wantLacks) {
+				t.Errorf("EmptyListWarnings = %v, want the ALLOW rules %q to lack %q", all, wantNamed, wantLacks)
+			}
+		})
+	}
+}
+
+func TestEmptyListWarningsReadsNoDialectOfAnotherTopLevelSet(t *testing.T) {
+	t.Parallel()
+	top := func(id string, r *Rule) *PolicySet {
+		return &PolicySet{ID: id, Algorithm: AlgorithmDenyOverrides,
+			Policies: []*Policy{{ID: "p", Algorithm: AlgorithmDenyOverrides, Rules: []*Rule{r}}}}
+	}
+	got := loadWarnings(t, AlgorithmAbsent, top("s1", &Rule{ID: "a", Effect: EffectAllow, Predicates: in(DialectRSQL)}),
+		top("s2", &Rule{ID: "d", Effect: EffectDeny, Predicates: in(DialectSQL)}))
+	if len(got) != 0 {
+		t.Errorf("EmptyListWarnings = %v, want none", got)
 	}
 }

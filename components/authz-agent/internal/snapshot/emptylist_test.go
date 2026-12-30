@@ -26,8 +26,15 @@ import (
 
 // lacksRSQL ends the warning of a DENY rule without an rsqlPredicate beside
 // the ALLOW rule of listSet.
-const lacksRSQL = `: the DENY rule lacks rsqlPredicate, and the ALLOW rule set "s" > policy "p" > rule "allow" ` +
-	`has such a predicate, so check/filter can answer DENY because of the DENY rule, whatever dialect the client reads`
+const lacksRSQL = `: the DENY rule lacks rsqlPredicate, and the rule set "s" > policy "p" > rule "allow" ` +
+	`has such a predicate, so the list of a client that reads one of these dialects can lack rows because of the DENY rule, ` +
+	`and check/filter can answer DENY to the clients of every dialect if nothing else leaves rows in such a dialect`
+
+// lacksSQL is the warning of the ALLOW rule of listSet beside a DENY rule with
+// an sqlPredicate.
+const lacksSQL = `policies: tenant a: set "s" > policy "p" > rule "allow": the ALLOW rule lacks sqlPredicate, ` +
+	`which the DENY rule set "s" > policy "q" > rule "deny" has, ` +
+	`so check/filter can answer DENY to the clients of every dialect because of the ALLOW rule`
 
 // emptiesList ends the warning of a DENY rule without a predicate.
 const emptiesList = `: the DENY rule depends on the resource and has no predicate, ` +
@@ -73,7 +80,7 @@ func listSet(algorithm, rule string) string {
 		algorithm, rule)
 }
 
-func TestALoadWarnsOfADenyRuleThatEmptiesTheList(t *testing.T) {
+func TestALoadWarnsOfARuleThatEmptiesTheList(t *testing.T) {
 	t.Parallel()
 	const warning = `policies: tenant a: set "s" > policy "q" > rule "deny"` + emptiesList
 	const denies = `{"ruleId": "deny", "effect": "DENY", "tenantId": "a", `
@@ -95,7 +102,11 @@ func TestALoadWarnsOfADenyRuleThatEmptiesTheList(t *testing.T) {
 			denies + `"condition": "subject.name != null"}`, "DENY", []string{warning}},
 		{"a predicate in a dialect that the list does not use", "DENY_OVERRIDES",
 			denies + `"condition": "resource.a == 'x'", "sqlPredicate": "a = 'x'"}`, "DENY",
-			[]string{`policies: tenant a: set "s" > policy "q" > rule "deny"` + lacksRSQL}},
+			[]string{lacksSQL, `policies: tenant a: set "s" > policy "q" > rule "deny"` + lacksRSQL}},
+		{"a predicate in the dialect of the list and in another one", "DENY_OVERRIDES",
+			denies + `"condition": "resource.a == 'x'", "rsqlPredicate": "a==x", "sqlPredicate": "a = 'x'"}`, "DENY", []string{lacksSQL}},
+		{"a predicate in another dialect under DENY_UNLESS_PERMIT", "DENY_UNLESS_PERMIT",
+			denies + `"condition": "resource.a == 'x'", "rsqlPredicate": "a==x", "sqlPredicate": "a = 'x'"}`, "DENY", []string{lacksSQL}},
 		{"a predicate", "DENY_OVERRIDES",
 			denies + `"condition": "resource.a == 'x'", "rsqlPredicate": "a==x"}`, "USE_FILTER_CONDITION", nil},
 		{"a predicate beside a target over the resource", "DENY_OVERRIDES",
@@ -158,20 +169,24 @@ func TestALaterLoadDoesNotWarnAgainWhereOnlyTheCauseOfAnEmptyListChanged(t *test
 		return strings.NewReplacer(`"ruleId": "allow"`, `"ruleId": "`+allowID+`"`, `"rsqlPredicate": "c==1"`, allowed).Replace(
 			listSet("DENY_OVERRIDES", `{"ruleId": "deny", "effect": "DENY", "tenantId": "a", "condition": "resource.a == 'x'"`+denied+`}`))
 	}
-	const sql = `, "sqlPredicate": "a = 'x'"`
-	rsql, both := `"rsqlPredicate": "c==1"`, `"rsqlPredicate": "c==1", "customPredicate": {"predicate": "c", "params": {}}`
+	const sql, both = `, "sqlPredicate": "a = 'x'"`, `, "sqlPredicate": "a = 'x'", "rsqlPredicate": "a==x"`
+	const rsql = `"rsqlPredicate": "c==1"`
+	const listed = rsql + `, "sqlPredicate": "c = 1"`
+	const custom = `, "customPredicate": {"predicate": "c", "params": {}}`
 	w := &warnings{}
 	r := New(Config{}, tab(t), w)
 	for _, step := range []struct {
 		name, set string
 		lines     int
 	}{
-		{"the first load", list("allow", rsql, sql), 1},
-		{"another ID of the ALLOW rule", list("list", rsql, sql), 0},
-		{"another dialect of the ALLOW rule", list("list", both, sql), 0},
-		{"a DENY rule without a predicate", list("list", both, ""), 0},
-		{"a DENY rule with each dialect", list("allow", rsql, sql+`, "rsqlPredicate": "a==x"`), 0},
-		{"a DENY rule that lacks a dialect again", list("allow", rsql, sql), 1},
+		{"the first load", list("allow", listed, sql), 1},
+		{"another ID of the ALLOW rule", list("list", listed, sql), 0},
+		{"another dialect of the ALLOW rule", list("list", listed+custom, sql), 0},
+		{"a DENY rule without a predicate", list("list", listed+custom, ""), 0},
+		{"a DENY rule with each dialect", list("allow", listed, both), 0},
+		{"a DENY rule that lacks a dialect again", list("allow", listed, sql), 1},
+		{"an ALLOW rule that lacks a dialect of the DENY rule", list("allow", rsql, both), 1},
+		{"another dialect of the DENY rule", list("allow", rsql, both+custom), 0},
 	} {
 		w.lines = nil
 		load(t, r, ``, step.set)

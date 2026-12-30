@@ -719,13 +719,14 @@ inserted before it.
 
 ### A DENY rule that empties a list
 
-A `DENY` rule can make `check/filter` answer `DENY`, so that the application shows an empty list. The load warns of a
-`DENY` rule in the two cases below. Other filters can be `DENY` without a warning, such as one whose `DENY` predicate has
-an operator that the agent cannot negate; the `debug` line of the decision gives the reason of such an answer.
+A `DENY` rule can make `check/filter` answer `DENY`, so that the application shows an empty list, or can remove rows
+that no rule denies. The load warns of a rule in the three cases below. Other filters can be `DENY` without a warning,
+such as one whose `DENY` predicate has an operator that the agent cannot negate; the `debug` line of the decision gives
+the reason of such an answer.
 
-The rule has no predicate, such as `rsqlPredicate`, and its target or its condition reads an attribute of the resource or
-a [PIP that depends on the resource](#a-pip-that-depends-on-the-resource), or holds `subject allowed` or `subject
-denied`: the agent knows that the rule may deny some rows, and not which.
+The `DENY` rule has no predicate, such as `rsqlPredicate`, and its target or its condition reads an attribute of the
+resource or a [PIP that depends on the resource](#a-pip-that-depends-on-the-resource), or holds `subject allowed` or
+`subject denied`: the agent knows that the rule may deny some rows, and not which.
 
 ```text
 policies: tenant default: set "s" > policy "p" > rule "r": the DENY rule depends on the resource and has no predicate, so check/filter can answer DENY because of the DENY rule, whatever dialect the client reads
@@ -741,17 +742,17 @@ warning but does not keep the rows in three cases:
 - The condition of the rule holds `subject allowed` or `subject denied`, and the decision it asks for depends on the
   resource. Write the comparisons with the resource that decide it into the condition instead.
 
-The rule has a predicate, but not in a dialect in which an `ALLOW` rule has one. The agent then has no condition in that
-dialect that leaves the denied rows out. Where the `ALLOW` rule applies to the request and the filter has no condition
-in one of its dialects, the whole answer is `DENY`, also for a client that reads another dialect. The five dialects are
-`rsqlPredicate`, `sqlPredicate`, `mongodbPredicate`, `predicate`, and `customPredicate`.
+The `DENY` rule has a predicate, but not in a dialect in which another rule has one. The agent then has no condition in
+that dialect that leaves the denied rows out, so the filter in that dialect holds only the rows that another part of the
+policy set allows. Where nothing else allows rows in it, the whole answer is `DENY`, also for a client that reads another
+dialect. The five dialects are `rsqlPredicate`, `sqlPredicate`, `mongodbPredicate`, `predicate`, and `customPredicate`.
 
 ```text
-policies: tenant default: set "s" > policy "p" > rule "r": the DENY rule lacks sqlPredicate, and the ALLOW rule set "s" > policy "p" > rule "a" has such a predicate, so check/filter can answer DENY because of the DENY rule, whatever dialect the client reads
+policies: tenant default: set "s" > policy "p" > rule "r": the DENY rule lacks sqlPredicate, and the rule set "s" > policy "p" > rule "a" has such a predicate, so the list of a client that reads one of these dialects can lack rows because of the DENY rule, and check/filter can answer DENY to the clients of every dialect if nothing else leaves rows in such a dialect
 ```
 
-Give the `DENY` rule a predicate in each dialect that the warning names, or remove that dialect from the `ALLOW` rules
-if no client reads it. The warning names one `ALLOW` rule, and others can have the same dialect. When a filter is `DENY`
+Give the `DENY` rule a predicate in each dialect that the warning names, or remove that dialect from the other rules if
+no client reads it. The warning names one other rule, and more rules can have the same dialect. When a filter is `DENY`
 for this reason, the `debug` line of the decision names the fields of the answer that cannot be written and the `DENY`
 rules that lack a predicate:
 
@@ -762,17 +763,32 @@ decision path=authorize tenant=default result=DENY reason="the filter cannot be 
 The reason names no rule where a predicate in that dialect would not help, such as where the `rsqlPredicate` of the
 `DENY` rule compares with `=like=`, which has no negation.
 
-The whole answer is `DENY` as well where only the `DENY` rule has a predicate in the dialect, such as an `ALLOW` rule
-with `rsqlPredicate` beside a `DENY` rule with `rsqlPredicate` and `sqlPredicate`, also where the combining algorithm
-gives the `DENY` rule no effect. The load does not warn of this case. Give the `ALLOW` rule the missing predicate, or
-remove it from the `DENY` rule if no client reads that dialect.
+An `ALLOW` rule has a predicate, but not in a dialect in which a `DENY` rule has one, such as an `ALLOW` rule with
+`rsqlPredicate` beside a `DENY` rule with `rsqlPredicate` and `sqlPredicate`. Where the `DENY` rule can apply to the
+request and nothing allows rows in that dialect, the whole answer is `DENY`, also where the combining algorithm gives the
+`DENY` rule no effect.
 
-The agent warns where a policy or a set above the rule is `PERMIT_UNLESS_DENY`, which allows every row that nothing
-denies, or is `DENY_OVERRIDES` and holds something else that can allow rows. It evaluates no condition for this, so the
-rule may leave the answer as it is for some subjects, or for all. The warning changes no decision. The internal
-`/health` lists each such rule under the tenant's `warnings`. The load that finds it logs it once, and a later load logs
-it again only where a policy or a rule with no ID is inserted before it. A change of the `ALLOW` rule or of the dialects
-that the warning names does not log it again; `/health` shows the current ones.
+```text
+policies: tenant default: set "s" > policy "p" > rule "a": the ALLOW rule lacks sqlPredicate, which the DENY rule set "s" > policy "p" > rule "r" has, so check/filter can answer DENY to the clients of every dialect because of the ALLOW rule
+```
+
+Give the `ALLOW` rule a predicate in each dialect that the warning names, or remove that dialect from the `DENY` rules if
+no client reads it. The warning names one `DENY` rule for each dialect, and others can have it too.
+
+The load warns of a `DENY` rule where a policy or a set above it is `PERMIT_UNLESS_DENY`, which allows every row that
+nothing denies, or is `DENY_OVERRIDES` and holds something else that can allow rows. It does not warn of an `ALLOW` rule
+below a `PERMIT_UNLESS_DENY` policy or set, nor where the smallest policy or set that holds both rules also holds one of
+these:
+
+- an `ALLOW` rule with a predicate in the missing dialect;
+- an `ALLOW` rule without a predicate that applies wherever the named rule does;
+- a `PERMIT_UNLESS_DENY` policy or set.
+
+The load evaluates no condition for this, so a rule that it names may leave the answer as it is for some subjects, or for
+all, and an answer can be `DENY` without a warning where one of these three gives the subject no rows. The warning changes
+no decision. The internal `/health` lists each such rule under the tenant's `warnings`. The load that finds it logs it
+once, and a later load logs it again only where a policy or a rule with no ID is inserted before it. A change of the other
+rule or of the dialects that the warning names does not log it again; `/health` shows the current ones.
 
 ## Limits
 

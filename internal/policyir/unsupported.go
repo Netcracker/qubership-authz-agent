@@ -153,9 +153,13 @@ const (
 	// WarnNoEffect is a rule with no effect, which counts as NOT_APPLICABLE
 	// and neither permits nor denies.
 	WarnNoEffect WarningKind = "no-effect"
-	// WarnEmptiesList is a DENY rule because of which check/filter can answer
-	// DENY: it has no predicate, or lacks a dialect of an ALLOW rule.
+	// WarnEmptiesList is a DENY rule because of which a list can lack rows or
+	// check/filter can answer DENY: it has no predicate, or lacks a dialect of
+	// another rule.
 	WarnEmptiesList WarningKind = "empties-list"
+	// WarnLacksDialect is an ALLOW rule with a predicate because of which
+	// check/filter can answer DENY: it lacks a dialect of a DENY rule.
+	WarnLacksDialect WarningKind = "lacks-dialect"
 )
 
 // Warning is a part of a [Tree] whose author likely did not mean what the agent
@@ -171,9 +175,10 @@ type Warning struct {
 	// empty for the other kinds.
 	Atom Text
 	// Lacks names the predicate fields that the rule of a WarnEmptiesList
-	// lacks beside its other predicates, and Rival is the path of an ALLOW rule
-	// that has one of them. Both are empty for a rule without a predicate and
-	// for the other kinds.
+	// lacks beside its other predicates, and Rival is the path of a rule that
+	// has one of them; both are empty for a rule without a predicate. For a
+	// WarnLacksDialect, Lacks names each such field with the path of a DENY rule
+	// that has it, and Rival is empty. Both are empty for the other kinds.
 	Lacks, Rival Text
 }
 
@@ -186,12 +191,17 @@ func (w Warning) String() string {
 	case WarnNoEffect:
 		return w.Where.String() + ": names no effect, so the rule counts as NOT_APPLICABLE and neither permits nor denies"
 	case WarnEmptiesList:
-		const answer = "so check/filter can answer DENY because of the DENY rule, whatever dialect the client reads"
 		if w.Lacks == (Text{}) {
-			return w.Where.String() + ": the DENY rule depends on the resource and has no predicate, " + answer
+			return w.Where.String() + ": the DENY rule depends on the resource and has no predicate, " +
+				"so check/filter can answer DENY because of the DENY rule, whatever dialect the client reads"
 		}
-		return fmt.Sprintf("%s: the DENY rule lacks %s, and the ALLOW rule %s has such a predicate, %s",
-			w.Where, w.Lacks, w.Rival, answer)
+		return fmt.Sprintf("%s: the DENY rule lacks %s, and the rule %s has such a predicate, "+
+			"so the list of a client that reads one of these dialects can lack rows because of the DENY rule, "+
+			"and check/filter can answer DENY to the clients of every dialect if nothing else leaves rows in such a dialect",
+			w.Where, w.Lacks, w.Rival)
+	case WarnLacksDialect:
+		return fmt.Sprintf("%s: the ALLOW rule lacks %s, "+
+			"so check/filter can answer DENY to the clients of every dialect because of the ALLOW rule", w.Where, w.Lacks)
 	}
 	return fmt.Sprintf("%s: %s", w.Where, w.Kind)
 }
