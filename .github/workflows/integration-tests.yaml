@@ -149,14 +149,10 @@ jobs:
         with:
           persist-credentials: false
 
-      # Matches the Go 1.27 toolchain that the Dockerfiles and
-      # generic-go-build.yaml build and test with; remove this pin and switch
-      # back to go-version-file: go.mod once #560 fixes the two tests that fail
-      # on the Go version go.mod declares.
       - name: Set up Go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version: '1.27.5'
+          go-version-file: go.mod
 
       - name: Run Go tests with the race detector
         env:
