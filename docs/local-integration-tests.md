@@ -219,6 +219,7 @@ Chart render check and parity replay:
 ```bash
 test/scripts/test-chart-render.sh
 go test -count=1 -tags charttest -run TestChart ./components/authz-agent/
+go test -count=1 -tags charttest -run TestDockerStandParity ./test/standparity/ # needs helm and docker compose
 make parity                    # see test/parity/README.md
 ```
 

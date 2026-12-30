@@ -215,7 +215,8 @@ and every catalog entry must appear in this table. Validation tests enforce bidi
 The minimum CI gate for compatibility-sensitive changes should run:
 
 1. `test/scripts/test-opa.sh`
-2. `test/scripts/test-chart-render.sh` and `go test -count=1 -tags charttest -run TestChart ./components/authz-agent/`
+2. `test/scripts/test-chart-render.sh`, `go test -count=1 -tags charttest -run TestChart ./components/authz-agent/`, and
+   `go test -count=1 -tags charttest -run TestDockerStandParity ./test/standparity/` (needs `helm` and `docker compose`)
 3. `test/scripts/test-image-ca.sh` (the agent image trusts a CA under `/tmp/cert`; needs the image `make e2e-images`
    builds)
 4. `make e2e` (the Testify suite on kind)

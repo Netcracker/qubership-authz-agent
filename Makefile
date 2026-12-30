@@ -12,7 +12,7 @@
 lint: test-stand-files
 	@echo "[lint] Go — root module"
 	golangci-lint run ./...
-	golangci-lint run --build-tags paritytest,charttest ./components/authz-agent/...
+	golangci-lint run --build-tags paritytest,charttest ./components/authz-agent/... ./test/standparity/...
 	@echo "[lint] Go — test/parity/suite"
 	cd test/parity/suite && golangci-lint run ./...
 	@echo "[lint] Go — test/integration/testify"
@@ -166,12 +166,10 @@ E2E_SUITE_TIMEOUT ?= 15m
 PARITY_SUITE_TIMEOUT ?= 15m
 # How long a suite container may take to start before the suite target gives up.
 SUITE_START_SECONDS ?= 180
-# Where the suites send their requests: the chart's Service, which fronts the
-# agent Pod.
-E2E_BASE_URL ?= http://authz-agent:8080
-# A suite pointed at another E2E_BASE_URL must not ask the local agent to pull
-# and then assert against an agent that did not.
-E2E_PULL_URL_ARGS = $(if $(call given,E2E_BASE_URL),--set suite.env.AGENT_PULL_URL=)
+# When given explicitly, overrides suite.env.BASE_URL from
+# test/k8s/test-stand-values.yaml and clears AGENT_PULL_URL so the suite does
+# not ask the local agent to pull and then assert against another agent.
+E2E_BASE_URL_ARGS = $(if $(call given,E2E_BASE_URL),--set suite.env.BASE_URL=$(E2E_BASE_URL) --set suite.env.AGENT_PULL_URL=)
 PARITY_AC_BASE_URL ?= http://authz-agent:8080
 # A suite pointed at another PARITY_AC_BASE_URL must not ask the local agent
 # to pull and then assert against an agent that did not.
@@ -253,7 +251,7 @@ endef
 # the runtime suite Job, which e2e-suite runs.
 e2e-harness: test-stand-files
 	$(call restricted-namespace,$(E2E_NAMESPACE))
-	$(call upgrade-test-stand,$(E2E_KUBECTL),$(E2E_HELM),keycloak,--install -f test/k8s/test-stand-values.yaml --set-file suite.envFile=test/runtime-suite.env --set suite.env.BASE_URL=$(E2E_BASE_URL) $(E2E_PULL_URL_ARGS) $(TEST_STAND_HELM_ARGS))
+	$(call upgrade-test-stand,$(E2E_KUBECTL),$(E2E_HELM),keycloak,--install -f test/k8s/test-stand-values.yaml --set-file suite.envFile=test/runtime-suite.env $(E2E_BASE_URL_ARGS) $(TEST_STAND_HELM_ARGS))
 
 # The stub first: the agent reports Ready only once it has pulled its policies,
 # so its --wait would run out with no policy source to pull from. Each chart
@@ -307,7 +305,7 @@ endef
 # release has.
 e2e-suite: $(if $(call given,E2E_BASE_URL),test-stand-files)
 ifneq ($(call given,E2E_BASE_URL),)
-	$(call upgrade-test-stand,$(E2E_KUBECTL),$(E2E_HELM),keycloak,--reuse-values --set suite.env.BASE_URL=$(E2E_BASE_URL) $(E2E_PULL_URL_ARGS))
+	$(call upgrade-test-stand,$(E2E_KUBECTL),$(E2E_HELM),keycloak,--reuse-values $(E2E_BASE_URL_ARGS))
 endif
 	$(call run-suite,$(E2E_KUBECTL),$(E2E_HELM),runtime-suite,$(E2E_SUITE_TIMEOUT))
 
@@ -397,10 +395,11 @@ docker-e2e:
 # Starts the stand afresh and waits until the agent is ready, which it is only
 # once it has pulled its policies. Every container is created anew, so Keycloak
 # imports the realm files as they are now and the agent loads the keys of that
-# Keycloak. Because deploy/docker/compose.yaml keeps `restart: unless-stopped`,
-# an agent that exits at start is restarted until DOCKER_E2E_WAIT_TIMEOUT
-# expires, when Compose fails and names the service that did not become
-# healthy. The credentials are those of the client of the cloud-common realm in
+# Keycloak. An agent that exits at start usually fails the target before
+# DOCKER_E2E_WAIT_TIMEOUT expires, with an error that names its container as
+# unhealthy. When the timeout expires first, the error names no service; `make
+# docker-e2e-logs` writes the state of each container to ps.txt. The
+# credentials are those of the client of the cloud-common realm in
 # test/k8s/authn. The agent and Keycloak run as UIDs that own none of the
 # bind-mounted paths, so the target makes every bind-mounted host directory and
 # file readable by every UID.
