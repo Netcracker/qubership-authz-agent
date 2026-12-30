@@ -594,9 +594,10 @@ The userId query parameter is not supported yet. To get the decision for another
 ```
 
 This differs from the legacy service, which decides such a request for the user that `userId` names.
-[#397](https://github.com/Netcracker/qubership-authz-agent/issues/397) tracks the support. The checks of the caller and
-the tenant come first: a request that they refuse gets the same answer as without `userId`. A request whose
-`Incoming-Token` is refused gets the 400.
+[#397](https://github.com/Netcracker/qubership-authz-agent/issues/397) tracks the support. The 413 for a body over its
+limit, the refusal of the token in `Authorization`, and the 400 for a body the agent cannot read or a missing
+`resourceType` come first. A request whose `Incoming-Token` is refused, or whose caller may not use the tenant, gets the
+400 for `userId`.
 
 ## The `resourceType` query parameter of `check/filter`
 

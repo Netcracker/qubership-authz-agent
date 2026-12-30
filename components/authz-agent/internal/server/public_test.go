@@ -405,34 +405,6 @@ func TestPublic_Filter(t *testing.T) {
 	}
 }
 
-func TestPublicFilter_AMissingResourceTypeIsRefusedAfterTheAdmissionTokenOnly(t *testing.T) {
-	const path = "/access/v1/check/filter?operation=READ"
-	cases := []struct {
-		name          string
-		headers       map[string]string
-		defaultTenant string
-		status        int
-		want          string
-	}{
-		{"no token", nil, "default", 401, ""},
-		{"a caller of another tenant", map[string]string{"Authorization": "Bearer of-b"}, "default", 400, resourceTypeMissing},
-		{"a refused subject token", map[string]string{"Authorization": "Bearer m2m", "Incoming-Token": "Bearer expired"}, "default", 400, resourceTypeMissing},
-		{"a default tenant without an ID", admin, "", 400, resourceTypeMissing},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			app := newPublicAppOver(t, parityTokens, Options{
-				Snapshots:     registry(t, `{"policySets": []}`),
-				DefaultTenant: func() string { return tc.defaultTenant },
-			})
-			code, body, _ := call(t, app, http.MethodPost, path, "", tc.headers)
-			if code != tc.status || body != tc.want {
-				t.Errorf("POST %s = %d %s, want %d %s", path, code, body, tc.status, tc.want)
-			}
-		})
-	}
-}
-
 func TestPublicFilter_WritesMarkupCharactersAsTheyAre(t *testing.T) {
 	const sets = `{"policySets": [{"policySetId": "s", "name": "s", "status": "ACTIVE", "tenantId": "default",
 		"target": "resourceType == 'ORDER'", "combiningAlgorithm": "DENY_UNLESS_PERMIT",
@@ -599,31 +571,96 @@ func TestPublic_OnlyANonEmptyUserIDRefusesARequest(t *testing.T) {
 	}
 }
 
-func TestPublic_TheCallerIsCheckedBeforeTheUserID(t *testing.T) {
-	app := newPublicApp(t)
-	const one = `{"type":"ORDER","operation":"READ"}`
-	cases := []struct {
-		name, path, body string
-		headers          map[string]string
-		status           int
-		want             string
-	}{
-		{"no token, single", "/access/v1/check/resource", one, nil, 401, ""},
-		{"no token, filter", "/access/v1/check/filter", "", nil, 401, ""},
-		{"no token, bulk operations without an operation", "/access/v1/check/resource/bulk/operations", `[]`,
-			nil, 401, ""},
-		{"a caller of another tenant", "/access/v1/check/resource", one,
-			map[string]string{"Authorization": "Bearer of-b"}, 403, ""},
-		{"a refused subject token", "/access/v1/check/resource", one,
-			map[string]string{"Authorization": "Bearer m2m", "Incoming-Token": "Bearer expired"}, 400, userIDRefused},
+// The routes come from the registration, so a new check route fails here until
+// it has a request in wellFormed.
+func TestPublic_AMalformedRequestIsRefusedRightAfterTheTokenInAuthorization(t *testing.T) {
+	type query struct{ params, body string }
+	const v1ops, v2ops = `[{"id":"a","type":"ORDER","operations":["READ"]}]`, `{"type":"ORDER","entries":[{"id":"a","operations":["READ"]}]}`
+	wellFormed := map[string]query{
+		"/access/v1/check/resource":                  {body: `{"type":"ORDER","operation":"READ"}`},
+		"/access/v2/check/resource":                  {body: `{"type":"ORDER","operation":"READ"}`},
+		"/access/v1/check/resource/bulk":             {body: `[{"id":"a","type":"ORDER","operation":"READ"}]`},
+		"/access/v1/check/resource/bulk/operations":  {body: v1ops},
+		"/preview/v1/check/resource/bulk/operations": {body: v1ops},
+		"/access/v2/check/resource/bulk/operations":  {body: v2ops},
+		"/preview/v2/check/resource/bulk/operations": {body: v2ops},
+		"/access/v1/check/filter":                    {params: "resourceType=ORDER"},
+		"/access/v2/check/filter":                    {params: "resourceType=ORDER"},
 	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			path := tc.path + "?userId=u2"
-			code, body, _ := callUndeclared(t, app, http.MethodPost, path, tc.body, tc.headers)
-			if code != tc.status || body != tc.want {
-				t.Errorf("POST %s = %d %s, want %d %s", path, code, body, tc.status, tc.want)
-			}
+	withoutToken := map[string]bool{"/": true, "/api-version": true, "/health": true}
+	type request struct {
+		name string
+		query
+		refusal string // the start of the body of the 400, "" for a well-formed request
+	}
+	senders := []struct {
+		name, authorization, incoming, defaultTenant string
+		wellFormed                                   int
+		// refusedFirst is set where the answer does not depend on the request.
+		refusedFirst bool
+	}{
+		{"no token", "", "", "default", 401, true},
+		{"an expired token", "expired", "", "default", 401, true},
+		{"a token with roles that are not a list", "odd-roles", "", "default", 401, true},
+		{"a token whose keys are not available", "keyless", "", "default", 503, true},
+		{"an Incoming-Token whose keys are not available", "m2m", "keyless", "default", 503, false},
+		{"an expired Incoming-Token", "m2m", "expired", "default", 200, false},
+		{"an Incoming-Token with roles that are not a list", "m2m", "odd-roles", "default", 200, false},
+		{"a caller of another tenant", "of-b", "", "default", 403, false},
+		{"a default tenant without an ID", "m2m", "u1", "", 503, false},
+		{"a request that is decided", "m2m", "u1", "default", 200, false},
+	}
+	for _, sender := range senders {
+		app := publicApp(keylessVerifier{parityTokens.sign(t)}, Options{
+			Snapshots:     registry(t, publicSets),
+			DefaultTenant: func() string { return sender.defaultTenant },
 		})
+		headers := map[string]string{}
+		if sender.authorization != "" {
+			headers["Authorization"] = "Bearer " + sender.authorization
+		}
+		if sender.incoming != "" {
+			headers["Incoming-Token"] = "Bearer " + sender.incoming
+		}
+		paths := map[string]bool{}
+		for _, r := range app.GetRoutes(true) {
+			if !withoutToken[r.Path] {
+				paths[r.Path] = true
+			}
+		}
+		for path := range paths {
+			good, ok := wellFormed[path]
+			if !ok {
+				t.Errorf("no well-formed request for the route %s", path)
+				continue
+			}
+			requests := []request{
+				{"well-formed", good, ""},
+				{"a userId", query{good.params + "&userId=u2", good.body}, userIDRefused},
+			}
+			if good.body == "" {
+				requests = append(requests, request{"no resourceType", query{"operation=READ", ""}, resourceTypeMissing})
+			} else {
+				requests = append(requests, request{"a body that does not parse", query{"", `{"type":`}, `{"message":`})
+			}
+			for _, req := range requests {
+				t.Run(sender.name+path+"/"+req.name, func(t *testing.T) {
+					want := sender.wellFormed
+					if req.refusal != "" && !sender.refusedFirst {
+						want = 400
+					}
+					code, body, _ := callUndeclared(t, app, http.MethodPost, path+"?"+req.params, req.body, headers)
+					if code != want {
+						t.Errorf("POST %s?%s %s = %d %s, want %d", path, req.params, req.body, code, body, want)
+					}
+					if code == 400 && !strings.HasPrefix(body, req.refusal) {
+						t.Errorf("POST %s?%s %s = 400 %s, want a body that starts with %s", path, req.params, req.body, body, req.refusal)
+					}
+					if (code == 401 || code == 403 || code == 503) && body != "" {
+						t.Errorf("POST %s?%s %s = %d %s, want no body", path, req.params, req.body, code, body)
+					}
+				})
+			}
+		}
 	}
 }

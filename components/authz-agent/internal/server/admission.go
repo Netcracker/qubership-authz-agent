@@ -26,6 +26,7 @@ import (
 
 	"authz-agent/components/authz-agent/internal/legacy"
 	"authz-agent/components/authz-agent/internal/snapshot"
+	"authz-agent/internal/badrequest"
 	"authz-agent/internal/token/verify"
 )
 
@@ -106,12 +107,24 @@ func (a admitted) subject(c *fiber.Ctx) (snapshot.Subject, error) {
 // refusal it answers itself, with an empty body: 503 for an Incoming-Token
 // whose keys are not available, 403 for a caller outside its tenant, and 503
 // where the request needs the default tenant before its name is translated.
-// A request that none of these refuses and that names a user ([namesUser])
-// gets a 400 with a message. Neither function is called then.
+// Neither function is called then.
+//
+// malformed is why the parameters or the body of c are refused, and nil where
+// the handler found no fault in them. Such a request, and one that names a user
+// ([namesUser]), gets the 400 of [answerMalformed] before any other check
+// (ADR-0095 R22). A handler passes the fault here rather than answer it, so
+// that every route answers it at the same step.
 //
 // An empty Incoming-Token counts as no header. A repeated header has its last
 // value.
-func (a *admission) admit(c *fiber.Ctx, caller *verify.Token, evaluate func(admitted) error, deny func(tenant, reason string) error) error {
+func (a *admission) admit(c *fiber.Ctx, caller *verify.Token, malformed *badrequest.Error, evaluate func(admitted) error, deny func(tenant, reason string) error) error {
+	if malformed == nil && namesUser(c) {
+		malformed = errUserID
+	}
+	if malformed != nil {
+		return answerMalformed(c, a.log, malformed)
+	}
+
 	headers := c.GetReqHeaders()
 	var (
 		user    *verify.Token
@@ -142,9 +155,6 @@ func (a *admission) admit(c *fiber.Ctx, caller *verify.Token, evaluate func(admi
 	}
 	if !caller.IsM2M() && !callerTenant.same(tenant) {
 		return answerRefusal(c, a.log, callerTenantMismatch, tenant.name)
-	}
-	if namesUser(c) {
-		return answerMalformed(c, a.log, errUserID)
 	}
 
 	if refused != nil {

@@ -123,7 +123,7 @@ func newAdmissionBench(t *testing.T) *admissionBench {
 	b.app.Use(platformContext, (&Server{}).requestID)
 	for _, r := range checkRoutes {
 		b.app.All(r.path, b.admission.route(func(c *fiber.Ctx, caller *verify.Token) error {
-			return b.admission.admit(c, caller, func(q admitted) error {
+			return b.admission.admit(c, caller, nil, func(q admitted) error {
 				var claims struct{ Sub string }
 				if err := json.Unmarshal(q.claims, &claims); err != nil {
 					t.Errorf("claims %s: %v", q.claims, err)

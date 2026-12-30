@@ -160,36 +160,3 @@ func TestARefusedTokenIsAnsweredBeforeTheBodyIsRead(t *testing.T) {
 		}
 	}
 }
-
-func TestABodyThatDoesNotParseIsRefusedBeforeTheChecksAfterAuthorization(t *testing.T) {
-	app := publicApp(keylessVerifier{parityTokens.sign(t)}, Options{DefaultTenant: func() string { return "a" }})
-	for _, tc := range []struct {
-		name, authorization, incoming, tenant string
-		parsed                                int // the answer to the same request with a body that parses
-	}{
-		{"the keys of Incoming-Token are not available", "m2m", "keyless", "a", 503},
-		{"the caller belongs to another tenant", "of-b", "", "a", 403},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			for body, want := range map[string]int{
-				`{"type":`: 400,
-				`{"type":"ORDER","operation":"READ","resource":{}}`: tc.parsed,
-			} {
-				req := httptest.NewRequest("POST", "/access/v1/check/resource", strings.NewReader(body))
-				req.Header.Set("Authorization", "Bearer "+tc.authorization)
-				req.Header.Set("Tenant", tc.tenant)
-				if tc.incoming != "" {
-					req.Header.Set("Incoming-Token", "Bearer "+tc.incoming)
-				}
-				resp, err := app.Test(req, 5000)
-				if err != nil {
-					t.Fatal(err)
-				}
-				_ = resp.Body.Close()
-				if resp.StatusCode != want {
-					t.Errorf("POST %s = %d, want %d", body, resp.StatusCode, want)
-				}
-			}
-		})
-	}
-}

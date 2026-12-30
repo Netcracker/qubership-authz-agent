@@ -165,10 +165,7 @@ func countTenants(h *snapshot.Health) *TenantCounts {
 func (s *Server) checkResource(v2 bool) bodyHandler {
 	return func(c *fiber.Ctx, caller *verify.Token, body []byte) error {
 		entries, err := legacy.CheckResource(body)
-		if err != nil {
-			return s.refuse(c, err)
-		}
-		return s.decide(c, caller, snapshot.Request{Entries: entries}, func(result any) []byte {
+		return s.decide(c, caller, snapshot.Request{Entries: entries}, err, func(result any) []byte {
 			return legacy.CheckResourceResponse(result, v2)
 		})
 	}
@@ -176,10 +173,7 @@ func (s *Server) checkResource(v2 bool) bodyHandler {
 
 func (s *Server) checkResourceBulk(c *fiber.Ctx, caller *verify.Token, body []byte) error {
 	entries, ids, err := legacy.CheckResourceBulk(body)
-	if err != nil {
-		return s.refuse(c, err)
-	}
-	return s.decide(c, caller, snapshot.Request{Entries: entries, Bulk: true}, func(result any) []byte {
+	return s.decide(c, caller, snapshot.Request{Entries: entries, Bulk: true}, err, func(result any) []byte {
 		return legacy.CheckResourceBulkResponse(result, ids)
 	})
 }
@@ -192,10 +186,7 @@ func (s *Server) checkResourceBulkOperations(v2 bool) bodyHandler {
 	}
 	return func(c *fiber.Ctx, caller *verify.Token, body []byte) error {
 		entries, asked, err := parse(body)
-		if err != nil {
-			return s.refuse(c, err)
-		}
-		return s.decide(c, caller, snapshot.Request{Entries: entries, Bulk: true}, func(result any) []byte {
+		return s.decide(c, caller, snapshot.Request{Entries: entries, Bulk: true}, err, func(result any) []byte {
 			return legacy.CheckResourceBulkOperationsResponse(result, asked, v2)
 		})
 	}
@@ -203,11 +194,12 @@ func (s *Server) checkResourceBulkOperations(v2 bool) bodyHandler {
 
 func (s *Server) checkFilter(c *fiber.Ctx, caller *verify.Token) error {
 	resourceType, named := lastQuery(c, "resourceType")
+	var malformed *badrequest.Error
 	if !named {
-		return s.refuse(c, errNoResourceType)
+		malformed = errNoResourceType
 	}
 	operation, _ := lastQuery(c, "operation")
-	return s.filter(c, caller, legacy.CheckFilter(resourceType, operation))
+	return s.filter(c, caller, legacy.CheckFilter(resourceType, operation), malformed)
 }
 
 // lastQuery is the value of the last query parameter named key. named is

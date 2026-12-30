@@ -46,8 +46,10 @@ const incomingTokenHeader = "Incoming-Token"
 // passed the [admission] with the generated policies of the request's tenant,
 // and writes the response in the shape of the route. An Incoming-Token that names no
 // usable subject or tenant denies every item with the reason. Without a
-// registry, every item is denied as in a tenant without policies.
-func (s *Server) decide(c *fiber.Ctx, caller *verify.Token, req snapshot.Request, shape func(result any) []byte) error {
+// registry, every item is denied as in a tenant without policies. malformed is
+// the fault of the request that [admission.admit] answers, or nil; req is not
+// read where it is set.
+func (s *Server) decide(c *fiber.Ctx, caller *verify.Token, req snapshot.Request, malformed *badrequest.Error, shape func(result any) []byte) error {
 	answer := func(tenant string, results []snapshot.Result) error {
 		s.log(c, tenant, decided(results))
 		return sendJSON(c, http.StatusOK, shape(legacyResult(req.Entries, results)))
@@ -55,7 +57,7 @@ func (s *Server) decide(c *fiber.Ctx, caller *verify.Token, req snapshot.Request
 	deny := func(tenant, reason string) error {
 		return answer(tenant, slices.Repeat([]snapshot.Result{{Reason: reason}}, req.Items()))
 	}
-	return s.admission.admit(c, caller, func(a admitted) error {
+	return s.admission.admit(c, caller, malformed, func(a admitted) error {
 		if s.opts.Snapshots == nil {
 			return deny(a.tenant, fmt.Sprintf(snapshot.ReasonNoTenant, a.tenant))
 		}
@@ -74,7 +76,8 @@ func (s *Server) decide(c *fiber.Ctx, caller *verify.Token, req snapshot.Request
 // filter answers a check/filter request of caller that passed the [admission]
 // with the generated filter of the request's tenant. An Incoming-Token that names no
 // usable subject or tenant, and a service without a registry, give DENY.
-func (s *Server) filter(c *fiber.Ctx, caller *verify.Token, q legacy.FilterQuery) error {
+// malformed is as in [Server.decide].
+func (s *Server) filter(c *fiber.Ctx, caller *verify.Token, q legacy.FilterQuery, malformed *badrequest.Error) error {
 	answer := func(tenant string, a regogen.FilterAnswer) error {
 		// json.Marshal would escape <, >, and & in what MarshalJSON writes, and
 		// the answer writes them as they are
@@ -88,7 +91,7 @@ func (s *Server) filter(c *fiber.Ctx, caller *verify.Token, q legacy.FilterQuery
 	deny := func(tenant, reason string) error {
 		return answer(tenant, regogen.FilterAnswer{Result: regogen.FilterDeny, Reason: reason})
 	}
-	return s.admission.admit(c, caller, func(a admitted) error {
+	return s.admission.admit(c, caller, malformed, func(a admitted) error {
 		if s.opts.Snapshots == nil {
 			return deny(a.tenant, fmt.Sprintf(snapshot.ReasonNoTenant, a.tenant))
 		}
