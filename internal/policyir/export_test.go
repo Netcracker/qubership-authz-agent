@@ -1937,6 +1937,7 @@ func TestFromRegularFailsOnlyTheTenantOfABadElement(t *testing.T) {
 		{"an unknown effect", `[{"tenantId": "bad", "policies": [{"rules": [{"effect": "PERMIT"}]}]}]`, `[]`,
 			`effect "PERMIT" unknown`},
 		{"a target that is not a string", `[{"tenantId": "bad", "target": 5}]`, `[]`, "target"},
+		{"a status that is not a string", `[{"tenantId": "bad", "status": 5}]`, `[]`, "status"},
 		{"a boolean target, which the policy service never exports", `[{"tenantId": "bad", "target": true}]`, `[]`,
 			"target"},
 		{"a boolean condition", `[{"tenantId": "bad", "policies": [{"rules": [{"condition": false}]}]}]`, `[]`,
