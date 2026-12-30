@@ -71,7 +71,9 @@ func TestTheFilterMeasuresOnlyThePredicatesOfItsAnswer(t *testing.T) {
 		{"a custom predicate whose condition is false", regular("DENY_UNLESS_PERMIT", small+","+fmt.Sprintf(custom, "subject.id == 'x'")), FilterCondition},
 		{"a simplified policy whose condition holds", simplified("subject.id == 'u1'"), FilterDeny},
 		{"a simplified policy whose condition is false", simplified("subject.id == 'x'"), FilterCondition},
-		{"a DENY rule whose RSQL has no negation", regular("DENY_OVERRIDES", fmt.Sprintf(denied, "o=like=${subject.p}")), FilterCondition},
+		{"a DENY rule whose RSQL has no negation", docSet("s", "DENY_UNLESS_PERMIT", "", []string{
+			onePolicy("p", "DENY_OVERRIDES", fmt.Sprintf(denied, "o=like=${subject.p}")), onePolicy("q", "DENY_UNLESS_PERMIT", small)}),
+			FilterCondition},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			answers := map[string]fixedAnswer{"p": {200, `["` + strings.Repeat("x", tooLong) + `"]`}}
@@ -97,7 +99,8 @@ func TestTheDataOfACustomConditionHoldsOnlyThePredicatesOfItsLogic(t *testing.T)
 			{"policyId": "p1", "target": "true", "tenantId": "t1", "combiningAlgorithm": "DENY_OVERRIDES", "rules": [` +
 			strings.Join(ys, ",") + `, {"ruleId": "z", "target": "true", "effect": "DENY", "tenantId": "t1", "sqlPredicate": "z = 1"` + denyCustom + `}]},
 			{"policyId": "p2", "target": "true", "tenantId": "t1", "combiningAlgorithm": "DENY_UNLESS_PERMIT", "rules": [
-			{"ruleId": "x", "target": "true", "effect": "ALLOW", "tenantId": "t1", "customPredicate": {"predicate": "x", "params": {}}}]}]}`
+			{"ruleId": "x", "target": "true", "effect": "ALLOW", "tenantId": "t1", "sqlPredicate": "x = 1",
+				"customPredicate": {"predicate": "x", "params": {}}}]}]}`
 	}
 	for _, tc := range []struct{ name, set, want, custom string }{
 		{"a denied branch without a custom predicate", set(""), FilterCondition,

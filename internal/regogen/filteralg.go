@@ -41,7 +41,7 @@ import (
 //
 // The answer is a of the root, the union of the top-level nodes' a: empty is
 // DENY, all rows ALLOW, anything else USE_FILTER_CONDITION with its text, or
-// DENY where a dialect that an ALLOW rule declares would have none.
+// DENY where a dialect that a rule declares would have none.
 // Where the condition of a rule that applies is unknown on some row because a
 // value it reads failed, the check denies that resource whole, whatever the
 // algorithms give: a veto. The vetoes are collected by a walk of their own
@@ -229,10 +229,12 @@ type filterEval struct {
 	sub    *substituter
 	// belowUnknown is set while a node whose target is unknown is evaluated.
 	belowUnknown bool
-	// declared marks, by the index of [outputs], the dialects in which an ALLOW
-	// rule of a set that gives rows, under no target that is unknown, has a
-	// predicate. A simplified policy needs no mark: its rows are part of the
-	// answer in every dialect of its predicate.
+	// declared marks, by the index of [outputs], the dialects in which a rule
+	// that counts has a predicate (ADR-0099 R5). An ALLOW or a DENY rule of a
+	// set counts where it gives the rows of its predicate and no target above
+	// it is unknown, also where a combining algorithm then leaves its rows
+	// without effect. A simplified policy needs no mark: its rows are part of
+	// the answer in every dialect of its predicate.
 	declared [len(outputs)]bool
 	// once holds the pair of each node marked [fnode.passFree], from the
 	// first pass that evaluated it. Later passes reuse the pair.
@@ -774,6 +776,17 @@ func (acc *ruleRows) denyRows(r *fnode, term *fexpr) {
 	}
 }
 
+// declare marks in e.declared the dialects of the predicate of r, which gives
+// the rows of that predicate, unless a target above r is unknown.
+func (e *filterEval) declare(r *fnode) {
+	if e.belowUnknown {
+		return
+	}
+	for i, d := range outputs {
+		e.declared[i] = e.declared[i] || r.tmpl.hasDialect(d, false)
+	}
+}
+
 // rule adds to acc what rule r gives in pass.
 func (e *filterEval) rule(r *fnode, pass int, prefix string, acc *ruleRows) error {
 	known := e.unknown
@@ -810,6 +823,7 @@ func (e *filterEval) rule(r *fnode, pass int, prefix string, acc *ruleRows) erro
 		case err != nil:
 			return err
 		default:
+			e.declare(r)
 			acc.denyRows(r, e.sub.term(r.tmpl, prefix+r.ruleID, pass))
 		}
 		return nil
@@ -851,14 +865,10 @@ func (e *filterEval) rule(r *fnode, pass int, prefix string, acc *ruleRows) erro
 		if c.v == 0 {
 			return nil
 		}
+		e.declare(r)
 		term := e.sub.term(r.tmpl, prefix+r.ruleID, pass)
 		if r.effect == "ALLOW" {
 			acc.allow = append(acc.allow, term)
-			if !e.belowUnknown {
-				for i, d := range outputs {
-					e.declared[i] = e.declared[i] || r.tmpl.hasDialect(d, false)
-				}
-			}
 		} else {
 			acc.denyRows(r, term)
 		}

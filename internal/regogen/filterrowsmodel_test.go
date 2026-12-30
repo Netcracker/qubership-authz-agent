@@ -45,8 +45,8 @@ type ruledRows struct {
 	// unread names the part that a failed source leaves unread under targets
 	// that are not false, for which the answer is DENY; "" for none.
 	unread string
-	// declared is set where an ALLOW rule that R5 of ADR-0099 counts has a
-	// predicate in the dialect.
+	// declared is set where a rule that ADR-0099 R5 counts has a predicate in
+	// the dialect.
 	declared bool
 	// text is set where the allowed rows have a text in the dialect, whether or
 	// not it selects a row, or are every row.
@@ -57,7 +57,7 @@ type ruledRows struct {
 // filter rows the check allows.
 const (
 	ruleR3  = "ADR-0099 R3"  // a condition unknown on the request, or a resource condition without a predicate
-	ruleR5  = "ADR-0099 R5"  // a predicate without a text in the dialect, or in another that an ALLOW rule declares
+	ruleR5  = "ADR-0099 R5"  // a predicate without a text in the dialect, or in another that a rule declares
 	ruleR6  = "ADR-0099 R6"  // a placeholder without a value
 	ruleR9  = "ADR-0099 R9"  // a target that is unknown on the request
 	ruleR11 = "ADR-0098 R11" // a condition that a failed source leaves unknown on some row
@@ -241,7 +241,7 @@ func rowsByDialect(t *testing.T, tr *genTree, checks []diffCheck, s diffSubject,
 }
 
 // mayBeDenied reports whether R5 of ADR-0099 makes the whole answer DENY: a
-// dialect that an ALLOW rule declares has no text.
+// dialect that a rule declares has no text.
 func mayBeDenied(byDialect []ruledRows) bool {
 	return slices.ContainsFunc(byDialect, func(r ruledRows) bool { return r.declared && !r.text })
 }
@@ -348,6 +348,7 @@ func (m *rowModel) rule(r *genRule, simplified bool, pass int, below bool) nodeR
 	if target == canFail {
 		return m.noRows()
 	}
+	above := below
 	below = below || target != canHold
 	cond := m.condition(r.cond.text(), false, pass)
 	unread := r.pred != nil && r.pred.name == diffBad.name
@@ -375,7 +376,7 @@ func (m *rowModel) rule(r *genRule, simplified bool, pass int, below bool) nodeR
 		case !m.written(r.pred, simplified, false):
 			return m.narrowed(ruleR5, n)
 		}
-		m.out.declared = m.out.declared || !below
+		m.declares(r.pred, simplified, above)
 		copy(n.a, m.selected(r.pred, pass))
 		n.a[m.best()] = true
 		return n
@@ -390,8 +391,10 @@ func (m *rowModel) rule(r *genRule, simplified bool, pass int, below bool) nodeR
 	case r.pred == nil:
 		return m.denying()
 	case !m.written(r.pred, simplified, true):
+		m.declares(r.pred, simplified, above)
 		return m.narrowed(ruleR5, m.denying())
 	}
+	m.declares(r.pred, simplified, above)
 	n := m.noRows()
 	copy(n.d, m.selected(r.pred, pass))
 	n.d[m.worst()] = true
@@ -400,6 +403,13 @@ func (m *rowModel) rule(r *genRule, simplified bool, pass int, below bool) nodeR
 		return m.narrowed(ruleR9, n)
 	}
 	return n
+}
+
+// declares notes that a rule with the rows of the predicate p counts for
+// ADR-0099 R5 in each dialect that p has; above reports a target above the rule
+// that is unknown, under which it does not count.
+func (m *rowModel) declares(p *genPredicate, simplified, above bool) {
+	m.out.declared = m.out.declared || !above && m.written(p, simplified, false)
 }
 
 // written reports whether the rule of p, in a simplified set or not, has a

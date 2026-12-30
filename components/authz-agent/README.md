@@ -124,7 +124,7 @@ decision path=authorize tenant=default decisions=3 denied=1 reason="PIP resoluti
 
 For check/filter it carries `result` in place of the numbers, and `reason` where the subject's token or its roles were
 refused, the tenant has no published policies, a target, a condition, or a predicate depends on a value the agent does
-not know, the filter [cannot be written in a dialect](#a-deny-rule-that-empties-a-list) of an `ALLOW` rule, or the
+not know, the filter [cannot be written in a dialect](#a-deny-rule-that-empties-a-list) that a rule declares, or the
 filter is [over its size limit](#the-size-of-a-filter). For a target or a condition, the reason is that of a check, such
 as `PIP resolution failed: subject.g`. It also names a PIP that check/filter does not call because the call would
 [send the resource](#a-pip-that-depends-on-the-resource). The reason can name a failed source that the filter read but
@@ -761,6 +761,11 @@ decision path=authorize tenant=default result=DENY reason="the filter cannot be 
 
 The reason names no rule where a predicate in that dialect would not help, such as where the `rsqlPredicate` of the
 `DENY` rule compares with `=like=`, which has no negation.
+
+The whole answer is `DENY` as well where only the `DENY` rule has a predicate in the dialect, such as an `ALLOW` rule
+with `rsqlPredicate` beside a `DENY` rule with `rsqlPredicate` and `sqlPredicate`, also where the combining algorithm
+gives the `DENY` rule no effect. The load does not warn of this case. Give the `ALLOW` rule the missing predicate, or
+remove it from the `DENY` rule if no client reads that dialect.
 
 The agent warns where a policy or a set above the rule is `PERMIT_UNLESS_DENY`, which allows every row that nothing
 denies, or is `DENY_OVERRIDES` and holds something else that can allow rows. It evaluates no condition for this, so the
