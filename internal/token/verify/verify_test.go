@@ -279,7 +279,7 @@ func TestToken_IsM2MFollowsTheLevelTheRolesAndTheProvider(t *testing.T) {
 		{"level m2m beside the role", realm, map[string]any{"level": "m2m", "realm_access": map[string]any{"roles": []string{"ROLE_M2M"}}}, true},
 		{"no roles in the array", realm, roles([]any{}...), false},
 		{"roles that are null", realm, roles(), false},
-		{"realm_access that is not an object", realm, map[string]any{"realm_access": "ROLE_M2M"}, false},
+		{"realm_access that is null", realm, map[string]any{"realm_access": nil}, false},
 		{"the role at the top level", realm, map[string]any{"roles": []string{"ROLE_M2M"}}, false},
 		{"service account sub on a realm token", realm, map[string]any{"sub": serviceAccountSub}, false},
 		{"single identity-provider token with level m2m", single, map[string]any{"level": "m2m"}, true},
@@ -377,7 +377,7 @@ func TestToken_StandardHoldsEachClaimAsThePayloadCarriesIt(t *testing.T) {
 			Standard{Roles: json.RawMessage(`null`)},
 		},
 		{"no claim present", ``, Standard{}},
-		{"realm_access that is an array", `"realm_access":["admin"],`, Standard{}},
+		{"realm_access that is null", `"realm_access":null,`, Standard{}},
 		{"realm_access without roles", `"realm_access":{"role":"admin"},`, Standard{}},
 	}
 	for _, tt := range tests {
@@ -698,7 +698,7 @@ func TestVerify_RefusesASubThatIsNoStringAndNoNull(t *testing.T) {
 }
 
 // Each row is the text of the claim realm_access, or "" for a token without it.
-func TestVerify_RefusesRolesThatAreNoFlatList(t *testing.T) {
+func TestVerify_RefusesRolesThatAreNoFlatListInAnObject(t *testing.T) {
 	s := newSigner(t, "k1", providerOf("realm"))
 	const what = "claim realm_access.roles "
 	tests := []struct {
@@ -720,7 +720,12 @@ func TestVerify_RefusesRolesThatAreNoFlatList(t *testing.T) {
 		{"a number and a boolean in the list", `{"roles": ["admin", 5, true]}`, ""},
 		{"roles that are null", `{"roles": null}`, ""},
 		{"no roles", `{}`, ""},
-		{"realm_access that is a string", `"admin"`, ""},
+		{"realm_access that is a string", `"admin"`, "claim realm_access is a string, not an object"},
+		{"realm_access that is an empty string", `""`, "claim realm_access is a string, not an object"},
+		{"realm_access that is a number", `0`, "claim realm_access is a number, not an object"},
+		{"realm_access that is a boolean", `false`, "claim realm_access is a boolean, not an object"},
+		{"realm_access that is a list of roles", `["admin"]`, "claim realm_access is a list, not an object"},
+		{"realm_access that is an empty list", `[]`, "claim realm_access is a list, not an object"},
 		{"realm_access that is null", `null`, ""},
 		{"no realm_access", "", ""},
 	}

@@ -125,12 +125,20 @@ func checkSubject(claims map[string]json.RawMessage, from keys.Source) *Error {
 	return nil
 }
 
-// checkRoles refuses roles, the JSON text of realm_access.roles or nil without
-// the claim, unless it is null or a list without a null, a list, or an object
-// among its elements. The detail names the JSON type at fault and quotes no
-// value.
-func checkRoles(roles json.RawMessage) *Error {
-	switch value := decode(roles).(type) {
+// checkRoles refuses a realm_access that is not an object, and a
+// realm_access.roles that is not a list or holds a null, a list, or an object
+// among its elements. Either claim may be absent or null. The detail names the
+// JSON type at fault and quotes no value.
+func checkRoles(claims map[string]json.RawMessage) *Error {
+	access := decode(claims["realm_access"])
+	if access == nil {
+		return nil
+	}
+	object, isObject := access.(map[string]any)
+	if !isObject {
+		return fail(CodeRolesInvalid, "claim realm_access is %s, not an object", jsonType(access))
+	}
+	switch value := object["roles"].(type) {
 	case nil:
 		return nil
 	case []any:

@@ -531,15 +531,20 @@ func TestDecide_ARefusedSubjectTokenDeniesEveryItemWithoutACallOfAPIP(t *testing
 			`[{"id":"x","type":"doc","operation":"read"},{"id":"y","type":"doc","operation":"read"}]`, `["x","y"]`, `[]`},
 		{http.MethodPost, "/access/v1/check/resource/bulk/operations",
 			`[{"id":"x","type":"doc","operations":["read"]}]`, `{"read":["x"]}`, `{"read":[]}`},
+		{http.MethodPost, "/preview/v1/check/resource/bulk/operations",
+			`[{"id":"x","type":"doc","operations":["read"]}]`, `{"read":["x"]}`, `{"read":[]}`},
 		{http.MethodPost, "/access/v2/check/resource/bulk/operations",
 			`{"type":"doc","entries":[{"id":"x","operations":["read"]}]}`, `{"decision":{"read":["x"]}}`, `{"decision":{"read":[]}}`},
+		{http.MethodPost, "/preview/v2/check/resource/bulk/operations",
+			`{"type":"doc","entries":[{"id":"x","operations":["read"]}]}`, `{"decision":{"read":["x"]}}`, `{"decision":{"read":[]}}`},
 		{http.MethodGet, "/access/v1/check/filter?resourceType=doc&operation=read", "", filterAnswer("ALLOW"), filterAnswer("DENY")},
+		{http.MethodGet, "/access/v2/check/filter?resourceType=doc&operation=read", "", filterAnswer("ALLOW"), filterAnswer("DENY")},
 	} {
 		t.Run(tc.path, func(t *testing.T) {
 			for _, token := range []struct {
 				name, want string
 				calls      int32
-			}{{"u1", tc.allowed, 1}, {"expired", tc.denied, 0}, {"odd-roles", tc.denied, 0}} {
+			}{{"u1", tc.allowed, 1}, {"expired", tc.denied, 0}, {"odd-roles", tc.denied, 0}, {"odd-realm-access", tc.denied, 0}} {
 				calls.Store(0)
 				code, got, _ := call(t, app, tc.method, tc.path, tc.body,
 					map[string]string{"Authorization": "Bearer m2m", "Incoming-Token": "Bearer " + token.name, "Tenant": "a"})

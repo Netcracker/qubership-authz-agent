@@ -33,11 +33,12 @@ type tokenClaims map[string]string
 // service that may ask about every tenant, u1 a user without a tenant, of-b a
 // user of the tenant b, and the others are refused.
 var parityTokens = tokenClaims{
-	"m2m":       `{"sub": "m2m", "level": "m2m"}`,
-	"u1":        `{"sub": "u1"}`,
-	"of-b":      `{"sub": "u1", "tenant-id": "b"}`,
-	"expired":   `{"sub": "u1", "iat": 1, "exp": 2}`,
-	"odd-roles": `{"sub": "u1", "realm_access": {"roles": false}}`,
+	"m2m":              `{"sub": "m2m", "level": "m2m"}`,
+	"u1":               `{"sub": "u1"}`,
+	"of-b":             `{"sub": "u1", "tenant-id": "b"}`,
+	"expired":          `{"sub": "u1", "iat": 1, "exp": 2}`,
+	"odd-roles":        `{"sub": "u1", "realm_access": {"roles": false}}`,
+	"odd-realm-access": `{"sub": "u1", "realm_access": "admin"}`,
 }
 
 // subjectToken is the tokens of a test of the subject whose claims are claims:

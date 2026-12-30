@@ -529,7 +529,7 @@ exception, and gets 413 before any token is checked. A body the agent cannot rea
 
 The `debug` log gives the reason code of a refusal, such as `TOKEN_ISSUER_UNKNOWN` where no provider file names the
 issuer, `TOKEN_SUBJECT_INVALID` where `sub` is a number, a boolean, a list, or an object, or `TOKEN_ROLES_INVALID` where
-`realm_access.roles` is not a flat list; the response does not.
+`realm_access` is not an object or `realm_access.roles` is not a flat list; the response does not.
 [ADR-0091](../../docs/decisions/20261029-authz-agent-adr-0091-verify-tokens-before-policy-evaluation.md) defines the
 checks and the codes, and
 [ADR-0092](../../docs/decisions/20261029-authz-agent-adr-0092-tokens-in-authorization.md) which token is an M2M token.
