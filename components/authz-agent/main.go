@@ -19,6 +19,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"net"
 	"os"
 	"os/signal"
@@ -277,16 +278,15 @@ func serveUntilShutdown(ctx context.Context, stop func(), surfaces []surface) bo
 	return failed.Load()
 }
 
-// logStop logs an error after which the agent exits with status 1. Where the
-// agent's logger is at the level fatal, which drops error lines, logStop first
-// raises the level to error, so that the line that says why the agent stops
-// is logged. Fatal is the only level the logger numbers below
-// [logging.LvlError], so logStop leaves every other level as it is: after a
-// surface fails at run time, the warnings of the shutdown that follows are
-// logged at every level that logs warnings.
+// logStop writes an error line after which the agent exits with status 1, in
+// the platform log format and without checking or changing the level of
+// [logger]. The goroutine of [configloader.Init] resets every registered
+// logger to the configured level asynchronously, so calling SetLevel and
+// Errorf on [logger] at LOG_LEVEL=fatal races with that reset and can drop
+// the line. Leaving [logger] untouched also preserves the configured level for
+// shutdown warnings after a runtime failure.
 func logStop(format string, args ...any) {
-	if logger.GetLevel() < logging.LvlError {
-		logger.SetLevel(logging.LvlError)
-	}
-	logger.Errorf(format, args...)
+	_, _ = fmt.Fprintf(os.Stdout,
+		"[%s] [ERROR] [request_id=-] [tenant_id=-] [thread=-] [class=authz-agent] [x_channel_request_id=-] %s\n",
+		time.Now().Format(logging.TimeFormat), fmt.Sprintf(format, args...))
 }

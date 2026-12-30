@@ -60,7 +60,8 @@ func newGated() (*gatedReload, *onDemand) {
 func waitIn(ctx context.Context, o *onDemand) <-chan error {
 	done := make(chan error, 1)
 	go func() {
-		done <- o.wait(ctx)
+		_, err := o.wait(ctx)
+		done <- err
 	}()
 	return done
 }

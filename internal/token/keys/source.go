@@ -28,14 +28,25 @@ import (
 // waits for a load.
 type source struct {
 	fetcher *fetcher
+	// key is the map key in [Set.realms] for a realm source, and zero for a
+	// single provider.
+	key realmKey
 	// required marks a source that [Set.Unready] returns while it holds no
 	// usable key.
 	required bool
-	// among holds the required sources of the Set. Each load stores its result
-	// through it.
-	among *requiredSources
+	// lostKeys is signaled when a reload removes the keys of a required
+	// source, waking [Set.loadRequired].
+	lostKeys chan struct{}
+	// onStore, set on required sources, stores a new loadResult under
+	// [Set.readyMu] and signals lostKeys when keys are removed.
+	onStore func(*loadResult)
 	// onDemand runs the on-demand loads of [Set.LookupOrReload].
 	onDemand onDemand
+
+	// refreshing counts in-flight [Set.Refresh] operations on this realm so
+	// [Set.dropFailedRealms] does not drop it during a scheduled reload.
+	// Guarded by [Set.realmsMu].
+	refreshing int
 
 	// reloading serializes the fetches of this source.
 	reloading sync.Mutex
@@ -44,6 +55,9 @@ type source struct {
 	// changes no stored one, so two values read at different times are the
 	// same pointer only when no load stored a result in between.
 	current atomic.Pointer[loadResult]
+	// loaded is set by the first load that finds a usable key, and stays set.
+	// [Set.dropFailedRealms] keeps a non-required realm once loaded is true.
+	loaded atomic.Bool
 }
 
 // result is what a load that ended decides about its source.
@@ -71,16 +85,23 @@ type loadResult struct {
 	// no load found a usable signing key, and after an answer without one.
 	keys   map[string][]Key
 	result result
-	// loadedOnce is whether this load or an earlier one of the source found a
-	// usable key, also when keys is empty now.
-	loadedOnce bool
 }
-
-// usable reports whether r holds a usable key.
-func (r loadResult) usable() bool { return len(r.keys) > 0 }
 
 // last returns what the last load that ended left.
 func (src *source) last() loadResult { return *src.current.Load() }
+
+// hasKeys reports whether the source currently holds at least one usable key.
+func (src *source) hasKeys() bool { return len(src.last().keys) > 0 }
+
+// store publishes r, routing required sources through onStore so [Set.Unready]
+// observes all required-source key transitions atomically.
+func (src *source) store(r *loadResult) {
+	if src.onStore != nil {
+		src.onStore(r)
+		return
+	}
+	src.current.Store(r)
+}
 
 // label names the source in a log line or an error: realm "<name>" of
 // provider "<id>" for a realm, provider "<id>" for a single provider.
@@ -128,25 +149,26 @@ func (src *source) reload(ctx context.Context) error {
 	defer src.reloading.Unlock()
 
 	fetched, err := src.fetcher.fetch(ctx)
-	last := src.last()
-	previous := last.keys
+	previous := src.last().keys
 	switch {
 	case errors.Is(err, errNoUsableKey):
-		src.among.store(src, &loadResult{result: answer, loadedOnce: last.loadedOnce})
+		src.store(&loadResult{result: answer})
 		return fmt.Errorf("%s has no keys, and its tokens are refused until a reload finds a usable key: %w", src.label(), err)
 	case err != nil:
 		result, ended := failedLoad, "a failed load"
 		if isNotFound(err) {
 			result, ended = notFound, "a load that got HTTP 404"
 		}
-		src.among.store(src, &loadResult{keys: previous, result: result, loadedOnce: last.loadedOnce})
+		// Keys are unchanged, so what [Set.Unready] returns cannot change.
+		src.current.Store(&loadResult{keys: previous, result: result})
 		if len(previous) == 0 {
 			return fmt.Errorf("%s has no keys after %s: %w", src.label(), ended, err)
 		}
 		return fmt.Errorf("%s keeps its previous keys after %s: %w", src.label(), ended, err)
 	}
 	loaded := byKID(fetched)
-	src.among.store(src, &loadResult{keys: loaded, result: answer, loadedOnce: true})
+	src.store(&loadResult{keys: loaded, result: answer})
+	src.loaded.Store(true)
 	if !sameKIDs(previous, loaded) {
 		src.fetcher.log.Infof("trusted providers: %s now publishes %s", src.label(), countOf(len(fetched), "signing key"))
 	}

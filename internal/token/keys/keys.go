@@ -41,7 +41,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/lestrrat-go/jwx/v3/jwk"
@@ -292,16 +291,23 @@ type Set struct {
 	// templates holds the realms providers. It does not change after
 	// New.
 	templates []*trusted
-	// required holds the required sources, and every load stores its result
-	// through it.
-	required requiredSources
-	// retriesStopped is set by [Set.StopRetries].
-	retriesStopped atomic.Bool
+	// required holds every source that [Set.Unready] checks: every single
+	// provider and every realm of [Provider.ReadinessRealms]. It does not
+	// change after New.
+	required []*source
+	// readyMu makes [Set.Unready] return the required sources that hold no
+	// usable key at one moment: a load that adds or removes the keys of a
+	// required source stores its result under it.
+	readyMu sync.Mutex
+	// stopRetries closes retriesStopped, which ends the retries of [Set.Run].
+	stopRetries    func()
+	retriesStopped chan struct{}
 	// warnings admits one warning a minute about a refused load, because a
 	// stream of tokens can reach that refusal on every request.
 	warnings *windowLimit
 
-	// realmsMu guards realms and nextDrop.
+	// realmsMu guards realms, nextDrop, and the refreshing count of each realm
+	// source.
 	realmsMu sync.RWMutex
 	// realms holds the sources of the realms.
 	realms map[realmKey]*source
@@ -353,30 +359,44 @@ func New(cfg Config, opts Options) (*Set, error) {
 		single:   make(map[string]*source, len(cfg.Providers)),
 		warnings: newWindowLimit(1),
 		realms:   make(map[realmKey]*source),
+
+		retriesStopped: make(chan struct{}),
 	}
+	s.stopRetries = sync.OnceFunc(func() { close(s.retriesStopped) })
 	for _, p := range cfg.Providers {
 		t := &trusted{provider: &p, client: newClient(opts.HTTPTimeout), loads: newWindowLimit(maxLoadsPerMinute)}
 		if p.Type == Single {
-			s.single[p.Issuer] = s.newSource(t, Source{Provider: t.provider}, p.JWKSURI, true)
+			src := s.newSource(t, Source{Provider: t.provider}, p.JWKSURI, realmKey{}, true)
+			s.single[p.Issuer] = src
+			s.required = append(s.required, src)
 			continue
 		}
 		t.issuer, t.jwks = splitTemplate(p.IssuerTemplate), splitTemplate(p.JWKSURI)
 		s.templates = append(s.templates, t)
 		for _, name := range p.ReadinessRealms {
-			s.addRealm(t, name, true)
+			key := realmKey{t, name}
+			if _, held := s.realms[key]; held {
+				continue
+			}
+			src := s.newSource(t, Source{Provider: t.provider, Realm: name}, t.jwks.with(name), key, true)
+			s.realms[key] = src
+			s.required = append(s.required, src)
 		}
 	}
 	return s, nil
 }
 
 // newSource returns a source of the provider t that reads the keys of from at
-// the JWKS address, and adds a required one to s.required. Only [New] asks for
-// a required source.
-func (s *Set) newSource(t *trusted, from Source, address string, required bool) *source {
+// the JWKS address.
+func (s *Set) newSource(t *trusted, from Source, address string, key realmKey, required bool) *source {
 	src := &source{
 		fetcher:  &fetcher{source: from, address: address, client: t.client, log: s.opts.Log},
+		key:      key,
 		required: required,
-		among:    &s.required,
+	}
+	if required {
+		src.lostKeys = make(chan struct{}, 1)
+		src.onStore = func(r *loadResult) { s.storeRequired(src, r) }
 	}
 	src.current.Store(&loadResult{result: noResult})
 	src.onDemand = onDemand{
@@ -392,10 +412,21 @@ func (s *Set) newSource(t *trusted, from Source, address string, required bool) 
 			s.warnOnce(now, "trusted providers: %s is not reloaded, and tokens that need a new key of it are refused for now: %s", src.label(), t.loadLimitReason())
 		},
 	}
-	if required {
-		s.required.list = append(s.required.list, src)
-	}
 	return src
+}
+
+// storeRequired stores r on a required source under readyMu, and wakes
+// [Set.loadRequired] when r holds no keys.
+func (s *Set) storeRequired(src *source, r *loadResult) {
+	s.readyMu.Lock()
+	src.current.Store(r)
+	s.readyMu.Unlock()
+	if len(r.keys) == 0 {
+		select {
+		case src.lostKeys <- struct{}{}:
+		default:
+		}
+	}
 }
 
 // warnOnce logs a warning unless one went out in the last minute.
@@ -410,13 +441,23 @@ func (s *Set) warnOnce(now time.Time, format string, args ...any) {
 // [Config.Providers] and of that list. A source can lose its keys, so a service
 // that became ready records that itself and ignores a later list, as ADR-0091
 // R20 requires.
-func (s *Set) Unready() []Source { return s.required.withoutKeys() }
+func (s *Set) Unready() []Source {
+	s.readyMu.Lock()
+	defer s.readyMu.Unlock()
+	var out []Source
+	for _, src := range s.required {
+		if !src.hasKeys() {
+			out = append(out, src.fetcher.source)
+		}
+	}
+	return out
+}
 
 // StopRetries ends the retries of [Set.Run] for the required sources that hold
 // no usable key. A service calls it once it is ready for the first time, on all
 // its conditions and not only on the keys. The scheduled and the on-demand
 // loads go on. A later call does nothing.
-func (s *Set) StopRetries() { s.retriesStopped.Store(true) }
+func (s *Set) StopRetries() { s.stopRetries() }
 
 // sources returns every source of the Set at the time of the call.
 func (s *Set) sources() []*source {
@@ -471,38 +512,57 @@ func (s *Set) Lookup(q Query) ([]Key, error) {
 // ends with a 404 when it gets HTTP 404, and as a failed load in every other
 // case. The lookup counts the last result of the source, a scheduled
 // [Set.Refresh] included, with two exceptions. A lookup that started or joined
-// an on-demand load counts only a result stored after that load started, and
-// when none is stored by the time the wait ends, it counts no result. A lookup
-// whose load the limit of loads refused counts no result, whatever another load
-// stores meanwhile, and neither does one of a realm that the limit of loads or
-// of realms refuses. A lookup that counts no result returns
-// [ErrKeysUnavailable]. [Set.Lookup] reports none of these cases with
-// ErrKeysUnavailable.
+// an on-demand load counts only a result stored after that load started, and a
+// lookup whose load the limit of loads refused counts no result: unless the
+// wanted key is among the loaded keys, it returns [ErrKeysUnavailable] even
+// when another load stored a result while the refusal was logged. When no
+// counted result is stored by the time the wait ends, the lookup counts no
+// result and returns [ErrKeysUnavailable]. A realm that the limit of loads or
+// of realms refuses has no result either. [Set.Lookup] reports none of these
+// cases with ErrKeysUnavailable.
 func (s *Set) LookupOrReload(ctx context.Context, q Query) ([]Key, error) {
-	src, err := s.sourceFor(ctx, q.Issuer)
+	src, t, realm, err := s.resolve(q.Issuer)
 	if err != nil {
 		return nil, err
 	}
-	if keys, ok := src.find(q.KID); ok {
-		return keys, nil
+	var from *loadResult
+	var waitErr error
+	if src == nil {
+		var keys []Key
+		var plan onDemandPlan
+		var hit bool
+		keys, src, plan, hit, err = s.lookupRealmOrStart(ctx, t, realm, q.KID)
+		if err != nil {
+			return nil, err
+		}
+		if hit {
+			return keys, nil
+		}
+		waitCtx, cancel := context.WithTimeout(ctx, s.opts.ReloadWait)
+		defer cancel()
+		from, waitErr = src.onDemand.await(waitCtx, plan)
+	} else {
+		if keys, ok := src.find(q.KID); ok {
+			return keys, nil
+		}
+		waitCtx, cancel := context.WithTimeout(ctx, s.opts.ReloadWait)
+		defer cancel()
+		from, waitErr = src.onDemand.wait(waitCtx)
 	}
-	waitCtx, cancel := context.WithTimeout(ctx, s.opts.ReloadWait)
-	defer cancel()
-	waitErr := src.onDemand.wait(waitCtx)
 	// last is read once, so the keys and the result come from the same load.
 	last := src.current.Load()
 	if keys, ok := last.find(q.KID); ok {
 		return keys, nil
 	}
-	if waitErr != nil {
+	if errors.Is(waitErr, errLoadRefused) || last == from {
 		return nil, &UnavailableError{Reason: s.waitReason(ctx, waitErr)}
 	}
 	return nil, last.lookupErr()
 }
 
 // waitReason returns the reason of a wait for an on-demand load that ended
-// with err before a result was stored. It names one of three causes: the limit
-// of loads refused the load, the context ctx of the caller ended, or
+// with err before a counted result was stored. It names one of three causes:
+// the limit of loads refused the load, the context ctx of the caller ended, or
 // [Options.ReloadWait] passed.
 func (s *Set) waitReason(ctx context.Context, err error) string {
 	switch {
@@ -512,16 +572,6 @@ func (s *Set) waitReason(ctx context.Context, err error) string {
 		return reasonCallerStopped
 	}
 	return fmt.Sprintf("the load did not end within %s", s.opts.ReloadWait)
-}
-
-// sourceFor returns the source of issuer, adding a realm no token named
-// before.
-func (s *Set) sourceFor(ctx context.Context, issuer string) (*source, error) {
-	src, t, realm, err := s.resolve(issuer)
-	if err != nil || src != nil {
-		return src, err
-	}
-	return s.realmSource(ctx, t, realm)
 }
 
 // resolve returns the source of the single provider whose issuer is issuer,
@@ -574,6 +624,14 @@ func (s *Set) refresh(ctx context.Context, spread time.Duration) error {
 			}
 			slots <- struct{}{}
 			defer func() { <-slots }()
+			if !src.required {
+				if !s.beginRealmRefresh(src) {
+					return
+				}
+				defer s.endRealmRefresh(src)
+				errs[i] = src.reload(ctx)
+				return
+			}
 			errs[i] = src.reload(ctx)
 		})
 	}
@@ -631,17 +689,19 @@ func sortedErrors(failures []failure) []error {
 	return out
 }
 
-// Run loads the required sources, retrying each that holds no usable key with
-// growing pauses of up to 10 seconds until [Set.StopRetries], and reloads every
-// source every [Options.RefreshInterval]. Each source waits a random
-// delay of less than a tenth of the interval before its reload, so the pods of
-// one rollout do not reload in step. It logs every failure and returns when ctx
-// ends.
+// Run loads the required sources, retrying any required source without a
+// usable key with growing pauses until [Set.StopRetries], and reloads
+// every source every [Options.RefreshInterval]. Each source waits a random
+// delay of less than a tenth of the interval before its reload, so the pods
+// of one rollout do not reload in step. It logs every failure and returns
+// when ctx ends.
 func (s *Set) Run(ctx context.Context) {
 	var wg sync.WaitGroup
 	defer wg.Wait()
-	for _, src := range s.required.list {
-		wg.Go(func() { s.loadRequired(ctx, src) })
+	for _, src := range s.sources() {
+		if src.required {
+			wg.Go(func() { s.loadRequired(ctx, src) })
+		}
 	}
 	ticker := time.NewTicker(s.opts.RefreshInterval)
 	defer ticker.Stop()
@@ -657,42 +717,54 @@ func (s *Set) Run(ctx context.Context) {
 	}
 }
 
-// loadRequired keeps src loaded until [Set.StopRetries] or the end of ctx. Once
-// src holds a usable key, it looks again after maxRetryDelay, because a
-// scheduled or on-demand load can remove the keys before the service is ready.
+// loadRequired keeps src loaded until [Set.StopRetries] or the end of ctx: it
+// reloads src with growing pauses whenever src holds no usable key.
 func (s *Set) loadRequired(ctx context.Context, src *source) {
-	for !s.retriesStopped.Load() {
-		if !s.loadUntilUsable(ctx, src) || !pause(ctx, maxRetryDelay) {
-			return
-		}
-	}
-}
-
-// loadUntilUsable reloads src with growing pauses until src holds a usable key
-// or [Set.StopRetries], and reports false when ctx ends first.
-func (s *Set) loadUntilUsable(ctx context.Context, src *source) bool {
 	delay := s.opts.firstRetryDelay
-	for !src.last().usable() && !s.retriesStopped.Load() {
-		err := src.reload(ctx)
-		if ctx.Err() != nil {
-			return false
+	for {
+		if !src.hasKeys() {
+			err := src.reload(ctx)
+			if ctx.Err() != nil {
+				return
+			}
+			if err != nil {
+				s.opts.Log.Warnf("trusted providers: %v; retrying in %s", err, delay)
+				if !pauseUntil(ctx, s.retriesStopped, delay) {
+					return
+				}
+				delay = min(delay*2, maxRetryDelay)
+				continue
+			}
 		}
-		if err == nil {
-			return true
+		delay = s.opts.firstRetryDelay
+		// A scheduled or on-demand load can remove the keys before the service
+		// is ready.
+		select {
+		case <-ctx.Done():
+			return
+		case <-s.retriesStopped:
+			return
+		case <-src.lostKeys:
 		}
-		s.opts.Log.Warnf("trusted providers: %v; retrying in %s", err, delay)
-		if !pause(ctx, delay) {
-			return false
-		}
-		delay = min(delay*2, maxRetryDelay)
 	}
-	return true
 }
 
 // pause waits for d, and reports false when ctx ends first.
 func pause(ctx context.Context, d time.Duration) bool {
 	select {
 	case <-ctx.Done():
+		return false
+	case <-time.After(d):
+		return true
+	}
+}
+
+// pauseUntil waits for d, and reports false when ctx ends or stop closes first.
+func pauseUntil(ctx context.Context, stop <-chan struct{}, d time.Duration) bool {
+	select {
+	case <-ctx.Done():
+		return false
+	case <-stop:
 		return false
 	case <-time.After(d):
 		return true

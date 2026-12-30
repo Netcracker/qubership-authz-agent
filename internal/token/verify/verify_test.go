@@ -1494,6 +1494,24 @@ func TestVerify_RefusesACachedTokenWhoseKeyIsGone(t *testing.T) {
 	}
 }
 
+func TestVerify_RefusesACachedTokenWhoseKeyIsWithdrawnBesideSiblingKeysOfOneKID(t *testing.T) {
+	p := providerOf("realm")
+	s1 := newSigner(t, "shared", p)
+	s2 := newSigner(t, "shared", p)
+	s3 := newSigner(t, "shared", p)
+	source := newFakeKeys(s1, s2, s3)
+	v, _ := newVerifier(source)
+	raw := s2.sign(t, claimsAt(start, nil))
+	mustVerify(t, v, raw)
+	source.mu.Lock()
+	source.byKID["shared"] = []keys.Key{s1.key, s3.key}
+	source.mu.Unlock()
+	_, err := v.Verify(t.Context(), raw)
+	if codeOf(err) != CodeSignatureInvalid {
+		t.Errorf("Verify() after withdrawing the signing key while siblings keep its kid: error = %v, want code %s", err, CodeSignatureInvalid)
+	}
+}
+
 // A reload that fetches the same JWKS again yields a new key value.
 func TestVerify_ChecksACachedTokenAgainAfterItsKeyIsReloaded(t *testing.T) {
 	s := newSigner(t, "k1", providerOf("realm"))

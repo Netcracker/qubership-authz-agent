@@ -286,9 +286,6 @@ Negative:
 
 Follow-ups:
 
-- The entries for `general-pip-dict` in `test/parity/suite/accepted_divergences.go` name
-  `docs/parity/general-pip-dict-divergences.md`, which is not in the repository, and they allow what legacy denies. The
-  departure is the one that ADR-0083 R12 names, so R8 requires the entries to cite that rule (#266, #267).
 - Three records depart from legacy without a numbered rule that names the departure, so their parity entries have no
   rule to cite under R8. Each needs a rule that names it, as ADR-0083 R12 does for a number or a boolean that a PIP
   gives:
