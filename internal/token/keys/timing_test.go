@@ -1452,6 +1452,46 @@ func TestLookupOrReload_KeepsAnIdleRealmOnlyWhileALoadRuns(t *testing.T) {
 		})
 	})
 
+	t.Run("a lookup holds realmsMu until its load has started", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			kc := newKeycloakTransport(t)
+			set := keycloakSet(t, kc, testOptions())
+			_, _ = lookupRealm(t, set, "recovering") // 404
+			time.Sleep(61 * time.Second)
+			kc.publishRealm("recovering", ecJWK(t, "k1", nil))
+			tmpl := set.templates[0]
+			src, ok := set.knownRealm(realmKey{tmpl, "recovering"})
+			if !ok {
+				t.Fatal("the Set does not hold the realm recovering")
+			}
+			// The load limit's lock holds the lookup inside its start of the load.
+			tmpl.loads.mu.Lock()
+			releaseLoads := sync.OnceFunc(tmpl.loads.mu.Unlock)
+			defer releaseLoads()
+			done := make(chan error, 1)
+			go func() {
+				_, err := set.LookupOrReload(t.Context(), Query{Issuer: iss("recovering"), KID: "k1"})
+				done <- err
+			}()
+			spinUntil(t, "the lookup reached the start of its load", func() bool {
+				if src.onDemand.mu.TryLock() {
+					src.onDemand.mu.Unlock()
+					return false
+				}
+				return true
+			})
+			if set.realmsMu.TryLock() {
+				set.realmsMu.Unlock()
+				t.Error("the lookup does not hold realmsMu while it starts its load, so dropFailedRealms can drop the realm first")
+			}
+			releaseLoads()
+			if err := <-done; err != nil {
+				t.Errorf("LookupOrReload(recovering, k1) error = %v, want its key", err)
+			}
+			synctest.Wait()
+		})
+	})
+
 	t.Run("cached realm hit past reload interval starts no load", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			kc := newKeycloakTransport(t)
