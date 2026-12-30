@@ -33,6 +33,7 @@ const (
 	claimsNoLists    = `{"sub": "u1", "empties": [[], []]}`
 	claimsEmptyScope = `{"sub": "u1", "scope": ""}`
 	claimsNullLists  = `{"sub": "u1", "scope": null, "realm_access": {"roles": null}}`
+	claimsNullToken  = `{"sub": "u1", "operand": null}`
 	claimsNoRoles    = `{"sub": "u1", "realm_access": {"roles": []}}`
 )
 
@@ -93,6 +94,7 @@ func TestANullOperandFailsOnlyByTheTableOfADR0098(t *testing.T) {
 		{claimsNoLists, "resource.null", "CONTAINS ANY", "subject.emptylist", "F", ""},
 		{claimsNoLists, "resource.null", "CONTAINS ANY", "subject.header", "F", ""},
 		{claimsNoLists, "resource.null", "CONTAINS ANY", "subject.token", "F", ""},
+		{claimsNullToken, "resource.null", "CONTAINS ANY", "subject.token", "F", ""},
 		{claimsNoRoles, "resource.null", "CONTAINS ANY", "subject.roles", "F", ""},
 		{claimsNoLists, "resource.null", "CONTAINS ANY", "subject.tokenempties", "F", "T or U"},
 		{claimsNoLists, "subject.serviceAccount", "CONTAINS ANY", "subject.strings", "U", ""},

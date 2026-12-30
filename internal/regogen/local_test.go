@@ -106,6 +106,10 @@ func TestResolveSubject_ReadsATokenPIP(t *testing.T) {
 			`{}`, resolved(t, "VALUE", `"True"`)},
 		{"a missing claim takes a default of 5 as its text", `{"name": "subject.r", "pipType": "TOKEN", "claim": "c", "defaultValue": 5}`,
 			`{}`, resolved(t, "VALUE", `"5"`)},
+		{"a null claim takes the default split at commas", `{"name": "subject.r", "pipType": "TOKEN", "claim": "c", "defaultValue": "x, y"}`,
+			`{"c": null}`, asPIPList(resolved(t, "VALUE", `["x", "y"]`))},
+		{"a null claim without a default", `{"name": "subject.r", "pipType": "TOKEN", "claim": "c"}`,
+			`{"c": null}`, Resolved{State: "PIP_EMPTY"}},
 		{"a blank claim", `{"name": "subject.r", "pipType": "TOKEN", "claim": " "}`,
 			`{}`, Resolved{State: "ERROR"}},
 	} {

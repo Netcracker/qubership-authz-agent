@@ -95,3 +95,25 @@ func TestAFilterThatDeniesOverAnUnknownValueNamesItsSource(t *testing.T) {
 		})
 	}
 }
+
+func TestAFilterWhosePredicateReadsTheNameOfASubjectWithoutOneIsDENY(t *testing.T) {
+	r := New(Config{}, tab(t), quiet{})
+	load(t, r, "", strings.Replace(set("a", "true"), `"effect": "ALLOW"`,
+		`"effect": "ALLOW", "rsqlPredicate": "owner==${subject.name}"`, 1))
+	for _, tc := range []struct{ name, claims, result, reason string }{
+		{"a name", `{"sub": "u1", "preferred_username": "alice"}`, regogen.FilterCondition, ""},
+		{"no claim", `{"sub": "u1"}`, regogen.FilterDeny, "PIP resolution failed: subject.name"},
+		{"null", `{"sub": "u1", "preferred_username": null}`, regogen.FilterDeny, "PIP resolution failed: subject.name"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			op := "read"
+			got, err := r.Filter(t.Context(), FilterRequest{Subject: subjectOfClaims(t, tc.claims), ResourceType: "doc", Operation: &op})
+			if err != nil {
+				t.Fatalf("Filter(doc, read): %v", err)
+			}
+			if got.Result != tc.result || got.Reason != tc.reason {
+				t.Errorf("Filter(doc, read) = %s with the reason %q, want %s with %q", got.Result, got.Reason, tc.result, tc.reason)
+			}
+		})
+	}
+}
