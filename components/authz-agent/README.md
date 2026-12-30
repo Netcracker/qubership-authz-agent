@@ -456,7 +456,9 @@ evaluates. The rest of the tenant is served, and the part decides a check reques
 `subject allowed` and `subject denied` ask for the decision of an operation, whose policies may ask for another one. The
 agent evaluates these decisions up to level 5 ([Limits](#limits)). A deeper one, such as the sixth in a cycle where
 reading requires `subject denied 'write' on resource` and writing requires `subject allowed 'read' on resource`, has an
-unknown value under both operators and reads no source. A resource whose answer depends on it is denied.
+unknown value under both operators and calls no PIP that its policies read, with one exception: where they iterate over
+the permission scope, the agent may call the PERMISSION_SCOPE PIP once for the request. A resource whose answer depends
+on such a decision is denied.
 
 The internal reason starts with `PIP resolution failed`, followed, where it has names to give, by `:` and a
 sorted list of the sources the denial may rest on: the PIPs whose call failed during the request, the sources that
