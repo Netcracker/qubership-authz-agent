@@ -1741,6 +1741,62 @@ else
   fi
 fi
 
+# REPLICAS=0 renders replicas: 0 in the Deployment (whether decoded as int64
+# from --set or float64 from YAML/--set-json) while unset or null REPLICAS
+# defaults to 1, non-integer REPLICAS is refused by schema, and enabled HPA
+# with REPLICAS=0 and unset HPA_MIN_REPLICAS still omits minReplicas (#569).
+if ! rep_unset="$(decoded_deployment "${CHART_DIR}" 2>&1)"; then
+  fail "Deployment with unset REPLICAS failed render: $(head -3 <<<"${rep_unset}" | paste -sd ' ' -)"
+else
+  got_rep="$(jq -c '.spec.replicas' <<<"${rep_unset}")"
+  if [[ "${got_rep}" == "1" ]]; then
+    pass "unset REPLICAS renders Deployment spec.replicas=1"
+  else
+    fail "unset REPLICAS rendered Deployment spec.replicas=${got_rep}, expected 1"
+  fi
+fi
+for replica_case in "--set:0:0" "--set-json:0:0" "--set:2:2" "--set-json:2:2"; do
+  IFS=':' read -r flag in_val want_rep <<<"${replica_case}"
+  if ! rep_doc="$(decoded_deployment "${CHART_DIR}" "${flag}" "REPLICAS=${in_val}" 2>&1)"; then
+    fail "Deployment with ${flag} REPLICAS=${in_val} failed render: $(head -3 <<<"${rep_doc}" | paste -sd ' ' -)"
+  else
+    got_rep="$(jq -c '.spec.replicas' <<<"${rep_doc}")"
+    if [[ "${got_rep}" == "${want_rep}" ]]; then
+      pass "${flag} REPLICAS=${in_val} renders Deployment spec.replicas=${want_rep}"
+    else
+      fail "${flag} REPLICAS=${in_val} rendered Deployment spec.replicas=${got_rep}, expected ${want_rep}"
+    fi
+  fi
+done
+if ! rep_null_raw="$(decoded_deployment "${CHART_DIR}" --set-json 'REPLICAS=null' --skip-schema-validation 2>&1)"; then
+  fail "Deployment with --set-json REPLICAS=null (--skip-schema-validation) failed render: $(head -3 <<<"${rep_null_raw}" | paste -sd ' ' -)"
+else
+  got_rep="$(jq -c '.spec.replicas' <<<"${rep_null_raw}")"
+  if [[ "${got_rep}" == "1" ]]; then
+    pass "--set-json REPLICAS=null (--skip-schema-validation) renders Deployment spec.replicas=1"
+  else
+    fail "--set-json REPLICAS=null (--skip-schema-validation) rendered Deployment spec.replicas=${got_rep}, expected 1"
+  fi
+fi
+if rep_bad_err="$(helm template t "${CHART_DIR}" -f "${SIZING}" --set-json 'REPLICAS="2s"' 2>&1)"; then
+  fail 'REPLICAS="2s" rendered instead of failing schema validation'
+elif [[ "${rep_bad_err}" == *REPLICAS* ]]; then
+  pass 'REPLICAS="2s" is refused by schema validation'
+else
+  fail "REPLICAS=\"2s\" failed without naming REPLICAS: $(head -3 <<<"${rep_bad_err}" | paste -sd ' ' -)"
+fi
+if ! hpa_zero="$(decoded_all "${CHART_DIR}" --show-only templates/horizontalpodautoscaler.yaml \
+  --set HPA_ENABLED=true --set-json 'HPA_MAX_REPLICAS=5' --set-json 'REPLICAS=0' 2>&1)"; then
+  fail "HPA with REPLICAS=0 failed render: $(head -3 <<<"${hpa_zero}" | paste -sd ' ' -)"
+else
+  got_hpa_zero="$(jq -r '.docs[0].spec | has("minReplicas")' <<<"${hpa_zero}")"
+  if [[ "${got_hpa_zero}" == "false" ]]; then
+    pass "enabled HPA with REPLICAS=0 and unset HPA_MIN_REPLICAS omits minReplicas"
+  else
+    fail "enabled HPA with REPLICAS=0 rendered minReplicas=$(jq -r '.docs[0].spec.minReplicas' <<<"${hpa_zero}"), expected omitted"
+  fi
+fi
+
 if ! special_stub="$(decoded_all "${STUB_CHART_DIR}" \
   --set MESH_ROUTES_ENABLED=true \
   --set-json 'SERVICE_NAME="stub'\''1: #x"' \
