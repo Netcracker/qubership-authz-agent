@@ -482,6 +482,10 @@ var pipNotJSON = []struct{ name, text string }{
 	{"single-quoted", `'x'`},
 	{"NaN", `NaN`},
 	{"trailing-text", `{"k": "v"} x`},
+	{"utf8-invalid-byte", "[\"v\", \"\xff\"]"},
+	{"utf8-truncated-sequence", "[\"v\", \"\xc3(\"]"},
+	{"utf8-surrogate", "[\"v\", \"\xed\xa0\x80\"]"},
+	{"utf8-invalid-key", "{\"k\": \"v\", \"\xff\": 1}"},
 }
 
 // A 200 answer whose bytes are not empty and are not JSON reads as ERROR in

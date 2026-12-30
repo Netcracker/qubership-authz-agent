@@ -25,7 +25,7 @@ This document describes the repository-managed Keycloak realm import used by the
 
 | Client                | Mapper Name                    | Type                   | Purpose                                                                                                          |
 | --------------------- | ------------------------------ | ---------------------- | ---------------------------------------------------------------------------------------------------------------- |
-| `authz-agent`         | `authz-agent-audience`         | `oidc-audience-mapper` | Adds `authz-agent` to the `aud` claim of both access and ID tokens for a provider that checks the audience; the agent in the harness does not |
+| `authz-agent`         | `authz-agent-audience`         | `oidc-audience-mapper` | Adds `authz-agent` to the `aud` claim of access and ID tokens; the agent in the harness checks no audience       |
 | `authz-agent-expired` | `authz-agent-expired-audience` | `oidc-audience-mapper` | Adds `authz-agent` to the `aud` claim for short-lived expired-token test flow                                    |
 
 ## Token Lifetimes by Client

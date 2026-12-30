@@ -15,7 +15,6 @@
 package main
 
 import (
-	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -526,16 +525,6 @@ func TestAFileWithAPIPFieldTheAgentRefusesIsSkippedAtARestart(t *testing.T) {
 	}
 }
 
-// The agent's refusal of a policy of resourceType ALL reaches the uploader
-// without the rule id the stub gives the policy in the export.
-func TestAgentReasonDropsTheRuleIDOfAGlobalPolicy(t *testing.T) {
-	err := errors.New(`isolated: simplified policy "rule-0-0" has resourceType ALL and is not a global policy: it has a condition`)
-	const want = "the policy has resourceType ALL and is not a global policy: it has a condition"
-	if got := agentReason(err); got != want {
-		t.Errorf("agentReason(%q) = %q, want %q", err, got, want)
-	}
-}
-
 // A null PIP is an empty object, so the name it lacks is what the admin
 // refuses.
 func TestANullPIPIsRefusedAsAnEmptyObject(t *testing.T) {
@@ -782,9 +771,12 @@ func TestPolicyConditionReadingAnUndeclaredPIPIsRefusedWhenRequired(t *testing.T
 		return mux
 	}
 	const pips = `[{"name":"subject.dept","pipType":"TOKEN","claim":"dept"},` +
-		`{"name":"subject.permissionScope","pipType":"PERMISSION_SCOPE","url":"http://pip/s"}]`
+		`{"name":"subject.permissionScope","pipType":"PERMISSION_SCOPE","url":"http://pip/s"},` +
+		`{"name":"subject.permissionScope.filtered","pipType":"FILTERED","url":"http://pip/f","resourceType":"INVOICE"}]`
 	reads := []uploadCase{
 		{"an undeclared PIP", policyWith(`"subject.dept == 'x'"`), "subject.dept is not a PIP of the tenant"},
+		{"an undeclared permission scope under FILTERED", policyWith(`"resource.x IN subject.permissionScope FILTERED 'READ'"`),
+			"subject.permissionScope.filtered is not a PIP of the tenant"},
 		{"the permission scope", policyWith(`"subject.permissionScope IS NOT EMPTY"`),
 			"subject.permissionScope needs a PIP of that name declared in the tenant"},
 		{"a key of the permission scope", policyWith(`"subject.permissionScope.region IS NOT NULL"`),

@@ -35,14 +35,10 @@ func TestEachKindOfRefusedValueWarnsOnce(t *testing.T) {
 		shallow = `{"sub": "u1"}`
 	)
 	deep := `{"sub": "u1", "secret": ` + refusalcases.Nested(200) + `}`
-	for _, key := range []struct{ name, pip, attribute, mapping, place string }{
+	for _, key := range []struct{ name, pip, attribute, place string }{
 		{name: "a PIP", pip: "subject.k", attribute: `"${subject.k}"`, place: "${subject.k} in requestAttributes: "},
 		{name: "a PIP with a long name", pip: long, attribute: `"${` + long + `}"`,
 			place: "${" + long[:64] + "…} in requestAttributes: "},
-		{name: "a mapping key", pip: "subject.k", attribute: `"${subject.permissions}"`, mapping: "subject.k",
-			place: "${subject.permissions} in requestAttributes: the mapping key subject.k: "},
-		{name: "a mapping key with a long name", pip: long, attribute: `"${subject.permissions}"`, mapping: long,
-			place: "${subject.permissions} in requestAttributes: the mapping key " + long[:64] + "…: "},
 	} {
 		for _, order := range [][]string{{shallow, deep}, {deep, shallow}} {
 			first := work
@@ -57,10 +53,6 @@ func TestEachKindOfRefusedValueWarnsOnce(t *testing.T) {
 				pips := fmt.Sprintf(`{"tenantId": "t", "name": %q, "pipType": "TOKEN", "claim": "$..secret", "defaultValue": %q},
 					{"tenantId": "t", "name": "subject.g", "pipType": "GENERAL", "url": "http://g", "httpMethod": "POST",
 					"requestAttributes": {"p": %s}}`, key.pip, strings.Repeat("x", 70000), key.attribute)
-				if key.mapping != "" {
-					pips += fmt.Sprintf(`, {"tenantId": "t", "name": "subject.permissions", "pipType": "MAPPING",
-						"customMapping": {%q: {"r": ["p1"]}}}`, key.mapping)
-				}
 				load(t, r, pips, set("t", "subject.g CONTAINS 'y'"))
 
 				for range 2 {
@@ -102,8 +94,6 @@ func TestARefusedDefaultThatTheRequestDoesNotNeedKeepsTheReason(t *testing.T) {
 		{"requestAttributes over a TOKEN PIP", fmt.Sprintf(tokenK, "k", long) + general(`"${subject.k}"`),
 			"subject.g CONTAINS 'y'"},
 		{"requestAttributes over a HEADER PIP", fmt.Sprintf(headerH, long) + general(`"${subject.h}"`),
-			"subject.g CONTAINS 'y'"},
-		{"requestAttributes over a mapping key", fmt.Sprintf(tokenK, "k", long) + mappingK + general(`"${subject.permissions}"`),
 			"subject.g CONTAINS 'y'"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

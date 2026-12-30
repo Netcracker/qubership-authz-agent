@@ -33,6 +33,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -149,6 +150,31 @@ func New(cfg Config, log Logger) *Source {
 		now:    time.Now,
 		ready:  make(chan struct{}),
 	}
+}
+
+// redirectError is the refusal of an answer with a 3xx status. location is its
+// Location header, "" for none.
+type redirectError struct {
+	status   int
+	location string
+}
+
+func (e *redirectError) Error() string {
+	return fmt.Sprintf("HTTP %d: redirects are not followed", e.status)
+}
+
+// refuseRedirects fails a request that gets a 3xx answer with a
+// [redirectError]. A CheckRedirect comes too late for that: [http.Client]
+// parses the Location first, and its error quotes one that does not parse.
+type refuseRedirects struct{ next http.RoundTripper }
+
+func (t refuseRedirects) RoundTrip(r *http.Request) (*http.Response, error) {
+	resp, err := t.next.RoundTrip(r)
+	if err != nil || resp.StatusCode < 300 || resp.StatusCode >= 400 {
+		return resp, err
+	}
+	_ = resp.Body.Close()
+	return nil, &redirectError{status: resp.StatusCode, location: resp.Header.Get("Location")}
 }
 
 // Bearer returns the token a call presents. It returns [ErrNoToken] before
@@ -321,12 +347,11 @@ func (s *Source) publish(token string, expires time.Time) {
 
 // fetchToken posts a client_credentials grant and returns the access token
 // with its lifetime: expires_in when the response carries it, otherwise
-// the time left until the token's exp claim. A 3xx answer is an error that
-// quotes neither its Location nor its body, and nothing is sent to the
-// Location, on the same host either (ADR-0098 R17). The errors show tokenURL
-// as [urltext.Text] does. Where that is [urltext.Hidden], they do not quote
-// the body of any answer, since a server can repeat the password in it, and
-// name a transport failure by its kind alone.
+// the time left until the token's exp claim. A redirect is an error, and no
+// request goes to its Location. The errors show tokenURL as
+// [urltext.Text] does. Where that is [urltext.Hidden], they quote neither the
+// url of a redirect nor the body of an answer, since a server can repeat the
+// password in them, and name a transport failure by its kind alone.
 func fetchToken(ctx context.Context, client *http.Client, tokenURL, clientID, clientSecret string) (string, time.Duration, error) {
 	form := url.Values{
 		"grant_type":    {"client_credentials"},
@@ -340,20 +365,30 @@ func fetchToken(ctx context.Context, client *http.Client, tokenURL, clientID, cl
 	at := httpclient.At{URL: req.URL}
 	hidden := urltext.AtText(at) == urltext.Hidden
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	once := *client
-	once.Transport = withoutLocation{next: client.Transport}
-	resp, err := once.Do(req)
+	// net/http sends the POST body, which holds the client secret, to the
+	// Location of a 307 or 308 on any host, and follows 301, 302, and 303 as
+	// GET.
+	reqClient := *client
+	if reqClient.Transport == nil {
+		reqClient.Transport = http.DefaultTransport
+	}
+	reqClient.Transport = refuseRedirects{next: reqClient.Transport}
+	resp, err := reqClient.Do(req)
+	redirect := (*redirectError)(nil)
 	switch {
+	case errors.As(err, &redirect):
+		target := "without a Location"
+		if redirect.location != "" {
+			target = "to " + locationText(redirect.location, hidden)
+		}
+		return "", 0, fmt.Errorf("POST %s: HTTP %d %s: redirects are not followed, so set "+
+			"AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL to the address that answers", urltext.AtText(at), redirect.status, target)
 	case err != nil && hidden:
 		return "", 0, urltext.ErrorAt(err, at)
 	case err != nil:
 		return "", 0, urltext.Error(err)
 	}
 	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
-		return "", 0, fmt.Errorf("HTTP %d, and a token request follows no redirect; "+
-			"set AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL to the URL that answers with the token itself", resp.StatusCode)
-	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if err != nil {
 		return "", 0, fmt.Errorf("read response: %w", urltext.CauseAt(err, at))
@@ -389,26 +424,33 @@ func fetchToken(ctx context.Context, client *http.Client, tokenURL, clientID, cl
 	return tr.AccessToken, lifetime, nil
 }
 
-// withoutLocation is a transport that removes the Location header from every
-// response. [http.Client] then returns a 3xx as it is: it neither sends the
-// form with the client secret again, as it does for a 307 and a 308, nor
-// fails on a Location that does not parse with an error that quotes it, as
-// it does even where CheckRedirect refuses every redirect.
-type withoutLocation struct {
-	// next sends the requests; nil means [http.DefaultTransport].
-	next http.RoundTripper
+// maxLocationRunes limits a redirect Location header in a warning so a long
+// response header cannot bloat the log while still showing ordinary token URLs
+// whole. The Limits section of components/authz-agent/README.md lists this limit.
+const maxLocationRunes = 200
+
+// locationText returns the Location loc of a refused redirect as an error may
+// show it: quoted and cut to [maxLocationRunes], as [urltext.Text] shows it.
+// It is [urltext.Hidden] where the URL of the token endpoint is, since the
+// server can repeat the password in it.
+func locationText(loc string, hidden bool) string {
+	text := urltext.Text(loc)
+	if hidden || text == urltext.Hidden {
+		return urltext.Hidden
+	}
+	return quoted(text, maxLocationRunes)
 }
 
-func (t withoutLocation) RoundTrip(req *http.Request) (*http.Response, error) {
-	next := t.next
-	if next == nil {
-		next = http.DefaultTransport
+// quoted quotes s, cut to its first limit runes with "..." after the cut.
+func quoted(s string, limit int) string {
+	n := 0
+	for i := range s {
+		if n == limit {
+			return strconv.Quote(s[:i]) + "..."
+		}
+		n++
 	}
-	resp, err := next.RoundTrip(req)
-	if resp != nil {
-		resp.Header.Del("Location")
-	}
-	return resp, err
+	return strconv.Quote(s)
 }
 
 // jwtExpiry reads the exp claim of a token without verifying it; the token

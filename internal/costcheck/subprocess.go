@@ -142,8 +142,14 @@ type Known struct {
 // For a case on the list of known violations, known is its entry, and the
 // roles swap: a crash in known.Frame is logged, and a run that survives fails
 // t, so that the fix also deletes the entry from the list.
+//
+// Under -short it skips t: the child runs for seconds, and for minutes under
+// the race detector.
 func Deep(t *testing.T, known Known, act func()) {
 	t.Helper()
+	if testing.Short() {
+		t.Skip("runs input nested deep in a child process for seconds")
+	}
 	failed, report := verdict(t.Name(), InSubprocess(t, MaxStack, act), known)
 	switch {
 	case failed:

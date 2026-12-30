@@ -115,11 +115,9 @@ func generalPIP(pipType string) placeholderProducer {
 		v := Resolved{State: state}
 		switch state {
 		case spectables.StateValue:
-			v = resolved(t, "VALUE", `["x", "q"]`)
+			v = asPIPList(resolved(t, "VALUE", `["x", "q"]`))
 		case spectables.StateSingleOdd:
 			v = resolved(t, "SINGLE_ODD", `[1]`)
-		case spectables.StateScalarOdd:
-			v = resolved(t, "SCALAR_ODD", `1`)
 		}
 		return placeholderSetup{name: "subject.g", answer: &v, pips: pips}, true
 	}
@@ -133,16 +131,11 @@ var placeholderProducers = map[string]placeholderProducer{
 	"subj.scopes": subjectAttribute("scopes", `["x", "q"]`),
 	"subj.permissions": func(t *testing.T, state spectables.State) (placeholderSetup, bool) {
 		claims := map[spectables.State]string{spectables.StateValue: roles(`["admin"]`),
-			spectables.StateEmptyColl: roles(`["other"]`), spectables.StateError: roles(`"admin"`),
-			spectables.StateAbsent: roles(`["admin"]`)}[state]
+			spectables.StateEmptyColl: roles(`["other"]`), spectables.StateError: roles(`"admin"`)}[state]
 		if claims == "" {
 			return placeholderSetup{}, false
 		}
-		// no MAPPING PIP gives ABSENT
-		pips := ""
-		if state != spectables.StateAbsent {
-			pips = mapping(`{"subject.roles": {"admin": ["x", "q"]}}`, `null`)
-		}
+		pips := mapping(`{"subject.roles": {"admin": ["x", "q"]}}`, `null`)
 		if got := permissionsOf(t, pips, claims, nil).State; got != state {
 			t.Fatalf("subject.permissions for claims %s is %s, want %s", claims, got, state)
 		}
@@ -181,7 +174,7 @@ var placeholderProducers = map[string]placeholderProducer{
 			return placeholderSetup{}, false
 		}
 		claims := mustDecode(t, in.claims).(*jsonvalue.Object)
-		if got := newLocalSource(&policyir.PIP{Type: policyir.PIPToken, Claim: in.claim}).token(claims, false).State; got != state {
+		if got := newLocalSource(&policyir.PIP{Type: policyir.PIPToken, Claim: in.claim}).token(claims, claimValue).State; got != state {
 			t.Fatalf("the TOKEN PIP of claim %q over %s is %s, want %s", in.claim, in.claims, got, state)
 		}
 		return placeholderSetup{name: "subject.t", req: Request{Claims: claims},
@@ -233,12 +226,16 @@ func predicateTree(t *testing.T, effect string, preds map[string]string, pips st
 	if iterate {
 		it = fmt.Sprintf(`"iterate": {"foreach": "subject.permissionScope", "combiningAlgorithm": %q},`, alg)
 	}
-	rule := map[string]string{"ruleId": "r1", "target": "true", "effect": effect, "tenantId": "t1"}
-	maps.Copy(rule, preds)
+	fields := map[string]string{"ruleId": "r1", "target": "true", "effect": effect, "tenantId": "t1"}
+	maps.Copy(fields, preds)
+	rule := stringObject(fields)
+	if custom, ok := preds["customPredicate"]; ok {
+		rule.Set("customPredicate", mustDecode(t, custom))
+	}
 	sets := fmt.Sprintf(`{"policySets": [{"policySetId": "s1", "name": "s1", "status": "ACTIVE",
 		"target": "resourceType == 'doc'", "combiningAlgorithm": %[1]q, "tenantId": "t1", %[2]s
 		"policies": [{"policyId": "p1", "target": "true", "combiningAlgorithm": %[1]q, "tenantId": "t1",
-			"rules": [%[3]s]}]}]}`, alg, it, jsonvalue.Encode(stringObject(rule)))
+			"rules": [%[3]s]}]}]}`, alg, it, jsonvalue.Encode(rule))
 	if pips != "" {
 		pips = strings.ReplaceAll(pips, `{"name"`, `{"tenantId": "t1", "name"`)
 	}
@@ -336,6 +333,16 @@ func TestAPlaceholderDeniesExactlyWhereNoValueFailsItsSource(t *testing.T) {
 		}
 		for _, state := range dom.States {
 			if _, unasked := placeholderUnasked[state]; unasked {
+				continue
+			}
+			if src == "subj.permissions" && state == spectables.StateAbsent {
+				// the table has the state, and no declaration of the tenant
+				// gives it: without a MAPPING PIP the state is ERROR
+				continue
+			}
+			if src == "pip:TOKEN" && state == spectables.StateSingleOdd {
+				// a comparison alone reads the claim [5] as a list; a
+				// placeholder reads the value 5
 				continue
 			}
 			want := FilterCondition
@@ -458,7 +465,7 @@ func TestAPlaceholderValueIsWrittenAsTheSourceReturnedIt(t *testing.T) {
 		return placeholderSetup{name: "subject.h", req: Request{Headers: map[string]string{"x-t": value}},
 			pips: `{"name": "subject.h", "pipType": "HEADER", "header": "X-T"}`}
 	}
-	answer := resolved(t, "VALUE", `["${subject.id}", "q"]`)
+	answer := asPIPList(resolved(t, "VALUE", `["${subject.id}", "q"]`))
 	general := placeholderSetup{name: "subject.g", answer: &answer,
 		pips: `{"name": "subject.g", "pipType": "GENERAL", "url": "http://g", "requestAttributes": {}}`,
 		req:  Request{Values: map[string]Resolved{specKey("subj", "id"): {State: spectables.StateValue, Value: "u1"}}}}
@@ -488,7 +495,8 @@ func TestAListItemIsWrittenAsItsJavaText(t *testing.T) {
 		return placeholderSetup{name: "subject.g", answer: &answer,
 			pips: `{"name": "subject.g", "pipType": "GENERAL", "url": "http://g", "requestAttributes": {}}`}
 	}
-	listAnswer := func(body string) placeholderSetup {
+	// the answer holds one value, a list
+	oneList := func(body string) placeholderSetup {
 		answer := resolved(t, "VALUE", body)
 		return placeholderSetup{name: "subject.g", answer: &answer,
 			pips: `{"name": "subject.g", "pipType": "GENERAL", "url": "http://g", "requestAttributes": {}}`}
@@ -509,14 +517,84 @@ func TestAListItemIsWrittenAsItsJavaText(t *testing.T) {
 		{"an integer of a GENERAL PIP answer", general(`[5]`), `c=in=("5")`},
 		{"a boolean of a GENERAL PIP answer", general(`[true]`), `c=in=("true")`},
 		{"a fraction of a permission scope grant", scope(jsonvalue.Number("2.0")), `c=in=("2.0")`},
-		{"a null of a GENERAL PIP answer", listAnswer(`["a", null]`), `c=in=("None", "a")`},
-		{"a null of a permission scope grant", scope(nil), `c=in=("None")`},
+		{"a repeated item of the one list of a GENERAL PIP answer", oneList(`["a", "b", "a"]`), `c=in=("a", "b")`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fa := predicateAnswer(t, "ALLOW", map[string]string{"rsqlPredicate": "c=in=(${" + tc.setup.name + "})"},
 				tc.setup)
 			if got := fa.Text[policyir.DialectRSQL]; fa.Result != FilterCondition || got != tc.want {
 				t.Errorf("rsql text = %s %q, want %s %q", fa.Result, got, FilterCondition, tc.want)
+			}
+		})
+	}
+}
+
+func TestANullOfAListIsLeftOutOfThePredicateAndOfTheCustomParameter(t *testing.T) {
+	const pip = `{"name": "subject.p", "pipType": %q, "url": "http://p", "requestAttributes": {}, "claim": "p"%s}`
+	remote := func(pipType, returnType, body string) placeholderSetup {
+		answer := asPIPList(resolved(t, "VALUE", body))
+		return placeholderSetup{name: "subject.p", answer: &answer, pips: fmt.Sprintf(pip, pipType, returnType)}
+	}
+	claim := func(value string) placeholderSetup {
+		return placeholderSetup{name: "subject.p", pips: fmt.Sprintf(pip, "TOKEN", ""),
+			req: Request{Claims: mustDecode(t, `{"p": `+value+`}`).(*jsonvalue.Object)}}
+	}
+	roles := func(value string) placeholderSetup {
+		return placeholderSetup{name: "subject.roles",
+			req: Request{Values: map[string]Resolved{specKey("subj", "roles"): resolved(t, "VALUE", value)}}}
+	}
+	scope := func(vals ...jsonvalue.Value) placeholderSetup {
+		return placeholderSetup{name: "subject.permissionScope.k", iterate: true, req: Request{Scope: &Scope{
+			Passes: []map[string]Resolved{{}}, grants: []map[string][]jsonvalue.Value{{"k": vals}}}}}
+	}
+	const regular = `, "type": "REGULAR"`
+	for _, tc := range []struct {
+		name                          string
+		setup                         placeholderSetup
+		rsql, sql, mongo, qdsl, param string
+	}{
+		{"a GENERAL answer with null among strings", remote("GENERAL", "", `["v", null, "a"]`),
+			`"a", "v"`, `'a', 'v'`, `[ { "$uuid": "a" }, { "$uuid": "v" } ]`, `"a", "v"`, `["a","v"]`},
+		{"a REGULAR GENERAL answer with null among strings", remote("GENERAL", regular, `["v", null]`),
+			`"v"`, `'v'`, `[ "v" ]`, `"v"`, `["v"]`},
+		{"a GENERAL answer with null beside the string null", remote("GENERAL", regular, `["null", null]`),
+			`"null"`, `'null'`, `[ "null" ]`, `"null"`, `["null"]`},
+		{"a GENERAL answer of null alone", remote("GENERAL", "", `[null]`), ``, `NULL`, `[  ]`, `""`, `[]`},
+		{"a FILTERED answer of null alone", remote("FILTERED", regular, `[null, null]`), ``, `NULL`, `[  ]`, `""`, `[]`},
+		{"a claim with null among strings", claim(`["v", null]`),
+			`"v"`, `'v'`, `[ { "$uuid": "v" } ]`, `"v"`, `["v"]`},
+		{"a claim of null alone", claim(`[null]`), ``, `NULL`, `[  ]`, `""`, `[]`},
+		{"roles with null among strings", roles(`["v", null]`), `"v"`, `'v'`, `[ "v" ]`, `"v"`, `["v"]`},
+		{"roles of null alone", roles(`[null]`), ``, `NULL`, `[  ]`, `""`, `[]`},
+		{"a grant with null among strings", scope("v", nil), `"v"`, `'v'`, `[ "v" ]`, `"v"`, `["v"]`},
+		{"a grant of null alone", scope(nil), ``, `NULL`, `[  ]`, `""`, `[]`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := "${" + tc.setup.name + "}"
+			fa := predicateAnswer(t, "ALLOW", map[string]string{"rsqlPredicate": "c=in=(" + p + ")",
+				"sqlPredicate": "c IN (" + p + ")", "mongodbPredicate": `"c": {"$in": ` + p + `}`,
+				"predicate":       "c.in(" + p + ")",
+				"customPredicate": `{"predicate": "q", "params": {"x": "` + tc.setup.name + `"}}`}, tc.setup)
+			for _, d := range []struct {
+				dialect policyir.Dialect
+				want    string
+			}{
+				{policyir.DialectRSQL, "c=in=(" + tc.rsql + ")"},
+				{policyir.DialectSQL, "c IN (" + tc.sql + ")"},
+				{policyir.DialectMongoDB, `{ "c": {"$in": ` + tc.mongo + `} }`},
+				{policyir.DialectQueryDSL, "c.in(" + tc.qdsl + ")"},
+			} {
+				if got := fa.Text[d.dialect]; got != d.want {
+					t.Errorf("%s text = %q, want %q", d.dialect, got, d.want)
+				}
+			}
+			key := "r1"
+			if tc.setup.iterate {
+				key = "s1_0_r1"
+			}
+			want := `{"logic":{"path":"` + key + `"},"data":{"` + key + `":{"predicate":"q","params":{"x":` + tc.param + `}}}}`
+			if got := customText(fa); got != want {
+				t.Errorf("customFilterCondition = %s, want %s", got, want)
 			}
 		})
 	}

@@ -19,6 +19,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/open-policy-agent/opa/v1/ast"
 	"github.com/open-policy-agent/opa/v1/rego"
 
 	"authz-agent/internal/jsonvalue"
@@ -89,6 +90,36 @@ func TestARecordStopsAtTheFirstDistinctElementPastTheLimit(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestTheElementLimitCountsTheValuesAJSONPathSelects(t *testing.T) {
+	for _, tc := range []struct {
+		rows int
+		want string
+	}{{maxValueElements, ""}, {maxValueElements + 1, regobuiltins.RefusedTooBigValue}} {
+		t.Run(fmt.Sprintf("%d rows", tc.rows), func(t *testing.T) {
+			rows := make([]string, tc.rows)
+			for i := range rows {
+				rows[i] = fmt.Sprintf(`{"id": %d}`, i)
+			}
+			got, err := pipResolve(rego.BuiltinContext{}, entAnswer(200, `{"a": [`+strings.Join(rows, ",")+`]}`), ".a[*].id")
+			if err != nil {
+				t.Fatal(err)
+			}
+			var reason string
+			sourceRecord((&Ref{}).whole(), got, func() {}, func(r refusal) { reason = r.reason })
+			if reason != tc.want {
+				t.Errorf("the refusal of $.a[*].id = %q, want %q", reason, tc.want)
+			}
+		})
+	}
+}
+
+func TestPIPResolve_AnAnswerThatIsNotAnObjectIsAnError(t *testing.T) {
+	got, err := pipResolve(rego.BuiltinContext{}, ast.StringTerm("a"), "")
+	if err == nil {
+		t.Errorf(`pipResolve("a") = %+v, nil, want an error`, got)
 	}
 }
 

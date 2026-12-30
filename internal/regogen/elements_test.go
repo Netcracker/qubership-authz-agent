@@ -16,7 +16,6 @@ package regogen
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -448,10 +447,10 @@ func TestAPIPAnswerOfTooMuchTextReadsAsAFailedPIP(t *testing.T) {
 			Values: ofUser(map[string]Resolved{keyA: resolved(t, "VALUE", `["z"]`), `["subj","g"]`: g})}, "decision")
 	}
 	failed := decision(resolved(t, "ERROR", ""))
-	if got := decision(resolved(t, "VALUE", textList("z", 1<<20))); got != "permit" {
+	if got := decision(asPIPList(resolved(t, "VALUE", textList("z", 1<<20)))); got != "permit" {
 		t.Errorf("decision with an answer of 1 MiB of strings that holds z = %v, want permit", got)
 	}
-	if got := decision(resolved(t, "VALUE", textList("z", 1<<20+1))); got != failed {
+	if got := decision(asPIPList(resolved(t, "VALUE", textList("z", 1<<20+1)))); got != failed {
 		t.Errorf("decision with an answer of 1 MiB and 1 byte of strings = %v, want %v as with a failed PIP",
 			got, failed)
 	}
@@ -480,7 +479,7 @@ func TestRolesOverTheLimitsFailARequestThatASimplifiedPolicyReads(t *testing.T) 
 	if err != nil {
 		t.Fatalf("Generate: %v", err)
 	}
-	many := make([]string, 10000)
+	many := make([]jsonvalue.Value, 10000)
 	for i := range many {
 		many[i] = fmt.Sprintf("r%d", i)
 	}
@@ -488,14 +487,14 @@ func TestRolesOverTheLimitsFailARequestThatASimplifiedPolicyReads(t *testing.T) 
 	long := strings.Repeat("y", 64<<10)
 	// rolesOf returns reader followed by roles of at most 64 KiB each, whose
 	// bytes come to total
-	rolesOf := func(total int) []string {
-		var roles []string
-		if err := json.Unmarshal([]byte(textList("reader", total)), &roles); err != nil {
-			t.Fatalf("Unmarshal: %v", err)
+	rolesOf := func(total int) []jsonvalue.Value {
+		roles, err := jsonvalue.Decode([]byte(textList("reader", total)))
+		if err != nil {
+			t.Fatalf("Decode: %v", err)
 		}
-		return roles
+		return roles.([]jsonvalue.Value)
 	}
-	checkUnused := func(t *testing.T, roles []string) {
+	checkUnused := func(t *testing.T, roles []jsonvalue.Value) {
 		t.Helper()
 		body, err := ReadBody([]byte(`{"operation": "read", "type": "doc", "resource": {"c": "z"}}`))
 		if err != nil {
@@ -509,10 +508,10 @@ func TestRolesOverTheLimitsFailARequestThatASimplifiedPolicyReads(t *testing.T) 
 	}
 	for _, tc := range []struct {
 		name  string
-		roles []string
+		roles []jsonvalue.Value
 	}{
 		{"10000 roles", many},
-		{"a role of 65536 bytes", []string{"reader", long}},
+		{"a role of 65536 bytes", []jsonvalue.Value{"reader", long}},
 		{"roles of 1 MiB in all", rolesOf(1 << 20)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -530,11 +529,11 @@ func TestRolesOverTheLimitsFailARequestThatASimplifiedPolicyReads(t *testing.T) 
 	}
 	for _, tc := range []struct {
 		name  string
-		roles []string
+		roles []jsonvalue.Value
 		want  error
 	}{
 		{"10001 roles", append(slices.Clone(many), "x"), errTooManyElements},
-		{"a role of 65537 bytes", []string{"reader", long + "y"}, errTextTooLong},
+		{"a role of 65537 bytes", []jsonvalue.Value{"reader", long + "y"}, errTextTooLong},
 		{"roles of 1 MiB and 1 byte in all", rolesOf(1<<20 + 1), errTooMuchText},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -554,10 +553,9 @@ func TestRolesOverTheLimitsFailARequestThatASimplifiedPolicyReads(t *testing.T) 
 }
 
 // A number of more than 64 KiB is not the repeat of a shorter spelling of
-// the same value, for either way of dropping repeats, so a list keeps it in
-// either order and its record is refused, nor are two long numbers of
-// different values one element. A spelling of 64 KiB is still the repeat of
-// a shorter one.
+// the same value, so a list keeps it in either order and its record is
+// refused, nor are two long numbers of different values one element. A spelling
+// of 64 KiB is still the repeat of a shorter one.
 func TestALongNumberIsNotTheRepeatOfAShortSpelling(t *testing.T) {
 	long := jsonvalue.Number("1." + strings.Repeat("0", 64<<10-1))
 	for _, l := range [][]jsonvalue.Value{{jsonvalue.Number("1"), long}, {long, jsonvalue.Number("1")}} {
@@ -565,15 +563,9 @@ func TestALongNumberIsNotTheRepeatOfAShortSpelling(t *testing.T) {
 			t.Errorf("dedupe([%.6s…, %.6s…]) kept %d elements, want 2", l[0], l[1], len(got))
 		}
 	}
-	if pyKey(jsonvalue.Number("1")) == pyKey(long) {
-		t.Errorf("pyKey(1) = pyKey(1.000…), want them to differ for a number of more than 65536 bytes")
-	}
 	other := jsonvalue.Number("2." + strings.Repeat("0", 64<<10-1))
 	if got := dedupe([]jsonvalue.Value{long, other}); len(got) != 2 {
 		t.Errorf("dedupe of two long numbers of different values kept %d elements, want 2", len(got))
-	}
-	if pyKey(long) == pyKey(other) {
-		t.Errorf("pyKey(1.000…) = pyKey(2.000…), want them to differ")
 	}
 	atLimit := jsonvalue.Number("1." + strings.Repeat("0", 64<<10-2))
 	for _, short := range [][]jsonvalue.Value{
@@ -583,10 +575,6 @@ func TestALongNumberIsNotTheRepeatOfAShortSpelling(t *testing.T) {
 		if got := dedupe(short); len(got) != 1 {
 			t.Errorf("dedupe([%.6s…, %.6s… of %d bytes]) kept %d elements, want 1", short[0], short[1],
 				len(short[1].(jsonvalue.Number)), len(got))
-		}
-		if pyKey(short[0]) != pyKey(short[1]) {
-			t.Errorf("pyKey(%.6s…) != pyKey(%.6s… of %d bytes), want one key", short[0], short[1],
-				len(short[1].(jsonvalue.Number)))
 		}
 	}
 }

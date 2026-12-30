@@ -25,6 +25,9 @@ import (
 // the API server signed, as the token of the caller. A service account has no
 // roles, and ORDER needs one.
 func (s *RuntimeSuite) TestKubernetesToken() {
+	if s.cfg.KubernetesTokenFile == "" {
+		s.T().Skip("KUBERNETES_TOKEN_FILE is empty: the stand has no Kubernetes API server that signs tokens")
+	}
 	raw, err := os.ReadFile(s.cfg.KubernetesTokenFile)
 	s.Require().NoError(err, "the service account token of the suite (suite.tokenAudience of the test-stand chart)")
 	service := strings.TrimSpace(string(raw))

@@ -233,7 +233,9 @@ func TestAComparisonWithTheScopeInATargetPreparesNothing(t *testing.T) {
 }
 
 // The rows a predicate selects are the answer only where the comparison of
-// the condition may hold on one of them.
+// the condition may hold on one of them. A failed subject.g leaves
+// resource < subject.g unknown rather than false, because the body [5] makes
+// the comparison a failed value (ADR-0083 R11).
 func TestTheFilterDecidesAComparisonThatHoldsOnNoRow(t *testing.T) {
 	const rule = `{"policySetId": "s1", "status": "ACTIVE", "tenantId": "t1", "target": "true",
 		"combiningAlgorithm": "DENY_UNLESS_PERMIT", "policies": [{"policyId": "p1", "tenantId": "t1", "target": "true",
@@ -244,7 +246,7 @@ func TestTheFilterDecidesAComparisonThatHoldsOnNoRow(t *testing.T) {
 		{"resource < subject.g", FilterDeny, FilterDeny},
 		{"resource < subject.g AND resource.a == 'x'", FilterDeny, FilterDeny},
 		{"resource.a == 'x' AND subject.g >= resource", FilterDeny, FilterDeny},
-		{"resource < subject.g OR resource.a == 'x'", FilterCondition, FilterCondition},
+		{"resource < subject.g OR resource.a == 'x'", FilterCondition, FilterDeny},
 		{"resource.a. MATCH x*", FilterDeny, FilterDeny},
 		{"resource.a. NOT MATCH x*", FilterDeny, FilterDeny},
 		{"resource.a < subject.g", FilterCondition, FilterDeny},

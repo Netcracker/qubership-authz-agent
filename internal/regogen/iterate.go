@@ -50,7 +50,7 @@ const scopeFailed = "input." + memberScopeFailed
 // out of the clause that reads it.
 func (g *gen) anyPass(n *node, f nodeFlag, negate bool) (dnf, error) {
 	name := n.id + "_any_" + f.String()
-	if _, ok := g.anyBodies[name]; !ok {
+	if b, ok := g.anyBodies[name]; !ok || b.forFailedDenial && !g.forFailedDenial {
 		saved := g.pass
 		g.pass = true
 		d, err := g.flag(n.kids[0], f)
@@ -70,10 +70,12 @@ func (g *gen) anyPass(n *node, f nodeFlag, negate bool) (dnf, error) {
 			body[0] = append(clause{{cls: clsCheck, text: "not input." + memberSharedPasses}}, body[0]...)
 			body = append(body, clause{{cls: clsCheck, text: "input." + memberSharedPasses},
 				{cls: clsCheck, text: BulkPassDecl.Name + "(" + lit(name) + ")"}})
-			g.sharedPasses = append(g.sharedPasses, name)
+			if !ok {
+				g.sharedPasses = append(g.sharedPasses, name)
+			}
 		}
 		g.rule(name, body)
-		g.anyBodies[name] = body
+		g.anyBodies[name] = anyBody{body, g.forFailedDenial}
 	}
 	if negate {
 		if g.anyBodies[name].isFalse() {

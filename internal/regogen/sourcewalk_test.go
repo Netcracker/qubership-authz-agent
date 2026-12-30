@@ -112,7 +112,7 @@ func loadGives(t *testing.T, sets, rule, pips string, want loadOutcome) string {
 // request fails no source the load does not name, and each source the load
 // names fails on it ([requestFails]): a source the request reads is in state
 // ERROR or named as failed, and of a source the module decides without
-// reading it, such as an undeclared PIP folded to a failed leaf, the request
+// reading it, such as an undeclared PIP, the request
 // has an unknown decision.
 //
 // Besides a faulty PIP, a place may read a HEADER PIP, a
@@ -124,22 +124,25 @@ func loadGives(t *testing.T, sets, rule, pips string, want loadOutcome) string {
 // and a rule, a condition and a predicate of a simplified policy, a
 // placeholder of a filter predicate, a parameter of a customPredicate, a placeholder of the
 // requestAttributes of a PIP read by a condition or a predicate, the key of a
-// MAPPING PIP's table read by a
-// condition, by a predicate, and by the requestAttributes of a PIP, and the
-// permission scope of an iterate. A place names the fault of the source it
+// MAPPING PIP's table read by a condition and by a predicate,
+// ${subject.permissions} in the requestAttributes of a PIP, and the permission
+// scope of an iterate. A place names the fault of the source it
 // reads, which can differ from the source it names:
 //
-//   - requestAttributes read a declared PIP only where it is a TOKEN or a
-//     HEADER PIP; any other placeholder reads the subject. A value a
-//     placeholder lacks, an isolated PIP's or a blank claim's included, goes
-//     in as null, so the call is made and no source fails;
+//   - requestAttributes read the value of a TOKEN or a HEADER PIP. A value a
+//     placeholder lacks, a blank claim's included, goes in as null, so the
+//     call is made and no source fails. For an isolated PIP, and for a PIP of
+//     any other type, the call is not made: the PIP of the call fails, and the
+//     load names the isolated one, or the PIP of the call where the type is at
+//     fault. A PIP named like a built-in attribute that a call carries does
+//     not count;
 //   - a mapping key fails subject.permissions where its value is an error
 //     (mapping_key_error=ERR), which a GENERAL or FILTERED PIP, a
 //     PERMISSION_SCOPE PIP, an isolated PIP, and a blank claim give whatever
 //     the request holds, and grants nothing where the tenant declares no PIP
-//     under it (mapping_key_nonvalue=EMPTY). Read by requestAttributes, the
-//     error goes in as null, so only a claim outside the subset is named
-//     there, for a condition's PIP and a filter predicate's alike;
+//     under it (mapping_key_nonvalue=EMPTY). requestAttributes
+//     read no permissions (ADR-0098 R20), so there the PIP of the call fails
+//     whatever the table holds;
 //   - an iterate reads the scope service through the url of the tenant's
 //     PERMISSION_SCOPE PIP, and fails its scope where there is none, it has
 //     no url, or the url built from it is refused whatever the subject's id.
@@ -180,8 +183,8 @@ func TestEveryPlaceThatReadsASourceNamesItsFaultAtLoad(t *testing.T) {
 		name, rule, pips string
 		// level is what rule is, as [sourceSets] reads it
 		level string
-		// body is set where only requestAttributes read the source, which
-		// put a value in state ERROR into the call as null
+		// body is set where only the requestAttributes of subject.g read the
+		// source
 		body bool
 	}
 	var (
@@ -197,11 +200,9 @@ func TestEveryPlaceThatReadsASourceNamesItsFaultAtLoad(t *testing.T) {
 			rule: `"condition": "subject.permissions CONTAINS 'p'"`, pips: mapping}
 		keyPred = site{name: "a mapping key read by a predicate",
 			rule: `"rsqlPredicate": "c=in=(${subject.permissions})"`, pips: mapping}
-		keyBody = site{name: "a mapping key read by requestAttributes", rule: `"condition": "subject.g == 'x'"`, body: true,
+		keyBody = site{name: "the permissions in requestAttributes", rule: `"condition": "subject.g == 'x'"`, body: true,
 			pips: mapping + `, {"name": "subject.g", "pipType": "GENERAL", "url": "http://g", "httpMethod": "POST",
 				"requestAttributes": {"a": "${subject.permissions}"}}`}
-		keyBodyPred = site{name: "a mapping key read by requestAttributes for a predicate",
-			rule: `"rsqlPredicate": "c==${subject.g}"`, pips: keyBody.pips, body: true}
 		attrsPred = site{name: "a placeholder of requestAttributes for a predicate", rule: `"rsqlPredicate": "c==${subject.g}"`,
 			body: true, pips: attrs.pips}
 		setTarget    = site{name: "the target of a set", level: "set", rule: `"target": "subject.x == 'x'"`}
@@ -221,10 +222,10 @@ func TestEveryPlaceThatReadsASourceNamesItsFaultAtLoad(t *testing.T) {
 		{fit, attrs, clean},
 		{fit, keyCond, clean},
 		{fit, keyPred, clean},
-		{fit, keyBody, clean},
+		{fit, keyBody, failed("subject.g")},
 		{fitGeneral, condition, clean},
 		{fitGeneral, predicate, clean},
-		{fitGeneral, attrs, clean},
+		{fitGeneral, attrs, failed("subject.g")},
 
 		{claimOut, condition, refused("subject.x")},
 		{claimOut, predicate, refused("subject.x")},
@@ -232,8 +233,6 @@ func TestEveryPlaceThatReadsASourceNamesItsFaultAtLoad(t *testing.T) {
 		{claimOut, attrs, refused("subject.x")},
 		{claimOut, keyCond, refused("subject.x")},
 		{claimOut, keyPred, refused("subject.x")},
-		{claimOut, keyBody, refused("subject.x")},
-		{claimOut, keyBodyPred, refused("subject.x")},
 
 		{claimBlank, condition, failed("subject.x")},
 		{claimBlank, predicate, failed("subject.x")},
@@ -241,31 +240,28 @@ func TestEveryPlaceThatReadsASourceNamesItsFaultAtLoad(t *testing.T) {
 		{claimBlank, attrs, clean},
 		{claimBlank, keyCond, failed("subject.permissions")},
 		{claimBlank, keyPred, failed("subject.permissions")},
-		{claimBlank, keyBody, clean},
 
 		{isolated, condition, failed("subject.x")},
 		{isolated, predicate, failed("subject.x")},
 		{isolated, param, failed("subject.x")},
-		{isolated, attrs, clean},
+		{isolated, attrs, failed("subject.x")},
+		{isolated, attrsPred, failed("subject.x")},
 		{isolated, keyCond, failed("subject.permissions")},
 		{isolated, keyPred, failed("subject.permissions")},
-		{isolated, keyBody, clean},
-		{isolated, keyBodyPred, clean},
 
 		{undeclared, condition, failed("subject.x")},
 		{undeclared, predicate, failed("subject.x")},
 		{undeclared, param, failed("subject.x")},
-		{undeclared, attrs, clean},
+		{undeclared, attrs, failed("subject.g")},
 		{undeclared, keyCond, clean},
 		{undeclared, keyPred, clean},
 
 		{ftp, condition, failed("subject.x")},
 		{ftp, predicate, failed("subject.x")},
 		{ftp, param, failed("subject.x")},
-		{ftp, attrs, clean},
+		{ftp, attrs, failed("subject.g")},
 		{ftp, keyCond, failed("subject.permissions")},
 		{ftp, keyPred, failed("subject.permissions")},
-		{ftp, keyBody, clean},
 
 		{resURL, condition, failed("subject.x")},
 		{resURL, predicate, failed("subject.x")},
@@ -274,7 +270,7 @@ func TestEveryPlaceThatReadsASourceNamesItsFaultAtLoad(t *testing.T) {
 		{method, condition, failed("subject.x")},
 		{method, predicate, failed("subject.x")},
 		{method, param, failed("subject.x")},
-		{method, attrs, clean},
+		{method, attrs, failed("subject.g")},
 		{methodLF, condition, failed("subject.x")},
 		{methodLF, predicate, failed("subject.x")},
 
@@ -283,12 +279,12 @@ func TestEveryPlaceThatReadsASourceNamesItsFaultAtLoad(t *testing.T) {
 		{pathOut, param, refused("subject.x")},
 		{pathOut, keyCond, failed("subject.permissions")},
 
-		{scopeByName, condition, failed("subject.x")},
 		{scopeByName, predicate, failed("subject.x")},
 		{scopeByName, param, failed("subject.x")},
+		{scopeByName, attrs, failed("subject.g")},
+		{scopeByName, attrsPred, failed("subject.g")},
 		{scopeByName, keyCond, failed("subject.permissions")},
 		{scopeByName, keyPred, failed("subject.permissions")},
-		{scopeByName, keyBody, clean},
 
 		{header, condition, clean},
 		{header, predicate, clean},
@@ -296,24 +292,21 @@ func TestEveryPlaceThatReadsASourceNamesItsFaultAtLoad(t *testing.T) {
 		{header, attrs, clean},
 		{header, keyCond, clean},
 		{header, keyPred, clean},
-		{header, keyBody, clean},
 
 		{mapByName, condition, clean},
 		{mapByName, predicate, failed("subject.x")},
 		{mapByName, param, failed("subject.x")},
-		{mapByName, attrs, clean},
+		{mapByName, attrs, failed("subject.g")},
 		{mapByName, keyCond, clean},
 		{mapByName, keyPred, clean},
-		{mapByName, keyBody, clean},
 
 		{scopeKey, condition, failed("subject.permissionScope.k")},
 		{scopeKey, site{name: "the right operand", rule: `"condition": "'x' == subject.x"`}, failed("subject.permissionScope.k")},
 		{scopeKey, predicate, failed("subject.permissionScope.k")},
 		{scopeKey, param, failed("subject.permissionScope.k")},
-		{scopeKey, attrs, clean},
+		{scopeKey, attrs, failed("subject.g")},
 		{scopeKey, keyCond, failed("subject.permissions")},
 		{scopeKey, keyPred, failed("subject.permissions")},
-		{scopeKey, keyBody, clean},
 
 		{resType, condition, clean},
 		{resType, predicate, clean},
@@ -321,7 +314,6 @@ func TestEveryPlaceThatReadsASourceNamesItsFaultAtLoad(t *testing.T) {
 		{resType, attrs, clean},
 		{resType, keyCond, clean},
 		{resType, keyPred, clean},
-		{resType, keyBody, clean},
 
 		{fit, attrsPred, clean},
 		{fit, setTarget, clean},
@@ -343,7 +335,7 @@ func TestEveryPlaceThatReadsASourceNamesItsFaultAtLoad(t *testing.T) {
 		{ftp, simplified, failed("subject.x")},
 		{ftp, simplePred, failed("subject.x")},
 
-		{undeclared, attrsPred, clean},
+		{undeclared, attrsPred, failed("subject.g")},
 		{undeclared, simplePred, failed("subject.x")},
 
 		{bigDefault, condition, failed("subject.x")},
@@ -357,7 +349,7 @@ func TestEveryPlaceThatReadsASourceNamesItsFaultAtLoad(t *testing.T) {
 		{highPort, condition, failed("subject.x")},
 		{highPort, predicate, failed("subject.x")},
 		{highPort, param, failed("subject.x")},
-		{highPort, attrs, clean},
+		{highPort, attrs, failed("subject.g")},
 		{highPort, setTarget, failed("subject.x")},
 		{highPort, keyCond, failed("subject.permissions")},
 	} {
@@ -379,6 +371,13 @@ func TestEveryPlaceThatReadsASourceNamesItsFaultAtLoad(t *testing.T) {
 
 			if refused {
 				return
+			}
+			if tc.site.body {
+				if got, want := slices.Contains(request, "subject.g"), len(load) > 0; got != want {
+					t.Errorf("a request fails subject.g = %t, want %t: the load names %q for its requestAttributes",
+						got, want, load)
+				}
+				request = slices.DeleteFunc(request, func(n string) bool { return n == "subject.g" && !slices.Contains(load, n) })
 			}
 			for _, n := range request {
 				if !slices.Contains(load, n) {
@@ -423,11 +422,11 @@ func TestARequestAttributeIsCheckedOnlyWhereTheCallSendsIt(t *testing.T) {
 		{"a claim read without a url", claim + ", " + general(``, "${subject.x}"), clean},
 		{"a claim read by a POST to a refused url", claim + ", " + general(`, "url": "ftp://g"`, "${subject.x}"),
 			failed("subject.g")},
-		{"a mapping key read by a POST", claim + ", " + mapping + ", " + general(`, "url": "http://g"`,
-			"${subject.permissions}"), refused("subject.x")},
-		{"a mapping key read by a GET", claim + ", " + mapping + ", " + general(`, "url": "http://g", "httpMethod": "GET"`,
+		{"the permissions read by a POST", claim + ", " + mapping + ", " + general(`, "url": "http://g"`,
+			"${subject.permissions}"), failed("subject.g")},
+		{"the permissions read by a GET", claim + ", " + mapping + ", " + general(`, "url": "http://g", "httpMethod": "GET"`,
 			"${subject.permissions}"), clean},
-		{"a mapping key read without a url", claim + ", " + mapping + ", " + general(``, "${subject.permissions}"), clean},
+		{"the permissions read without a url", claim + ", " + mapping + ", " + general(``, "${subject.permissions}"), clean},
 		{"a resource path read by a POST", general(`, "url": "http://g"`, "${resource.a[(@.length-1)]}"),
 			refused("subject.g")},
 		{"a resource path read by a GET", general(`, "url": "http://g", "httpMethod": "GET"`,
@@ -483,13 +482,16 @@ func TestAProductMappingKeyIsCheckedOnlyWhereNoCustomMappingIsRead(t *testing.T)
 }
 
 // An iterate fails its scope on every request where the tenant declares no
-// PERMISSION_SCOPE PIP, the PIP has no url, or the url the agent builds from
-// it is refused whatever the subject's id; the load names
+// PERMISSION_SCOPE PIP, one of the declarations of an isolated PIP is a
+// PERMISSION_SCOPE PIP, the first usable PERMISSION_SCOPE PIP has no url, or the url the agent
+// builds from it is refused whatever the subject's id; the load names
 // subject.permissionScope under the set of the iterate. A url that a call can
 // reach loads clean.
 func TestAnIterateWhoseScopeCannotBeReadIsNamedAtLoad(t *testing.T) {
 	const iterate = `"iterate": {"foreach": "subject.permissionScope", "combiningAlgorithm": "DENY_UNLESS_PERMIT"}, `
 	const rule = `"condition": "subject.permissionScope.k CONTAINS 'x'"`
+	const other = `{"name": "subject.other", "pipType": "PERMISSION_SCOPE", "url": "http://other"}`
+	const token = `{"name": "subject.scope", "pipType": "TOKEN", "claim": "a"}`
 	scope := func(url string) string {
 		return `{"name": "subject.scope", "pipType": "PERMISSION_SCOPE"` + url + `}`
 	}
@@ -502,6 +504,17 @@ func TestAnIterateWhoseScopeCannotBeReadIsNamedAtLoad(t *testing.T) {
 		{"a PERMISSION_SCOPE PIP whose url has the scheme ftp", scope(`, "url": "ftp://scope"`), failed(ScopePIP)},
 		{"a PERMISSION_SCOPE PIP whose url names no host", scope(`, "url": "http:///x"`), failed(ScopePIP)},
 		{"a PERMISSION_SCOPE PIP whose url a call reaches", scope(`, "url": "http://scope"`), clean},
+		{"a PERMISSION_SCOPE PIP declared twice differently before another", scope(`, "url": "http://one"`) + `, ` +
+			scope(`, "url": "http://two"`) + `, ` + other, failed(ScopePIP)},
+		{"a PERMISSION_SCOPE PIP declared twice differently after another", other + `, ` + scope(`, "url": "http://one"`) +
+			`, ` + scope(`, "url": "http://two"`), failed(ScopePIP)},
+		{"a TOKEN PIP declared twice differently before a PERMISSION_SCOPE PIP",
+			`{"name": "subject.t", "pipType": "TOKEN", "claim": "a"}, {"name": "subject.t", "pipType": "TOKEN", "claim": "b"}, ` +
+				other, clean},
+		{"a name declared as TOKEN before a usable PERMISSION_SCOPE PIP and as PERMISSION_SCOPE after it",
+			token + `, ` + other + `, ` + scope(`, "url": "http://one"`), failed(ScopePIP)},
+		{"a name declared as TOKEN and as PERMISSION_SCOPE after a usable PERMISSION_SCOPE PIP",
+			other + `, ` + token + `, ` + scope(`, "url": "http://one"`), failed(ScopePIP)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := loadGives(t, sourceSets("", iterate, rule), rule, tc.pips, tc.want); got != "" {
@@ -584,27 +597,24 @@ func TestMappingKeyFaultsAreListedOnceAndNamedByEachOtherSet(t *testing.T) {
 	}
 }
 
-// A module resolves subject.permissions, and keeps the index of the mapping
-// tables, only where its requests read it: check/resource for a condition,
-// check/filter for a condition or a filter predicate, either through a call
-// body. A tenant that declares a MAPPING PIP and reads it nowhere keeps no
-// index in either module.
+// A module keeps the index of the mapping tables only where its requests read
+// them: check/resource for a condition, check/filter for a condition or a
+// filter predicate. requestAttributes do not read them (ADR-0098 R20).
 func TestAModuleIndexesTheMappingTablesOnlyWhereItsRequestsReadThem(t *testing.T) {
 	const mapping = `{"tenantId": "t1", "name": "subject.permissions", "pipType": "MAPPING",
 		"customMapping": {"subject.roles": {"R": ["PARITY_PERM"]}}}`
 	const post = `{"tenantId": "t1", "name": "subject.f", "pipType": "GENERAL", "url": "http://f",
 		"requestAttributes": {"perms": "${subject.permissions}"}}`
 	for _, tc := range []struct {
-		name, rule            string
-		check, filter         bool
-		checkBody, filterBody bool
+		name, rule    string
+		check, filter bool
 	}{
-		{"a condition", `"condition": "subject.permissions CONTAINS 'p'"`, true, true, false, false},
-		{"a predicate", `"rsqlPredicate": "c=in=(${subject.permissions})"`, false, true, false, false},
-		{"the body of a PIP a condition reads", `"condition": "subject.f == 'x'"`, true, true, true, true},
-		{"the body of a PIP only a predicate reads", `"rsqlPredicate": "c==${subject.f}"`, false, true, false, true},
-		{"a parameter of a customPredicate", `"customPredicate": {"predicate": "owner", "params": {"x": "subject.permissions"}}`, false, true, false, false},
-		{"nothing", `"condition": "subject.roles CONTAINS 'R'"`, false, false, false, false},
+		{"a condition", `"condition": "subject.permissions CONTAINS 'p'"`, true, true},
+		{"a predicate", `"rsqlPredicate": "c=in=(${subject.permissions})"`, false, true},
+		{"the body of a PIP a condition reads", `"condition": "subject.f == 'x'"`, false, false},
+		{"the body of a PIP only a predicate reads", `"rsqlPredicate": "c==${subject.f}"`, false, false},
+		{"a parameter of a customPredicate", `"customPredicate": {"predicate": "owner", "params": {"x": "subject.permissions"}}`, false, true},
+		{"nothing", `"condition": "subject.roles CONTAINS 'R'"`, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			tree, err := sourceTreeOf(t, "", tc.rule, mapping+", "+post)
@@ -612,12 +622,12 @@ func TestAModuleIndexesTheMappingTablesOnlyWhereItsRequestsReadThem(t *testing.T
 				t.Fatalf("sourceTreeOf: %v", err)
 			}
 			for _, g := range []struct {
-				name          string
-				generate      func(*policyir.Tree, *spectables.Table, Options) (*Module, error)
-				index, inBody bool
+				name     string
+				generate func(*policyir.Tree, *spectables.Table, Options) (*Module, error)
+				index    bool
 			}{
-				{"Generate", Generate, tc.check, tc.checkBody},
-				{"GenerateFilter", GenerateFilter, tc.filter, tc.filterBody},
+				{"Generate", Generate, tc.check},
+				{"GenerateFilter", GenerateFilter, tc.filter},
 			} {
 				m, err := g.generate(tree, table(t), DefaultOptions())
 				if err != nil {
@@ -625,9 +635,6 @@ func TestAModuleIndexesTheMappingTablesOnlyWhereItsRequestsReadThem(t *testing.T
 				}
 				if got := m.mapIx != nil; got != g.index {
 					t.Errorf("%s: an index of the mapping tables %t, want %t", g.name, got, g.index)
-				}
-				if got := slices.Contains(m.placeholders, keySubjPermissions); got != g.inBody {
-					t.Errorf("%s: placeholders %q, want subject.permissions among them %t", g.name, m.placeholders, g.inBody)
 				}
 			}
 		})
@@ -739,8 +746,8 @@ func TestAMappingKeyTwoTablesShareNamesBothOfThem(t *testing.T) {
 		named     []string
 		summary   string
 	}{
-		{"subject.g", []string{"subject.m1", "subject.m2"}, `2 faults of keys of its mapping tables, listed under set "s0"`},
-		{"subject.roles", []string{"subject.m1"}, `1 fault of keys of its mapping tables, listed under set "s0"`},
+		{"subject.g", []string{"subject.m1", "subject.m2"}, `2 faults of its MAPPING PIPs, listed under set "s0"`},
+		{"subject.roles", []string{"subject.m1"}, `1 fault of its MAPPING PIPs, listed under set "s0"`},
 	} {
 		t.Run(tc.secondKey, func(t *testing.T) {
 			exp, err := policyir.FromRegular([]byte(sets(2)), []byte(`{"pips": [
@@ -899,8 +906,10 @@ func TestMappingKeyFaultsWithALongCommonPrefixAreTwoDetails(t *testing.T) {
 // sources the load of the same module lists as failures under the set s1. A
 // rule with a filter predicate is answered by check/filter, and any other by
 // check. The subject u1 has the claim a, the header X-H, and the role admin,
-// and every PIP the module calls answers "x". It returns refused for a
-// tenant the load refuses, where no request is answered.
+// and every PIP the module calls answers "x". With body, a value of the
+// subject counts as failed only where the agent could not read it
+// ([Resolved.refusedBy]): any other goes into requestAttributes as null. It
+// returns refused for a tenant the load refuses, where no request is answered.
 func requestFails(t *testing.T, sets, rule, pips string, body bool) (request, load, read []string, failedDecision, refused bool) {
 	t.Helper()
 	tree, err := sourceTreeOfSets(t, sets, pips)
@@ -979,7 +988,7 @@ func requestFails(t *testing.T, sets, rule, pips string, body bool) (request, lo
 		if err := json.Unmarshal([]byte(k), &key); err != nil || len(key) != 2 || key[0] != "subj" {
 			continue
 		}
-		if n := "subject." + key[1]; v.State == spectables.StateError && !body && !slices.Contains(request, n) {
+		if n := "subject." + key[1]; v.State == spectables.StateError && (!body || v.refusedBy.kind != "") && !slices.Contains(request, n) {
 			request = append(request, n)
 			read = append(read, n)
 		} else if v.State != "" {

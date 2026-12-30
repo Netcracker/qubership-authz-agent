@@ -152,9 +152,10 @@ type guardEval struct {
 }
 
 // readSets returns what the module reads for the pair p alone: whatever the
-// request, by the type, by the operation, and by both. A set may be nil. The
-// decision of p also needs what [keyReads.closure] adds.
-func (ks *keyReads) readSets(x *readIndex, p keyPair) [4]*readSet {
+// request, by the type, by the operation, and by both. The last four sets
+// hold the extra reads where a target over a failed source may deny for p.
+// A set may be nil. [keyReads.closure] adds the reads of other operations.
+func (ks *keyReads) readSets(x *readIndex, p keyPair) [8]*readSet {
 	e := &guardEval{ks: ks, pair: p}
 	for i, parts := range []keyParts{partType, partOperation} {
 		if !p[i].done {
@@ -166,7 +167,15 @@ func (ks *keyReads) readSets(x *readIndex, p keyPair) [4]*readSet {
 		both = x.matching(allKeyParts, p, e)
 		ks.pairs[p] = both
 	}
-	return [4]*readSet{x.always, p[0].selected, p[1].selected, both}
+	sets := [8]*readSet{x.always, p[0].selected, p[1].selected, both}
+	if slices.ContainsFunc(sets[:4], func(s *readSet) bool { return s != nil && s.failedDenial }) {
+		for i, s := range sets[:4] {
+			if s != nil {
+				sets[i+4] = s.forFailedDenial
+			}
+		}
+	}
+	return sets
 }
 
 // closure returns what the module reads for the decisions of pairs and for the
@@ -201,6 +210,44 @@ func (ks *keyReads) closure(x *readIndex, pairs []keyPair) *readSet {
 		return &readSet{}
 	}
 	return unionAll(all)
+}
+
+// unevaluated returns the [operationPart] of each operation whose decision the
+// decisions of pairs may ask for one level deeper than [maxAccessLevel], sorted.
+func (ks *keyReads) unevaluated(x *readIndex, pairs []keyPair) []string {
+	level := ks.nested(x, pairs, func(s *readSet, _ keyPair) []string { return s.access })
+	for range maxAccessLevel {
+		level = ks.nested(x, level, func(s *readSet, p keyPair) []string { return s.asks[p[1].value.(string)] })
+	}
+	out := make([]string, len(level))
+	for i, p := range level {
+		out[i] = operationPart(p[1].value.(string))
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
+}
+
+// nested returns the decisions that the decisions of pairs read, one level
+// deeper. A pair stands for a decision, and the result holds each pair once.
+// asked returns the operations whose decisions the decision of its second
+// argument reads in the conditions of its first.
+func (ks *keyReads) nested(x *readIndex, pairs []keyPair, asked func(*readSet, keyPair) []string) []keyPair {
+	var out []keyPair
+	seen := map[keyPair]bool{}
+	for _, p := range pairs {
+		for _, s := range ks.readSets(x, p) {
+			if s == nil {
+				continue
+			}
+			for _, op := range asked(s, p) {
+				if k := (keyPair{p[0], ks.ofValue(1, op)}); !seen[k] {
+					seen[k] = true
+					out = append(out, k)
+				}
+			}
+		}
+	}
+	return out
 }
 
 func (g *guardEval) clauseHolds(c []*test) bool {
@@ -258,8 +305,10 @@ type resourceView struct {
 	// mu guards records, calls, and bodies.
 	mu      sync.Mutex
 	records map[Read]*builtRecord
-	// calls holds the request of each PIP that reads the resource, and
+	// sent holds what each call that reads the resource sends
+	// ([resourceView.checkCalls]), calls the request of each such call, and
 	// bodies the long bodies they share.
+	sent   map[*Ref]*pipRequest
 	calls  map[*Ref]*ast.Term
 	bodies map[string]*ast.Term
 	// compared holds the answers of the comparisons that [lists.answersOf]
@@ -326,6 +375,27 @@ func (v *resourceView) checkOperands(refs []Read) error {
 	return nil
 }
 
+// checkCalls fails where the call of a PIP of refs that reads the resource
+// would send a value over a limit of recordLimits ([pipRequest.tooBig]).
+// subject gives what such a call reads of the subject. resource reports
+// whether the value comes from the resource.
+func (v *resourceView) checkCalls(refs []Read, subject func(*Ref) *pipRequest) (resource bool, err error) {
+	for _, r := range refs {
+		if r.pip == nil || !r.plan.readsResource || v.sent[r.Ref] != nil {
+			continue
+		}
+		p := subject(r.Ref).withResource(v.body)
+		if resource, err = p.tooBig(); err != nil {
+			return resource, err
+		}
+		if v.sent == nil {
+			v.sent = map[*Ref]*pipRequest{}
+		}
+		v.sent[r.Ref] = p
+	}
+	return false, nil
+}
+
 // check fails where refuse refuses the value of r. It resolves the value once,
 // and checks it again only for the left of IS SUBSET, which has a limit of its
 // own.
@@ -383,8 +453,9 @@ func (b *builtRecord) build(t *lists, r Read, rec Record) {
 	rec.fields(t, r.input, func(f string, term *ast.Term) { b.fields = append(b.fields, fieldEntry{f, id, term}) })
 }
 
-// call returns the request of the PIP r, whose call reads the resource. req
-// holds what the entries share.
+// call returns the request of the PIP r, whose call reads the resource and
+// which [resourceView.checkCalls] has checked. req holds what the entries
+// share.
 func (v *resourceView) call(req Request, r *Ref) *ast.Term {
 	v.mu.Lock()
 	defer v.mu.Unlock()
@@ -395,7 +466,7 @@ func (v *resourceView) call(req Request, r *Ref) *ast.Term {
 		v.calls = map[*Ref]*ast.Term{}
 	}
 	req.Body, req.preparedBodies = v.body, v.bodies
-	q := pipCall(r, &req)
+	q := v.sent[r].term(&req)
 	v.calls[r], v.bodies = q, req.preparedBodies
 	return q
 }

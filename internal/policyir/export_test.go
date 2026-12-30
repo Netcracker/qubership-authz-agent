@@ -237,31 +237,30 @@ func resourceTypeAllSet(component, policies string) string {
 		"target": "true", "policySets": [], "policies": ` + policies + `}`
 }
 
+// globalPolicyWith is the set of a policy of component, resourceType, and
+// operation ALL whose rule also has the JSON members fields.
+func globalPolicyWith(fields string) string {
+	return resourceTypeAllSet("ALL", `[{"policyId": "p", "combiningAlgorithm": "DENY_UNLESS_PERMIT", "target": "true",
+		"rules": [{"ruleId": "r1", "effect": "ALLOW", "target": "subject.roles CONTAINS ANY 'A'", `+fields+`}]}]`)
+}
+
 // A global policy, of component, resourceType, and operation ALL with no
-// condition and no predicate, is read as the regular set it is written as,
-// and so is a set of type DEFAULT. A blank policy target or rule condition
-// does not make a policy of resourceType ALL fail its tenant: the set is read
-// as regular, and the blank text isolates its policy.
+// predicate and a condition that is absent or true, is read as the regular
+// set it is written as, and so is a set of type DEFAULT.
 func TestFromRegularReadsAGlobalPolicyAsARegularSet(t *testing.T) {
 	t.Parallel()
 
-	for _, tc := range []struct {
-		name, set string
-		dropped   []string
-	}{
+	for _, tc := range []struct{ name, set string }{
 		{"a global policy", resourceTypeAllSet("ALL", `[{"combiningAlgorithm": "DENY_UNLESS_PERMIT",
-			"target": "true", "rules": [{"ruleId": "r1", "effect": "ALLOW", "target": "subject.roles CONTAINS ANY 'A'"}]}]`), nil},
+			"target": "true", "rules": [{"ruleId": "r1", "effect": "ALLOW", "target": "subject.roles CONTAINS ANY 'A'"}]}]`)},
 		{"a global policy with no policy target", resourceTypeAllSet("ALL", `[{"combiningAlgorithm": "DENY_UNLESS_PERMIT",
-			"rules": [{"ruleId": "r1", "effect": "ALLOW", "target": "subject.roles CONTAINS ANY 'A'"}]}]`), nil},
-		{"a global policy with a blank policy target", resourceTypeAllSet("ALL", `[{"combiningAlgorithm": "DENY_UNLESS_PERMIT",
-			"target": " ", "rules": [{"ruleId": "r1", "effect": "ALLOW", "target": "subject.roles CONTAINS ANY 'A'"}]}]`),
-			[]string{`policy set 0 "s": policy "": isolated: the target is blank`}},
-		{"a global policy with a blank rule condition", resourceTypeAllSet("ALL", `[{"combiningAlgorithm": "DENY_UNLESS_PERMIT",
-			"target": "true", "rules": [{"ruleId": "r1", "effect": "ALLOW", "target": "subject.roles CONTAINS ANY 'A'",
-			"condition": " "}]}]`), []string{`policy set 0 "s": policy "": isolated: rule "r1": the condition is blank`}},
+			"rules": [{"ruleId": "r1", "effect": "ALLOW", "target": "subject.roles CONTAINS ANY 'A'"}]}]`)},
+		{"a global policy with the condition true", globalPolicyWith(`"condition": "true"`)},
+		{"a global policy with the condition true in upper case and spaces", globalPolicyWith(`"condition": " TRUE "`)},
+		{"a global policy with the condition null", globalPolicyWith(`"condition": null`)},
 		{"a set of type DEFAULT with the target true", strings.Replace(resourceTypeAllSet("C", `[{"combiningAlgorithm": "DENY_UNLESS_PERMIT",
 			"target": "operation == 'READ'", "rules": [{"ruleId": "r1", "effect": "ALLOW", "condition": "resource.a == 'y'"}]}]`),
-			`"type": "SIMPLIFIED"`, `"type": "DEFAULT"`, 1), nil},
+			`"type": "SIMPLIFIED"`, `"type": "DEFAULT"`, 1)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -271,69 +270,123 @@ func TestFromRegularReadsAGlobalPolicyAsARegularSet(t *testing.T) {
 			if len(tr.Simplified) != 0 || len(tr.Sets) != 1 {
 				t.Errorf("simplified groups %d, sets %d, want 0 and 1; dump:\n%s", len(tr.Simplified), len(tr.Sets), tr.Dump())
 			}
-			if got := droppedOf(e, "t"); !slices.Equal(got, tc.dropped) {
-				t.Errorf("Dropped[t] = %q, want %q", got, tc.dropped)
+			if got := droppedOf(e, "t"); len(got) != 0 {
+				t.Errorf("Dropped[t] = %q, want none", got)
 			}
 		})
 	}
 }
 
-// A simplified policy of resourceType ALL that is not a global policy fails
-// its tenant, and the error names the policy (ADR-0102 R4). The PAP writes
-// the operation into the policy target; the test PAP writes it into the rule
-// target.
-func TestFromRegularRejectsAPolicyOfResourceTypeAllThatIsNotGlobal(t *testing.T) {
+// Blank text in a policy or a rule isolates that policy, and blank text in a
+// field of the set isolates the set, whatever shape the set has (ADR-0100 R13).
+func TestFromRegularIsolatesTheNodeOfASimplifiedSetThatHoldsBlankText(t *testing.T) {
 	t.Parallel()
 
-	for _, tc := range []struct {
-		name, set, why string
-	}{
-		{"another component", resourceTypeAllSet("C", `[{"combiningAlgorithm": "DENY_UNLESS_PERMIT", "target": "true",
-			"rules": [{"ruleId": "r1", "effect": "ALLOW", "target": "subject.roles CONTAINS ANY 'A'"}]}]`),
-			"its component is not ALL"},
-		{"an operation in the policy target", resourceTypeAllSet("ALL", `[{"combiningAlgorithm": "DENY_UNLESS_PERMIT",
-			"target": "operation == 'READ'",
-			"rules": [{"ruleId": "r1", "effect": "ALLOW", "target": "subject.roles CONTAINS ANY 'A'"}]}]`),
-			"a target of its policy or its rule reads more than the roles"},
-		{"an operation in the rule target", resourceTypeAllSet("ALL", `[{"combiningAlgorithm": "DENY_UNLESS_PERMIT",
-			"target": "subject.roles CONTAINS 'A'",
-			"rules": [{"ruleId": "r1", "effect": "ALLOW", "target": "operation == 'READ'"}]}]`),
-			"a target of its policy or its rule reads more than the roles"},
-		{"a resource attribute in the policy target", resourceTypeAllSet("ALL", `[{"combiningAlgorithm": "DENY_UNLESS_PERMIT",
-			"target": "resource.a == 'y'",
-			"rules": [{"ruleId": "r1", "effect": "ALLOW", "target": "subject.roles CONTAINS ANY 'A'"}]}]`),
-			"a target of its policy or its rule reads more than the roles"},
-		{"a condition", resourceTypeAllSet("ALL", `[{"combiningAlgorithm": "DENY_UNLESS_PERMIT", "target": "true",
-			"rules": [{"ruleId": "r1", "effect": "ALLOW", "target": "subject.roles CONTAINS ANY 'A'",
-			"condition": "resource.a == 'y'"}]}]`), "it has a condition"},
-		{"an rsql predicate", resourceTypeAllSet("ALL", `[{"combiningAlgorithm": "DENY_UNLESS_PERMIT", "target": "true",
-			"rules": [{"ruleId": "r1", "effect": "ALLOW", "target": "subject.roles CONTAINS ANY 'A'",
-			"rsqlPredicate": "a==1"}]}]`), "it has a predicate"},
-		{"a custom predicate", resourceTypeAllSet("ALL", `[{"combiningAlgorithm": "DENY_UNLESS_PERMIT", "target": "true",
-			"rules": [{"ruleId": "r1", "effect": "ALLOW", "target": "subject.roles CONTAINS ANY 'A'",
-			"customPredicate": {"predicate": "p", "params": {}}}]}]`), "it has a predicate"},
-		{"another component and an algorithm the reader does not know", resourceTypeAllSet("C", `[{"combiningAlgorithm": "FIRST",
+	for _, tc := range []struct{ name, set, dropped string }{
+		{"a global policy with a blank policy target", resourceTypeAllSet("ALL", `[{"policyId": "p", "combiningAlgorithm": "DENY_UNLESS_PERMIT",
+			"target": " ", "rules": [{"ruleId": "r1", "effect": "ALLOW", "target": "subject.roles CONTAINS ANY 'A'"}]}]`),
+			`policy set 0 "s": policy "p": isolated: the target is blank`},
+		{"a global policy with a blank policy combiningAlgorithm", resourceTypeAllSet("ALL", `[{"policyId": "p", "combiningAlgorithm": "",
 			"target": "true", "rules": [{"ruleId": "r1", "effect": "ALLOW", "target": "subject.roles CONTAINS ANY 'A'"}]}]`),
-			"its component is not ALL"},
-		{"no component", strings.Replace(resourceTypeAllSet("ALL", `[{"combiningAlgorithm": "DENY_UNLESS_PERMIT",
-			"target": "true", "rules": [{"ruleId": "r1", "effect": "ALLOW", "target": "subject.roles CONTAINS ANY 'A'"}]}]`),
-			`"component": "ALL",`, "", 1), "its component is not ALL"},
-		{"a policy target that does not parse", resourceTypeAllSet("ALL", `[{"combiningAlgorithm": "DENY_UNLESS_PERMIT",
-			"target": "subject.roles CONTAINS",
-			"rules": [{"ruleId": "r1", "effect": "ALLOW", "target": "subject.roles CONTAINS ANY 'A'"}]}]`),
-			"a target of its policy or its rule reads more than the roles"},
-		{"roles compared with a PIP in the policy target", resourceTypeAllSet("ALL", `[{"combiningAlgorithm": "DENY_UNLESS_PERMIT",
-			"target": "subject.roles CONTAINS subject.x",
-			"rules": [{"ruleId": "r1", "effect": "ALLOW", "target": "subject.roles CONTAINS ANY 'A'"}]}]`),
-			"a target of its policy or its rule reads more than the roles"},
+			`policy set 0 "s": policy "p": isolated: the combiningAlgorithm is blank`},
+		{"a global policy with a blank rule condition", resourceTypeAllSet("ALL", `[{"policyId": "p", "combiningAlgorithm": "DENY_UNLESS_PERMIT",
+			"target": "true", "rules": [{"ruleId": "r1", "effect": "ALLOW", "target": "subject.roles CONTAINS ANY 'A'", "condition": " "}]}]`),
+			`policy set 0 "s": policy "p": isolated: rule "r1": the condition is blank`},
+		{"a global policy with a blank rule target", resourceTypeAllSet("ALL", `[{"policyId": "p", "combiningAlgorithm": "DENY_UNLESS_PERMIT",
+			"target": "true", "rules": [{"ruleId": "r1", "effect": "ALLOW", "target": ""}]}]`),
+			`policy set 0 "s": policy "p": isolated: rule "r1": the target is blank`},
+		{"a global policy with a blank rule effect", resourceTypeAllSet("ALL", `[{"policyId": "p", "combiningAlgorithm": "DENY_UNLESS_PERMIT",
+			"target": "true", "rules": [{"ruleId": "r1", "effect": " ", "target": "subject.roles CONTAINS ANY 'A'"}]}]`),
+			`policy set 0 "s": policy "p": isolated: rule "r1": the effect is blank`},
+		{"a policy of resourceType ALL with a condition in a set with a blank status", strings.Replace(
+			globalPolicyWith(`"condition": "resource.a == 'y'"`), `"status": "ACTIVE"`, `"status": " "`, 1),
+			`policy set 0 "s": isolated: the status is blank`},
+		{"a policy of resourceType ALL and another component with a blank rule target", resourceTypeAllSet("C", `[{"policyId": "p",
+			"combiningAlgorithm": "DENY_UNLESS_PERMIT", "target": "true", "rules": [{"ruleId": "r1", "effect": "ALLOW", "target": " "}]}]`),
+			`policy set 0 "s": policy "p": isolated: rule "r1": the target is blank`},
+		{"a policy of resourceType ALL with a pattern that does not compile before a blank rule target", resourceTypeAllSet("ALL", `[
+			{"policyId": "p", "combiningAlgorithm": "DENY_UNLESS_PERMIT", "target": "true", "rules": [
+				{"ruleId": "r1", "effect": "ALLOW", "target": "subject.roles CONTAINS ANY 'A'", "condition": "resource.a MATCH a)|(b"},
+				{"ruleId": "r2", "effect": "ALLOW", "target": " "}]}]`),
+			`policy set 0 "s": policy "p": isolated: rule "r1": ` + refusedPattern},
+		{"a set of another shape, with the target true, an iterate, a condition, and a blank status", strings.Replace(
+			globalPolicyWith(`"condition": "resource.a == 'y'"`), `"status": "ACTIVE"`,
+			`"status": " ", "iterate": {"foreach": "subject.permissionScope", "combiningAlgorithm": "DENY_OVERRIDES"}`, 1),
+			`policy set 0 "s": isolated: the status is blank`},
+		{"the second of two policies of one resource type", simplifiedSet("t", "R", `[
+			{"policyId": "p1", "combiningAlgorithm": "DENY_UNLESS_PERMIT", "target": "operation == 'READ'",
+				"rules": [{"ruleId": "r1", "effect": "ALLOW", "target": "subject.roles CONTAINS ANY 'A'"}]},
+			{"policyId": "p2", "combiningAlgorithm": "DENY_UNLESS_PERMIT", "target": " ",
+				"rules": [{"ruleId": "r2", "effect": "ALLOW", "target": "subject.roles CONTAINS ANY 'A'"}]}]`),
+			`policy set 0 "s": policy "p2": isolated: the target is blank`},
+		{"a policy that holds no rule", simplifiedSet("t", "R", `[{"policyId": "p", "combiningAlgorithm": "DENY_UNLESS_PERMIT", "target": " ", "rules": []}]`),
+			`policy set 0 "s": policy "p": isolated: the target is blank`},
+		{"a pattern that does not compile beside a blank rule target", simplifiedSet("t", "R", `[{"policyId": "p", "combiningAlgorithm": "DENY_UNLESS_PERMIT",
+			"target": "true", "rules": [
+				{"ruleId": "r1", "effect": "ALLOW", "target": " "},
+				{"ruleId": "r2", "effect": "ALLOW", "target": "subject.roles CONTAINS ANY 'A'", "condition": "resource.a MATCH a)|(b"}]}]`),
+			`policy set 0 "s": policy "p": isolated: rule "r1": the target is blank`},
+		{"a resource type with an empty name", simplifiedSet("t", "", `[{"policyId": "p", "combiningAlgorithm": "DENY_UNLESS_PERMIT",
+			"target": " ", "rules": [{"ruleId": "r1", "effect": "ALLOW", "target": "subject.roles CONTAINS ANY 'A'"}]}]`),
+			`policy set 0 "s": policy "p": isolated: the target is blank`},
+		{"a set of another shape, with a DENY rule", simplifiedSet("t", "R", `[{"policyId": "p", "combiningAlgorithm": "DENY_UNLESS_PERMIT",
+			"target": "true", "rules": [{"ruleId": "r1", "effect": "DENY", "target": " "}]}]`),
+			`policy set 0 "s": policy "p": isolated: rule "r1": the target is blank`},
+		{"a set of another shape, with the target true and a DENY rule", resourceTypeAllSet("ALL", `[{"policyId": "p", "combiningAlgorithm": "DENY_UNLESS_PERMIT",
+			"target": "true", "rules": [{"ruleId": "r1", "effect": "DENY", "target": " "}]}]`),
+			`policy set 0 "s": policy "p": isolated: rule "r1": the target is blank`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			e := fromRegular(t, `[`+tc.set+`]`, `[]`)
 
-			want := `policy set 0 "s": simplified policy "r1" has resourceType ALL and is not a global policy: ` + tc.why
-			if err := e.Failed["t"]; err == nil || err.Error() != want {
-				t.Errorf("Failed[t] = %v, want %s", err, want)
+			tr := tree(t, e, "t")
+			if len(tr.Simplified) != 0 || len(tr.Sets) != 1 {
+				t.Errorf("simplified groups %d, sets %d, want 0 and 1; dump:\n%s", len(tr.Simplified), len(tr.Sets), tr.Dump())
+			}
+			if got := droppedOf(e, "t"); !slices.Equal(got, []string{tc.dropped}) {
+				t.Errorf("Dropped[t] = %q, want [%q]", got, tc.dropped)
+			}
+		})
+	}
+}
+
+// The type of a set does not decide how it is evaluated: a set with the target
+// true holds policies of any component, operation, condition, and predicate.
+func TestFromRegularReadsASimplifiedSetWithTheTargetTrueAsASetOfAnyOtherType(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct{ name, set string }{
+		{"another component", resourceTypeAllSet("C", `[{"combiningAlgorithm": "DENY_UNLESS_PERMIT", "target": "true",
+			"rules": [{"ruleId": "r1", "effect": "ALLOW", "target": "subject.roles CONTAINS ANY 'A'"}]}]`)},
+		{"an operation in the policy target", resourceTypeAllSet("ALL", `[{"combiningAlgorithm": "DENY_UNLESS_PERMIT",
+			"target": "operation == 'READ'",
+			"rules": [{"ruleId": "r1", "effect": "ALLOW", "target": "subject.roles CONTAINS ANY 'A'"}]}]`)},
+		{"an operation in the rule target", resourceTypeAllSet("ALL", `[{"combiningAlgorithm": "DENY_UNLESS_PERMIT",
+			"target": "subject.roles CONTAINS 'A'",
+			"rules": [{"ruleId": "r1", "effect": "ALLOW", "target": "operation == 'READ'"}]}]`)},
+		{"a condition", globalPolicyWith(`"condition": "resource.a == 'y'"`)},
+		{"the condition false", globalPolicyWith(`"condition": "false"`)},
+		{"an rsql predicate", globalPolicyWith(`"rsqlPredicate": "a==1"`)},
+		{"a custom predicate", globalPolicyWith(`"customPredicate": {"predicate": "p", "params": {}}`)},
+		{"an m2m target", strings.Replace(globalPolicyWith(`"condition": "resource.a == 'y'"`),
+			"subject.roles CONTAINS ANY 'A'", "subject.isM2M", 1)},
+		{"an absent effect", resourceTypeAllSet("ALL", `[{"combiningAlgorithm": "DENY_UNLESS_PERMIT", "target": "true",
+			"rules": [{"ruleId": "r1", "target": "subject.roles CONTAINS ANY 'A'", "condition": "resource.a == 'y'"}]}]`)},
+		{"a condition beside a policy with a blank target", resourceTypeAllSet("ALL", `[
+			{"policyId": "p0", "combiningAlgorithm": "DENY_UNLESS_PERMIT", "target": " ",
+				"rules": [{"ruleId": "r0", "effect": "DENY", "target": "subject.roles CONTAINS ANY 'A'"}]},
+			{"policyId": "p1", "combiningAlgorithm": "DENY_UNLESS_PERMIT", "target": "true",
+				"rules": [{"ruleId": "r1", "effect": "ALLOW", "target": "subject.roles CONTAINS ANY 'A'",
+				"condition": "resource.a == 'y'"}]}]`)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			e := fromRegular(t, `[`+tc.set+`]`, `[]`)
+			other := fromRegular(t, `[`+strings.Replace(tc.set, `"type": "SIMPLIFIED"`, `"type": "DEFAULT"`, 1)+`]`, `[]`)
+
+			if got, want := tree(t, e, "t").Dump(), tree(t, other, "t").Dump(); got != want {
+				t.Errorf("dump of the set of type SIMPLIFIED:\n%s\nwant that of the type DEFAULT:\n%s", got, want)
 			}
 		})
 	}
@@ -445,13 +498,51 @@ func TestFromRegularIsolatesAPIPNameDeclaredMoreThanOnce(t *testing.T) {
 		{"name": "subject.x", "pipType": "HEADER", "header": "second", "domain": "D2", "tenantId": "t"},
 		{"name": "subject.x", "pipType": "HEADER", "header": "second", "domain": "D2", "tenantId": "t"}]`)
 
-	want := `pip "subject.x" isolated="declared 3 times"` + "\n" + `pip "subject.y" type=TOKEN claim="c"` + "\n"
+	want := `pip "subject.x" isolated="declared 3 times" types=[TOKEN HEADER]` + "\n" + `pip "subject.y" type=TOKEN claim="c"` + "\n"
 	if got := tree(t, e, "t").Dump(); got != want {
 		t.Errorf("Dump() =\n%s\nwant\n%s", got, want)
 	}
 	wantDropped := []string{`pip "subject.x": isolated: declared 3 times`}
 	if got := droppedOf(e, "t"); !slices.Equal(got, wantDropped) {
 		t.Errorf("Dropped[t] = %q, want %q", got, wantDropped)
+	}
+}
+
+func TestFromRegularReadsThePIPDeclaredAfterARepeatedName(t *testing.T) {
+	t.Parallel()
+
+	e := fromRegular(t, `[]`, `[
+		{"name": "subject.x", "pipType": "TOKEN", "claim": "c", "tenantId": "t"},
+		{"name": "subject.x", "pipType": "TOKEN", "claim": "c", "tenantId": "t"},
+		{"name": "subject.y", "pipType": "TOKEN", "claim": "d", "tenantId": "t"}]`)
+
+	want := `pip "subject.x" type=TOKEN claim="c"` + "\n" + `pip "subject.y" type=TOKEN claim="d"` + "\n"
+	if got := tree(t, e, "t").Dump(); got != want {
+		t.Errorf("Dump() =\n%s\nwant\n%s", got, want)
+	}
+}
+
+func TestFromRegularReadsThePIPsOfATenantAfterDeclarationsItCannotUse(t *testing.T) {
+	t.Parallel()
+
+	e, err := FromRegular([]byte(`{"policySets": []}`), []byte(`{"pips": [
+		{"name": "subject.none", "pipType": "TOKEN", "claim": "c"},
+		{"name": "subject.first", "pipType": "FOO", "tenantId": "bad"},
+		{"name": "subject.second", "pipType": "BAR", "tenantId": "bad"},
+		{"name": "subject.x", "pipType": "TOKEN", "claim": "c", "tenantId": "t"}]}`))
+	if err != nil {
+		t.Fatalf("FromRegular: %v", err)
+	}
+
+	if len(e.Orphans) != 1 || e.Orphans[0].ID != "subject.none" {
+		t.Errorf("Orphans = %v, want subject.none alone", e.Orphans)
+	}
+	if err := e.Failed["bad"]; err == nil || !strings.Contains(err.Error(), "subject.first") {
+		t.Errorf("Failed[bad] = %v, want the error of the first declaration, subject.first", err)
+	}
+	want := `pip "subject.x" type=TOKEN claim="c"` + "\n"
+	if got := e.Trees["t"]; got == nil || got.Dump() != want {
+		t.Errorf("Trees[t] = %v, want the tree\n%s(failed: %v)", got, want, e.Failed)
 	}
 }
 
@@ -528,6 +619,12 @@ func TestFromRegularReadsThePIPsOfANameOnceOnlyWhenTheyAreEqual(t *testing.T) {
 		{"a default value with an escape and without", defaultValue(`"\u0041"`), defaultValue(`"A"`), identical},
 		{"a default value with a repeated member and without", defaultValue(`{"a": 1, "a": 2}`),
 			defaultValue(`{"a": 2}`), identical},
+		{"no pipType and GENERAL", `{"name": "subject.x", "url": "http://pip", "tenantId": "t"}`,
+			`{"name": "subject.x", "pipType": "GENERAL", "url": "http://pip", "tenantId": "t"}`, identical},
+		{"an empty pipType and GENERAL", `{"name": "subject.x", "pipType": "", "url": "http://pip", "tenantId": "t"}`,
+			`{"name": "subject.x", "pipType": "GENERAL", "url": "http://pip", "tenantId": "t"}`, identical},
+		{"a null pipType and GENERAL", `{"name": "subject.x", "pipType": null, "url": "http://pip", "tenantId": "t"}`,
+			`{"name": "subject.x", "pipType": "GENERAL", "url": "http://pip", "tenantId": "t"}`, identical},
 		{"nested default values 1 and 1.0", defaultValue(`{"n": [1]}`), defaultValue(`{"n": [1.0]}`), isolated},
 	}
 	for _, tc := range cases {
@@ -803,7 +900,7 @@ func TestFromRegularIsolatesAPolicyWithAPatternRegexpRefuses(t *testing.T) {
 				"    target[policy_target]: resourceType EQ \"R\"\n", ruleNote},
 		{"the policy target", `{"policyId": "p1", "name": "N1", "combiningAlgorithm": "PERMIT_UNLESS_DENY",
 			"target": "resource.uri MATCH a)|(b", "rules": [{"ruleId": "r1", "effect": "ALLOW"}]}`,
-			"  policy \"p1\" name=\"N1\" algorithm=PERMIT_UNLESS_DENY\n" + policyIsolated +
+			"  policy \"p1\" name=\"N1\" algorithm=absent\n" + policyIsolated +
 				"    target[policy_target]: TRUE\n", refusedPattern},
 	}
 	for _, tc := range cases {
@@ -871,10 +968,139 @@ func TestFromRegularIsolatesAPolicyWithASubjectOperandThatNamesNoSubjectAttribut
 	}
 }
 
+// subject.permissionScope names nothing of the subject without a key, in every
+// place a condition stands and inside an iterate too, whether or not the tenant
+// declares a PIP of that name (ADR-0100 R16).
+func TestFromRegularIsolatesTheNodeThatReadsThePermissionScopeWithoutAKey(t *testing.T) {
+	t.Parallel()
+
+	const why = "operand subject.permissionScope names nothing of the subject without a key; " +
+		"write subject.permissionScope.<key>, such as subject.permissionScope.region CONTAINS resource.region"
+	for _, tc := range []struct{ name, set, dropped string }{
+		{"the condition of a rule", `{"tenantId": "t", "policySetId": "s", "policies": [{"policyId": "p",
+			"rules": [{"ruleId": "r", "effect": "ALLOW", "condition": "subject.permissionScope IS EMPTY"}]}]}`,
+			`policy set 0 "s": policy "p": isolated: rule "r": ` + why},
+		{"the right operand", `{"tenantId": "t", "policySetId": "s", "policies": [{"policyId": "p",
+			"rules": [{"ruleId": "r", "effect": "ALLOW", "condition": "resource.a IN subject.permissionScope"}]}]}`,
+			`policy set 0 "s": policy "p": isolated: rule "r": ` + why},
+		{"the target of a policy", `{"tenantId": "t", "policySetId": "s", "policies": [{"policyId": "p",
+			"target": "subject.permissionScope IS NOT NULL", "rules": [{"ruleId": "r", "effect": "ALLOW"}]}]}`,
+			`policy set 0 "s": policy "p": isolated: ` + why},
+		{"the target of a set", `{"tenantId": "t", "policySetId": "s", "target": "subject.permissionScope IS NOT NULL"}`,
+			`policy set 0 "s": isolated: ` + why},
+		{"a condition inside an iterate", `{"tenantId": "t", "policySetId": "s",
+			"iterate": {"foreach": "subject.permissionScope", "combiningAlgorithm": "DENY_OVERRIDES"}, "policies": [{"policyId": "p",
+			"rules": [{"ruleId": "r", "effect": "ALLOW", "condition": "subject.permissionScope IS NULL"}]}]}`,
+			`policy set 0 "s": policy "p": isolated: rule "r": ` + why},
+		{"the condition of a simplified policy", simplifiedSet("t", "R", `[{"combiningAlgorithm": "DENY_UNLESS_PERMIT",
+			"target": "true", "rules": [{"ruleId": "r", "effect": "ALLOW", "target": "subject.roles CONTAINS ANY 'A'",
+			"condition": "subject.permissionScope == 'x'"}]}]`), `policy set 0 "s": policy "": isolated: rule "r": ` + why},
+		{"the condition of a simplified policy of resourceType ALL", globalPolicyWith(`"condition": "subject.permissionScope == 'x'"`),
+			`policy set 0 "s": policy "p": isolated: rule "r1": ` + why},
+		{"an operand with FILTERED", `{"tenantId": "t", "policySetId": "s", "policies": [{"policyId": "p",
+			"rules": [{"ruleId": "r", "effect": "ALLOW", "condition": "resource.a IN subject.permissionScope FILTERED 'READ'"}]}]}`,
+			`policy set 0 "s": policy "p": isolated: rule "r": ` +
+				strings.Replace(why, "subject.permissionScope", "subject.permissionScope FILTERED 'READ'", 1)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			e := fromRegular(t, "["+tc.set+"]", `[{"tenantId": "t", "name": "subject.permissionScope",
+				"pipType": "PERMISSION_SCOPE", "url": "http://scope"}]`)
+
+			tr := tree(t, e, "t")
+			if got := droppedOf(e, "t"); !slices.Equal(got, []string{tc.dropped}) {
+				t.Errorf("Dropped[t] = %q, want [%q]; dump:\n%s", got, tc.dropped, tr.Dump())
+			}
+		})
+	}
+}
+
+func TestFromRegularIsolatesTheNodeThatReadsAPermissionScopePIPByItsName(t *testing.T) {
+	t.Parallel()
+
+	const scope = `{"tenantId": "t", "name": "subject.grants", "pipType": "PERMISSION_SCOPE", "url": "http://scope"}`
+	const why = "operand subject.grants names a PERMISSION_SCOPE PIP, which gives no value by its name; " +
+		"write subject.permissionScope.<key> inside a set with iterate, such as subject.permissionScope.region CONTAINS resource.region"
+	rule := func(condition string) string {
+		return `{"tenantId": "t", "policySetId": "s", "policies": [{"policyId": "p",
+			"rules": [{"ruleId": "r", "effect": "ALLOW", "condition": "` + condition + `"}]}]}`
+	}
+	for _, tc := range []struct {
+		name, set, pips string
+		dropped         []string
+	}{
+		{"the condition of a rule", rule("resource.a == 'x' OR subject.grants == 'v'"), scope,
+			[]string{`policy set 0 "s": policy "p": isolated: rule "r": ` + why}},
+		{"the right operand", rule("resource.a IN subject.grants"), scope,
+			[]string{`policy set 0 "s": policy "p": isolated: rule "r": ` + why}},
+		{"the target of a rule", `{"tenantId": "t", "policySetId": "s", "policies": [{"policyId": "p",
+			"rules": [{"ruleId": "r", "effect": "ALLOW", "target": "subject.grants IS NOT NULL"}]}]}`, scope,
+			[]string{`policy set 0 "s": policy "p": isolated: rule "r": ` + why}},
+		{"the target of a policy", `{"tenantId": "t", "policySetId": "s", "policies": [{"policyId": "p",
+			"target": "subject.grants IS NOT NULL", "rules": [{"ruleId": "r", "effect": "ALLOW"}]}]}`, scope,
+			[]string{`policy set 0 "s": policy "p": isolated: ` + why}},
+		{"the target of a set", `{"tenantId": "t", "policySetId": "s", "target": "subject.grants IS NOT NULL"}`, scope,
+			[]string{`policy set 0 "s": isolated: ` + why}},
+		{"a condition inside an iterate", `{"tenantId": "t", "policySetId": "s",
+			"iterate": {"foreach": "subject.permissionScope", "combiningAlgorithm": "DENY_OVERRIDES"}, "policies": [{"policyId": "p",
+			"rules": [{"ruleId": "r", "effect": "ALLOW", "condition": "subject.grants IS NULL"}]}]}`, scope,
+			[]string{`policy set 0 "s": policy "p": isolated: rule "r": ` + why}},
+		{"the condition of a simplified policy", simplifiedSet("t", "R", `[{"combiningAlgorithm": "DENY_UNLESS_PERMIT",
+			"target": "true", "rules": [{"ruleId": "r", "effect": "ALLOW", "target": "subject.roles CONTAINS ANY 'A'",
+			"condition": "subject.grants == 'x'"}]}]`), scope, []string{`policy set 0 "s": policy "": isolated: rule "r": ` + why}},
+		{"an operand with FILTERED", rule("resource.a IN subject.grants FILTERED 'READ'"),
+			strings.Replace(scope, "subject.grants", "subject.grants.filtered", 1),
+			[]string{`policy set 0 "s": policy "p": isolated: rule "r": ` +
+				strings.Replace(why, "subject.grants", "subject.grants.filtered", 1)}},
+		{"a PIP declared twice identically", rule("subject.grants == 'v'"), scope + ", " + scope, []string{
+			`policy set 0 "s": policy "p": isolated: rule "r": ` + why, `pip "subject.grants": declared 2 times identically, read once`}},
+		{"a PIP declared twice differently", rule("subject.grants == 'v'"),
+			scope + ", " + strings.Replace(scope, "http://scope", "http://other", 1), []string{`pip "subject.grants": isolated: declared 2 times`}},
+		{"a PIP of another tenant", rule("subject.grants == 'v'"), strings.Replace(scope, `"t"`, `"t2"`, 1), nil},
+		{"a key of the permission scope whose PIP has the name of the operand", rule("subject.permissionScope.grants == 'v'"),
+			strings.Replace(scope, "subject.grants", "subject.permissionScope.grants", 1), nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			e := fromRegular(t, "["+tc.set+"]", "["+tc.pips+"]")
+
+			tr := tree(t, e, "t")
+			if got := droppedOf(e, "t"); !slices.Equal(got, tc.dropped) {
+				t.Errorf("Dropped[t] = %q, want %q; dump:\n%s", got, tc.dropped, tr.Dump())
+			}
+		})
+	}
+}
+
+// The target true of an isolated set or policy makes its unknown decision reach
+// every request.
+func TestFromRegularMakesTheTargetOfAnIsolatedNodeTrueWhereItReadsAPermissionScopePIP(t *testing.T) {
+	t.Parallel()
+
+	const target = `"target": "resourceType == 'R' AND subject.grants == 'v'"`
+	for _, tc := range []struct{ name, set, want string }{
+		{"a set", `{"tenantId": "t", "policySetId": "s", ` + target + `}`, "  target[set_target]: TRUE\n"},
+		{"a set that holds a policy of another tenant", `{"tenantId": "t", "policySetId": "s", ` + target + `,
+			"policies": [{"policyId": "p", "tenantId": "t2"}]}`, "  target[set_target]: TRUE\n"},
+		{"a policy", `{"tenantId": "t", "policySetId": "s", "policies": [{"policyId": "p", ` + target + `}]}`,
+			"    target[policy_target]: TRUE\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got := tree(t, fromRegular(t, "["+tc.set+"]", `[{"tenantId": "t", "name": "subject.grants",
+				"pipType": "PERMISSION_SCOPE", "url": "http://scope"}]`), "t").Dump()
+
+			if !strings.Contains(got, tc.want) {
+				t.Errorf("Dump() =\n%s\nwant the line %q", got, tc.want)
+			}
+		})
+	}
+}
+
 // A pattern that package regexp does not compile isolates a set whose target
-// holds it, top-level or nested, with the target true, and a set of
-// simplified policies whose condition holds it. The tenant keeps its other
-// set, whose pattern /api/*/items compiles.
+// holds it, top-level or nested, with the target true, and only the policy
+// whose condition holds it in a set of simplified policies. The tenant keeps
+// its other set, whose pattern /api/*/items compiles.
 func TestFromRegularIsolatesASetWithAPatternRegexpRefuses(t *testing.T) {
 	t.Parallel()
 
@@ -905,10 +1131,12 @@ func TestFromRegularIsolatesASetWithAPatternRegexpRefuses(t *testing.T) {
 		{"a condition of a simplified set", strings.Replace(simplifiedSet("t", "R", `[{"combiningAlgorithm": "DENY_UNLESS_PERMIT",
 			"target": "true", "rules": [{"ruleId": "r", "effect": "ALLOW", "target": "subject.roles CONTAINS ANY 'A'",
 			"condition": "resource.uri MATCH a)|(b"}]}]`), `"domain": "D",`, `"domain": "D", "name": "N", "externalId": "X",`, 1),
-			"set \"s\" name=\"N\" domain=\"D\" algorithm=absent externalId=\"X\"\n" +
-				fmt.Sprintf("  isolated: %q\n", `rule "r": `+refusedPattern) +
-				"  target[set_target]: resourceType EQ \"R\"\n",
-			`policy set 0 "s": isolated: rule "r": ` + refusedPattern},
+			"set \"s\" name=\"N\" domain=\"D\" algorithm=DENY_UNLESS_PERMIT externalId=\"X\"\n" +
+				"  target[set_target]: resourceType EQ \"R\"\n" +
+				"  policy \"\" name=\"\" algorithm=absent\n" +
+				fmt.Sprintf("    isolated: %q\n", `rule "r": `+refusedPattern) +
+				"    target[policy_target]: TRUE\n",
+			`policy set 0 "s": policy "": isolated: rule "r": ` + refusedPattern},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -993,9 +1221,9 @@ func TestFromRegularIsolatesAPolicyWithBlankText(t *testing.T) {
 }
 
 // A set target or a set combiningAlgorithm that the cut leaves empty isolates
-// its set, top-level or nested, and so does a blank condition of a simplified
-// policy. A blank target becomes true; a set isolated by its algorithm keeps
-// its target. The tenant keeps its other set, which omits its algorithm.
+// its set, top-level or nested, and a blank condition of a simplified policy
+// isolates that policy alone. A blank target becomes true; a set isolated by
+// its algorithm keeps its target. The tenant keeps its other set, which omits its algorithm.
 func TestFromRegularIsolatesASetWithBlankText(t *testing.T) {
 	t.Parallel()
 
@@ -1040,10 +1268,12 @@ func TestFromRegularIsolatesASetWithBlankText(t *testing.T) {
 		{"a condition of spaces of a simplified policy", simplifiedSet("t", "R", `[{"combiningAlgorithm": "DENY_UNLESS_PERMIT",
 			"target": "true", "rules": [{"ruleId": "r", "effect": "ALLOW", "target": "subject.roles CONTAINS ANY 'A'",
 			"condition": "   "}]}]`),
-			"set \"s\" name=\"\" domain=\"D\" algorithm=absent\n" +
-				"  isolated: \"rule \\\"r\\\": the condition is blank\"\n" +
-				"  target[set_target]: resourceType EQ \"R\"\n",
-			`policy set 0 "s": isolated: rule "r": the condition is blank`},
+			"set \"s\" name=\"\" domain=\"D\" algorithm=DENY_UNLESS_PERMIT\n" +
+				"  target[set_target]: resourceType EQ \"R\"\n" +
+				"  policy \"\" name=\"\" algorithm=absent\n" +
+				"    isolated: \"rule \\\"r\\\": the condition is blank\"\n" +
+				"    target[policy_target]: TRUE\n",
+			`policy set 0 "s": policy "": isolated: rule "r": the condition is blank`},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1506,68 +1736,6 @@ func TestFromRegularListsQuerydslPredicateAsAnUnknownKey(t *testing.T) {
 	}
 }
 
-// A set the agent does not evaluate for its blank or refused text keeps the
-// iterate it would evaluate: a set with iterate inside a set with iterate is
-// a nested iterate whichever of the two is isolated, or both, as with both
-// evaluated, and a set without iterate under an isolated iterating set is
-// none.
-func TestFromRegularReadsTheIterateOfAnIsolatedSetForANestedIterate(t *testing.T) {
-	t.Parallel()
-
-	const (
-		iterate   = `, "iterate": {"foreach": "subject.permissionScope", "combiningAlgorithm": "DENY_OVERRIDES"}`
-		evaluated = `"combiningAlgorithm": "DENY_OVERRIDES", "target": "resourceType == 'doc'"`
-	)
-	// nested returns the forms and places of the unsupported findings of
-	// tenant t1, whose set s1 with outer and an iterate holds a set s2 with
-	// inner and innerIterate.
-	nested := func(outer, inner, innerIterate string) string {
-		e := fromRegular(t, `[{"policySetId": "s1", "tenantId": "t1", `+outer+iterate+`, "policySets": [
-			{"policySetId": "s2", `+inner+innerIterate+`}]}]`, `[]`)
-		if err, ok := e.Failed["t1"]; ok {
-			t.Fatalf("load of s1 with %s and s2 with %s failed: %v", outer, inner, err)
-		}
-		var out []string
-		for _, f := range tree(t, e, "t1").Unsupported() {
-			out = append(out, f.Where.String()+" "+string(f.Form))
-		}
-		return strings.Join(out, "; ")
-	}
-	want := nested(evaluated, evaluated, iterate)
-	if want != `set "s1" > set "s2" `+string(FormNestedIterate) {
-		t.Fatalf("Unsupported() of the evaluated sets = %s, want a %s at s2", want, FormNestedIterate)
-	}
-	reasons := []struct{ name, fields string }{
-		{"a blank combiningAlgorithm", `"combiningAlgorithm": " ", "target": "resourceType == 'doc'"`},
-		{"a blank target", `"combiningAlgorithm": "DENY_OVERRIDES", "target": " "`},
-		{"a target a pattern regexp refuses", `"combiningAlgorithm": "DENY_OVERRIDES", "target": "resource.uri MATCH a)|(b"`},
-		{"a target with an operand that names no subject attribute",
-			`"combiningAlgorithm": "DENY_OVERRIDES", "target": "subject.x-y == 'v'"`},
-		{"a blank status", evaluated + `, "status": " "`},
-		{"a blank type", evaluated + `, "type": ""`},
-	}
-	for _, reason := range reasons {
-		for _, level := range []struct{ name, outer, inner string }{
-			{"s1", reason.fields, evaluated},
-			{"s2", evaluated, reason.fields},
-			{"s1 and s2", reason.fields, reason.fields},
-		} {
-			t.Run(level.name+" isolated for "+reason.name, func(t *testing.T) {
-				t.Parallel()
-				if got := nested(level.outer, level.inner, iterate); got != want {
-					t.Errorf("Unsupported() = %s\nwant %s, as with both sets evaluated", got, want)
-				}
-			})
-		}
-		t.Run("s2 without iterate under s1 isolated for "+reason.name, func(t *testing.T) {
-			t.Parallel()
-			if got := nested(reason.fields, evaluated, ""); got != "" {
-				t.Errorf("Unsupported() = %s, want none", got)
-			}
-		})
-	}
-}
-
 // The target of an iterating set is read outside its pass, and its policies
 // and nested sets inside it.
 func TestFromRegularBindsThePassInsideTheIteratingSet(t *testing.T) {
@@ -1769,6 +1937,7 @@ func TestFromRegularFailsOnlyTheTenantOfABadElement(t *testing.T) {
 		{"an unknown effect", `[{"tenantId": "bad", "policies": [{"rules": [{"effect": "PERMIT"}]}]}]`, `[]`,
 			`effect "PERMIT" unknown`},
 		{"a target that is not a string", `[{"tenantId": "bad", "target": 5}]`, `[]`, "target"},
+		{"a status that is not a string", `[{"tenantId": "bad", "status": 5}]`, `[]`, "status"},
 		{"a boolean target, which the policy service never exports", `[{"tenantId": "bad", "target": true}]`, `[]`,
 			"target"},
 		{"a boolean condition", `[{"tenantId": "bad", "policies": [{"rules": [{"condition": false}]}]}]`, `[]`,
@@ -1782,10 +1951,6 @@ func TestFromRegularFailsOnlyTheTenantOfABadElement(t *testing.T) {
 		{"a PIP with no name", `[]`, `[{"tenantId": "bad", "pipType": "TOKEN"}]`, "no name"},
 		{"headers that are a number", `[]`, `[{"tenantId": "bad", "name": "subject.x", "headers": 5}]`,
 			"neither a string, a list, nor an object"},
-		{"a simplified policy of resourceType ALL that is not global", "[" + strings.Replace(resourceTypeAllSet("C",
-			`[{"combiningAlgorithm": "DENY_UNLESS_PERMIT", "target": "true",
-			"rules": [{"ruleId": "r1", "effect": "ALLOW", "target": "subject.roles CONTAINS ANY 'A'"}]}]`),
-			`"tenantId": "t"`, `"tenantId": "bad"`, 1) + "]", `[]`, "is not a global policy"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -2029,10 +2194,6 @@ func TestFromRegularCutsTheIDsAndValuesTheErrorOfATenantQuotes(t *testing.T) {
 		{"an unknown combiningAlgorithm",
 			`[{"policySetId": "s", "tenantId": "t", "combiningAlgorithm": "` + long("A") + `"}]`, `[]`,
 			[]string{`combiningAlgorithm ` + cut("A") + ` unknown`}},
-		{"a simplified policy of resourceType ALL that is not global", "[" + resourceTypeAllSet("C",
-			`[{"combiningAlgorithm": "DENY_UNLESS_PERMIT", "target": "true", "rules": [{"ruleId": "`+long("r")+`",
-			"effect": "ALLOW", "target": "subject.roles CONTAINS ANY 'A'"}]}]`) + "]", `[]`,
-			[]string{`simplified policy ` + cut("r") + ` has resourceType ALL`}},
 		{"an unknown pipType", `[]`,
 			`[{"tenantId": "t", "name": "subject.` + long("x") + `", "pipType": "` + long("T") + `"}]`,
 			[]string{name, `pipType ` + cut("T") + ` unknown`}},
@@ -2091,68 +2252,175 @@ func TestFromRegularNotesNothingInsideASetItDoesNotEvaluate(t *testing.T) {
 	}
 }
 
-// A set the agent does not evaluate, for its blank or refused text or for an
-// iterate the legacy service never runs, has its nested policies and sets
-// read as under a set it evaluates: the load of a chain of sets with an
-// invalid node or a set at depth 9 at its bottom answers the same whichever
-// set above is so isolated, top-level or nested.
-func TestFromRegularReadsTheChildrenOfASetItDoesNotEvaluate(t *testing.T) {
+// unevaluatedSets are fields of a set for which the agent does not evaluate
+// it, and evaluatedSet fields for which it does.
+var unevaluatedSets = []struct{ name, fields string }{
+	{"a blank combiningAlgorithm", `"combiningAlgorithm": " ", "target": "resourceType == 'doc'"`},
+	{"a blank target", `"combiningAlgorithm": "DENY_OVERRIDES", "target": " "`},
+	{"a target a pattern regexp refuses", `"combiningAlgorithm": "DENY_OVERRIDES", "target": "resource.uri MATCH a)|(b"`},
+	{"a target with an operand that names no subject attribute",
+		`"combiningAlgorithm": "DENY_OVERRIDES", "target": "subject.x-y == 'v'"`},
+	{"an iterate over subject.x", evaluatedSet + `, "iterate": {"foreach": "subject.x", "combiningAlgorithm": "DENY_OVERRIDES"}`},
+	{"an iterate without a combiningAlgorithm", evaluatedSet + `, "iterate": {"foreach": "subject.permissionScope"}`},
+	{"an iterate whose combiningAlgorithm is FOO",
+		evaluatedSet + `, "iterate": {"foreach": "subject.permissionScope", "combiningAlgorithm": "FOO"}`},
+}
+
+const evaluatedSet = `"combiningAlgorithm": "DENY_OVERRIDES", "target": "resourceType == 'doc'"`
+
+// loadOutcome is why e refuses tenant t1, or "loads".
+func loadOutcome(t *testing.T, e *Export) string {
+	t.Helper()
+	if err, ok := e.Failed["t1"]; ok {
+		return "failed: " + err.Error()
+	}
+	if found := tree(t, e, "t1").Unsupported(); len(found) > 0 {
+		return fmt.Sprintf("unsupported: %v", found)
+	}
+	return "loads"
+}
+
+func TestFromRegularRefusesNothingForWhatASetItDoesNotEvaluateHolds(t *testing.T) {
 	t.Parallel()
 
-	const evaluated = `"combiningAlgorithm": "DENY_OVERRIDES", "target": "resourceType == 'doc'"`
-	reasons := []struct{ name, fields string }{
-		{"a blank combiningAlgorithm", `"combiningAlgorithm": " ", "target": "resourceType == 'doc'"`},
-		{"a blank target", `"combiningAlgorithm": "DENY_OVERRIDES", "target": " "`},
-		{"a target a pattern regexp refuses", `"combiningAlgorithm": "DENY_OVERRIDES", "target": "resource.uri MATCH a)|(b"`},
-		{"a target with an operand that names no subject attribute",
-			`"combiningAlgorithm": "DENY_OVERRIDES", "target": "subject.x-y == 'v'"`},
-		{"an iterate over subject.x", evaluated + `, "iterate": {"foreach": "subject.x", "combiningAlgorithm": "DENY_OVERRIDES"}`},
-		{"an iterate without a combiningAlgorithm", evaluated + `, "iterate": {"foreach": "subject.permissionScope"}`},
+	const iterate = `"iterate": {"foreach": "subject.permissionScope", "combiningAlgorithm": "DENY_OVERRIDES"}`
+	// refused is the end of why the tenant is refused where the set that holds
+	// members is evaluated.
+	contents := []struct{ name, members, refused string }{
+		{"a policy whose combiningAlgorithm is FOO", `"policies": [{"policyId": "p", "combiningAlgorithm": "FOO"}]`,
+			`policy "p": combiningAlgorithm "FOO" unknown; ` + expected(algorithms)},
+		{"a rule whose effect is PERMIT", `"policies": [{"policyId": "p", "rules": [{"ruleId": "r", "effect": "PERMIT"}]}]`,
+			`policy "p": rule "r": effect "PERMIT" unknown; ` + expected(effects)},
+		{"a condition that does not parse",
+			`"policies": [{"policyId": "p", "rules": [{"ruleId": "r", "effect": "ALLOW", "condition": "resource.a =="}]}]`,
+			`set "s" > policy "p" > rule "r" > condition syntax resource.a ==}]`},
+		{"a nested set whose combiningAlgorithm is FOO", `"policySets": [{"policySetId": "n", "combiningAlgorithm": "FOO"}]`,
+			`policy set "n": combiningAlgorithm "FOO" unknown; ` + expected(algorithms)},
+		{"an iterate inside an iterate",
+			`"policySets": [{"policySetId": "n", ` + iterate + `, "policySets": [{"policySetId": "m", ` + iterate + `}]}]`,
+			`set "s" > set "n" > set "m" nested-iterate iterate var iterate2}]`},
 	}
-	bottoms := []struct {
-		name  string
-		depth int
-		// policies are the policies of the set at depth.
-		policies string
-	}{
-		{"a policy whose combiningAlgorithm is FOO", 3, `{"policyId": "p", "combiningAlgorithm": "FOO"}`},
-		{"a rule whose effect is PERMIT", 3, `{"policyId": "p", "rules": [{"ruleId": "r", "effect": "PERMIT"}]}`},
-		{"a set at depth 9", MaxSetDepth + 1, `{"policyId": "p", "rules": [{"ruleId": "r", "effect": "ALLOW"}]}`},
+	for _, c := range contents {
+		// load reads a top-level set with fields that holds c, or an evaluated
+		// one that nests such a set.
+		load := func(fields string, nested bool) string {
+			set := `{"policySetId": "s", "tenantId": "t1", ` + fields + `, ` + c.members + `}`
+			if nested {
+				set = `{"policySetId": "outer", "tenantId": "t1", ` + evaluatedSet + `, "policySets": [` + set + `]}`
+			}
+			return loadOutcome(t, fromRegular(t, `[`+set+`]`, `[]`))
+		}
+		for _, nested := range []bool{false, true} {
+			if got := load(evaluatedSet, nested); !strings.HasSuffix(got, c.refused) || strings.Count(got, " nested-iterate ") > 1 {
+				t.Errorf("%s in an evaluated set, nested %t: tenant %s, want it refused for %s alone", c.name, nested, got, c.refused)
+			}
+			for _, u := range unevaluatedSets {
+				t.Run(fmt.Sprintf("%s under %s, nested %t", c.name, u.name, nested), func(t *testing.T) {
+					t.Parallel()
+					if got := load(u.fields, nested); got != "loads" {
+						t.Errorf("tenant %s, want it to load", got)
+					}
+				})
+			}
+		}
 	}
+}
+
+func TestFromRegularKeepsNothingButTheTargetOfANodeItDoesNotEvaluate(t *testing.T) {
+	t.Parallel()
+
+	const iterate = `"iterate": {"foreach": "subject.permissionScope", "combiningAlgorithm": "DENY_OVERRIDES"}`
+	cases := []struct{ name, set, wantDump string }{
+		{"a set with an unknown combiningAlgorithm and a blank status",
+			`"combiningAlgorithm": "FOO", "target": "resourceType == 'doc'", "policySets": [], "status": " "`,
+			`set "s" name="" domain="" algorithm=absent
+  isolated: "the status is blank"
+  target[set_target]: resourceType EQ "doc"
+`},
+		{"a set with an unknown combiningAlgorithm and an iterate over subject.x",
+			`"combiningAlgorithm": "FOO", "target": "resourceType == 'doc'", "iterate": {"foreach": "subject.x"}`,
+			`set "s" name="" domain="" algorithm=absent
+  always fails: "iterate foreach \"subject.x\""
+  target[set_target]: resourceType EQ "doc"
+`},
+		{"a set of a simplified policy with a condition and an iterate over subject.x",
+			`"type": "SIMPLIFIED", "component": "ALL", "target": "true", "iterate": {"foreach": "subject.x"},
+				"policies": [{"policyId": "p", "rules": [{"ruleId": "r", "effect": "ALLOW", "condition": "resource.a == 'y'"}]}]`,
+			`set "s" name="" domain="" algorithm=absent
+  always fails: "iterate foreach \"subject.x\""
+  target[set_target]: TRUE
+`},
+		{"an iterating set with a blank status inside an iterating set",
+			iterate + `, "policySets": [{"policySetId": "n", "status": "", ` + iterate + `}, {"policySetId": "m"}]`,
+			`set "s" name="" domain="" algorithm=absent
+  iterate var="iterate1" algorithm=DENY_OVERRIDES
+  set "n" name="" domain="" algorithm=absent
+    isolated: "the status is blank"
+  set "m" name="" domain="" algorithm=absent
+`},
+		{"a policy with an unknown combiningAlgorithm and a blank target",
+			`"policies": [{"policyId": "p", "combiningAlgorithm": "FOO", "target": ""}]`,
+			`set "s" name="" domain="" algorithm=absent
+  policy "p" name="" algorithm=absent
+    isolated: "the target is blank"
+    target[policy_target]: TRUE
+`},
+		{"a policy with a blank target and two rules with a blank condition",
+			`"policies": [{"policyId": "p", "target": "", "rules": [
+				{"ruleId": "r1", "effect": "ALLOW", "condition": " "}, {"ruleId": "r2", "effect": "ALLOW", "condition": " "}]}]`,
+			`set "s" name="" domain="" algorithm=absent
+  policy "p" name="" algorithm=absent
+    isolated: "the target is blank"
+    target[policy_target]: TRUE
+`},
+		{"a policy with an unknown effect in the rule before the one with a blank condition",
+			`"policies": [{"policyId": "p", "target": "resourceType == 'doc'", "rules": [
+				{"ruleId": "r1", "effect": "PERMIT"}, {"ruleId": "r2", "effect": "ALLOW", "condition": " "}]}]`,
+			`set "s" name="" domain="" algorithm=absent
+  policy "p" name="" algorithm=absent
+    isolated: "rule \"r2\": the condition is blank"
+    target[policy_target]: resourceType EQ "doc"
+`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			e := fromRegular(t, `[{"policySetId": "s", "tenantId": "t1", `+tc.set+`}]`, `[]`)
+			if got := loadOutcome(t, e); got != "loads" {
+				t.Fatalf("tenant %s, want it to load", got)
+			}
+			if got := tree(t, e, "t1").Dump(); got != tc.wantDump {
+				t.Errorf("Dump() =\n%s\nwant\n%s", got, tc.wantDump)
+			}
+		})
+	}
+}
+
+func TestFromRegularCountsTheDepthOfTheSetsUnderASetItDoesNotEvaluate(t *testing.T) {
+	t.Parallel()
+
 	// chain returns the sets s1 to s<depth> of tenant t1, each nested in the
-	// one before, with the members fields in the set at level and policies in
-	// the last.
-	chain := func(depth, level int, fields, policies string) string {
+	// one before, with the members fields in the set at level.
+	chain := func(depth, level int, fields string) string {
 		var b strings.Builder
 		for i := 1; i <= depth; i++ {
-			f := evaluated
+			f := evaluatedSet
 			if i == level {
 				f = fields
 			}
 			fmt.Fprintf(&b, `{"policySetId": "s%d", "tenantId": "t1", %s, "policySets": [`, i, f)
 		}
-		b.WriteString(`], "policies": [` + policies + `]}`)
-		b.WriteString(strings.Repeat(`]}`, depth-1))
-		return `[` + b.String() + `]`
+		return `[` + b.String() + strings.Repeat(`]}`, depth) + `]`
 	}
-	// outcome is the failure of tenant t1, or its unsupported forms.
-	outcome := func(e *Export) string {
-		if err, ok := e.Failed["t1"]; ok {
-			return "failed: " + err.Error()
-		}
-		return fmt.Sprintf("unsupported: %v", tree(t, e, "t1").Unsupported())
-	}
-	for _, bottom := range bottoms {
+	const deep = `unsupported: [{set "s1" > set "s2" > set "s3" > set "s4" > set "s5" > set "s6" > set "s7" > set "s8" > set "s9" ` +
+		`nested-sets a set at depth 9, deeper than 8}]`
+	for _, u := range unevaluatedSets {
 		for level := 1; level <= 2; level++ {
-			want := outcome(fromRegular(t, chain(bottom.depth, level, evaluated, bottom.policies), `[]`))
-			if want == "unsupported: []" {
-				t.Fatalf("%s: the load with no set isolated accepts the tenant", bottom.name)
-			}
-			for _, reason := range reasons {
-				t.Run(fmt.Sprintf("%s under %s at depth %d", bottom.name, reason.name, level), func(t *testing.T) {
+			for depth, want := range map[int]string{MaxSetDepth: "loads", MaxSetDepth + 1: deep} {
+				t.Run(fmt.Sprintf("%d sets, %s at depth %d", depth, u.name, level), func(t *testing.T) {
 					t.Parallel()
-					if got := outcome(fromRegular(t, chain(bottom.depth, level, reason.fields, bottom.policies), `[]`)); got != want {
-						t.Errorf("load = %s\nwant %s, as with no set isolated", got, want)
+					if got := loadOutcome(t, fromRegular(t, chain(depth, level, u.fields), `[]`)); got != want {
+						t.Errorf("tenant %s\nwant %s", got, want)
 					}
 				})
 			}

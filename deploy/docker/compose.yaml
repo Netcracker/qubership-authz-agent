@@ -1,0 +1,55 @@
+---
+# Runs authz-agent under Docker Compose, without Kubernetes. README.md in this
+# directory lists the steps and the files an installation fills in.
+name: authz-agent
+
+services:
+  authz-agent:
+    image: ghcr.io/netcracker/qubership-authz-agent:0.1.0@sha256:3b2d73f18b9322e8c174baa4281e026476bc74cad6dd289f3f459ec834cbc984
+    restart: unless-stopped
+    # The entrypoint of the image passes SIGTERM on after SIGTERM_EXIT_DELAY
+    # seconds, 0 in agent.env and 10 by default, and the agent then takes up
+    # to 10 seconds to finish the requests in flight.
+    stop_grace_period: 30s
+    env_file:
+      - agent.env
+    # Both ports repeat the ports of AUTHZ_PUBLIC_ADDR and AUTHZ_HTTP_ADDR in
+    # agent.env, as does the healthcheck URL, so change them together. Both
+    # are published on the loopback interface of the host alone. A proxy that
+    # terminates TLS reaches the public surface there from the host, or over
+    # the Compose network from a container; the internal surface serves the
+    # probes and the metrics.
+    ports:
+      - "127.0.0.1:8080:8080"
+      - "127.0.0.1:8181:8181"
+    volumes:
+      - ./authz:/etc/authz:ro
+      - ./secret:/etc/secret:ro
+    # Writable paths that the qubership-core-base usage guide lists
+    # (ADR-0106 R8: /tmp, /etc/env, /app/nss, /app/ncdiag, /etc/ssl/certs)
+    # plus /usr/local/share/ca-certificates, where the base entrypoint copies
+    # CA files for update-ca-certificates. Using tmpfs keeps them writable
+    # under read_only: true and starts each container with a fresh trust store.
+    # Mode 1777 lets the entrypoint write them under any uid.
+    tmpfs:
+      - /tmp:mode=1777
+      - /etc/env:mode=1777
+      - /app/nss:mode=1777
+      - /app/ncdiag:mode=1777
+      - /etc/ssl/certs:mode=1777
+      - /usr/local/share/ca-certificates:mode=1777
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    # The start period covers what /ready waits for: the keys of each realm in
+    # readinessRealms, the first pull, and, with AUTHZ_TENANT_MANAGER_URL set,
+    # the ID of the default tenant. The agent retries each of them until it
+    # succeeds.
+    healthcheck:
+      test: ["CMD", "curl", "--silent", "--show-error", "--fail-with-body", "http://127.0.0.1:8181/ready"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 60s

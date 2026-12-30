@@ -55,7 +55,8 @@ func TestTheRecordsOfTheScopePassesCountOnceAgainstTheMemoryOfTheRequest(t *test
 		{"the last pass is over the element limit", maxValueElements + 1, 0, false, regobuiltins.RefusedTooBigValue},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			pipLog := regobuiltins.NewPIPLog(nil)
+			var log warnings
+			pipLog := regobuiltins.NewPIPLog(&log)
 			m, req, ctx := scopeRequest(t, threePasses(tc.last), &regobuiltins.HTTP{Token: own, Log: pipLog})
 			if len(req.Scope.Passes) != 3 {
 				t.Fatalf("the scope has %d passes, want 3", len(req.Scope.Passes))
@@ -89,6 +90,10 @@ func TestTheRecordsOfTheScopePassesCountOnceAgainstTheMemoryOfTheRequest(t *test
 				left = need - tc.short + 3*req.Scope.passCost
 			}
 			budgetTest(t, m, req, ctx, pipLog, need, tc.short, tc.bulk, tc.wantFails, left)
+			const cause = "the derived record would take the estimated memory"
+			if got := strings.Contains(strings.Join(log, "\n"), cause); got != (tc.wantFails == regobuiltins.RefusedTooBigRecord) {
+				t.Errorf("warnings = %q; one says %q = %t", log, cause, got)
+			}
 		})
 	}
 }

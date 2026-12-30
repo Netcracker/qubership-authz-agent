@@ -45,13 +45,19 @@ type ruledRows struct {
 	// unread names the part that a failed source leaves unread under targets
 	// that are not false, for which the answer is DENY; "" for none.
 	unread string
+	// declared is set where a rule that ADR-0099 R5 counts has a predicate in
+	// the dialect.
+	declared bool
+	// text is set where the allowed rows have a text in the dialect, whether or
+	// not it selects a row, or are every row.
+	text bool
 }
 
 // The rules of ADR-0099 (filter) and ADR-0098 (values) that leave out of a
 // filter rows the check allows.
 const (
 	ruleR3  = "ADR-0099 R3"  // a condition unknown on the request, or a resource condition without a predicate
-	ruleR5  = "ADR-0099 R5"  // a predicate without a text in the dialect
+	ruleR5  = "ADR-0099 R5"  // a predicate without a text in the dialect, or in another that a rule declares
 	ruleR6  = "ADR-0099 R6"  // a placeholder without a value
 	ruleR9  = "ADR-0099 R9"  // a target that is unknown on the request
 	ruleR11 = "ADR-0098 R11" // a condition that a failed source leaves unknown on some row
@@ -139,24 +145,34 @@ type rowModel struct {
 	dialect policyir.Dialect
 	// resource reports that the tree compares an attribute of the resource.
 	resource bool
-	// isolatedWrite reports an isolated policy that no target of it or of a set
-	// above it limits to read.
-	isolatedWrite bool
-	out           *ruledRows
+	// unknownWrite reports that the decision for write can be unknown with no
+	// failed source ([unknownWrite]).
+	unknownWrite bool
+	out          *ruledRows
 	// denyAll is set where the answer is DENY whatever the algorithms give.
 	denyAll bool
 }
 
 // nodeRows are the allowed and the denied rows of a node: an element per row
-// asked about, and a last one for a row that no predicate of an ALLOW rule
-// selects and the predicate of every DENY rule does. A node that denies the
-// last one can deny in the sense of ADR-0099 R9. Denied rows that are unknown
-// are denied on every element.
+// asked about, and the elements [rowModel.worst] and [rowModel.best]. Denied
+// rows that are unknown are denied on every element.
 type nodeRows struct{ a, d []bool }
 
 func (m *rowModel) noRows() nodeRows {
-	return nodeRows{make([]bool, len(m.rows)+1), make([]bool, len(m.rows)+1)}
+	return nodeRows{make([]bool, len(m.rows)+2), make([]bool, len(m.rows)+2)}
 }
+
+// worst is the element of a row that no predicate of an ALLOW rule selects and
+// the predicate of every DENY rule does. A node that denies it can deny in the
+// sense of ADR-0099 R9.
+func (m *rowModel) worst() int { return len(m.rows) }
+
+// best is the element of a row that every predicate written for an ALLOW rule
+// selects and none written for a DENY rule does, whether or not such a row can
+// exist. A node that allows it has a text for its allowed rows, or allows every
+// row: in the algorithms of ADR-0099 R2 a union has a text where one of its
+// members does, and an intersection where each of them does.
+func (m *rowModel) best() int { return len(m.rows) + 1 }
 
 // allowing and denying are nodes that allow or deny every row.
 func (m *rowModel) allowing() nodeRows {
@@ -195,23 +211,54 @@ func rowsByRule(t *testing.T, tr *genTree, checks []diffCheck, s diffSubject, ro
 	t.Helper()
 	out := ruledRows{rules: map[string]bool{}}
 	m := &rowModel{t: t, checks: checks, s: s, rows: rows, dialect: dialect, resource: tr.reads("resource."),
-		isolatedWrite: isolatesWrite(tr.sets), out: &out}
+		unknownWrite: unknownWrite(tr.sets), out: &out}
 	var sets []nodeRows
 	for _, set := range tr.sets {
 		sets = append(sets, m.set(set, -1, false))
 	}
-	out.admitted = m.combine("DENY_UNLESS_PERMIT", sets).a[:len(rows)]
+	allowed := m.combine("DENY_UNLESS_PERMIT", sets).a
+	out.admitted, out.text = allowed[:len(rows)], allowed[m.best()]
 	if m.denyAll {
 		clear(out.admitted)
 	}
 	return out
 }
 
-func isolatesWrite(sets []*genSet) bool {
+// rowsByDialect returns [rowsByRule] for each of dialects.
+func rowsByDialect(t *testing.T, tr *genTree, checks []diffCheck, s diffSubject, rows []diffRow,
+	dialects []policyir.Dialect) []ruledRows {
+	t.Helper()
+	out := make([]ruledRows, len(dialects))
+	same := !treeHasDialectDiff(tr)
+	for i, d := range dialects {
+		if i > 0 && same {
+			out[i] = out[0]
+			continue
+		}
+		out[i] = rowsByRule(t, tr, checks, s, rows, d)
+	}
+	return out
+}
+
+// mayBeDenied reports whether R5 of ADR-0099 makes the whole answer DENY: a
+// dialect that a rule declares has no text.
+func mayBeDenied(byDialect []ruledRows) bool {
+	return slices.ContainsFunc(byDialect, func(r ruledRows) bool { return r.declared && !r.text })
+}
+
+// unknownWrite reports whether sets hold a part that can leave the decision for
+// write unknown and that no target of it or above it limits to read: an
+// isolated policy, or a rule that reads the decision for write, which then
+// depends on itself down to the level that is not evaluated (ADR-0098 R32).
+func unknownWrite(sets []*genSet) bool {
 	const readOnly = "operation == 'read'"
 	return slices.ContainsFunc(sets, func(s *genSet) bool {
-		return s.target != readOnly && (isolatesWrite(s.nested) ||
-			slices.ContainsFunc(s.policies, func(p *genPolicy) bool { return p.isolated && p.target != readOnly }))
+		return s.target != readOnly && (unknownWrite(s.nested) ||
+			slices.ContainsFunc(s.policies, func(p *genPolicy) bool {
+				return p.target != readOnly && (p.isolated || slices.ContainsFunc(p.rules, func(r *genRule) bool {
+					return r.target != readOnly && strings.Contains(r.cond.text(), "on resource")
+				}))
+			}))
 	})
 }
 
@@ -248,7 +295,7 @@ func (m *rowModel) under(target string, pass int, below bool, body func(below bo
 	case canHold:
 		return body(below)
 	}
-	if n := body(true); n.d[len(m.rows)] {
+	if n := body(true); n.d[m.worst()] {
 		return m.narrowed(ruleR9, m.denying())
 	}
 	return m.narrowed(ruleR9, m.noRows())
@@ -301,6 +348,7 @@ func (m *rowModel) rule(r *genRule, simplified bool, pass int, below bool) nodeR
 	if target == canFail {
 		return m.noRows()
 	}
+	above := below
 	below = below || target != canHold
 	cond := m.condition(r.cond.text(), false, pass)
 	unread := r.pred != nil && r.pred.name == diffBad.name
@@ -328,7 +376,9 @@ func (m *rowModel) rule(r *genRule, simplified bool, pass int, below bool) nodeR
 		case !m.written(r.pred, simplified, false):
 			return m.narrowed(ruleR5, n)
 		}
+		m.declares(r.pred, simplified, above)
 		copy(n.a, m.selected(r.pred, pass))
+		n.a[m.best()] = true
 		return n
 	}
 	switch {
@@ -341,16 +391,25 @@ func (m *rowModel) rule(r *genRule, simplified bool, pass int, below bool) nodeR
 	case r.pred == nil:
 		return m.denying()
 	case !m.written(r.pred, simplified, true):
+		m.declares(r.pred, simplified, above)
 		return m.narrowed(ruleR5, m.denying())
 	}
+	m.declares(r.pred, simplified, above)
 	n := m.noRows()
 	copy(n.d, m.selected(r.pred, pass))
-	n.d[len(m.rows)] = true
+	n.d[m.worst()] = true
 	if target != canHold {
 		// the rows of the predicate where the target does not hold are denied too
 		return m.narrowed(ruleR9, n)
 	}
 	return n
+}
+
+// declares notes that a rule with the rows of the predicate p counts for
+// ADR-0099 R5 in each dialect that p has; above reports a target above the rule
+// that is unknown, under which it does not count.
+func (m *rowModel) declares(p *genPredicate, simplified, above bool) {
+	m.out.declared = m.out.declared || !above && m.written(p, simplified, false)
 }
 
 // written reports whether the rule of p, in a simplified set or not, has a
@@ -431,14 +490,19 @@ func (m *rowModel) conditionOn(text string, value func(atom string) valueSet) va
 
 // witnessRows are rows whose attributes hold the values that a comparison of
 // the trees tells apart, beside those of [diffRows]: every class of a value and
-// the states without one, in the attributes and as the resource itself.
+// the states without one, in the attributes and, but for null, as the resource
+// itself.
 var witnessRows = func() []diffRow {
 	out := []diffRow{{name: "no attribute", resource: `{}`}}
-	for _, v := range []string{`null`, `""`, `"a"`, `"x"`, `"y"`, `"q"`, `"zz"`, `"3"`, `3`, `4`, `true`, `[]`, `"[]"`, `{}`, `[null]`, `["y"]`,
+	for _, v := range []string{`null`, `""`, `"a"`, `"x"`, `"y"`, `"q"`, `"zz"`, `"3"`, `2`, `3`, `4`, `true`, `[]`, `"[]"`, `"[y, z]"`,
+		`"[null, y]"`, `{}`, `[null]`, `["y"]`,
 		`["y","z"]`, `["w"]`, `[3]`, `[true]`, `["y",null]`} {
 		out = append(out, diffRow{name: "every attribute " + v,
-			resource: fmt.Sprintf(`{"a": %[1]s, "b": %[1]s, "c": %[1]s, "d": %[1]s}`, v)},
-			diffRow{name: "the resource " + v, resource: v})
+			resource: fmt.Sprintf(`{"a": %[1]s, "b": %[1]s, "c": %[1]s, "d": %[1]s}`, v)})
+		if v != "null" {
+			// a row is a resource, and a null one is no resource
+			out = append(out, diffRow{name: "the resource " + v, resource: v})
+		}
 	}
 	return out
 }()
@@ -458,6 +522,10 @@ func (m *rowModel) onRows(atom string, target bool, pass int) valueSet {
 	case !readsRow(atom):
 		return m.probe(atom, target, pass, diffRows[0])
 	}
+	cacheKey := onRowsKey{probeKey{atom, target, pass >= 0}, m.s.name, pass}
+	if v, ok := onRowsCache.Load(cacheKey); ok {
+		return v.(valueSet)
+	}
 	var out valueSet
 	for _, row := range diffRows {
 		if len(row.cols) == 4 {
@@ -465,24 +533,45 @@ func (m *rowModel) onRows(atom string, target bool, pass int) valueSet {
 		}
 	}
 	if out == canBeFailed {
+		onRowsCache.Store(cacheKey, out)
 		return out
 	}
+	if bits.OnesCount8(uint8(out)) > 1 {
+		res := out | canHold | canFail
+		onRowsCache.Store(cacheKey, res)
+		return res
+	}
 	every := out
-	for _, row := range append(slices.Clone(diffRows), witnessRows...) {
-		every |= m.probe(atom, target, pass, row)
+	for _, row := range diffRows {
+		if len(row.cols) != 4 {
+			every |= m.probe(atom, target, pass, row)
+			if bits.OnesCount8(uint8(every)) > 1 {
+				break
+			}
+		}
 	}
 	if bits.OnesCount8(uint8(every)) == 1 {
-		return every
+		for _, row := range witnessRows {
+			every |= m.probe(atom, target, pass, row)
+			if bits.OnesCount8(uint8(every)) > 1 {
+				break
+			}
+		}
 	}
-	return out | canHold | canFail
+	res := every
+	if bits.OnesCount8(uint8(every)) != 1 {
+		res = out | canHold | canFail
+	}
+	onRowsCache.Store(cacheKey, res)
+	return res
 }
 
 // access is the value of subject allowed or subject denied 'write' on
 // resource: what check/resource reads for write ([diffCheck.accessed]) where
 // that is the same on every row, and unknown otherwise. It is unknown as well
-// beside a failed source, and where check/resource denies write and an isolated
-// policy can apply to it: check/resource denies both a decision that is DENY and
-// one that is unknown.
+// beside a failed source, and where check/resource denies write and a part of
+// the tree can leave the decision for write unknown: check/resource denies both
+// a decision that is DENY and one that is unknown.
 func (m *rowModel) access(atom string) valueSet {
 	if m.resource || len(m.s.failed()) > 0 {
 		return canBeOther
@@ -498,7 +587,7 @@ func (m *rowModel) access(atom string) valueSet {
 		}
 	}
 	switch {
-	case denied && (allowed || m.isolatedWrite):
+	case denied && (allowed || m.unknownWrite):
 		return canBeOther
 	case allowed == strings.HasPrefix(atom, "subject allowed"):
 		return canHold
@@ -523,17 +612,74 @@ type probeKey struct {
 	target, inPass bool
 }
 
+// treeHasDialectDiff reports whether any rule of tr carries a predicate whose
+// availability differs across the filter dialects.
+func treeHasDialectDiff(tr *genTree) bool {
+	diff := false
+	tr.eachSet(func(s *genSet) {
+		for _, p := range s.policies {
+			for _, r := range p.rules {
+				if r.pred == nil {
+					continue
+				}
+				_, custom := customPredicates[r.pred.name]
+				if s.simplified || !custom || r.pred.rsql == "" || r.pred.sql == "" || r.pred.mongo == "" ||
+					r.pred.querydsl == "" || strings.Contains(r.pred.rsql, "=like=") {
+					diff = true
+				}
+			}
+		}
+	})
+	return diff
+}
+
 // probeValue names one value of a probe.
 type probeValue struct {
-	probe        probeKey
-	subject, row string
-	pass         int
+	probe   probeKey
+	subject string
+	row     [5]string
+	pass    int
+}
+
+// onRowsKey names a cached onRows result. Its subject key matches probeValue:
+// every diffSubject constructor assigns a disjoint name namespace, and newProbe
+// always exports with the fixed generalPIPs.
+type onRowsKey struct {
+	probe   probeKey
+	subject string
+	pass    int
 }
 
 var (
 	probes      sync.Map // probeKey to func() *diffCheck
 	probeValues sync.Map // probeValue to valueSet
+	onRowsCache sync.Map // onRowsKey to valueSet
 )
+
+// probeRowKey identifies row by the columns that atom reads, so probes that do
+// not depend on unread columns share their cached result without allocating.
+func probeRowKey(atom string, row diffRow) [5]string {
+	if row.resource != "" {
+		return [5]string{4: row.resource}
+	}
+	if !strings.Contains(atom, "resource") {
+		return [5]string{}
+	}
+	if strings.Contains(atom, "resource ") || strings.HasSuffix(atom, "resource") {
+		return [5]string{4: row.name}
+	}
+	var key [5]string
+	for i, col := range [4]string{"a", "b", "c", "d"} {
+		if strings.Contains(atom, "resource."+col) {
+			if v, ok := row.cols[col]; ok {
+				key[i] = v
+			} else {
+				key[i] = "\x00"
+			}
+		}
+	}
+	return key
+}
 
 // probe is the value check/resource gives atom for the subject on row, read
 // from three sets of one rule: under DENY_UNLESS_PERMIT an ALLOW rule permits
@@ -545,7 +691,7 @@ func (m *rowModel) probe(atom string, target bool, pass int, row diffRow) valueS
 		return v
 	}
 	key := probeKey{atom, target, pass >= 0}
-	at := probeValue{key, m.s.name, row.name, pass}
+	at := probeValue{key, m.s.name, probeRowKey(atom, row), pass}
 	if v, ok := probeValues.Load(at); ok {
 		return v.(valueSet)
 	}
@@ -970,8 +1116,7 @@ func valueSubjects(t *testing.T) []diffSubject {
 		spectables.StateError:     {""},
 		spectables.StatePIPNull:   {""},
 		spectables.StatePIPEmpty:  {""},
-		spectables.StateValue:     {`"y"`, `["y","z"]`, `[null,"y"]`, `null`},
-		spectables.StateScalarOdd: {`3`},
+		spectables.StateValue:     {`"y"`, `["y","z"]`, `[null,"y"]`, `3`},
 		spectables.StateSingleOdd: {`[null]`, `[true]`},
 	}
 	dom, ok := table(t).Domain(spectables.KindPIPGeneral)
@@ -992,6 +1137,12 @@ func valueSubjects(t *testing.T) []diffSubject {
 			s.g, s.name = string(st), fmt.Sprintf("g=%s %s", st, v)
 			s.values[`["subj","g"]`] = resolved(t, string(st), v)
 			out = append(out, s)
+			if strings.Contains(v, ",") {
+				several := newDiffSubject(t, "x", "x", "x")
+				several.g, several.name = s.g, s.name+", several values"
+				several.values[`["subj","g"]`] = asPIPList(s.values[`["subj","g"]`])
+				out = append(out, several)
+			}
 		}
 	}
 	return out

@@ -144,15 +144,15 @@ func TestARefusedTokenIsAnsweredBeforeTheBodyIsRead(t *testing.T) {
 	for path := range paths {
 		for _, b := range bodies {
 			t.Run(path+" "+b.name, func(t *testing.T) {
-				verified := b.read
+				verified, address := b.read, path
 				if withoutBody[path] {
-					verified = 200
+					verified, address = 200, path+"?resourceType=ORDER"
 				}
 				for _, c := range []struct {
 					token string
 					want  int
 				}{{"", 401}, {"expired", 401}, {"keyless", 503}, {"m2m", verified}} {
-					if got := send(t, path, c.token, b.encoding, b.body); got != c.want {
+					if got := send(t, address, c.token, b.encoding, b.body); got != c.want {
 						t.Errorf("POST with the token %q = %d, want %d", c.token, got, c.want)
 					}
 				}

@@ -78,7 +78,9 @@ func (b *Body) resolve(r *Ref) Resolved {
 
 func (b *Body) resolvePath(r *Ref) Resolved {
 	switch {
-	case !b.HasResource:
+	case b.Resource == nil:
+		// a body without the resource, and one whose resource is null, have
+		// neither the resource nor an attribute of it
 		return Resolved{State: spectables.StateAbsent}
 	case r.Kind == spectables.KindResource:
 		return Resolved{State: spectables.StateValue, Value: b.Resource}

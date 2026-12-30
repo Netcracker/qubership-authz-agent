@@ -43,7 +43,7 @@ import (
 type Bulk struct {
 	in *Input
 	// fields holds the maps of [fieldMaps] over the shared records, and top
-	// the members folded_roles, m2m, subject_groups, scope_passes, and
+	// the members role_keys, m2m, subject_groups, scope_passes, and
 	// scope_failed of the input.
 	fields map[string]*ast.Term
 	top    [][2]*ast.Term
@@ -266,11 +266,11 @@ func itemOperand(r *Ref) bool {
 // perItem reports whether the items of a bulk request may give r different
 // values: an operand each item resolves from its body ([itemOperand]), a
 // lazily read resource path, the value an iterate's pass binds, and a GENERAL
-// or FILTERED PIP whose call reads the item's resource ([pipReadsItem]). Any
-// other reference, the subject's attributes and every other source, is one
-// value for every item.
+// or FILTERED PIP whose call reads the item's resource
+// ([callPlan].readsResource). Any other reference, the subject's attributes
+// and every other source, is one value for every item.
 func perItem(r *Ref) bool {
-	return itemOperand(r) || r.Path != "" || r.Pass || r.pip != nil && pipReadsItem(r.plan)
+	return itemOperand(r) || r.Path != "" || r.Pass || r.pip != nil && r.plan.readsResource
 }
 
 // PrepareBulk checks every operation of entries before loading the shared
@@ -288,6 +288,7 @@ func perItem(r *Ref) bool {
 // records.
 func PrepareBulk(m *Module, req Request, entries []Entry) (*Bulk, []*PreparedItem, error) {
 	b := newBulk(m)
+	b.req = req
 	items, err := b.prepare(entries)
 	if err != nil {
 		return nil, nil, err
@@ -319,7 +320,7 @@ func (b *Bulk) project(req Request) error {
 	base := *m
 	base.Refs = nil
 	for _, r := range m.Refs {
-		if !itemOperand(r.Ref) && r.Path == "" && (r.pip == nil || !pipReadsItem(r.plan)) {
+		if !itemOperand(r.Ref) && r.Path == "" && (r.pip == nil || !r.plan.readsResource) {
 			base.Refs = append(base.Refs, r)
 		}
 	}
@@ -329,7 +330,7 @@ func (b *Bulk) project(req Request) error {
 	}
 	// A replay can supply a PIP value even when the call reads the item.
 	for _, r := range m.Refs {
-		if r.pip != nil && pipReadsItem(r.plan) {
+		if r.pip != nil && r.plan.readsResource {
 			if v, ok := shared.Values[r.Key]; ok {
 				if in.pipValues == nil {
 					in.pipValues = map[string]Resolved{}
@@ -622,6 +623,16 @@ type keyRecord struct {
 // each item after evaluation to release its records and their terms.
 func (b *Bulk) prepare(entries []Entry) ([]*PreparedItem, error) {
 	var items []*PreparedItem
+	// the items share what the calls read of the subject
+	subjects := map[*Ref]*pipRequest{}
+	subject := func(r *Ref) *pipRequest {
+		p := subjects[r]
+		if p == nil {
+			p = readPIPRequest(r, &b.req)
+			subjects[r] = p
+		}
+		return p
+	}
 	for i, e := range entries {
 		view := newResourceView(Body{ResourceType: e.Type.value, Resource: e.Resource, HasResource: e.HasResource})
 		for _, op := range e.Ops {
@@ -637,6 +648,12 @@ func (b *Bulk) prepare(entries []Entry) ([]*PreparedItem, error) {
 			}
 			if err := view.checkOperands(refs); err != nil {
 				return nil, inEntry(i, err)
+			}
+			if ofItem, err := view.checkCalls(refs, subject); err != nil {
+				if ofItem {
+					err = inEntry(i, err)
+				}
+				return nil, err
 			}
 			for _, r := range b.keyRefs {
 				k, read := e.Type, pair[0]
@@ -692,9 +709,9 @@ func (item *PreparedItem) Input() (*Input, error) {
 	refs, v := item.module.Refs, item.view
 	b := item.bulk.forItem(refs)
 	in := &Input{
-		module:      item.module,
-		Records:     map[string]Record{},
-		FoldedRoles: b.in.FoldedRoles, M2M: b.in.M2M, SubjectGroups: b.in.SubjectGroups,
+		module:   item.module,
+		Records:  map[string]Record{},
+		RoleKeys: b.in.RoleKeys, M2M: b.in.M2M, SubjectGroups: b.in.SubjectGroups,
 		Passes: b.in.Passes, ScopeFailed: b.in.ScopeFailed,
 		failed: slices.Clip(b.in.failed), refused: b.in.refused,
 		refs: refs, bulk: b, view: v,
@@ -719,7 +736,7 @@ func (item *PreparedItem) Input() (*Input, error) {
 				return nil, err
 			}
 		}
-		if r.pip == nil || !pipReadsItem(r.plan) {
+		if r.pip == nil || !r.plan.readsResource {
 			continue
 		}
 		if in.calls == nil {

@@ -15,7 +15,6 @@
 package regogen
 
 import (
-	"strconv"
 	"strings"
 
 	"authz-agent/internal/jsonvalue"
@@ -45,8 +44,9 @@ type Subject struct {
 	// Values holds the value of subject.id, name, type, serviceAccount,
 	// scopes, and roles, by [Ref.Key].
 	Values map[string]Resolved
-	// Roles holds the text of each role, which a simplified policy matches.
-	Roles []string
+	// Roles holds the roles of the token, each a string, a number, or a
+	// boolean.
+	Roles []jsonvalue.Value
 	// M2M is the value of subject.isM2M.
 	M2M bool
 }
@@ -106,11 +106,7 @@ func SubjectOf(st SubjectToken) Subject {
 	s.Values[keySubjScopes] = t.read(scopeClaim, "scope")
 	roles := t.read(rolesClaim, "realm_access", "roles")
 	s.Values[keySubjRoles] = roles
-	if l, ok := roles.Value.([]jsonvalue.Value); ok {
-		for _, r := range l {
-			s.Roles = append(s.Roles, roleText(r))
-		}
-	}
+	s.Roles, _ = roles.Value.([]jsonvalue.Value)
 	return s
 }
 
@@ -210,10 +206,9 @@ var (
 		claimObject: stateOnly(spectables.StatePIPNull),
 	}
 	// rolesClaim is subject.roles: a missing or null claim is PIP_NULL, a
-	// null collection; an empty list is ABSENT, a subject without roles; a
-	// list of strings, numbers, and booleans is itself. Every other claim is
-	// ERROR, and no verified token holds one
-	// ([authz-agent/internal/token/verify.CodeRolesInvalid]).
+	// null collection; an empty list is EMPTY_COLL; a list of strings,
+	// numbers, and booleans is itself. Every other claim is ERROR, and no
+	// verified token holds one ([authz-agent/internal/token/verify.CodeRolesInvalid]).
 	rolesClaim = claimReading{
 		claimMissing: stateOnly(spectables.StatePIPNull), claimNull: stateOnly(spectables.StatePIPNull),
 		claimString: stateOnly(spectables.StateError), claimNumber: stateOnly(spectables.StateError),
@@ -247,7 +242,7 @@ func splitScopes(v jsonvalue.Value) Resolved {
 func roleList(v jsonvalue.Value) Resolved {
 	l := v.([]jsonvalue.Value)
 	if len(l) == 0 {
-		return Resolved{State: spectables.StateAbsent}
+		return Resolved{State: spectables.StateEmptyColl}
 	}
 	for _, r := range l {
 		switch r.(type) {
@@ -297,21 +292,4 @@ func isPySpace(r rune) bool {
 		return true
 	}
 	return r >= 0x2000 && r <= 0x200a
-}
-
-// roleText is the text of a role that a simplified policy matches: a string
-// as itself, a number as written, true, false, and null as Python prints
-// them (True, False, None), and a list or an object as its Java text.
-func roleText(v jsonvalue.Value) string {
-	switch v := v.(type) {
-	case string:
-		return v
-	case jsonvalue.Number:
-		return string(v)
-	case bool:
-		return strings.ToUpper(strconv.FormatBool(v)[:1]) + strconv.FormatBool(v)[1:]
-	case nil:
-		return "None"
-	}
-	return legacyvalue.Text(v)
 }

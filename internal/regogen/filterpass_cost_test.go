@@ -19,6 +19,7 @@ package regogen
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -33,16 +34,26 @@ import (
 // number of passes and, as checkGrowth measures, its act: the evaluation of
 // the module, the reading of its statuses, and [Module.Filter].
 func filterOf(t *testing.T, sets string) func(passes int) func() {
-	return filterActOf(t, sets, false)
+	return actOf(filterAnswerOf(t, sets, false))
 }
 
 // goFilterOf is filterOf whose act is [Module.Filter] alone, on statuses the
 // module answered before the act.
 func goFilterOf(t *testing.T, sets string) func(passes int) func() {
-	return filterActOf(t, sets, true)
+	return actOf(filterAnswerOf(t, sets, true))
 }
 
-func filterActOf(t *testing.T, sets string, goOnly bool) func(passes int) func() {
+// actOf is answer whose act drops the answer.
+func actOf(answer func(passes int) func() FilterAnswer) func(passes int) func() {
+	return func(passes int) func() {
+		act := answer(passes)
+		return func() { act() }
+	}
+}
+
+// filterAnswerOf is filterOf, or goFilterOf where goOnly is set, whose act
+// returns the answer.
+func filterAnswerOf(t *testing.T, sets string, goOnly bool) func(passes int) func() FilterAnswer {
 	t.Helper()
 	exp, err := policyir.FromRegular([]byte(`{"policySets": [`+sets+`]}`), []byte(`{"pips": []}`))
 	if err != nil {
@@ -57,7 +68,7 @@ func filterActOf(t *testing.T, sets string, goOnly bool) func(passes int) func()
 		t.Fatalf("GenerateFilter: %v", err)
 	}
 	pq := prepareFilter(t, m)
-	return func(passes int) func() {
+	return func(passes int) func() FilterAnswer {
 		sc := &Scope{}
 		for i := range passes {
 			sc.Passes = append(sc.Passes, map[string]Resolved{
@@ -85,14 +96,16 @@ func filterActOf(t *testing.T, sets string, goOnly bool) func(passes int) func()
 		if goOnly {
 			answered = statuses()
 		}
-		return func() {
+		return func() FilterAnswer {
 			st := answered
 			if st == nil {
 				st = statuses()
 			}
-			if _, err := m.Filter(context.Background(), st, &req); err != nil {
+			a, err := m.Filter(context.Background(), st, &req)
+			if err != nil {
 				t.Fatalf("Filter: %v", err)
 			}
+			return a
 		}
 	}
 }
@@ -193,6 +206,52 @@ func TestSiblingsThatReadNoPassCostInProportionToThemAndThePasses(t *testing.T) 
 					policies = append(policies, onePolicy(fmt.Sprintf("p%d", j), "PERMIT_OVERRIDES", fixed(j)))
 				}
 				return goFilterOf(t, docSet("s", "PERMIT_OVERRIDES", iterate, policies))(n)
+			})
+		})
+	}
+}
+
+// The reason of a filter that no dialect can write names the rules that lack a
+// predicate. Under an iterate, the search for them reads the rules or the
+// policies that read no pass once, as the filter does: n of them over n passes
+// cost in proportion to n.
+func TestTheReasonOfAFilterWithoutADialectCostsInProportionToTheRulesAndPasses(t *testing.T) {
+	mixed := []string{
+		`{"ruleId": "allow", "effect": "ALLOW", "tenantId": "t1", "rsqlPredicate": "a==${subject.permissionScope.k}"}`,
+		`{"ruleId": "deny", "effect": "DENY", "tenantId": "t1", "sqlPredicate": "b = 1"}`}
+	fixed := func(j int) string {
+		return fmt.Sprintf(`{"ruleId": "r%d", "effect": "DENY", "tenantId": "t1", "condition": "subject.id == 'x%d'"}`, j, j)
+	}
+	for _, tc := range []struct {
+		name     string
+		policies func(n int) []string
+	}{
+		{"rules of one policy", func(n int) []string {
+			rules := slices.Clone(mixed)
+			for j := range n {
+				rules = append(rules, fixed(j))
+			}
+			return []string{onePolicy("p", "DENY_OVERRIDES", rules...)}
+		}},
+		{"policies of one set", func(n int) []string {
+			policies := []string{onePolicy("p", "DENY_OVERRIDES", mixed...)}
+			for j := range n {
+				policies = append(policies, onePolicy(fmt.Sprintf("p%d", j), "DENY_OVERRIDES", fixed(j)))
+			}
+			return policies
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			checkGrowth(t, 1024, 3, requestBudget, true, func(n int) func() {
+				act := filterAnswerOf(t, docSet("s", "DENY_OVERRIDES",
+					`"iterate": {"foreach": "subject.permissionScope", "combiningAlgorithm": "DENY_OVERRIDES"},`,
+					tc.policies(n)), true)(n)
+				return func() {
+					const want = `rule "deny" has no rsqlPredicate`
+					if a := act(); !strings.Contains(a.Reason, want) {
+						t.Fatalf("Filter = %s with the reason %q, want one that holds %q", a.Result, a.Reason, want)
+					}
+				}
 			})
 		})
 	}

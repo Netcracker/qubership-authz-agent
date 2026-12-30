@@ -68,7 +68,7 @@ func pipsAtHosts(hosts ...string) string {
 }
 
 // filterCalls answers check/filter of operation on resourceType over the
-// policy sets sets and the PIPs pips of tenant t1, for a subject of id u1
+// policy sets sets and the PIPs pips of tenant t1, for a user of id u1
 // in role R whose GENERAL PIPs answer as answers gives by host. It returns the answer
 // and the requests each host got, from the module and from the
 // substitution of the predicates together.
@@ -83,6 +83,17 @@ func filterCalls(t *testing.T, sets, pips, resourceType, operation string,
 func filterCallsIn(t *testing.T, sets, pips, resourceType, operation string,
 	answers map[string]fixedAnswer, scope *Scope) (FilterAnswer, map[string]int) {
 	t.Helper()
+	fa, hits, _ := filterCallsOf(t, sets, pips, Request{Body: Body{Operation: operation, ResourceType: resourceType},
+		Roles: []jsonvalue.Value{"R"}, Values: subjectValues(t, `"u1"`), Scope: scope},
+		answers)
+	return fa, hits
+}
+
+// filterCallsOf is [filterCalls] for the request req. It also returns the PIPs
+// that failed and the warnings of the calls, in one list.
+func filterCallsOf(t *testing.T, sets, pips string, req Request,
+	answers map[string]fixedAnswer) (FilterAnswer, map[string]int, []string) {
+	t.Helper()
 	exp, err := policyir.FromRegular([]byte(`{"policySets": [`+sets+`]}`), []byte(pips))
 	if err != nil {
 		t.Fatalf("FromRegular: %v", err)
@@ -95,14 +106,14 @@ func filterCallsIn(t *testing.T, sets, pips, resourceType, operation string,
 	if err != nil {
 		t.Fatalf("GenerateFilter: %v", err)
 	}
-	req := Request{Body: Body{Operation: operation, ResourceType: resourceType}, Roles: []string{"R"},
-		Values: subjectValues(t, `"u1"`), Scope: scope}
 	in, err := Project(m, req)
 	if err != nil {
 		t.Fatalf("Project: %v", err)
 	}
 	tr := &hostAnswers{answers: answers, hits: map[string]int{}}
-	h := &regobuiltins.HTTP{Transport: tr, Token: func() (string, error) { return "own", nil }}
+	var log warnings
+	h := &regobuiltins.HTTP{Transport: tr, Token: func() (string, error) { return "own", nil },
+		Log: regobuiltins.NewPIPLog(&log)}
 	ctx := regobuiltins.WithCalls(h.Context(context.Background()))
 	rs, err := prepareFilter(t, m).Eval(in.Context(ctx), rego.EvalParsedInput(in.Value()))
 	if err != nil {
@@ -116,7 +127,7 @@ func filterCallsIn(t *testing.T, sets, pips, resourceType, operation string,
 	if err != nil {
 		t.Fatalf("Filter: %v", err)
 	}
-	return fa, maps.Clone(tr.hits)
+	return fa, maps.Clone(tr.hits), append(regobuiltins.FailedPIPs(ctx), log...)
 }
 
 // A GENERAL PIP that only the conditions of policies of another resource
@@ -425,24 +436,22 @@ func (b *bodyRecorder) RoundTrip(r *http.Request) (*http.Response, error) {
 		Header: http.Header{}, Request: r}, nil
 }
 
-// A PIP that only a filter predicate reads puts ${subject.permissions} into
-// its body as the mapping tables give it, as a PIP a condition reads does.
-// The control is a GET of the same declaration, which sends no body.
-func TestAPredicateOnlyPIPSendsTheMappedPermissions(t *testing.T) {
+// A PIP that only a filter predicate reads puts ${subject.roles} into its
+// body, as a PIP a condition reads does. A GET of the same declaration sends no
+// body.
+func TestAPredicateOnlyPIPSendsTheRoles(t *testing.T) {
 	const sets = `{"policySetId": "s", "name": "s", "status": "ACTIVE", "target": "resourceType == 'doc'",
 		"combiningAlgorithm": "DENY_UNLESS_PERMIT", "tenantId": "t1", "policies": [{"policyId": "p",
 		"target": "true", "combiningAlgorithm": "DENY_UNLESS_PERMIT", "tenantId": "t1", "rules": [{"ruleId": "r",
 		"target": "true", "effect": "ALLOW", "tenantId": "t1", "rsqlPredicate": "c=in=(${subject.f})"}]}]}`
 	pips := func(method string) string {
-		return `{"pips": [{"tenantId": "t1", "name": "subject.permissions", "pipType": "MAPPING",
-			"customMapping": {"subject.roles": {"R": ["PARITY_PERM"]}}},
-			{"tenantId": "t1", "name": "subject.f", "pipType": "GENERAL", "url": "http://f", "httpMethod": "` + method + `",
-			"requestAttributes": {"perms": "${subject.permissions}"}}]}`
+		return `{"pips": [{"tenantId": "t1", "name": "subject.f", "pipType": "GENERAL", "url": "http://f", "httpMethod": "` + method + `",
+			"requestAttributes": {"roles": "${subject.roles}"}}]}`
 	}
 	for _, tc := range []struct {
 		method, want string
 	}{
-		{"POST", `{"requestAttributes":{"perms":["PARITY_PERM"]}}`},
+		{"POST", `{"requestAttributes":{"roles":["R"]}}`},
 		{"GET", ``},
 	} {
 		t.Run(tc.method, func(t *testing.T) {

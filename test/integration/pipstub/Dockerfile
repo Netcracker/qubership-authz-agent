@@ -7,7 +7,7 @@ RUN go mod download
 COPY *.go ./
 RUN CGO_ENABLED=0 GOOS="${TARGETOS}" GOARCH="${TARGETARCH}" go build -o /pip-stub .
 
-FROM ghcr.io/netcracker/qubership-core-base:alpine-2.6.3@sha256:ec33616e334d1880c270985e5912217ee69619bf7444051c746b8b0e3f450b6c
+FROM ghcr.io/netcracker/qubership-core-base:alpine-2.6.4@sha256:95bfcde23bbcb41d4f193bf115a39b85a056eae9754510df21979e3a6ca7ffc8
 COPY --chmod=555 --from=builder /pip-stub /usr/local/bin/pip-stub
 USER 10001:10001
 EXPOSE 8090

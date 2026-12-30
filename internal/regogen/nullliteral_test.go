@@ -116,22 +116,38 @@ func TestResourceNullAnswersAsAnOrdinaryPath(t *testing.T) {
 
 // The agent profile of the specification gives these outcomes, keeping the
 // path resource.null apart from the literal null, which reads the member
-// null of the resource where it has one.
+// null of the resource where it has one. A comparison with resource.null is
+// false where the resource has no such member (ADR-0083 R14).
 func TestResourceNullAndTheNullLiteralAnswerAsTheSpecification(t *testing.T) {
 	for _, tc := range []struct {
 		cond, body, want string
 	}{
-		{"resource.y != resource.null", `{"y": null}`, "T"},
-		{"resource.y NOT IN resource.null", `{"y": null}`, "T"},
-		{"resource.y IS NOT SUBSET resource.null", `{"y": null}`, "T"},
+		{"resource.y != resource.null", `{"y": null}`, "F"},
+		{"resource.y NOT IN resource.null", `{"y": null}`, "F"},
+		{"resource.y IS NOT SUBSET resource.null", `{"y": null}`, "F"},
 		{"resource.y != null", `{"y": null}`, "F"},
 		{"resource.y NOT IN null", `{"y": null}`, "F"},
 		{"resource.y != resource.null", `{"y": null, "null": null}`, "T"},
 		{"resource.y != null", `{"y": null, "null": null}`, "F"},
 		{"resource.y NOT CONTAINS resource.null", `{"y": null, "null": null}`, "T"},
 		{"resource.y NOT CONTAINS null", `{"y": null, "null": null}`, "F"},
-		{"resource.y CONTAINS resource.null", `{"y": null}`, "U"},
+		{"resource.y CONTAINS resource.null", `{"y": null}`, "F"},
 		{"resource.y == null", `{"y": "x", "null": "x"}`, "T"},
+		{"resource.y != null", `{"y": "x", "null": []}`, "F"},
+		{"null != resource.y", `{"y": "x", "null": []}`, "F"},
+		{"resource.y NOT IN null", `{"y": "x", "null": []}`, "F"},
+		{"null NOT IN resource.y", `{"y": "x", "null": []}`, "F"},
+		{"null != 5", `{"null": []}`, "F"},
+		{"null NOT CONTAINS 'v'", `{"null": []}`, "F"},
+		{"null IS NULL", `{"null": []}`, "T"},
+		{"null IS EMPTY", `{"null": []}`, "T"},
+		{"null IS NOT EMPTY", `{"null": []}`, "F"},
+		{"null IS EMPTY", `{"null": null}`, "F"},
+		{"null IS NOT EMPTY", `{"null": null}`, "T"},
+		{"null IS EMPTY", `{}`, "F"},
+		{"null IS NOT EMPTY", `{}`, "F"},
+		{"resource.y != resource.null", `{"y": "x", "null": []}`, "T"},
+		{"resource.y NOT IN resource.null", `{"y": "x", "null": []}`, "T"},
 		{"resource.y == resource.null", `{"y": "x", "null": "x"}`, "T"},
 	} {
 		name := tc.cond + " over " + strings.NewReplacer(`"`, "", ":", "").Replace(tc.body)

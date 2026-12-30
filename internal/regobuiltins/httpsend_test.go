@@ -1490,8 +1490,8 @@ func TestPIPLog_NamesTheOriginOfAURLAFollowedRedirectMade(t *testing.T) {
 			`the service answer 200, or set the url of the PIP to an address that does`
 	}
 	body := func(at string) string {
-		return `warn: PIP "subject.a": ` + at + ` answered 200 with a body that is not JSON, so the PIP fails; make ` +
-			`the service answer JSON, or set the url of the PIP to an address that does`
+		return `warn: PIP "subject.a": ` + at + ` answered 200 with a body that is not JSON in UTF-8, so the PIP fails; make ` +
+			`the service answer JSON in UTF-8, or set the url of the PIP to an address that does`
 	}
 	slow := func(at string) string {
 		return `warn: PIP "subject.a": the call of ` + at + ` failed (no response within 50ms, set by ` +

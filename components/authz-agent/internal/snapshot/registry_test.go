@@ -482,29 +482,31 @@ func TestACandidateRefusedAfterTheExportKeepsThePreviousSnapshot(t *testing.T) {
 	}
 }
 
-// A candidate that holds a simplified policy of resourceType ALL that is not
-// a global policy is refused, and the tenant keeps its previous snapshot
-// (ADR-0102 R4, ADR-0100 R7).
-func TestAPolicyOfResourceTypeAllThatIsNotGlobalKeepsThePreviousSnapshot(t *testing.T) {
-	r := New(Config{}, tab(t), quiet{})
-	load(t, r, ``, set("a", "true"))
-	notGlobal := `{"type": "SIMPLIFIED", "tenantId": "a", "component": "C", "status": "ACTIVE",
-		"combiningAlgorithm": "DENY_UNLESS_PERMIT", "policySetId": "s-all", "target": "true",
-		"policies": [{"combiningAlgorithm": "DENY_UNLESS_PERMIT", "target": "true", "tenantId": "a",
-			"rules": [{"ruleId": "r-all", "effect": "ALLOW", "target": "subject.roles CONTAINS ANY 'A'",
-				"tenantId": "a"}]}]}`
-	sum := loadUnchecked(t, r, ``, set("a", "false"), notGlobal)
-
-	if sum.Rejected != 1 {
-		t.Errorf("Load summary = %+v, want 1 refused", sum)
-	}
-	if got := decide(t, r, readDoc(t, "a", "y", 1)); !got[0].Allowed {
-		t.Errorf("Decide(tenant a) = %+v, want allowed by the previous snapshot", got[0])
-	}
-	th, _ := tenantHealth(r, "a")
-	if !th.Ready || th.Rejected == nil || th.Rejected.Stage != "export" ||
-		!strings.Contains(th.Rejected.Reason, `simplified policy "r-all"`) {
-		t.Errorf("health of a = %+v, want ready with a refusal at stage export naming simplified policy r-all", th)
+// The user of readDoc holds the role R.
+func TestAGlobalPolicyWithTheConditionTrueAllowsItsRolesAlone(t *testing.T) {
+	for _, tc := range []struct {
+		role   string
+		want   Result
+		filter string
+	}{
+		{"R", Result{Allowed: true}, allow},
+		{"S", Result{Reason: ReasonDenied}, deny},
+	} {
+		t.Run("role "+tc.role, func(t *testing.T) {
+			r := pipRegistry(t)
+			load(t, r, ``, `{"type": "SIMPLIFIED", "tenantId": "a", "component": "ALL", "status": "ACTIVE",
+				"combiningAlgorithm": "DENY_UNLESS_PERMIT", "policySetId": "s-all", "target": "true",
+				"policies": [{"combiningAlgorithm": "DENY_UNLESS_PERMIT", "target": "true",
+					"rules": [{"ruleId": "r-all", "effect": "ALLOW", "condition": "true",
+						"target": "subject.roles CONTAINS ANY '`+tc.role+`'"}]}]}`)
+			one := readDoc(t, "a", "y", 1)
+			if got := decide(t, r, one); got[0] != tc.want {
+				t.Errorf("check = %+v, want %+v", got[0], tc.want)
+			}
+			if got := filterOfClaims(t, r, one.Claims, "a", "read"); got != tc.filter {
+				t.Errorf("filter = %s, want %s", got, tc.filter)
+			}
+		})
 	}
 }
 
@@ -1026,12 +1028,6 @@ func TestADenialOnAnUnreadSourceNamesIt(t *testing.T) {
 			set("a", "subject.entitledResources.of('doc').as('owner') CONTAINS resource.a"),
 			ReasonUnknown + ": subject.entitledResources"},
 		{"a permission scope without a PERMISSION_SCOPE PIP", ``, scopeSet("a"), ReasonUnknown + ": subject.permissionScope"},
-		{"a PERMISSION_SCOPE PIP read by its name",
-			`{"tenantId": "a", "name": "subject.permissionScope", "pipType": "PERMISSION_SCOPE", "url": "http://scope"}`,
-			set("a", "subject.permissionScope IS EMPTY"), ReasonUnknown + ": subject.permissionScope"},
-		{"a PERMISSION_SCOPE PIP read by another name",
-			`{"tenantId": "a", "name": "subject.grants", "pipType": "PERMISSION_SCOPE", "url": "http://scope"}`,
-			set("a", "subject.grants IS EMPTY"), ReasonUnknown + ": subject.grants"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := New(Config{}, tab(t), quiet{})
@@ -1041,6 +1037,70 @@ func TestADenialOnAnUnreadSourceNamesIt(t *testing.T) {
 
 			if want := (Result{Reason: tc.want}); got[0] != want {
 				t.Errorf("Decide = %+v, want %+v", got[0], want)
+			}
+		})
+	}
+}
+
+// The policy that reads subject.permissionScope without a key allows nothing,
+// calls no source, and leaves the decision to the other policies. A DENY_OVERRIDES
+// set that holds it denies with it.
+func TestAPolicyThatReadsThePermissionScopeWithoutAKeyIsIsolated(t *testing.T) {
+	const condition = `"condition": "subject.permissionScope IS NULL OR resource.a == 'y'"`
+	bare := `{"policyId": "bare", "combiningAlgorithm": "DENY_UNLESS_PERMIT",
+		"rules": [{"ruleId": "r", "effect": "ALLOW", ` + condition + `}]}`
+	const other = `{"policyId": "other", "combiningAlgorithm": "DENY_UNLESS_PERMIT", "rules": [{"ruleId": "r2", "effect": "ALLOW"}]}`
+	unknown := Result{Reason: ReasonUnknown + ": policy bare"}
+	for _, tc := range []struct {
+		name, algorithm, policies string
+		want                      Result
+		filter                    string
+	}{
+		{"alone", "PERMIT_OVERRIDES", bare, unknown, deny},
+		{"beside a policy that allows", "PERMIT_OVERRIDES", bare + ", " + other, Result{Allowed: true}, allow},
+		{"beside a policy that allows, under DENY_OVERRIDES", "DENY_OVERRIDES", bare + ", " + other, unknown, deny},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, calls := pipServer(t, http.StatusOK, `[]`)
+			r := pipRegistry(t)
+			loadUnchecked(t, r, `{"tenantId": "a", "name": "subject.permissionScope", "pipType": "PERMISSION_SCOPE", "url": "`+srv.URL+`"}`,
+				`{"tenantId": "a", "policySetId": "s-a", "combiningAlgorithm": "`+tc.algorithm+`", "policies": [`+tc.policies+`]}`)
+			one := readDoc(t, "a", "y", 1)
+			if got := decide(t, r, one); got[0] != tc.want {
+				t.Errorf("check = %+v, want %+v", got[0], tc.want)
+			}
+			if got := filterOfClaims(t, r, one.Claims, "a", "read"); got != tc.filter {
+				t.Errorf("filter = %s, want %s", got, tc.filter)
+			}
+			if n := calls.Load(); n != 0 {
+				t.Errorf("calls to the source of the permission scope = %d, want 0", n)
+			}
+		})
+	}
+}
+
+// A part of the export that would reject the candidate in an evaluated node
+// leaves the policy other to decide when it stands in a node the agent does
+// not evaluate.
+func TestWhatANodeTheAgentDoesNotEvaluateHoldsLeavesTheTenantServed(t *testing.T) {
+	const other = `{"policyId": "other", "combiningAlgorithm": "DENY_UNLESS_PERMIT", "rules": [{"ruleId": "r", "effect": "ALLOW"}]}`
+	for _, tc := range []struct{ name, members string }{
+		{"an unknown effect in a policy with a blank condition", `"policies": [` + other + `, {"policyId": "p",
+			"rules": [{"ruleId": "r1", "effect": "PERMIT"}, {"ruleId": "r2", "effect": "ALLOW", "condition": ""}]}]`},
+		{"an unknown combiningAlgorithm in a set with a blank target", `"policies": [` + other + `],
+			"policySets": [{"policySetId": "n", "target": "", "policies": [{"policyId": "p", "combiningAlgorithm": "FOO"}]}]`},
+		{"an unknown combiningAlgorithm in a set with an iterate over subject.x", `"policies": [` + other + `],
+			"policySets": [{"policySetId": "n", "iterate": {"foreach": "subject.x"}, "combiningAlgorithm": "FOO"}]`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := pipRegistry(t)
+			loadUnchecked(t, r, "", `{"tenantId": "a", "policySetId": "s-a", "combiningAlgorithm": "PERMIT_OVERRIDES", `+tc.members+`}`)
+			one := readDoc(t, "a", "y", 1)
+			if got, want := decide(t, r, one)[0], (Result{Allowed: true}); got != want {
+				t.Errorf("check = %+v, want %+v", got, want)
+			}
+			if got := filterOfClaims(t, r, one.Claims, "a", "read"); got != allow {
+				t.Errorf("filter = %s, want %s", got, allow)
 			}
 		})
 	}
@@ -1759,8 +1819,8 @@ func TestTheMappingTablesGrantPermissions(t *testing.T) {
 	if got := decide(t, r, readDoc(t, "a", "y", 1)); !got[0].Allowed {
 		t.Errorf("Decide with the role R mapped to p1 = %+v, want allowed", got[0])
 	}
-	if got := decide(t, r, readDoc(t, "b", "y", 1)); got[0] != (Result{Reason: ReasonDenied}) {
-		t.Errorf("Decide in a tenant without the mapping = %+v, want %+v", got[0], Result{Reason: ReasonDenied})
+	if got := decide(t, r, readDoc(t, "b", "y", 1)); got[0] != (Result{Reason: ReasonUnknown + ": subject.permissions"}) {
+		t.Errorf("Decide in a tenant without the mapping = %+v, want a denial that names subject.permissions", got[0])
 	}
 }
 
@@ -1976,6 +2036,53 @@ func TestThePermissionScopeIsReadOncePerRequest(t *testing.T) {
 	}
 }
 
+// The permission scope fails without a call where one of the declarations of a
+// repeated PIP name is a PERMISSION_SCOPE PIP, wherever they stand beside a
+// usable one.
+func TestARepeatedPermissionScopePIPFailsTheScopeInAnyOrder(t *testing.T) {
+	const path = "/api/v1/permission-scope/user/u1/policies"
+	pip := func(name, fields string) string {
+		return `{"tenantId": "a", "name": "` + name + `", ` + fields + `}`
+	}
+	token := pip("subject.x", `"pipType": "TOKEN", "claim": "a"`)
+	otherToken := pip("subject.x", `"pipType": "TOKEN", "claim": "b"`)
+	failed := Result{Reason: ReasonUnknown + ": subject.permissionScope"}
+	for _, tc := range []struct {
+		name string
+		// pips returns the declarations, given the usable PERMISSION_SCOPE
+		// PIP and another declaration of that type under the name subject.x.
+		pips  func(usable, scope string) []string
+		want  Result
+		calls int
+	}{
+		{"TOKEN and PERMISSION_SCOPE after the usable one",
+			func(usable, scope string) []string { return []string{usable, token, scope} }, failed, 0},
+		{"TOKEN and PERMISSION_SCOPE around the usable one",
+			func(usable, scope string) []string { return []string{token, usable, scope} }, failed, 0},
+		{"PERMISSION_SCOPE and TOKEN before the usable one",
+			func(usable, scope string) []string { return []string{scope, token, usable} }, failed, 0},
+		{"two TOKEN declarations before the usable one",
+			func(usable, _ string) []string { return []string{token, otherToken, usable} }, Result{Allowed: true}, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, calls := countingServer(t, path,
+				`{"permissionScope": [{"policies": [{"scopeItems": [{"key": "domain", "values": [{"id": "y"}]}]}]}]}`)
+			r := New(Config{HTTP: &regobuiltins.HTTP{Token: func() (string, error) { return "own", nil }}}, tab(t), quiet{})
+			scope := `"pipType": "PERMISSION_SCOPE", "url": "` + srv.URL + `"`
+			loadUnchecked(t, r, strings.Join(tc.pips(pip("subject.ok", scope), pip("subject.x", scope)), ", "), scopeSet("a"))
+
+			got := decide(t, r, readDoc(t, "a", "y", 1))
+
+			if got[0] != tc.want {
+				t.Errorf("Decide of the doc y in the scope = %+v, want %+v", got[0], tc.want)
+			}
+			if got := calls(); len(got) != tc.calls {
+				t.Errorf("requests to the permission scope service = %q, want %d", got, tc.calls)
+			}
+		})
+	}
+}
+
 // A comparison with subject.isM2M reads it as absent, so it is never true:
 // an ALLOW rule over subject.isM2M == 'yes' allows a user nothing, and a DENY
 // rule over subject.isM2M == true denies a user nothing. The load
@@ -2031,7 +2138,7 @@ func TestALoadWarnsOfARuleWithNoEffect(t *testing.T) {
 		"target": "resourceType == 'doc'", "combiningAlgorithm": "DENY_UNLESS_PERMIT",
 		"policies": [{"policyId": "p", "target": "true", "combiningAlgorithm": "PERMIT_UNLESS_DENY", "tenantId": "a",
 			"rules": [{"ruleId": "r-none", "target": "true", "condition": "resource.a == 'y'", "tenantId": "a"},
-				{"ruleId": "r-deny", "target": "true", "condition": "resource.a == 'z'", "effect": "DENY",
+				{"ruleId": "r-deny", "target": "true", "condition": "operation == 'z'", "effect": "DENY",
 					"tenantId": "a"}]}]}`)
 
 	want := []string{`policies: tenant a: set "s-a" > policy "p" > rule "r-none": names no effect, ` +
@@ -2078,7 +2185,7 @@ func TestALoadWarnsOfATreeWarningByItsNodeNotItsPosition(t *testing.T) {
 	const m2m = `subject.isM2M EQ "yes" reads subject.isM2M as absent whatever the token; ` +
 		`the condition subject.isM2M alone tests whether the token is M2M`
 	none := warnedRule("resource.a == 'y'", "")
-	deny := warnedRule("resource.a == 'z'", "DENY")
+	deny := warnedRule("operation == 'z'", "DENY")
 	m2mRule := warnedRule("subject.isM2M == 'yes'", "ALLOW")
 	plain := warnedPolicy("true", deny)
 	for _, tc := range []struct {

@@ -24,6 +24,7 @@ import (
 
 	"github.com/open-policy-agent/opa/v1/rego"
 
+	"authz-agent/internal/jsonvalue"
 	"authz-agent/internal/policyir"
 )
 
@@ -111,7 +112,7 @@ func nestedFilter(t *testing.T, sets string) (*Module, *Statuses, *Request) {
 	if err != nil {
 		t.Fatalf("GenerateFilter: %v", err)
 	}
-	req := &Request{Body: Body{Operation: "read", ResourceType: "doc"}, Roles: []string{"R"}}
+	req := &Request{Body: Body{Operation: "read", ResourceType: "doc"}, Roles: []jsonvalue.Value{"R"}}
 	in, err := Project(m, *req)
 	if err != nil {
 		t.Fatalf("Project: %v", err)

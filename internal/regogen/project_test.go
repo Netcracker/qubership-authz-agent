@@ -18,6 +18,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -25,6 +26,7 @@ import (
 	"github.com/open-policy-agent/opa/v1/ast"
 
 	"authz-agent/internal/jsonvalue"
+	"authz-agent/internal/policyir"
 	"authz-agent/internal/regogen/spectables"
 )
 
@@ -387,6 +389,9 @@ func TestTheErrorOfAValueTooBigToLookUpNamesItsEqualElements(t *testing.T) {
 			`the value of subject.t, whose elements ["a","b","c","d","e"], ["a, b","c","d","e"], ["a","b, c","d","e"], ["a, b, c","d","e"], and 12 more compare equal to one value: `},
 		{"a long spelling", "subject.t IS SUBSET resource.a", list(`"`+long+`"`, maxLookup),
 			`the value of subject.t, whose elements "0.00000000000000000…00000000000000000e0", "0.00000000000000000…00000000000000000e1", `},
+		{"spellings of as many bytes as one is listed with", "subject.t IS SUBSET resource.a",
+			list(`"0.0000000000000000000000000000000000e%d"`, maxLookup),
+			`the value of subject.t, whose elements "0.0000000000000000000000000000000000e0", "0.0000000000000000000000000000000000e1", `},
 		{"repeats of one spelling first", "subject.t IS SUBSET resource.a", list(`"0e%d"`, maxLookup, `"0"`, `"0"`, `"0"`, `"0"`, `"0"`),
 			`the value of subject.t, whose elements "0", "0e0", "0e1", "0e2", and 13 more compare equal to one value: `},
 		{"repeats of one number first", "subject.t IS SUBSET resource.a", list(`"0e%d"`, maxLookup, `0`, `0`, `0`, `0`, `0`),
@@ -426,13 +431,13 @@ func TestAGeneralListOfSeveralValuesIsAPIPListWhateverItsElements(t *testing.T) 
 		{"subject.g != resource.a", `[null, "a"]`, `["y", "z"]`, "F"},
 		{"subject.g IN resource.a", `[null, "a"]`, `["a", "b"]`, "F"},
 		{"subject.g IN resource.a", `[[1], "x"]`, `["x"]`, "F"},
-		{"subject.g CONTAINS 'a'", `[null, "a"]`, `""`, "U"},
+		{"subject.g CONTAINS 'a'", `[null, "a"]`, `""`, "T"},
 		{"subject.g CONTAINS 'x'", `[[1], "x"]`, `""`, "T"},
-		{"subject.g CONTAINS ANY resource.a", `[null, "a"]`, `["a"]`, "U"},
+		{"subject.g CONTAINS ANY resource.a", `[null, "a"]`, `["a"]`, "T"},
 		{"subject.g IS SUBSET resource.a", `[null, "a"]`, `["a"]`, "F"},
 		{"subject.g IS EMPTY", `[null, "a"]`, `""`, "F"},
-		{"resource.a IN subject.g", `[null, "a"]`, `"a"`, "U"},
-		{"resource.a IN subject.g", `[null, "a"]`, `"b"`, "U"},
+		{"resource.a IN subject.g", `[null, "a"]`, `"a"`, "T"},
+		{"resource.a IN subject.g", `[null, "a"]`, `"b"`, "F"},
 		{"resource.a IN subject.g", `["a", "z"]`, `"a"`, "T"},
 		{"resource.a CONTAINS ANY subject.g", `[null, "a"]`, `["a"]`, "T"},
 		{"resource.a CONTAINS ANY subject.g", `[null, "a"]`, `["b"]`, "F"},
@@ -449,9 +454,9 @@ func TestAGeneralListOfSeveralValuesIsAPIPListWhateverItsElements(t *testing.T) 
 
 // A GENERAL list that an answer repeating one list gives ([["x"], ["x"]] is
 // the list ["x"]) holds that list's elements, none, one, or a repeat
-// included. == and CONTAINS with the PIP on the right compare a list of at
-// most one value by its element, a list or an object included, and a longer
-// list ends the rule. The outcomes are the specification's.
+// included. With the PIP on the right, CONTAINS compares a list of at most one
+// value by its element, a list or an object included, and is false for a longer
+// list; == compares the whole list. The outcomes are the specification's.
 func TestAGeneralListOfOneValueIsComparedOnTheRightOfEqAndContains(t *testing.T) {
 	const g = `["subj","g"]`
 	for _, tc := range []struct {
@@ -466,7 +471,7 @@ func TestAGeneralListOfOneValueIsComparedOnTheRightOfEqAndContains(t *testing.T)
 		{"resource.a CONTAINS subject.g", `["5"]`, `5`, "T"},
 		{"resource.a == subject.g", `["x"]`, `["x"]`, "T"},
 		{"resource.a == subject.g", `[["x"]]`, `[["x"]]`, "T"},
-		{"resource.a == subject.g", `["x", "y"]`, `["x", "y"]`, "F"},
+		{"resource.a == subject.g", `["x", "y"]`, `["x", "y"]`, "T"},
 		{"subject.g IS EMPTY", `[]`, `""`, "T"},
 		{"resource.a CONTAINS subject.g", `[]`, `"y"`, "F"},
 		{"resource.a == subject.g", `[]`, `[]`, "T"},
@@ -475,7 +480,7 @@ func TestAGeneralListOfOneValueIsComparedOnTheRightOfEqAndContains(t *testing.T)
 		{"subject.g CONTAINS 'x'", `["x", "x"]`, `""`, "T"},
 	} {
 		t.Run(tc.condition+" with "+tc.g+" and "+tc.a, func(t *testing.T) {
-			values := map[string]Resolved{g: asPIPList(resolved(t, "VALUE", tc.g)), keyA: resolved(t, "VALUE", tc.a)}
+			values := map[string]Resolved{g: resolved(t, "VALUE", tc.g), keyA: resolved(t, "VALUE", tc.a)}
 			if got := leafOutcomeWithPIPs(t, tc.condition, generalPIPs, DefaultOptions(), values); got != tc.want {
 				t.Errorf("%s with subject.g = %s and resource.a = %s is %s, want %s", tc.condition, tc.g, tc.a, got,
 					tc.want)
@@ -484,34 +489,14 @@ func TestAGeneralListOfOneValueIsComparedOnTheRightOfEqAndContains(t *testing.T)
 	}
 }
 
-// A GENERAL answer that repeats null, such as [null, null], is null in state
-// VALUE, apart from a null body (PIP_NULL). The outcomes are the
-// specification's.
-func TestAGeneralAnswerOfRepeatedNullIsANullValue(t *testing.T) {
-	const g = `["subj","g"]`
-	for _, tc := range []struct{ condition, want string }{
-		{"subject.g IS NOT NULL", "T"},
-		{"'x' IN subject.g", "F"},
-	} {
-		t.Run(tc.condition, func(t *testing.T) {
-			values := map[string]Resolved{g: resolved(t, "VALUE", `null`), keyA: resolved(t, "VALUE", `""`)}
-			if got := leafOutcomeWithPIPs(t, tc.condition, generalPIPs, DefaultOptions(), values); got != tc.want {
-				t.Errorf("%s with subject.g = null in state VALUE is %s, want %s", tc.condition, got, tc.want)
-			}
-		})
-	}
-}
-
-// CONTAINS ANY between two GENERAL answers of several values compares the
-// values where both hold a null element, and ends where only the left one
-// does. The outcomes are the specification's.
-func TestContainsAnyOfTwoGeneralListsEndsOnANullOnTheLeftAlone(t *testing.T) {
+// The outcomes are the specification's (ADR-0083 R19).
+func TestANullOfAGeneralListLeavesContainsAnyToTheOtherValues(t *testing.T) {
 	const g, h = `["subj","g"]`, `["subj","h"]`
 	for _, tc := range []struct{ g, h, want string }{
 		{`[null, "a"]`, `[null, "a"]`, "T"},
 		{`[null, "a"]`, `[null, "b"]`, "F"},
-		{`[null, "a"]`, `["a", "b"]`, "U"},
-		{`[null, "a"]`, `["b", "c"]`, "U"},
+		{`[null, "a"]`, `["a", "b"]`, "T"},
+		{`[null, "a"]`, `["b", "c"]`, "F"},
 		{`["a", "z"]`, `[null, "a"]`, "T"},
 		{`["a", "z"]`, `[null, "b"]`, "F"},
 	} {
@@ -659,16 +644,15 @@ func TestContainsAnyComparesTheElementsOfAGeneralList(t *testing.T) {
 }
 
 // A GENERAL list of several values meets a resource list or a literal: a
-// null on both sides lets the values decide CONTAINS ANY, a null on one side
-// alone ends it, and a list or an object element compares with a string by
-// its structure text. The outcomes are the specification's.
+// null equals no element, and a list or an object element compares with a
+// string by its structure text. The outcomes are the specification's.
 func TestAGeneralListMeetsAResourceListOrALiteral(t *testing.T) {
 	const a, g = `["res",".a"]`, `["subj","g"]`
 	for _, tc := range []struct{ cond, g, a, want string }{
 		{"resource.a CONTAINS ANY subject.g", `[null, "a"]`, `[null, "a"]`, "T"},
 		{"resource.a CONTAINS ANY subject.g", `[null, "b"]`, `[null, "a"]`, "F"},
 		{"resource.a NOT CONTAINS ANY subject.g", `[null, "b"]`, `[null, "a"]`, "T"},
-		{"resource.a CONTAINS ANY subject.g", `["a", "b"]`, `[null, "a"]`, "U"},
+		{"resource.a CONTAINS ANY subject.g", `["a", "b"]`, `[null, "a"]`, "T"},
 		{"subject.g CONTAINS ANY resource.a", `[null, "a"]`, `[null, "a"]`, "T"},
 		{"subject.g CONTAINS ANY resource.a", `[null, "a"]`, `[null, "b"]`, "F"},
 		{"subject.g CONTAINS ANY resource.a", `[{"K": "v"}, "x"]`, `["{k=v}"]`, "T"},
@@ -691,14 +675,10 @@ func TestAGeneralListMeetsAResourceListOrALiteral(t *testing.T) {
 	}
 }
 
-// A SINGLE_ODD list of null on the left of CONTAINS ANY against a GENERAL
-// list that holds a null is undefined, and NOT CONTAINS ANY is true there:
-// legacy does not answer the negation as the opposite of CONTAINS ANY. The
-// outcomes are the specification's.
-func TestNotContainsAnyOfAnOddNullAndAGeneralListWithANullIsTrue(t *testing.T) {
+func TestAGeneralListOfOneNullHasNothingInCommonWithAListWithANull(t *testing.T) {
 	const g, h = `["subj","g"]`, `["subj","h"]`
 	for _, tc := range []struct{ cond, want string }{
-		{"subject.h CONTAINS ANY subject.g", "U"},
+		{"subject.h CONTAINS ANY subject.g", "F"},
 		{"subject.h NOT CONTAINS ANY subject.g", "T"},
 	} {
 		t.Run(tc.cond, func(t *testing.T) {
@@ -713,14 +693,13 @@ func TestNotContainsAnyOfAnOddNullAndAGeneralListWithANullIsTrue(t *testing.T) {
 	}
 }
 
-// A GENERAL answer of several values with a null element ends CONTAINS ANY
-// against a one-element GENERAL body read as a list (SINGLE_ODD) that holds no
-// null, and compares the values against one that does. The outcomes are the
-// specification's.
-func TestContainsAnyOfAGeneralListAndAnOddBodyEndsOnANullOnTheLeftAlone(t *testing.T) {
+// CONTAINS ANY compares the values of a GENERAL answer of several values with
+// those of a one-element GENERAL body read as a list (SINGLE_ODD), and a null
+// on either side equals none. The outcomes are the specification's.
+func TestContainsAnyOfAGeneralListAndAnOddBodyComparesTheirValues(t *testing.T) {
 	const g, h = `["subj","g"]`, `["subj","h"]`
 	for _, tc := range []struct{ g, h, want string }{
-		{`[null, "a"]`, `[true]`, "U"},
+		{`[null, "a"]`, `[true]`, "F"},
 		{`[null, "a"]`, `[null]`, "F"},
 		{`["true", "z"]`, `[true]`, "T"},
 		{`["a", "z"]`, `[true]`, "F"},
@@ -737,8 +716,7 @@ func TestContainsAnyOfAGeneralListAndAnOddBodyEndsOnANullOnTheLeftAlone(t *testi
 
 // A value of the request body whose class lies outside the domain of its kind
 // fails the request, as a state outside it does: the rails of a leaf over the
-// body cover its domain alone. A whole resource that is JSON null lies in the
-// domain of kind resource.
+// body cover its domain alone.
 func TestAClassOutsideTheDomainOfABodyOperandFailsTheRequest(t *testing.T) {
 	list := func(items ...string) []jsonvalue.Value {
 		out := make([]jsonvalue.Value, len(items))
@@ -760,7 +738,8 @@ func TestAClassOutsideTheDomainOfABodyOperandFailsTheRequest(t *testing.T) {
 		{"resource.a a list", "resource.a CONTAINS 'x'", keyA, Resolved{State: spectables.StateValue, Value: list("y", "z")},
 			""},
 		{"resource.a a string", "resource.a == 'x'", keyA, Resolved{State: spectables.StateValue, Value: "x"}, ""},
-		{"the whole resource null", "resource == 'x'", `["res",""]`, Resolved{State: spectables.StateValue}, ""},
+		{"the whole resource null in state VALUE", "resource == 'x'", `["res",""]`, Resolved{State: spectables.StateValue},
+			"the value of resource is of class null, outside the domain of kind resource"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			m, err := Generate(tenantWithSet(t, "DENY_UNLESS_PERMIT", "ALLOW", tc.condition), table(t), DefaultOptions())
@@ -781,5 +760,158 @@ func TestAClassOutsideTheDomainOfABodyOperandFailsTheRequest(t *testing.T) {
 					tc.name, err, tc.wantErr)
 			}
 		})
+	}
+}
+
+// A comparison of two literals is answered from records that literalRecord
+// builds. For these values, the fields compared here are the ones a reference to
+// the same value reads.
+func TestALiteralRecordHoldsWhatAReferenceToItsValueReads(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		operand policyir.Operand
+	}{
+		{"a string of two segments", policyir.String{Value: "a/b"}},
+		{"an empty string", policyir.String{Value: ""}},
+		{"a string that reads as a number", policyir.String{Value: "05"}},
+		{"a number", policyir.Number{Text: "5"}},
+		{"a boolean", policyir.Bool{Value: true}},
+		{"a list of strings", policyir.List{Items: []policyir.Literal{policyir.String{Value: "A"}, policyir.String{Value: "b"}}}},
+		{"a list of numbers", policyir.List{Items: []policyir.Literal{policyir.Number{Text: "1"}, policyir.Number{Text: "2"}}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			l, err := literal(tc.operand)
+			if err != nil {
+				t.Fatalf("literal(%v): %v", tc.operand, err)
+			}
+			read := record((&Ref{}).whole(), Resolved{State: spectables.StateValue, Value: l.value})
+
+			got := literalRecord(l)
+
+			for field, v := range map[string][2]any{
+				"State":       {got.State, read.State},
+				"Class":       {got.Class, read.Class},
+				"Key":         {got.Key, read.Key},
+				"ValueKey":    {got.ValueKey, read.ValueKey},
+				"MatchKey":    {got.MatchKey, read.MatchKey},
+				"ElementKeys": {got.ElementKeys, read.ElementKeys},
+				"Length":      {got.Length, read.Length},
+				"Text":        {got.Text, read.Text},
+				"Segments":    {got.Segments, read.Segments},
+				"Number":      {got.Number, read.Number},
+			} {
+				if literalField, referenceField := fmt.Sprintf("%v", deref(v[0])), fmt.Sprintf("%v", deref(v[1])); literalField != referenceField {
+					t.Errorf("literalRecord(%v).%s = %s, want %s, as a reference reads it", tc.operand, field, literalField, referenceField)
+				}
+			}
+		})
+	}
+}
+
+// deref returns what the pointer v points to, "none" for a nil one, and v
+// itself where it is no pointer.
+func deref(v any) any {
+	r := reflect.ValueOf(v)
+	if r.Kind() != reflect.Pointer {
+		return v
+	}
+	if r.IsNil() {
+		return "none"
+	}
+	return r.Elem().Interface()
+}
+
+// A value over a limit reads as the failure of the source that gave it, and
+// the reason of the denial names that source: a PIP by its name, the
+// entitlements service, or subject.permissions.
+func TestAValueTooBigFailsTheSourceThatGaveIt(t *testing.T) {
+	big := resolved(t, "VALUE", `"`+strings.Repeat("v", maxTextBytes+1)+`"`)
+	for _, tc := range []struct {
+		name string
+		ref  Ref
+		want string
+	}{
+		{"a GENERAL PIP", Ref{ID: "r0", pip: &policyir.PIP{Name: "subject.g"}}, "subject.g"},
+		{"the entitlements service", Ref{ID: "r0", ent: &policyir.Entitled{}}, entitlementsPIP},
+		{"the mapping tables", Ref{ID: "subject.permissions", Kind: spectables.KindSubjPermissions}, "subject.permissions"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			in := &Input{refused: &refusals{}}
+
+			rec, err := in.projectRecord(tc.ref.whole(), big)
+
+			if err != nil || rec.State != string(spectables.StateError) {
+				t.Fatalf("projectRecord(%s) = state %s, error %v; want state ERROR and no error", tc.name, rec.State, err)
+			}
+			if got := in.FailedSources(); !slices.Equal(got, []string{tc.want}) {
+				t.Errorf("FailedSources() = %q, want %q", got, []string{tc.want})
+			}
+		})
+	}
+}
+
+// A pass of the permission scope that lacks a value an iterate reads, or
+// holds one in a state outside its domain, fails the projection, also where
+// the other value of the pass is read.
+func TestProjectFailsOnAPassWithOneBadValueOfTwo(t *testing.T) {
+	m, err := Generate(iterateTree(t, "DENY_UNLESS_PERMIT",
+		"subject.permissionScope.domain CONTAINS resource.domain AND subject.permissionScope.region CONTAINS resource.region"),
+		table(t), DefaultOptions())
+	if err != nil {
+		t.Fatalf("Generate: %v", err)
+	}
+	body, err := ReadBody([]byte(`{"operation": "read", "type": "doc", "resource": {"domain": "d", "region": "r"}}`))
+	if err != nil {
+		t.Fatalf("ReadBody: %v", err)
+	}
+	keys := []string{`["subj","permissionScope.domain"]`, `["subj","permissionScope.region"]`}
+	for i, bad := range keys {
+		good := keys[1-i]
+		for _, tc := range []struct {
+			name string
+			pass map[string]Resolved
+			want error
+			says string
+		}{
+			{"no value of " + bad, map[string]Resolved{good: resolved(t, "VALUE", `["d"]`)}, nil, "no resolved value of " + bad},
+			{"a state outside the domain of " + bad, map[string]Resolved{good: resolved(t, "VALUE", `["d"]`),
+				bad: {State: "NO_SUCH_STATE"}}, errOutsideDomain, "is in state NO_SUCH_STATE"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				req := Request{Body: body, Values: map[string]Resolved{}, Scope: &Scope{Passes: []map[string]Resolved{tc.pass}}}
+				m.Resolve(body, req.Values)
+
+				_, err := Project(m, req)
+
+				if err == nil || !strings.Contains(err.Error(), tc.says) || !strings.Contains(err.Error(), "in pass 0") ||
+					tc.want != nil && !errors.Is(err, tc.want) {
+					t.Errorf("Project: %v, want an error of pass 0 that says %q and wraps %v", err, tc.says, tc.want)
+				}
+			})
+		}
+	}
+}
+
+// A request that carries its permission scope is projected over that scope,
+// and LoadScope, which supplies a missing one, is not called.
+func TestProjectLoadsNoScopeWhereTheRequestCarriesOne(t *testing.T) {
+	m, err := Generate(iterateTree(t, "DENY_UNLESS_PERMIT",
+		"subject.permissionScope.domain CONTAINS resource.domain"), table(t), DefaultOptions())
+	if err != nil {
+		t.Fatalf("Generate: %v", err)
+	}
+	body, err := ReadBody([]byte(`{"operation": "read", "type": "doc", "resource": {"domain": "d"}}`))
+	if err != nil {
+		t.Fatalf("ReadBody: %v", err)
+	}
+	loads := 0
+	req := Request{Body: body, Values: map[string]Resolved{}, Scope: &Scope{},
+		LoadScope: func() *Scope { loads++; return &Scope{Failed: true} }}
+	m.Resolve(body, req.Values)
+
+	in, err := Project(m, req)
+
+	if err != nil || loads != 0 || in.ScopeFailed {
+		t.Errorf("Project = error %v, %d calls of LoadScope; want no error, no call, and a scope that did not fail", err, loads)
 	}
 }

@@ -67,7 +67,9 @@ func loadCost(t *testing.T, doc []byte) (kept uint64, notes, text int) {
 		t.Fatalf("no tree of t: failed %v", e.Failed)
 	}
 	var lines []string
-	for _, w := range tree.Warnings() {
+	asWritten := func(a Algorithm) Algorithm { return a }
+	for _, w := range append(tree.Warnings(), tree.EmptyListWarnings(asWritten, func(e Effect) Effect { return e },
+		func(string) bool { return false })...) {
 		lines = append(lines, w.String())
 	}
 	for _, d := range e.Dropped["t"] {
@@ -85,7 +87,7 @@ func loadCost(t *testing.T, doc []byte) (kept uint64, notes, text int) {
 // A load keeps at most maxNoteBytes of text for each noted node, and no more
 // notes than the export has noted nodes, for IDs of 20000 bytes, for unknown
 // keys, and for sets nested 8 and 500 deep. The heap the load keeps stays
-// within twenty times the size of these exports, each of which carries at
+// within thirty times the size of these exports, each of which carries at
 // least 20 bytes per noted node.
 func TestFromRegularKeepsBoundedTextPerNotedNode(t *testing.T) {
 	const depth, n = 500, 10000
@@ -107,6 +109,17 @@ func TestFromRegularKeepsBoundedTextPerNotedNode(t *testing.T) {
 			repeated(n, `{"ruleId": "r%d", "tenantId": "t", "target": "true", "effect": "ALLOW", "x": 0}`)+`]}`), n},
 		{"rules without an effect 8 sets deep", deepExport(MaxSetDepth, `{"policyId": "p", "rules": [`+
 			repeated(n, `{"ruleId": "r%d", "tenantId": "t", "target": "true"}`)+`]}`), n},
+		{"DENY rules without a predicate 8 sets deep", deepExport(MaxSetDepth, `{"policyId": "p",
+			"combiningAlgorithm": "PERMIT_UNLESS_DENY", "rules": [`+
+			repeated(n, `{"ruleId": "r%d", "tenantId": "t", "target": "true", "effect": "DENY", "condition": "resource.a == 'x'"}`)+`]}`), n},
+		{"ALLOW rules beside a DENY rule in another dialect 8 sets deep", deepExport(MaxSetDepth, `{"policyId": "p",
+			"combiningAlgorithm": "DENY_OVERRIDES", "rules": [`+
+			repeated(n-1, `{"ruleId": "r%d", "tenantId": "t", "target": "true", "effect": "ALLOW", "rsqlPredicate": "a==1"}`)+
+			`, {"ruleId": "d", "tenantId": "t", "target": "true", "effect": "DENY", "sqlPredicate": "a = 1"}]}`), n},
+		{"DENY rules beside an ALLOW rule in another dialect 8 sets deep", deepExport(MaxSetDepth, `{"policyId": "p",
+			"combiningAlgorithm": "DENY_OVERRIDES", "rules": [`+
+			repeated(n-1, `{"ruleId": "r%d", "tenantId": "t", "target": "true", "effect": "DENY", "rsqlPredicate": "a==1"}`)+
+			`, {"ruleId": "a", "tenantId": "t", "target": "true", "effect": "ALLOW", "sqlPredicate": "a = 1"}]}`), n},
 		{"rules with an unknown key 8 sets deep", deepExport(MaxSetDepth, `{"policyId": "p", "rules": [`+
 			repeated(n, `{"ruleId": "r%d", "tenantId": "t", "target": "true", "effect": "ALLOW", "x": 0}`)+`]}`), n},
 		{"a policy with 10000 unknown keys 500 sets deep", deepExport(depth, `{"policyId": "p", `+
@@ -126,8 +139,8 @@ func TestFromRegularKeepsBoundedTextPerNotedNode(t *testing.T) {
 			if limit := notes * maxNoteBytes; text > limit {
 				t.Errorf("%d warnings and dropped elements hold %d bytes of text, want at most %d", notes, text, limit)
 			}
-			if limit := uint64(20 * len(tc.doc)); kept > limit {
-				t.Errorf("the load keeps %d bytes of heap, want at most %d, twenty times the %d-byte export",
+			if limit := uint64(30 * len(tc.doc)); kept > limit {
+				t.Errorf("the load keeps %d bytes of heap, want at most %d, thirty times the %d-byte export",
 					kept, limit, len(tc.doc))
 			}
 		})

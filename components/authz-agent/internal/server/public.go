@@ -17,6 +17,7 @@ package server
 import (
 	"errors"
 	"net/http"
+	"slices"
 
 	"github.com/gofiber/fiber/v2"
 	"github.com/gofiber/fiber/v2/utils"
@@ -28,6 +29,27 @@ import (
 	"authz-agent/internal/badrequest"
 	"authz-agent/internal/token/verify"
 )
+
+// errUserID refuses a request that names a user ([namesUser]).
+var errUserID = &badrequest.Error{Message: "The userId query parameter is not supported yet. " +
+	"To get the decision for another user, send that user's token in the Incoming-Token header."}
+
+// errNoResourceType refuses a check/filter request without a resourceType
+// query parameter (ADR-0095 R22).
+var errNoResourceType = &badrequest.Error{Message: "The resourceType query parameter is missing. " +
+	"Send the type of the resources to filter, as in ?resourceType=ORDER."}
+
+// namesUser reports whether a userId query parameter of c has a non-empty
+// value, whichever of a repeated one has it.
+//
+// The legacy service decides such a request for the named user. The agent does
+// not support that yet, so it refuses the request rather than answer for the
+// user of the token
+// (https://github.com/Netcracker/qubership-authz-agent/issues/397).
+func namesUser(c *fiber.Ctx) bool {
+	return slices.ContainsFunc(c.Context().QueryArgs().PeekMulti("userId"),
+		func(value []byte) bool { return len(value) > 0 })
+}
 
 // RegisterPublic adds the public routes to app: the routes of the legacy
 // check API translated by package legacy, /api-version,
@@ -180,29 +202,36 @@ func (s *Server) checkResourceBulkOperations(v2 bool) bodyHandler {
 }
 
 func (s *Server) checkFilter(c *fiber.Ctx, caller *verify.Token) error {
-	return s.filter(c, caller, legacy.CheckFilter(lastQuery(c, "resourceType"), lastQuery(c, "operation")))
+	resourceType, named := lastQuery(c, "resourceType")
+	if !named {
+		return s.refuse(c, errNoResourceType)
+	}
+	operation, _ := lastQuery(c, "operation")
+	return s.filter(c, caller, legacy.CheckFilter(resourceType, operation))
 }
 
-// lastQuery is the value of the last query parameter named key, "" when
-// there is none.
-func lastQuery(c *fiber.Ctx, key string) string {
-	value := ""
+// lastQuery is the value of the last query parameter named key. named is
+// false when there is none, and true for a parameter with an empty value.
+func lastQuery(c *fiber.Ctx, key string) (value string, named bool) {
 	for k, v := range c.Context().QueryArgs().All() {
 		if string(k) == key {
-			value = string(v)
+			value, named = string(v), true
 		}
 	}
-	return value
+	return value, named
 }
 
-// refuse sends the first [badrequest.Error] message to the caller and
-// logs the whole wrapped error at debug.
-func (s *Server) refuse(c *fiber.Ctx, err error) error {
+// refuse answers c with a 400, as [answerMalformed] does.
+func (s *Server) refuse(c *fiber.Ctx, err error) error { return answerMalformed(c, s.opts.Log, err) }
+
+// answerMalformed answers c with a 400 whose message is that of the first
+// [badrequest.Error] in err, and logs the whole wrapped error at debug.
+func answerMalformed(c *fiber.Ctx, log Logger, err error) error {
 	message := err.Error()
 	if re, ok := errors.AsType[*badrequest.Error](err); ok {
 		message = re.Message
 	}
-	s.opts.Log.DebugC(c.UserContext(), "legacy request rejected path=%s: %s", c.Path(), err)
+	log.DebugC(c.UserContext(), "legacy request rejected path=%s: %s", c.Path(), err)
 	return c.Status(http.StatusBadRequest).JSON(fiber.Map{"message": message})
 }
 

@@ -41,31 +41,33 @@ type Resolved struct {
 	indexRefused bool
 	State        spectables.State
 	Value        jsonvalue.Value
-	// PIPList marks a list that a HEADER, GENERAL, or FILTERED PIP builds
-	// from an answer of several values; it has class pip_list whatever its
-	// elements are. A HEADER list holds two or more strings. A GENERAL or
-	// FILTERED list holds two or more values of any type, or, where the
-	// answer repeats one list, that list's elements, however many.
+	// PIPList marks the list of a PIP with several values: two or more
+	// elements that differ, strings alone for a HEADER PIP. [asOperand] marks
+	// a list of the subject in the same way. A marked list has class pip_list
+	// whatever its elements are. A list that is one value of a PIP, such as
+	// the answer [["a", "b"], ["a", "b"]], has no mark.
 	PIPList bool
-	// refusedBy is the limit that stopped the read of a value in state ERROR,
-	// and the zero value for a value the agent does not have. A call whose
-	// requestAttributes read such a value is not made ([bodyValue]).
+	// refusedBy says why the agent could not read a value in state ERROR, and
+	// is the zero value for a value the agent does not have. A call whose
+	// requestAttributes read a value it could not read is not made
+	// ([bodyValue], ADR-0098 R20).
 	refusedBy readRefusal
+	// tooBig is the error of a request that carries, over a limit of
+	// recordLimits, a value that a key of the mapping tables names
+	// ([Module.permissions]), nil for none.
+	tooBig error
 }
 
-// readRefusal is a limit that refused the read of a value. It names at most a key of a
-// declaration, and no value of the caller.
+// readRefusal is why the agent could not read a value: a limit, or a
+// declaration it cannot use. It names no value of the caller.
 type readRefusal struct {
 	kind refusalKind
 	// words says which limit a defaultValue is over, after the name of the
-	// value ([localSource]); "" for another kind.
+	// value, or why no declaration gives the value; "" for refusedWork.
 	words string
-	// key is the mapping key whose value was refused, "" where the value was
-	// not read as one.
-	key string
 }
 
-// refusalKind is the kind of a limit that refuses a value, "" for no refusal.
+// refusalKind is the kind of a [readRefusal], "" for no refusal.
 // A warning about a call not made is written once per PIP and kind.
 type refusalKind string
 
@@ -75,19 +77,21 @@ const (
 	refusedWork refusalKind = "jsonpath_work"
 	// refusedDefault is a defaultValue over a value limit.
 	refusedDefault refusalKind = "default_value"
+	// refusedDeclaration is a value that the declarations of the tenant fail on
+	// every request: of an isolated PIP, or of a placeholder that
+	// requestAttributes do not read ([bodySource]).
+	refusedDeclaration refusalKind = "declaration"
 )
 
-// text says why r refused the value. Only the key is cut, so the text names
-// the kind however long the key is.
+// text says why r refused the value.
 func (r readRefusal) text() policyir.Text {
-	why := policyir.Textf("its jsonPath selection stopped at the work limit")
-	if r.kind == refusedDefault {
-		why = policyir.Textf("its defaultValue %s", policyir.Excerpt(r.words))
+	switch r.kind {
+	case refusedDefault:
+		return policyir.Textf("its defaultValue %s", policyir.Excerpt(r.words))
+	case refusedDeclaration:
+		return policyir.Excerpt(r.words)
 	}
-	if r.key != "" {
-		return policyir.Textf("the mapping key %s: %s", r.key, why)
-	}
-	return why
+	return policyir.Textf("its jsonPath selection stopped at the work limit")
 }
 
 // Request is what the projection reads of a check/resource request: the
@@ -98,7 +102,7 @@ type Request struct {
 	// preparedBodies shares equal request bodies across PIPs of one resource.
 	preparedBodies map[string]*ast.Term
 	Body           Body
-	Roles          []string
+	Roles          []jsonvalue.Value
 	M2M            bool
 	// Values holds the resolved value of each operand but the operation, the
 	// resource type, the pass values, and the lazily read resource paths, by
@@ -118,13 +122,13 @@ type Request struct {
 	Tenant  string
 	Claims  *jsonvalue.Object
 	Headers map[string]string
-	// HasIncomingToken is set when the request has an Incoming-Token that is
-	// not empty, which a declaration that names the header forwards. The
-	// token itself is in no field, so the input cannot hold it: the caller
+	// IncomingTokenBytes is the length of the Incoming-Token header of the
+	// request, which a declaration that names the header forwards; 0 for
+	// none. The token itself is in no field, so the input cannot hold it: the caller
 	// puts it into the context of the queries
 	// ([regobuiltins.WithIncomingToken]). Headers leaves the header out, so
 	// no HEADER PIP reads it.
-	HasIncomingToken bool
+	IncomingTokenBytes int
 	// Entitlements is the base URL of the entitlements service, which
 	// subject.entitledResources of a user calls; empty fails such an operand.
 	Entitlements string
@@ -231,10 +235,6 @@ type Record struct {
 	// Number is the number <, <=, >, and >= compare a string or a scalar by,
 	// nil for a value they read as no number.
 	Number *jsonvalue.Decimal
-	// BeyondDouble is the text of a number beyond the range of a double,
-	// Infinity or -Infinity, which MATCH reads (matchBeyondDouble); nil for
-	// any other value.
-	BeyondDouble *string
 	// TooBig is set where the value is over a limit of recordLimits
 	// ([overLimits]), or where it is on the left of IS SUBSET, compared with
 	// many values, and too many of its elements equal one ([crowded]). The
@@ -269,8 +269,10 @@ type Input struct {
 	// Records holds the record of each reference by its ID, network PIPs
 	// included, pass values and lazy paths not. The input of an item of a
 	// bulk request holds the item's own records only ([PreparedItem.Input]).
-	Records       map[string]Record
-	FoldedRoles   []string
+	Records map[string]Record
+	// RoleKeys holds the keys of the subject's roles that the record of
+	// subject.roles would have as its element_keys, each once.
+	RoleKeys      []string
 	M2M           bool
 	SubjectGroups []string
 	// Passes holds the maps of the fields read in each scope pass.
@@ -301,6 +303,9 @@ type Input struct {
 	// failed names the sources whose value failed in the projection
 	// ([Input.FailedSources]).
 	failed []string
+	// uncalled names the PIPs that check/filter does not call
+	// ([Input.UncalledPIPs]).
+	uncalled []string
 	// refused holds the values of sources the projection refused, which
 	// [Input.Context] counts once per decision request; the items of a bulk
 	// request share it with the input of their subject.
@@ -642,6 +647,32 @@ func checkSize(r Read, v Resolved) (Record, bool) {
 	return Record{}, true
 }
 
+// multiValuedSubject reports whether k is a multi-valued subject attribute, as
+// the Terms of ADR-0083 define it.
+func multiValuedSubject(k spectables.Kind) bool {
+	switch k {
+	case spectables.KindSubjRoles, spectables.KindSubjScopes, spectables.KindSubjPermissions, spectables.KindEntitled:
+		return true
+	default:
+		return false
+	}
+}
+
+// asOperand returns v as a comparison reads it. It drops the repeats of a
+// multi-valued subject attribute, and marks what is left as several values where
+// that is two or more (ADR-0083 R16). A body that requestAttributes write and a
+// filter predicate read v itself.
+func asOperand(r Read, v Resolved) Resolved {
+	if !multiValuedSubject(r.Kind) {
+		return v
+	}
+	if l, ok := v.Value.([]jsonvalue.Value); ok && v.State == spectables.StateValue {
+		l = dedupe(l)
+		v.Value, v.PIPList = l, len(l) > 1
+	}
+	return v
+}
+
 // record returns the record of v as r reads it, or a [Record.TooBig] one. A
 // state that r may not hold ([inDomain]), or a class outside the domain of an
 // operand the request body holds ([resourceOperand]), gives a record that
@@ -652,7 +683,7 @@ func record(r Read, v Resolved) Record {
 	if refused, ok := checkValue(r, v); !ok {
 		return refused
 	}
-	rec := buildRecord(r, v)
+	rec := buildRecord(r, asOperand(r, v))
 	if rec.State == string(spectables.StateValue) && resourceOperand(r.Ref) && len(r.domain.Classes) > 0 &&
 		!slices.Contains(r.domain.Classes, spectables.Class(rec.Class)) {
 		return Record{State: rec.State, Class: rec.Class, outsideKind: r.Kind}
@@ -705,32 +736,29 @@ func (rec Record) err(name string) error {
 	return nil
 }
 
+// checkCarried returns the error of a request that carries v, read as name,
+// where v is over a limit of recordLimits ([Record.err]).
+func checkCarried(name string, v jsonvalue.Value) error {
+	refused, _ := checkSize(Read{}, Resolved{Value: v})
+	return refused.err(name)
+}
+
+// checkCarriedText is [checkCarried] for a text of size bytes.
+func checkCarriedText(name string, size int) error {
+	var rec Record
+	if size > recordLimits.text {
+		rec.tooBig.over = overText
+	}
+	return rec.err(name)
+}
+
 // checkRoles fails where the roles of the request, which a simplified policy
 // reads without a record, are over a limit of recordLimits, as the record of
 // subject.roles would be in a condition.
-func checkRoles(roles []string) error {
+func checkRoles(roles []jsonvalue.Value) error {
 	var rec Record
-	rec.tooBig.over = overRoleLimits(roles)
+	rec.tooBig.over = overLimits(roles, recordLimits)
 	return rec.err("subject.roles")
-}
-
-// overRoleLimits is [overLimits] of the roles of a request as a list of
-// strings, counted without building the list.
-func overRoleLimits(roles []string) overLimit {
-	if len(roles) > recordLimits.elements {
-		return overElements
-	}
-	total := 0
-	for _, r := range roles {
-		total += len(r)
-		switch {
-		case len(r) > recordLimits.text:
-			return overText
-		case total > recordLimits.total:
-			return overTotal
-		}
-	}
-	return withinLimits
 }
 
 // sourceRecord is the record of a value a source gave: the tenant's mapping
@@ -794,6 +822,13 @@ var refusedValue = map[overLimit]string{
 	overText:     aSourceValue + limitWords[overText] + refusedValueEnd,
 	overTotal:    aSourceValue + limitWords[overTotal] + refusedValueEnd,
 }
+
+// refusedSelection is the warning of an answer in which the jsonPath of the PIP
+// stopped at its work limit, after the name of the source; [refusal.note] adds
+// the other remedy.
+const refusedSelection = "its jsonPath selection stopped at the work limit, so the source fails for this decision " +
+	"request; the limit keeps the time of a selection linear in the size of the answer, so select a member of the " +
+	"nested values, as $..children[*].id does, instead of the values that hold each other, as $..children does, or "
 
 // refusedValueEnd ends each warning of refusedValue.
 const refusedValueEnd = ", so the source fails for this decision request; the limit bounds the memory that " +
@@ -862,6 +897,14 @@ func (in *Input) FailedSources() []string {
 	return in.failed
 }
 
+// UncalledPIPs returns the names of the PIPs that the targets and the
+// conditions for in may read and that check/filter does not call because the
+// call would send an attribute of the resource. A name may repeat. It is empty
+// for any other check.
+func (in *Input) UncalledPIPs() []string {
+	return in.uncalled
+}
+
 // pathRecord is the term of rec, the record of the lazily read path name. A
 // builtin's plain error leaves its call undefined, which a negation would
 // read as false, so a record that fails the request halts the evaluation.
@@ -881,15 +924,6 @@ func buildRecord(r Read, v Resolved) Record {
 		rec.elementKeys(r, v.Value, lv)
 		rec.HasNull = lv.State == legacyvalue.StateNullElement
 		rec.list(r, v.Value)
-		return rec
-	}
-	if v.State == spectables.StateScalarOdd {
-		// a number or a boolean GENERAL body: IS SUBSET reads it on the
-		// right as a list of one element
-		rec.list(r, v.Value)
-		if rec.List != nil {
-			rec.List.rightOnly = true
-		}
 		return rec
 	}
 	if v.State != spectables.StateValue {
@@ -920,11 +954,6 @@ func buildRecord(r Read, v Resolved) Record {
 		}
 		if t.matchKey != "" {
 			rec.MatchKey = &t.matchKey
-		}
-		if _, ok := v.Value.(jsonvalue.Number); ok && lv.Number == nil {
-			// a number beyond the range of a double: its Double text,
-			// Infinity, is the only number text BigDecimal does not read
-			rec.BeyondDouble = lv.CaseKey
 		}
 		if r.reads(fieldElementKeys) {
 			rec.ElementKeys = t.match()
@@ -1043,7 +1072,8 @@ func (rec *Record) list(r Read, v jsonvalue.Value) {
 // Project builds the input of the module for a request. It fails when the
 // request lacks the resolved value of an operand the module reads, or the
 // permission scope of a module that iterates. A GENERAL or FILTERED PIP
-// needs no value, since the module calls it. A value the request carries
+// needs no value, since the module calls it. A value the request carries,
+// as an operand or for a call or a key of the mapping tables,
 // over a limit of recordLimits ([overLimits]), or whose index is
 // too big to look up, fails it with a [badrequest.Error], the caller's error
 // ([Record.err]).
@@ -1059,9 +1089,11 @@ func Project(m *Module, req Request) (*Input, error) {
 		}
 		roles := newMembershipKeys()
 		for _, r := range req.Roles {
-			roles.add(legacyvalue.Fold(r))
+			for _, k := range scalarTokensOf(r, inputNumberValue).match() {
+				roles.add(k)
+			}
 		}
-		in.FoldedRoles = roles.keys
+		in.RoleKeys = roles.keys
 	}
 	for _, r := range m.Refs {
 		if r.Pass || r.Path != "" {
@@ -1083,6 +1115,9 @@ func Project(m *Module, req Request) (*Input, error) {
 				return nil, fmt.Errorf("no resolved value of %s (%s)", r.Key, r.ID)
 			}
 		}
+		if v.tooBig != nil {
+			return nil, v.tooBig
+		}
 		rec, err := in.projectRecord(r, v)
 		if err != nil {
 			return nil, err
@@ -1092,8 +1127,14 @@ func Project(m *Module, req Request) (*Input, error) {
 	if err := in.view.checkPaths(m.Refs); err != nil {
 		return nil, err
 	}
+	if err := in.setCalls(m, &req); err != nil {
+		return nil, err
+	}
 	if m.Iterates {
 		if req.Scope == nil && req.LoadScope != nil {
+			if err := m.checkScopeCall(&req); err != nil {
+				return nil, err
+			}
 			req.Scope = req.LoadScope()
 		}
 		if req.Scope == nil {
@@ -1136,9 +1177,6 @@ func Project(m *Module, req Request) (*Input, error) {
 			break
 		}
 	}
-	if err := in.setCalls(m, &req); err != nil {
-		return nil, err
-	}
 	in.SubjectGroups = EvalGroups(m, in)
 	return in, nil
 }
@@ -1172,7 +1210,8 @@ func projectPass(t *lists, refs []Read, fields []string, values map[string]Resol
 // setCalls sets in the q of each GENERAL or FILTERED PIP of m on req
 // ([pipCall]) and of each operand of the entitlements service ([entCall]).
 // It fails where req lacks the value of a subject's operand a request of
-// such a PIP reads.
+// such a PIP reads, and with a [badrequest.Error] where a call would send a
+// value of req over a limit of recordLimits ([pipRequest.tooBig]).
 func (in *Input) setCalls(m *Module, req *Request) error {
 	for _, k := range m.placeholders {
 		if _, ok := req.Values[k]; !ok {
@@ -1188,10 +1227,21 @@ func (in *Input) setCalls(m *Module, req *Request) error {
 			in.pipValues = map[string]Resolved{}
 		}
 		if r.ent != nil {
-			in.calls.Insert(strTerm(r.ID), entCall(req))
+			q := entCall(req)
+			if err := checkSubjectID(req, q); err != nil {
+				return err
+			}
+			in.calls.Insert(strTerm(r.ID), q)
 			continue
 		}
-		in.calls.Insert(strTerm(r.ID), pipCall(r.Ref, req))
+		p := readPIPRequest(r.Ref, req).withResource(req.Body)
+		if _, err := p.tooBig(); err != nil {
+			return err
+		}
+		if p.uncalled() {
+			in.uncalled = append(in.uncalled, p.decl.Name)
+		}
+		in.calls.Insert(strTerm(r.ID), p.term(req))
 		if v, ok := req.Values[r.Key]; ok {
 			in.pipValues[r.ID] = v
 		}
@@ -1216,7 +1266,7 @@ func (r Record) term(t *lists) *ast.Term {
 }
 
 // Value returns the input as a Rego value: the maps [recordFields] from a
-// reference ID to a field of its record, then folded_roles, m2m,
+// reference ID to a field of its record, then role_keys, m2m,
 // subject_groups, scope_passes (only the fields read of the pass values),
 // scope_failed, and for a module with a GENERAL or FILTERED PIP
 // pip_requests, the requests of its calls. A network PIP's record is not in
@@ -1241,11 +1291,11 @@ func (in *Input) Value() ast.Value {
 	return o
 }
 
-// subjectMembers returns the members folded_roles, m2m, subject_groups,
+// subjectMembers returns the members role_keys, m2m, subject_groups,
 // scope_passes, and scope_failed of the input's Value.
 func (in *Input) subjectMembers() [][2]*ast.Term {
 	return [][2]*ast.Term{
-		{strTerm(memberFoldedRoles), ast.SetTerm(stringTerms(in.FoldedRoles)...)},
+		{strTerm(memberRoleKeys), ast.SetTerm(stringTerms(in.RoleKeys)...)},
 		{strTerm(memberM2M), ast.BooleanTerm(in.M2M)},
 		{strTerm(memberSubjectGroups), ast.SetTerm(stringTerms(in.SubjectGroups)...)},
 		{strTerm(memberScopePasses), ast.ArrayTerm(in.Passes...)},
@@ -1282,7 +1332,6 @@ const (
 	fieldTextKey           = "text_key"
 	fieldLength            = "length"
 	fieldNumber            = "number"
-	fieldBeyondDouble      = "beyond_double"
 	// fieldSubsetLeft marks a list on the left of IS SUBSET that is compared
 	// with many others ([maxLookup]). No map holds it.
 	fieldSubsetLeft = "subset_left"
@@ -1290,7 +1339,7 @@ const (
 
 // The names of the members of the input besides the maps of [fieldMaps].
 const (
-	memberFoldedRoles   = "folded_roles"
+	memberRoleKeys      = "role_keys"
 	memberM2M           = "m2m"
 	memberSubjectGroups = "subject_groups"
 	memberScopePasses   = "scope_passes"
@@ -1308,7 +1357,7 @@ const (
 // recordFields names the maps of [fieldMaps].
 var recordFields = []string{fieldState, fieldClass, fieldKey, fieldElementKeys, fieldSegments,
 	fieldSegmentsFromEnd, fieldSegmentCount, fieldHasNull, fieldTextKey, fieldLength, fieldNumber,
-	fieldBeyondDouble, fieldValueKey, fieldMatchKey, fieldList, fieldElementStringKeys,
+	fieldValueKey, fieldMatchKey, fieldList, fieldElementStringKeys,
 	fieldSubsetLeft}
 
 // fieldSet holds names of recordFields, one bit each, and fieldsKnown.
@@ -1410,9 +1459,6 @@ func (rec Record) fields(t *lists, emit fieldSet, put func(field string, v *ast.
 	}
 	if rec.Number != nil && emit.has(fieldNumber) {
 		put(fieldNumber, orderKey(*rec.Number))
-	}
-	if rec.BeyondDouble != nil && emit.has(fieldBeyondDouble) {
-		put(fieldBeyondDouble, strTerm(*rec.BeyondDouble))
 	}
 	if rec.Segments != nil {
 		if emit.has(fieldSegments) {

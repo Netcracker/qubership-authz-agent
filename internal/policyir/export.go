@@ -124,26 +124,30 @@ func (e *ElementError) Unwrap() error { return e.Err }
 // as the first of them, since whichever is the tenant's own decides alike. A
 // PIP name the tenant declares more than once becomes one declaration with
 // [PIP.Isolated], unless every declaration of it is identical, which is then
-// read once. A MATCH or NOT MATCH pattern whose [Pattern.Regexp] package regexp
-// does not compile, and a [RefusedSubject] operand, isolate the node they stand
-// in: a policy, by its target or a rule, becomes [Policy.Isolated]; a set, by
-// its target, and a set of simplified policies, by a condition, become
-// [PolicySet.Isolated]. A text field of a set, a policy, or a rule (its type,
-// status, ruleType, target, condition, combiningAlgorithm, or effect) that is
-// empty, or that holds only characters up to U+0020, isolates its node the same
-// way: such a field of a rule or a policy isolates the policy, and one of a set
-// isolates the set. Legacy fails to parse a blank target or condition and
+// read once. Two things isolate the node they stand in: a MATCH or NOT MATCH
+// pattern whose [Pattern.Regexp] package regexp does not compile, and a
+// [RefusedSubject] operand, as which an operand that names a usable
+// PERMISSION_SCOPE PIP is read. A policy that holds one in its target or in a
+// rule becomes [Policy.Isolated], and a set that holds one in its target
+// becomes [PolicySet.Isolated]. A text field of a set, a policy, or
+// a rule (its type, status, ruleType, target, condition, combiningAlgorithm, or
+// effect) that is empty, or that holds only characters up to U+0020, isolates
+// its node the same way, whatever the type and the shape of the set: such a
+// field of a rule or a policy isolates the policy, and one of a set isolates
+// the set. Legacy fails to parse a blank target or condition and
 // answers 400 to every check of the tenant, where the agent isolates the node
 // and the tenant's other nodes decide. The same field left out of the export is
 // not blank: an absent algorithm or effect is read as [AlgorithmAbsent] or
 // [EffectAbsent], an absent type or ruleType as neither SIMPLIFIED nor
-// APPLICABLE_FOR_FRONTEND, and an absent status applies. A node isolated by its
-// own target gets the target true. So does a set or a policy the agent does not
-// evaluate for another reason, isolated or with [PolicySet.AlwaysFails], whose
-// target holds a form [Tree.Unsupported] would list or a condition form the
-// reader refuses. The tree keeps any other target of such a node, and the
-// generator makes the target true where it does not translate it. Each
-// isolation is listed in [Export.Dropped].
+// APPLICABLE_FOR_FRONTEND, and an absent status applies. A set or a policy the
+// agent does not evaluate, isolated or with [PolicySet.AlwaysFails], keeps
+// nothing but its names and its target, so an unknown algorithm or effect or a
+// form [Tree.Unsupported] would list fails no tenant in it; only the depth of
+// the sets nested in it still counts. Its target becomes true where it is
+// blank, holds such a form, or holds a condition form the reader refuses. The
+// tree keeps any other target of such a node, and the generator makes the
+// target true where it does not translate it. Each isolation is listed in
+// [Export.Dropped].
 //
 // Every top-level set applies except one whose status is INACTIVE, DRAFT, or
 // ARCHIVED, whatever its type; a nested set applies in any status. A
@@ -160,11 +164,16 @@ func (e *ElementError) Unwrap() error { return e.Err }
 // with no customPredicate and no predicate field. Each target is
 // the exact text the PAP writes, so a policy target operation == 'ALL' or
 // operation EQUALS 'O' is another shape. A SIMPLIFIED set of any other shape is
-// read as a regular set, except that a set with the target true, which holds
-// simplified policies of resourceType ALL, fails its tenant when one of them
-// is not a global policy. A rule keeps its querydsl template in the field
-// predicate; the export has no field querydslPredicate. A PIP without a
-// pipType is GENERAL. A dropped set is listed in [Export.Dropped].
+// read as a set of any other type is. So is one that holds an isolated policy,
+// and one with the target true, which holds simplified policies of
+// resourceType ALL. A rule keeps its querydsl template in the field
+// predicate; the export has no field querydslPredicate. A
+// PIP with an absent, empty, or null pipType reads as GENERAL. Absent or null
+// optional string fields, headers, defaultValue, productMapping, customMapping,
+// cacheable, and cachePeriod become empty strings. A headers string array is
+// joined with commas into [PIP.Headers]. An absent or null requestAttributes
+// becomes a nil map and {} an empty one, while null JSON values inside
+// requestAttributes stay as "null". A dropped set is listed in [Export.Dropped].
 func FromRegular(policySets, pips []byte) (*Export, error) {
 	var setsDoc struct {
 		PolicySets *[]json.RawMessage `json:"policySets"`
@@ -189,8 +198,12 @@ func FromRegular(policySets, pips []byte) (*Export, error) {
 		simplified []*SimplifiedGroup
 		sets       []*PolicySet
 		pips       []*PIP
-		// pipCount counts the declarations of each PIP name.
-		pipCount map[string]int
+		// scopes holds the names of pips that a comparison cannot read.
+		scopes scopePIPs
+		// pipErr is the first error of a declaration, and pipNotes the notes
+		// on the declarations, which follow those on the sets.
+		pipErr   error
+		pipNotes []Element
 		// setCount counts the top-level sets of each policySetId that
 		// apply, except that it is 1 for sets that are read once as
 		// identical.
@@ -209,7 +222,7 @@ func FromRegular(policySets, pips []byte) (*Export, error) {
 		}
 		t, ok := tenants[*head.TenantID]
 		if !ok {
-			t = &tenant{pipCount: map[string]int{}, setCount: map[string]int{}}
+			t = &tenant{setCount: map[string]int{}}
 			tenants[*head.TenantID] = t
 			order = append(order, *head.TenantID)
 		}
@@ -247,6 +260,31 @@ func FromRegular(policySets, pips []byte) (*Export, error) {
 			tenants[k.tenant].setCount[k.id] = 1
 		}
 	}
+	// The declarations are read before the conditions, which read a name by
+	// the type of its declaration. An error or a note of a declaration still
+	// comes after those of the sets.
+	for i, raw := range *pipsDoc.PIPs {
+		head := readHead(raw)
+		t := get("pip", i, head.Name, head)
+		if t == nil || t.pipErr != nil {
+			continue
+		}
+		p, unknown, err := readPIP(raw)
+		if err != nil {
+			t.pipErr = elementError("pip", i, head.Name, err)
+			continue
+		}
+		for _, key := range unknown {
+			t.pipNotes = append(t.pipNotes, Element{Kind: "pip", Index: i, ID: p.Name, Reason: "unknown key " + key})
+		}
+		t.pips = append(t.pips, p)
+	}
+	for _, t := range tenants {
+		var notes []Element
+		t.pips, notes = mergePIPs(t.pips)
+		t.pipNotes = append(t.pipNotes, notes...)
+		t.scopes = scopePIPsOf(t.pips)
+	}
 	for i, raw := range *setsDoc.PolicySets {
 		head := heads[i]
 		if head.TenantID == nil || *head.TenantID == "" {
@@ -279,7 +317,7 @@ func FromRegular(policySets, pips []byte) (*Export, error) {
 		}
 		if reason != "" {
 			id := *head.TenantID
-			ps, err := isolatedSet(raw, reason)
+			ps, err := isolatedSet(raw, reason, t.scopes)
 			if err != nil {
 				t.err = elementError("policy set", i, head.ID, err)
 				continue
@@ -299,25 +337,14 @@ func FromRegular(policySets, pips []byte) (*Export, error) {
 			id := *head.TenantID
 			out.Dropped[id] = append(out.Dropped[id], setElement(i, head, "unknown key "+key))
 		}
-		if why := notGlobal(&s); why != "" {
-			t.err = elementError("policy set", i, head.ID, errors.New(why))
-			continue
-		}
-		if g, ok := simplifiedGroup(&s); ok {
-			if why := groupRefused(g, &s); why != "" {
-				id := *head.TenantID
-				out.Dropped[id] = append(out.Dropped[id], setElement(i, head, "isolated: "+why))
-				t.sets = append(t.sets, &PolicySet{
-					ID: s.PolicySetID, Name: s.Name, Domain: s.Domain, ExternalID: s.ExternalID,
-					Target: isolatedTarget(condition(s.Target, PlaceSetTarget, ""), PlaceSetTarget), Isolated: why,
-				})
-				continue
-			}
+		// A simplified group names one resource type, so the policies of
+		// every resource type stay the regular set they are written as.
+		if g, ok := simplifiedGroup(&s, t.scopes); ok && *s.Target != SimplifiedSetTarget("ALL") {
 			t.simplified = append(t.simplified, g)
 			continue
 		}
 		var notes []string
-		b := setBuilder{vars: &t.vars, notes: &notes}
+		b := setBuilder{vars: &t.vars, notes: &notes, scopes: t.scopes}
 		ps, err := b.set(&s, "")
 		if err != nil {
 			t.err = elementError("policy set", i, head.ID, err)
@@ -329,61 +356,20 @@ func FromRegular(policySets, pips []byte) (*Export, error) {
 		}
 		t.sets = append(t.sets, ps)
 	}
-	for i, raw := range *pipsDoc.PIPs {
-		head := readHead(raw)
-		t := get("pip", i, head.Name, head)
-		if t == nil || t.err != nil {
-			continue
-		}
-		p, unknown, err := readPIP(raw)
-		if err != nil {
-			t.err = elementError("pip", i, head.Name, err)
-			continue
-		}
-		for _, key := range unknown {
-			id := *head.TenantID
-			out.Dropped[id] = append(out.Dropped[id], Element{Kind: "pip", Index: i, ID: p.Name, Reason: "unknown key " + key})
-		}
-		t.pips = append(t.pips, p)
-		t.pipCount[p.Name]++
-	}
 	for _, id := range order {
 		t := tenants[id]
+		if t.err == nil {
+			t.err = t.pipErr
+		}
 		if t.err != nil {
 			out.Failed[id] = t.err
 			delete(out.Dropped, id)
 			continue
 		}
-		// identical maps a name the tenant declares more than once to whether
-		// every declaration of it equals the first, as [samePIP] compares them:
-		// the tenant's own declaration is then one of them, whichever it is.
-		identical := map[string]bool{}
-		firstPIP := map[string]*PIP{}
-		for _, p := range t.pips {
-			if f, ok := firstPIP[p.Name]; !ok {
-				firstPIP[p.Name], identical[p.Name] = p, true
-			} else if !samePIP(f, p) {
-				identical[p.Name] = false
-			}
+		if len(t.pipNotes) > 0 {
+			out.Dropped[id] = append(out.Dropped[id], t.pipNotes...)
 		}
-		pips := t.pips[:0:0]
-		for _, p := range t.pips {
-			switch n := t.pipCount[p.Name]; {
-			case n == 1:
-				pips = append(pips, p)
-			case n > 1 && identical[p.Name]:
-				out.Dropped[id] = append(out.Dropped[id],
-					Element{Kind: "pip", Index: -1, ID: p.Name, Reason: fmt.Sprintf("declared %d times identically, read once", n)})
-				pips = append(pips, p)
-				t.pipCount[p.Name] = 0
-			case n > 1:
-				reason := fmt.Sprintf("declared %d times", n)
-				out.Dropped[id] = append(out.Dropped[id], Element{Kind: "pip", Index: -1, ID: p.Name, Reason: "isolated: " + reason})
-				pips = append(pips, &PIP{Name: p.Name, Isolated: reason})
-				t.pipCount[p.Name] = 0
-			}
-		}
-		tree, err := NewTree(t.simplified, t.sets, pips)
+		tree, err := NewTree(t.simplified, t.sets, t.pips)
 		if err != nil {
 			out.Failed[id] = err
 			delete(out.Dropped, id)
@@ -448,6 +434,44 @@ func (s *exportSet) takeParams(params []map[string]json.RawMessage) []map[string
 		params = s.PolicySets[i].takeParams(params)
 	}
 	return params
+}
+
+// mergePIPs returns one declaration for each name of decls, in the order of
+// first use, and the notes on the names declared more than once. Declarations
+// that are all the same, as [samePIP] compares them, become the first of them:
+// the tenant's own is one of them, whichever it is. Others become one with
+// [PIP.Isolated].
+func mergePIPs(decls []*PIP) (merged []*PIP, notes []Element) {
+	byName := map[string][]*PIP{}
+	for _, p := range decls {
+		byName[p.Name] = append(byName[p.Name], p)
+	}
+	for _, p := range decls {
+		same := byName[p.Name]
+		if same[0] != p {
+			continue
+		}
+		note := func(reason string) {
+			notes = append(notes, Element{Kind: "pip", Index: -1, ID: p.Name, Reason: reason})
+		}
+		switch differs := func(o *PIP) bool { return !samePIP(p, o) }; {
+		case len(same) == 1:
+		case slices.ContainsFunc(same[1:], differs):
+			var types []PIPType
+			for _, o := range same {
+				if !slices.Contains(types, o.Type) {
+					types = append(types, o.Type)
+				}
+			}
+			reason := fmt.Sprintf("declared %d times", len(same))
+			note("isolated: " + reason)
+			p = &PIP{Name: p.Name, Isolated: reason, IsolatedTypes: types}
+		default:
+			note(fmt.Sprintf("declared %d times identically, read once", len(same)))
+		}
+		merged = append(merged, p)
+	}
+	return merged, notes
 }
 
 // samePIP reports whether a and b are the same declaration: every field holds
@@ -624,12 +648,38 @@ type exportCustom struct {
 
 const ruleTypeFrontend = "APPLICABLE_FOR_FRONTEND"
 
+// scopePIPs holds the names of a tenant's usable PERMISSION_SCOPE
+// declarations.
+type scopePIPs map[string]bool
+
+// scopePIPsOf returns the scopePIPs of pips, which holds one declaration per
+// name.
+func scopePIPsOf(pips []*PIP) scopePIPs {
+	names := scopePIPs{}
+	for _, p := range pips {
+		if p.Type == PIPPermissionScope {
+			names[p.Name] = true
+		}
+	}
+	return names
+}
+
+// refuse returns o, or a [RefusedSubject] where o reads a PIP of s by its
+// name.
+func (s scopePIPs) refuse(o Operand) Operand {
+	if p, ok := o.(PIPRef); ok && s[p.Name] {
+		return RefusedSubject{Text: p.Name, ScopePIP: true}
+	}
+	return o
+}
+
 // condition parses text at place, and turns text the parser refuses into a
-// condition of one [Unsupported] atom of [FormSyntax]. [blankText] gives a
-// condition with no disjuncts, which [conditionRefused] refuses and [NewTree]
+// condition of one [Unsupported] atom of [FormSyntax]. An operand that reads a
+// PIP of s by its name becomes a [RefusedSubject]. [blankText] gives a
+// condition with no disjuncts, which [ConditionRefused] refuses and [NewTree]
 // rejects: the legacy service fails to parse such text, so it is never the
 // condition true.
-func condition(text *string, place Place, iterVar string) *Condition {
+func (s scopePIPs) condition(text *string, place Place, iterVar string) *Condition {
 	if text == nil {
 		return nil
 	}
@@ -639,6 +689,14 @@ func condition(text *string, place Place, iterVar string) *Condition {
 	c, err := ParseCondition(*text, place, iterVar)
 	if err != nil {
 		return &Condition{Place: place, Disjuncts: [][]Atom{{Unsupported{Form: FormSyntax, Text: *text}}}}
+	}
+	for _, d := range c.Disjuncts {
+		for i, a := range d {
+			if cmp, ok := a.(Compare); ok {
+				cmp.Left, cmp.Right = s.refuse(cmp.Left), s.refuse(cmp.Right)
+				d[i] = cmp
+			}
+		}
 	}
 	return c
 }
@@ -760,6 +818,9 @@ func algorithmOf(a string) (Algorithm, error) {
 
 type setBuilder struct {
 	vars *int
+	// scopes holds the names of the tenant's PIPs that a comparison cannot
+	// read.
+	scopes scopePIPs
 	// notes collects a line per policy or set the builder isolates, starting
 	// with the path from the top-level set.
 	notes *[]string
@@ -769,17 +830,14 @@ type setBuilder struct {
 	// nested counts the sets above the set being built, 0 for a top-level
 	// set.
 	nested int
-	// quiet marks a set under an isolated or always-failing one, which the
-	// builder reads for its errors and its depth and notes nothing of.
-	quiet bool
 }
 
 // isolate records that the builder isolates the node at n, nil for the
-// top-level set, for the reason why. Nothing is recorded under an isolated or
-// always-failing set, or inside a set deeper than [MaxSetDepth], which
-// refuses its tenant whole; a note so names at most MaxSetDepth sets.
+// top-level set, for the reason why. Nothing is recorded inside a set deeper
+// than [MaxSetDepth], which refuses its tenant whole; a note so names at most
+// MaxSetDepth sets.
 func (b setBuilder) isolate(n *node, why string) {
-	if b.quiet || b.nested >= MaxSetDepth {
+	if b.nested >= MaxSetDepth {
 		return
 	}
 	where := n.join(true, ": ")
@@ -787,33 +845,6 @@ func (b setBuilder) isolate(n *node, why string) {
 		where += ": "
 	}
 	*b.notes = append(*b.notes, where+"isolated: "+why)
-}
-
-// groupRefused returns the reason the set s, read as the group g, is
-// isolated for, or "" when there is none: a blank field of s, or else the
-// reason [conditionRefused] gives for the first condition of g that it
-// refuses or a blank field of the rule that holds it, after that rule.
-func groupRefused(g *SimplifiedGroup, s *exportSet) string {
-	if why := blankOf(s); why != "" {
-		return why
-	}
-	var held []*exportRule
-	for i := range s.Policies {
-		for j := range s.Policies[i].Rules {
-			held = append(held, &s.Policies[i].Rules[j])
-		}
-	}
-	rules := labels(g.Policies, func(p *SimplifiedPolicy) string { return "rule " + quoted(p.ID) })
-	for i, p := range g.Policies {
-		why := conditionRefused(p.Condition)
-		if why == "" {
-			why = blankOf(held[i])
-		}
-		if why != "" {
-			return rules[i].String() + ": " + why
-		}
-	}
-	return ""
 }
 
 // foreignElement names the first policy, rule, or nested set of the top-level
@@ -879,7 +910,7 @@ func foreignIn(v any, tenant string) string {
 // target. It reads them as it reads the fields of any set, so a value of the
 // wrong type among them is an error, and it ignores every other key of the
 // set, so none of them can fail the tenant.
-func isolatedSet(raw json.RawMessage, reason string) (*PolicySet, error) {
+func isolatedSet(raw json.RawMessage, reason string, scopes scopePIPs) (*PolicySet, error) {
 	var f struct {
 		PolicySetID string  `json:"policySetId"`
 		Name        string  `json:"name"`
@@ -895,59 +926,48 @@ func isolatedSet(raw json.RawMessage, reason string) (*PolicySet, error) {
 	}
 	return &PolicySet{
 		ID: f.PolicySetID, Name: f.Name, Domain: f.Domain, ExternalID: f.ExternalID,
-		Target: isolatedTarget(condition(f.Target, PlaceSetTarget, ""), PlaceSetTarget), Isolated: reason,
+		Target: isolatedTarget(scopes.condition(f.Target, PlaceSetTarget, ""), PlaceSetTarget), Isolated: reason,
 	}, nil
 }
 
 // set builds s. iterVar is the var of the innermost iterate around s, which
-// its own target reads; its children read the var of its own iterate. A set
-// that is isolated or always fails has its policies and nested sets read all
-// the same, so an error in them fails the load as it does under any other
-// set, and keeps its nested sets in [PolicySet.Nested].
+// its own target reads; its children read the var of its own iterate. Of a set
+// that is isolated or always fails, set reads nothing but its names, its
+// target, and the sets nested in it, which count toward [MaxSetDepth], so
+// nothing else in it is an error (ADR-0100 R15).
 func (b setBuilder) set(s *exportSet, iterVar string) (*PolicySet, error) {
+	ps := &PolicySet{
+		ID: s.PolicySetID, Name: s.Name, Domain: s.Domain, ExternalID: s.ExternalID,
+		Target: b.scopes.condition(s.Target, PlaceSetTarget, iterVar),
+	}
+	ps.Isolated = ConditionRefused(ps.Target)
+	if ps.Isolated == "" {
+		ps.Isolated = blankOf(s)
+	}
+	if ps.Isolated != "" {
+		b.isolate(b.at, ps.Isolated)
+	} else {
+		ps.AlwaysFails = iterateFails(s.Iterate)
+	}
+	if ps.Isolated != "" || ps.AlwaysFails != "" {
+		ps.Target = isolatedTarget(ps.Target, PlaceSetTarget)
+		ps.Nested = nestedSets(s.PolicySets)
+		return ps, nil
+	}
 	alg, err := algorithmOf(textOf(s.CombiningAlgorithm))
 	if err != nil {
 		return nil, err
 	}
-	ps := &PolicySet{
-		ID: s.PolicySetID, Name: s.Name, Domain: s.Domain, ExternalID: s.ExternalID, Algorithm: alg,
-		Target: condition(s.Target, PlaceSetTarget, iterVar),
-	}
-	why := conditionRefused(ps.Target)
-	if why != "" {
-		ps.Target = trueCondition(PlaceSetTarget)
-	} else {
-		why = blankOf(s)
-	}
-	// cb builds the children of s. Under a set the agent does not evaluate,
-	// it counts the iterates apart, so the vars of the evaluated iterates
-	// after s are numbered as if s held none.
-	cb := b
-	if why != "" {
-		cb.quiet, cb.vars = true, new(int)
-	}
+	ps.Algorithm = alg
 	inner := iterVar
-	if it := s.Iterate; it != nil {
-		ia, err := algorithmOf(it.CombiningAlgorithm)
-		switch {
-		case it.Foreach != "subject.permissionScope":
-			ps.AlwaysFails = fmt.Sprintf("iterate foreach %s", quoted(it.Foreach))
-		case it.CombiningAlgorithm == "":
-			ps.AlwaysFails = "iterate without a combiningAlgorithm"
-		case err != nil:
-			ps.AlwaysFails = "iterate " + middle(err.Error(), maxExcerpt)
-		default:
-			*cb.vars++
-			inner = fmt.Sprintf("iterate%d", *cb.vars)
-			ps.Iterate = &Iterate{Var: inner, Algorithm: ia}
-		}
-		if ps.AlwaysFails != "" {
-			cb.quiet, cb.vars = true, new(int)
-		}
+	if s.Iterate != nil {
+		*b.vars++
+		inner = fmt.Sprintf("iterate%d", *b.vars)
+		ps.Iterate = &Iterate{Var: inner, Algorithm: Algorithm(s.Iterate.CombiningAlgorithm)}
 	}
 	policies := labels(s.Policies, func(p exportPolicy) string { return "policy " + quoted(p.PolicyID) })
 	for i := range s.Policies {
-		p, err := cb.policy(cb.at.at(policies[i]), &s.Policies[i], inner)
+		p, err := b.policy(b.at.at(policies[i]), &s.Policies[i], inner)
 		if err != nil {
 			return nil, within("policy "+quoted(s.Policies[i].PolicyID), err)
 		}
@@ -955,31 +975,42 @@ func (b setBuilder) set(s *exportSet, iterVar string) (*PolicySet, error) {
 	}
 	sets := labels(s.PolicySets, func(k exportSet) string { return "policy set " + quoted(k.PolicySetID) })
 	for i := range s.PolicySets {
-		kb := cb
-		kb.at, kb.nested = cb.at.at(sets[i]), cb.nested+1
+		kb := b
+		kb.at, kb.nested = b.at.at(sets[i]), b.nested+1
 		k, err := kb.set(&s.PolicySets[i], inner)
 		if err != nil {
 			return nil, within("policy set "+quoted(s.PolicySets[i].PolicySetID), err)
 		}
 		ps.Sets = append(ps.Sets, k)
 	}
-	if b.quiet {
-		ps.Policies = nil
-	}
-	if why == "" && ps.AlwaysFails == "" {
-		return ps, nil
-	}
-	ps.Nested = ps.Sets
-	ps.Target = isolatedTarget(ps.Target, PlaceSetTarget)
-	if why != "" && ps.Iterate != nil {
-		ps.IsolatedIterate = ps.Iterate.Var
-	}
-	ps.Iterate, ps.Policies, ps.Sets = nil, nil, nil
-	if why != "" {
-		b.isolate(b.at, why)
-		ps.Isolated, ps.AlwaysFails = why, ""
-	}
 	return ps, nil
+}
+
+// iterateFails returns the reason the legacy service never evaluates a set
+// with the iterate it, or "" when it evaluates one or it is nil.
+func iterateFails(it *exportIterate) string {
+	if it == nil {
+		return ""
+	}
+	if it.Foreach != "subject.permissionScope" {
+		return fmt.Sprintf("iterate foreach %s", quoted(it.Foreach))
+	}
+	if it.CombiningAlgorithm == "" {
+		return "iterate without a combiningAlgorithm"
+	}
+	if _, err := algorithmOf(it.CombiningAlgorithm); err != nil {
+		return "iterate " + middle(err.Error(), maxExcerpt)
+	}
+	return ""
+}
+
+// nestedSets returns sets as [PolicySet.Nested] holds them.
+func nestedSets(sets []exportSet) []*PolicySet {
+	var out []*PolicySet
+	for i := range sets {
+		out = append(out, &PolicySet{ID: sets[i].PolicySetID, Sets: nestedSets(sets[i].PolicySets)})
+	}
+	return out
 }
 
 // nodeError is an error inside a policy or a nested set. labels name the nodes
@@ -1014,57 +1045,54 @@ func within(label string, err error) error {
 	return &nodeError{labels: []string{label}, err: err}
 }
 
-// policy builds p, which stands at the node at.
+// policy builds p, which stands at the node at. Of an isolated policy it reads
+// nothing but its names and its target, as [setBuilder.set] does of a set.
 func (b setBuilder) policy(at *node, p *exportPolicy, iterVar string) (*Policy, error) {
-	alg, err := algorithmOf(textOf(p.CombiningAlgorithm))
-	if err != nil {
-		return nil, err
-	}
-	out := &Policy{
-		ID: p.PolicyID, Name: p.Name, Algorithm: alg,
-		Target: condition(p.Target, PlacePolicyTarget, iterVar),
-	}
-	for i := range p.Rules {
-		r := &p.Rules[i]
-		effect := Effect(textOf(r.Effect))
-		if !slices.Contains(effects, effect) {
-			return nil, fmt.Errorf("rule %s: effect %s unknown; %s", quoted(r.RuleID), quoted(string(effect)),
-				expected(effects))
-		}
-		preds := predicates(r)
-		out.Rules = append(out.Rules, &Rule{
-			ID: r.RuleID, Name: r.Name, Effect: effect,
-			Frontend:   textOf(r.RuleType) == ruleTypeFrontend,
-			Target:     condition(r.Target, PlaceRuleTarget, iterVar),
-			Condition:  condition(r.Condition, PlaceRuleCondition, iterVar),
-			Predicates: preds,
-		})
-	}
-	why := conditionRefused(out.Target)
-	target := out.Target
-	if why != "" {
-		target = trueCondition(PlacePolicyTarget)
-	} else {
+	out := &Policy{ID: p.PolicyID, Name: p.Name, Target: b.scopes.condition(p.Target, PlacePolicyTarget, iterVar)}
+	why := ConditionRefused(out.Target)
+	if why == "" {
 		why = blankOf(p)
 	}
-	rules := labels(out.Rules, ruleLabel)
-	for i := 0; why == "" && i < len(out.Rules); i++ {
-		w := conditionRefused(out.Rules[i].Target)
+	var rules []*Rule
+	for i := range p.Rules {
+		r := &p.Rules[i]
+		rules = append(rules, &Rule{
+			ID: r.RuleID, Name: r.Name, Effect: Effect(textOf(r.Effect)),
+			Frontend:   textOf(r.RuleType) == ruleTypeFrontend,
+			Target:     b.scopes.condition(r.Target, PlaceRuleTarget, iterVar),
+			Condition:  b.scopes.condition(r.Condition, PlaceRuleCondition, iterVar),
+			Predicates: predicates(r),
+		})
+	}
+	names := labels(rules, ruleLabel)
+	for i := 0; why == "" && i < len(rules); i++ {
+		w := ConditionRefused(rules[i].Target)
 		if w == "" {
-			w = conditionRefused(out.Rules[i].Condition)
+			w = ConditionRefused(rules[i].Condition)
 		}
 		if w == "" {
 			w = blankOf(&p.Rules[i])
 		}
 		if w != "" {
-			why = rules[i].String() + ": " + w
+			why = names[i].String() + ": " + w
 		}
 	}
 	if why != "" {
 		b.isolate(at, why)
-		return &Policy{ID: out.ID, Name: out.Name, Algorithm: out.Algorithm,
-			Target: isolatedTarget(target, PlacePolicyTarget), Isolated: why}, nil
+		out.Target, out.Isolated = isolatedTarget(out.Target, PlacePolicyTarget), why
+		return out, nil
 	}
+	alg, err := algorithmOf(textOf(p.CombiningAlgorithm))
+	if err != nil {
+		return nil, err
+	}
+	for _, r := range rules {
+		if !slices.Contains(effects, r.Effect) {
+			return nil, fmt.Errorf("rule %s: effect %s unknown; %s", quoted(r.ID), quoted(string(r.Effect)),
+				expected(effects))
+		}
+	}
+	out.Algorithm, out.Rules = alg, rules
 	return out, nil
 }
 
@@ -1109,83 +1137,22 @@ func compact(raw json.RawMessage) string {
 	return b.String()
 }
 
-// notGlobal names the first simplified policy of resourceType ALL in s that
-// is not a global policy, and why, and returns empty when there is none. A
-// set of type SIMPLIFIED with the target true holds the simplified policies
-// of resourceType ALL, one per rule. Such a policy is global when the set's
-// component is ALL, the targets of its policy and its rule read nothing but
-// the roles, so its operation is ALL, and the rule has no condition and no
-// predicate in any dialect.
-func notGlobal(s *exportSet) string {
-	if textOf(s.Type) != "SIMPLIFIED" || s.Target == nil || *s.Target != "true" {
-		return ""
-	}
-	for i := range s.Policies {
-		p := &s.Policies[i]
-		policyRoles := onlyRoles(p.Target)
-		for j := range p.Rules {
-			r := &p.Rules[j]
-			pr := predicates(r)
-			var why string
-			switch {
-			case s.Component == nil || *s.Component != "ALL":
-				why = "its component is not ALL"
-			case !policyRoles || !onlyRoles(r.Target):
-				why = "a target of its policy or its rule reads more than the roles"
-			case r.Condition != nil && *r.Condition != "":
-				why = "it has a condition"
-			case len(pr.Text) > 0 || pr.Custom != nil:
-				why = "it has a predicate"
-			default:
-				continue
-			}
-			name := fmt.Sprintf("rule %d of policy %d", j, i)
-			if r.RuleID != "" {
-				name = quoted(r.RuleID)
-			}
-			return fmt.Sprintf("simplified policy %s has resourceType ALL and is not a global policy: %s", name, why)
-		}
-	}
-	return ""
-}
-
-// onlyRoles reports whether the target text is absent, blank, true, or
-// compares subject.roles with literals alone. A blank target isolates its
-// policy when the set is read, so it does not fail the tenant here.
-func onlyRoles(text *string) bool {
-	if text == nil || *text == "" || *text == "true" {
-		return true
-	}
-	c, err := ParseCondition(*text, PlaceRuleTarget, "")
-	if err != nil {
-		return false
-	}
-	for _, d := range c.Disjuncts {
-		for _, a := range d {
-			cmp, ok := a.(Compare)
-			if !ok || cmp.Left != Operand(Subject{Attr: SubjectRoles}) {
-				return false
-			}
-			switch cmp.Right.(type) {
-			case String, List:
-			default:
-				return false
-			}
-		}
-	}
-	return true
-}
-
 // simplifiedGroup returns the simplified policies s holds, and false when s is
-// not a set of type SIMPLIFIED in the shape the PAP writes for them.
-func simplifiedGroup(s *exportSet) (*SimplifiedGroup, bool) {
-	if textOf(s.Type) != "SIMPLIFIED" || s.Iterate != nil || len(s.PolicySets) > 0 || s.Target == nil ||
+// not a set of type SIMPLIFIED in the shape the PAP writes for them. It also
+// returns false when a field of s, of a policy, or of a rule is blank, or when
+// a condition is refused: a [SimplifiedGroup] has no isolated policy. The target
+// true gives the ResourceType ALL, as the target resourceType == 'ALL' does.
+func simplifiedGroup(s *exportSet, scopes scopePIPs) (*SimplifiedGroup, bool) {
+	if textOf(s.Type) != "SIMPLIFIED" || blankOf(s) != "" || s.Iterate != nil || len(s.PolicySets) > 0 || s.Target == nil ||
 		textOf(s.CombiningAlgorithm) != string(AlgorithmDenyUnlessPermit) {
 		return nil, false
 	}
-	rt, ok := onlyEquality(*s.Target, ResourceType{})
-	if !ok || *s.Target != resourceTypeTarget(rt) {
-		return nil, false
+	rt := "ALL"
+	if *s.Target != SimplifiedSetTarget(rt) {
+		var ok bool
+		if rt, ok = onlyEquality(*s.Target, ResourceType{}); !ok || *s.Target != resourceTypeTarget(rt) {
+			return nil, false
+		}
 	}
 	g := &SimplifiedGroup{
 		ID: s.PolicySetID, Name: s.Name, ExternalID: s.ExternalID, Domain: s.Domain, ResourceType: rt,
@@ -1193,30 +1160,35 @@ func simplifiedGroup(s *exportSet) (*SimplifiedGroup, bool) {
 	if s.Component != nil {
 		g.Component = *s.Component
 	}
-	for _, p := range s.Policies {
+	for i := range s.Policies {
+		p := &s.Policies[i]
 		if p.Target == nil || textOf(p.CombiningAlgorithm) != string(AlgorithmDenyUnlessPermit) {
 			return nil, false
 		}
 		op := "ALL"
 		if *p.Target != "true" {
+			var ok bool
 			if op, ok = onlyEquality(*p.Target, Operation{}); !ok || *p.Target != operationTarget(op) {
 				return nil, false
 			}
 		}
 		for i := range p.Rules {
 			r := &p.Rules[i]
-			if textOf(r.Effect) != string(EffectAllow) || r.Predicate != "" || r.CustomPredicate != nil ||
-				r.Target == nil {
+			if blankOf(r) != "" || textOf(r.Effect) != string(EffectAllow) || r.Predicate != "" ||
+				r.CustomPredicate != nil || r.Target == nil {
 				return nil, false
 			}
 			roles, ok := rolesOf(*r.Target)
 			if !ok || *r.Target != SimplifiedRuleTarget(roles) {
 				return nil, false
 			}
-			preds := predicates(r)
+			cond := scopes.condition(r.Condition, PlaceSimplified, "")
+			if ConditionRefused(cond) != "" {
+				return nil, false
+			}
 			g.Policies = append(g.Policies, &SimplifiedPolicy{
 				ID: r.RuleID, Frontend: textOf(r.RuleType) == ruleTypeFrontend, Operation: op, Roles: roles,
-				Condition: condition(r.Condition, PlaceSimplified, ""), Predicates: preds,
+				Condition: cond, Predicates: predicates(r),
 			})
 		}
 	}

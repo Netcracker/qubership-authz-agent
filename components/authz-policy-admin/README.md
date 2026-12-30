@@ -74,8 +74,10 @@ The stub checks a subset of access-control's rules:
   operands access-control pairs with it, so `subject.x MATCH 5` and
   `subject.roles == 'R'` are refused. A condition the agent leaves out at
   load, such as one with the MATCH pattern `a)`, which Go's `regexp` does not
-  compile, is refused too. With `AUTHZ_POLICY_ADMIN_REQUIRE_DECLARED_PIPS` set,
-  the condition also reads only PIPs the tenant has declared.
+  compile, is refused too, except one that reads `subject.permissionScope`
+  without a key: access-control stores it, so the admin accepts it. With
+  `AUTHZ_POLICY_ADMIN_REQUIRE_DECLARED_PIPS` set, the condition also reads only
+  PIPs the tenant has declared.
 
 A PIP name declared twice in one upload, or in another domain of the same
 tenant, is answered with 409. An upload these checks accept may still be one

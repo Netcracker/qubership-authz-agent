@@ -188,7 +188,7 @@ func TestSubjectOfReadsRolesFromRealmAccessOnly(t *testing.T) {
 		{"roles of a client", `{"resource_access": {"app": {"roles": ["c"]}}}`, spectables.StatePIPNull, ""},
 		{"all four", `{` + foreign + `}`, spectables.StatePIPNull, ""},
 		{"all four beside realm_access", `{` + foreign + `, "realm_access": {"roles": ["admin"]}}`, spectables.StateValue, `["admin"]`},
-		{"all four beside an empty realm_access.roles", `{` + foreign + `, "realm_access": {"roles": []}}`, spectables.StateAbsent, ""},
+		{"all four beside an empty realm_access.roles", `{` + foreign + `, "realm_access": {"roles": []}}`, spectables.StateEmptyColl, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := SubjectOf(tokenOf(claimsOf(t, tc.claims)))
@@ -200,12 +200,12 @@ func TestSubjectOfReadsRolesFromRealmAccessOnly(t *testing.T) {
 			if got.State != tc.state || value != tc.value {
 				t.Errorf("SubjectOf(%s): roles = %s %s, want %s %s", tc.claims, got.State, value, tc.state, tc.value)
 			}
-			var texts []string
+			var roles []jsonvalue.Value
 			if tc.state == spectables.StateValue {
-				texts = []string{"admin"}
+				roles = []jsonvalue.Value{"admin"}
 			}
-			if !slices.Equal(s.Roles, texts) {
-				t.Errorf("SubjectOf(%s): Roles = %q, want %q", tc.claims, s.Roles, texts)
+			if !slices.Equal(s.Roles, roles) {
+				t.Errorf("SubjectOf(%s): Roles = %q, want %q", tc.claims, s.Roles, roles)
 			}
 		})
 	}
@@ -263,7 +263,7 @@ func TestSubjectOfReadsAClaimByItsJSONType(t *testing.T) {
 		{"roles", `{"realm_access": {"roles": true}}`, spectables.StateError, "", "ADR-0095 R19"},
 		{"roles", `{"realm_access": {"roles": ["r"]}}`, spectables.StateValue, `["r"]`, "golden ic72-sub-null"},
 		{"roles", `{"realm_access": {"roles": ["r", 5, true]}}`, spectables.StateValue, `["r",5,true]`, "ADR-0095 R19"},
-		{"roles", `{"realm_access": {"roles": []}}`, spectables.StateAbsent, "", "golden r29gaps-user-without-roles"},
+		{"roles", `{"realm_access": {"roles": []}}`, spectables.StateEmptyColl, "", "ADR-0098, Definitions, Subject without roles"},
 		{"roles", `{"realm_access": {"roles": {"k": "v"}}}`, spectables.StateError, "", "ADR-0095 R19"},
 		{"roles", `{"realm_access": {"roles": ["r", null]}}`, spectables.StateError, "", "ADR-0095 R19"},
 		{"roles", `{"realm_access": {"roles": ["r", ["s"]]}}`, spectables.StateError, "", "ADR-0095 R19"},
@@ -381,13 +381,6 @@ func claimReadsPastTheTable(fset *gotoken.FileSet, f *ast.File) []string {
 	return found
 }
 
-func TestSubjectOfReadsTheTextOfEachRole(t *testing.T) {
-	s := SubjectOf(SubjectToken{Claims: claimsOf(t, `{"realm_access": {"roles": ["a", 5, 1.5, true, false]}}`)})
-	if want := []string{"a", "5", "1.5", "True", "False"}; !slices.Equal(s.Roles, want) {
-		t.Errorf("SubjectOf().Roles = %q, want %q", s.Roles, want)
-	}
-}
-
 // A null, a list, or an object, which no role the agent reads can be, keeps
 // its Java text for the entitlements, whose resourceType may be any of them.
 func TestTheTextOfAValueThatIsNoRole(t *testing.T) {
@@ -401,8 +394,8 @@ func TestTheTextOfAValueThatIsNoRole(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := roleText(v); got != tc.want {
-			t.Errorf("roleText(%s) = %q, want %q", tc.value, got, tc.want)
+		if got := pyStr(v); got != tc.want {
+			t.Errorf("pyStr(%s) = %q, want %q", tc.value, got, tc.want)
 		}
 	}
 }

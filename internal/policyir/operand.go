@@ -93,7 +93,7 @@ var subjectAttrs = []SubjectAttr{
 // subject.permissionScope.a.b reads the key "a.b", and
 // subject.permissionScope.a[0] the key "a[0]". Inside a pass of
 // iterate a frontend writes subject.permissionScope.<key> as a [PassValue]
-// instead. subject.permissionScope without a key is a [PIPRef].
+// instead. subject.permissionScope without a key is a [RefusedSubject].
 type Subject struct {
 	Attr SubjectAttr
 	Key  string
@@ -124,22 +124,42 @@ type Entitled struct {
 
 // RefusedSubject is an operand written subject.<name> whose name is neither
 // a built-in subject attribute, subject.permissionScope.<key>, nor a PIP name
-// ([SubjectOperand]), such as subject.roles[0] or subject.x-y, on either
-// side of a comparison. Text is the operand as written. A MATCH pattern
-// written so stays a [Pattern]: legacy matches its text and reads neither the
-// subject nor the resource.
+// ([SubjectOperand]), such as subject.roles[0], subject.x-y, or
+// subject.permissionScope without a key, on either side of a comparison. Text
+// is the operand as written, with the FILTERED 'OP' after a permission scope
+// without a key. A MATCH pattern written so stays a [Pattern]: legacy matches
+// its text and reads neither the subject nor the resource.
 // Legacy reads such an operand from the resource at the path it spells, so
-// subject.roles[0] is .subject.roles[0] of the resource. The agent reads every
+// subject.roles[0] is .subject.roles[0] of the resource, except that it answers
+// 400 for a permission scope without a key. The agent reads every
 // subject.<name> operand from the subject and never from the resource, so a
-// frontend isolates the policy, the set, or the set
-// of simplified policies that holds one instead of evaluating it.
+// frontend isolates the policy that holds one, or the set whose target does,
+// instead of evaluating it.
+//
+// ScopePIP marks an operand that names a PERMISSION_SCOPE PIP the tenant
+// declares, whose name Text then is. Such a PIP gives its grants to an iterate
+// and no value under its name. [ParseCondition], which knows no declaration,
+// reads the operand as a [PIPRef]; [FromRegular] refuses it.
 type RefusedSubject struct {
-	Text string
+	Text     string
+	ScopePIP bool
 }
 
-// Reason is why a condition with r is refused, with the two ways to write
-// what its author may have meant.
+// bareScope is the permission scope written without a key.
+const bareScope = "subject." + string(SubjectPermissionScope)
+
+// Reason is why a condition with r is refused, with the ways to write what
+// its author may have meant.
 func (r RefusedSubject) Reason() string {
+	if r.ScopePIP {
+		return fmt.Sprintf("operand %s names a PERMISSION_SCOPE PIP, which gives no value by its name; write "+
+			"subject.permissionScope.<key> inside a set with iterate, such as subject.permissionScope.region CONTAINS "+
+			"resource.region", clip(r.Text))
+	}
+	if name, _, _ := strings.Cut(r.Text, " "); name == bareScope {
+		return fmt.Sprintf("operand %s names nothing of the subject without a key; write subject.permissionScope.<key>, "+
+			"such as subject.permissionScope.region CONTAINS resource.region", clip(r.Text))
+	}
 	return fmt.Sprintf("operand %s names no subject attribute, subject.permissionScope.<key>, or PIP; "+
 		"write resource.%s to read the resource, or test a subject attribute by its name, "+
 		"such as subject.roles CONTAINS 'admin'", clip(r.Text), clip(r.Text))
@@ -187,9 +207,7 @@ type Pattern struct {
 	Text string
 	// Path is set when Text starts with "resource.": legacy reads it as a
 	// resource path. The attribute is still not read, and the path text is
-	// matched as written, except that a number on the left beyond the range of
-	// a double ends the rule, while against any other pattern it matches as the
-	// text Infinity.
+	// matched as written.
 	Path bool
 }
 

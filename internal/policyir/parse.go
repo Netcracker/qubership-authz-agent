@@ -42,7 +42,7 @@ func (e *SyntaxError) Error() string {
 // The legacy PDP compares the text before trimming it, so this is a
 // difference from legacy that only text stored by a PAP older than 6.1.6 can
 // show. iterVar is the [Iterate.Var] of the innermost enclosing iterate, or
-// empty: inside one, subject.permissionScope reads the pass as a [PassValue].
+// empty: inside one, subject.permissionScope.<key> reads the pass as a [PassValue].
 //
 // ParseCondition accepts every text the PAP stores, and returns a *SyntaxError
 // for text the specification's condition parser refuses. It also accepts some
@@ -431,9 +431,15 @@ func (p *parser) atom() (Atom, error) {
 		return nil, err
 	}
 	if m := filteredRE.FindStringSubmatch(p.rest()); m != nil {
-		if ref, ok := right.(PIPRef); ok {
+		switch o := right.(type) {
+		case PIPRef:
 			p.i += len(m[0])
-			right = PIPRef{Name: ref.Name + ".filtered", Filtered: true, FilteredOperation: m[1]}
+			right = PIPRef{Name: o.Name + ".filtered", Filtered: true, FilteredOperation: m[1]}
+		case RefusedSubject:
+			if o.Text == bareScope {
+				p.i += len(m[0])
+				right = RefusedSubject{Text: o.Text + m[0]}
+			}
 		}
 	}
 	if op.TakesList() {
@@ -716,11 +722,12 @@ func isScopeToken(tok string) bool {
 // subject.permissionScope.a[0] reads the key "a[0]" and
 // subject.permissionScope.a. the key "a."; such a token is a [Subject]. A
 // name that is exactly a built-in attribute other than permissionScope is a
-// [Subject] too. Any other name of dot-separated segments, each a letter or
-// '_' followed by letters, digits, and '_', is a [PIPRef], so
-// subject.name.dept, subject.entitledResources, and subject.permissionScope
-// without a key are PIP names. Every other token, such as subject.roles[0],
-// subject.x-y, subject.1x, or subject.a., is a [RefusedSubject].
+// [Subject] too. subject.permissionScope without a key is a [RefusedSubject].
+// Any other name of dot-separated segments, each a letter or '_' followed by
+// letters, digits, and '_', is a [PIPRef], so subject.name.dept and
+// subject.entitledResources are PIP names. Every other token, such as
+// subject.roles[0], subject.x-y, subject.1x, or subject.a., is a
+// [RefusedSubject].
 func SubjectOperand(tok string) Operand {
 	name, ok := strings.CutPrefix(tok, "subject.")
 	switch {
@@ -728,10 +735,10 @@ func SubjectOperand(tok string) Operand {
 		return RefusedSubject{Text: tok}
 	case isScopeToken(tok):
 		return Subject{Attr: SubjectPermissionScope, Key: name[len("permissionScope."):]}
-	case !pipTokenRE.MatchString(tok):
+	case tok == bareScope || !pipTokenRE.MatchString(tok):
 		return RefusedSubject{Text: tok}
 	}
-	if a := SubjectAttr(name); a != SubjectPermissionScope && slices.Contains(subjectAttrs, a) {
+	if a := SubjectAttr(name); slices.Contains(subjectAttrs, a) {
 		return Subject{Attr: a}
 	}
 	return PIPRef{Name: tok}

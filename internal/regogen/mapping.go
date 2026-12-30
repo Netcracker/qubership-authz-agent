@@ -33,43 +33,41 @@ import (
 // attribute whose text equals a key of the table ignoring case
 // ([mappingIndex.match]) grants the permissions listed under it, in the order
 // the tables list them, where a permission is left out when an earlier one has
-// the same [pyKey]. productMapping counts only when no MAPPING PIP has a
+// the same [repeatKey]. productMapping counts only when no MAPPING PIP has a
 // customMapping that is an object, empty or not, or any other value Python
 // counts true; such a value grants nothing itself. A tenant without a MAPPING
-// PIP gives ABSENT, and one whose tables grant nothing EMPTY_COLL. A key whose
+// PIP, or with an isolated one, gives ERROR ([mappingDeclFaults]), and one
+// whose tables grant nothing EMPTY_COLL. A key whose
 // attribute is ERROR, or a list or a scalar the PIP's type does not give, makes
 // the whole value ERROR, and so does a key subject.permissionScope.<key>, which
 // has no value outside an iterate (SCOPE_OUTSIDE). Any other key without a
-// value grants nothing. Where a limit refused the value of a key, the result
-// holds the first such refusal, with its key.
+// value grants nothing. A value of an attribute that the request carries over a
+// limit of recordLimits fails the request ([Resolved].tooBig).
 //
 // The knobs of the agent profile this follows: assigned_grants=mapping (the
 // export lists assigned permissions as MAPPING), mapping_names=any,
 // mapping_key_kinds=any, mapping_self_key=EMPTY, mapping_key_error=ERR,
-// mapping_key_nonvalue=EMPTY, permissions_without_mapping=ABSENT,
+// mapping_key_nonvalue=EMPTY, permissions_without_mapping=ERROR,
 // product_mapping_only_without_custom=true, custom_mapping_empty_counts=true,
-// roles_empty=ABSENT, scope_outside_iterate=SCOPE_OUTSIDE.
+// roles_empty=EMPTY_COLL, scope_outside_iterate=SCOPE_OUTSIDE.
 //
 // The generator decodes the tables and indexes them by attribute
 // ([mappingIndex]). A request reads each attribute once. Its cost grows
 // linearly with the values of the subject's attributes and the number of
 // permissions granted.
 func (m *Module) permissions(req *Request) Resolved {
-	if len(m.mappings) == 0 {
-		return Resolved{State: spectables.StateAbsent}
+	if m.permissionsFail {
+		return Resolved{State: spectables.StateError}
 	}
 	failed := false
-	var refused readRefusal
+	var tooBig error
 	var perms []jsonvalue.Value
 	seen := map[int]bool{}
 	var hits []mappingHit
 	for _, attr := range m.mapIx.attrs {
-		vals, fail, by := m.mappingKeyValues(attr, req)
+		vals, fail, over := m.mappingKeyValues(attr, req)
 		failed = failed || fail
-		if by.kind != "" && refused.kind == "" {
-			refused = by
-			refused.key = attr
-		}
+		tooBig = cmp.Or(tooBig, over)
 		hits = append(hits, m.mapIx.match(attr, vals)...)
 	}
 	slices.SortFunc(hits, compareHits)
@@ -83,11 +81,11 @@ func (m *Module) permissions(req *Request) Resolved {
 	}
 	switch {
 	case failed:
-		return Resolved{State: spectables.StateError, refusedBy: refused}
+		return Resolved{State: spectables.StateError, tooBig: tooBig}
 	case len(perms) == 0:
-		return Resolved{State: spectables.StateEmptyColl}
+		return Resolved{State: spectables.StateEmptyColl, tooBig: tooBig}
 	}
-	return Resolved{State: spectables.StateValue, Value: perms}
+	return Resolved{State: spectables.StateValue, Value: perms, tooBig: tooBig}
 }
 
 // mappingIndex holds the tables of the tenant's MAPPING PIPs that count, in
@@ -108,7 +106,7 @@ type mappingIndex struct {
 	byAttr map[string]map[string][]mappingHit
 }
 
-// grant is one permission a mapping table lists. Two grants of one [pyKey]
+// grant is one permission a mapping table lists. Two grants of one [repeatKey]
 // have one id, so that a request drops repeats without building keys.
 type grant struct {
 	value jsonvalue.Value
@@ -138,7 +136,7 @@ func newMappingIndex(decls []*policyir.PIP) *mappingIndex {
 	ix := &mappingIndex{byAttr: map[string]map[string][]mappingHit{}}
 	// at finds the position of an attribute in attrs.
 	at := map[string]int{}
-	// ids gives each distinct [pyKey] of a permission a number.
+	// ids gives each distinct [repeatKey] of a permission a number.
 	ids := map[string]int{}
 	for d, s := range sources {
 		tables := s[:1]
@@ -171,7 +169,7 @@ func newMappingIndex(decls []*policyir.PIP) *mappingIndex {
 						list, _ := granted.([]jsonvalue.Value)
 						of := make([]grant, len(list))
 						for j, p := range list {
-							k := pyKey(p)
+							k := repeatKey(p)
 							id, ok := ids[k]
 							if !ok {
 								id = len(ids)
@@ -236,20 +234,19 @@ func decodeMapping(text string) jsonvalue.Value {
 // subject.permissions ERROR (mapping_key_error=ERR); any other state
 // without a value grants nothing (mapping_key_nonvalue=EMPTY).
 var mappingErrorStates = map[spectables.State]bool{
-	spectables.StateError: true, spectables.StateScalarOdd: true, spectables.StateSingleOdd: true,
-	spectables.StateScopeOutside: true,
+	spectables.StateError: true, spectables.StateSingleOdd: true, spectables.StateScopeOutside: true,
 }
 
 // mappingKeyValues returns the values of the subject attribute a mapping
-// key names, whether its state makes subject.permissions fail, and the
-// refusal of a limit that made it so ([Resolved.refusedBy]). Where
+// key names, whether its state makes subject.permissions fail, and the error
+// of a request that carries it over a limit of recordLimits. Where
 // [mappingKeySource] leaves the state to the request, a built-in attribute
 // of the subject is read from the subject, and a TOKEN or HEADER PIP from its
 // claim or header.
-func (m *Module) mappingKeyValues(key string, req *Request) ([]jsonvalue.Value, bool, readRefusal) {
+func (m *Module) mappingKeyValues(key string, req *Request) (vals []jsonvalue.Value, fail bool, tooBig error) {
 	fit, read := mappingKeySource(key, m.pips)
 	if !read {
-		return nil, false, readRefusal{}
+		return nil, false, nil
 	}
 	name := strings.TrimPrefix(key, "subject.")
 	v := Resolved{State: fit.state}
@@ -265,25 +262,44 @@ func (m *Module) mappingKeyValues(key string, req *Request) ([]jsonvalue.Value, 
 			v = Resolved{State: spectables.StateAbsent}
 		}
 	}
-	if name == "roles" && v.State == spectables.StateValue {
-		if l, ok := v.Value.([]jsonvalue.Value); ok && len(l) == 0 {
-			v = Resolved{State: spectables.StateAbsent}
-		}
-	}
+	tooBig = checkCarried(key, v.Value)
 	switch v.State {
 	case spectables.StateValue:
 		if l, ok := v.Value.([]jsonvalue.Value); ok {
-			return l, false, readRefusal{}
+			return l, false, tooBig
 		}
-		return []jsonvalue.Value{v.Value}, false, readRefusal{}
+		return []jsonvalue.Value{v.Value}, false, tooBig
 	case spectables.StateEmptyColl:
-		return nil, false, readRefusal{}
+		return nil, false, tooBig
 	}
-	return nil, mappingErrorStates[v.State], v.refusedBy
+	return nil, mappingErrorStates[v.State], tooBig
+}
+
+// mappingDeclFaults returns the failures of subject.permissions that the
+// declarations pips cause on every request: one of each isolated declaration
+// that may be a MAPPING PIP, since the permissions it grants are unknown, and
+// one of subject.permissions where the tenant declares no MAPPING PIP.
+func mappingDeclFaults(pips []*policyir.PIP) []Failure {
+	declared := false
+	var out []Failure
+	for _, p := range pips {
+		if !p.MayBe(policyir.PIPMapping) {
+			continue
+		}
+		declared = true
+		if p.Isolated != "" {
+			out = append(out, Failure{PIP: policyir.Clip(p.Name), Reason: policyir.Excerpt("isolated: " + p.Isolated)})
+		}
+	}
+	if !declared {
+		out = append(out, Failure{PIP: policyir.Clip(pipNamePermissions),
+			Reason: policyir.Textf("the tenant declares no MAPPING PIP to give the permissions")})
+	}
+	return out
 }
 
 // mappingPIPs returns the MAPPING PIPs of pips that are not isolated, in the
-// order of the export, which [Module.permissions] reads.
+// order of the export, whose tables [Module.permissions] reads.
 func mappingPIPs(pips []*policyir.PIP) []*policyir.PIP {
 	var out []*policyir.PIP
 	for _, p := range pips {

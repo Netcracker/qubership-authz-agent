@@ -53,8 +53,8 @@ var forms = []Form{FormJSONPath, FormSyntax, FormNestedIterate, FormNestedSets, 
 // MaxSetDepth is the deepest a set may nest, a top-level set being at depth 1.
 // A tenant with a deeper set is refused whole, for check/resource and
 // check/filter alike (ADR-0100 R14), though the legacy service executes a set
-// at any depth; every set the reader builds counts, a set it does not evaluate
-// and the sets under it included. [FromRegular] reads nothing below a
+// at any depth; a set the agent does not evaluate counts, and so do the sets
+// under it. [FromRegular] reads nothing below a
 // top-level set whose status does not apply or that is isolated for its
 // policySetId or its tenant, so the sets under such a set do not count. The
 // text of a check/filter answer doubles with every two levels whose algorithms
@@ -115,8 +115,8 @@ func (t *Tree) Unsupported() []Finding {
 			out = append(out, Finding{Where: where.text(true), Form: FormNestedSets,
 				Text: Textf("a set at depth %d, deeper than %d", depth, MaxSetDepth)})
 		}
-		if v, ok := s.iterates(); ok && iterating {
-			out = append(out, Finding{Where: where.text(true), Form: FormNestedIterate, Text: Textf("iterate var %s", v)})
+		if s.Iterate != nil && iterating {
+			out = append(out, Finding{Where: where.text(true), Form: FormNestedIterate, Text: Textf("iterate var %s", s.Iterate.Var)})
 		}
 	}, nil)
 	return out
@@ -141,8 +141,8 @@ func eachUnsupported(c *Condition, f func(Unsupported)) {
 	}
 }
 
-// WarningKind names why the agent evaluates a part of a tree otherwise than
-// its author likely meant.
+// WarningKind names why the agent warns of a part of a tree: its author likely
+// did not mean what the agent does with it.
 type WarningKind string
 
 const (
@@ -153,10 +153,17 @@ const (
 	// WarnNoEffect is a rule with no effect, which counts as NOT_APPLICABLE
 	// and neither permits nor denies.
 	WarnNoEffect WarningKind = "no-effect"
+	// WarnEmptiesList is a DENY rule because of which a list can lack rows or
+	// check/filter can answer DENY: it has no predicate, or lacks a dialect of
+	// another rule.
+	WarnEmptiesList WarningKind = "empties-list"
+	// WarnLacksDialect is an ALLOW rule with a predicate because of which
+	// check/filter can answer DENY: it lacks a dialect of a DENY rule.
+	WarnLacksDialect WarningKind = "lacks-dialect"
 )
 
-// Warning is a part of a [Tree] that the agent evaluates otherwise than its
-// author likely meant. A Warning is comparable; two loads of an export
+// Warning is a part of a [Tree] whose author likely did not mean what the agent
+// does with it. A Warning is comparable; two loads of an export
 // compare their warnings by [Warning.Identity].
 type Warning struct {
 	// Where is the path of the node, as in [Finding].
@@ -167,6 +174,12 @@ type Warning struct {
 	// Atom is the comparison of a WarnIsM2MComparison, as [Clip] cuts it,
 	// empty for the other kinds.
 	Atom Text
+	// Lacks names the predicate fields that the rule of a WarnEmptiesList
+	// lacks beside its other predicates, and Rival is the path of a rule that
+	// has one of them; both are empty for a rule without a predicate. For a
+	// WarnLacksDialect, Lacks names each such field with the path of a DENY rule
+	// that has it, and Rival is empty. Both are empty for the other kinds.
+	Lacks, Rival Text
 }
 
 // String names the node of w and what the agent does with it.
@@ -177,16 +190,30 @@ func (w Warning) String() string {
 			"the condition subject.isM2M alone tests whether the token is M2M", w.Where, w.Atom)
 	case WarnNoEffect:
 		return w.Where.String() + ": names no effect, so the rule counts as NOT_APPLICABLE and neither permits nor denies"
+	case WarnEmptiesList:
+		if w.Lacks == (Text{}) {
+			return w.Where.String() + ": the DENY rule depends on the resource and has no predicate, " +
+				"so check/filter can answer DENY because of the DENY rule, whatever dialect the client reads"
+		}
+		return fmt.Sprintf("%s: the DENY rule lacks %s, and the rule %s has such a predicate, "+
+			"so the list of a client that reads one of these dialects can lack rows because of the DENY rule, "+
+			"and check/filter can answer DENY to the clients of every dialect if nothing else leaves rows in such a dialect",
+			w.Where, w.Lacks, w.Rival)
+	case WarnLacksDialect:
+		return fmt.Sprintf("%s: the ALLOW rule lacks %s, "+
+			"so check/filter can answer DENY to the clients of every dialect because of the ALLOW rule", w.Where, w.Lacks)
 	}
 	return fmt.Sprintf("%s: %s", w.Where, w.Kind)
 }
 
-// Identity returns w with the positions of its path left out. A sibling of
-// the same ID inserted ahead of the node changes those positions and nothing
-// else. Siblings that share an ID and a warning have one identity, so a
-// caller that compares two loads counts the identities of each.
+// Identity returns w with the positions of its path, Lacks, and Rival left
+// out. A sibling of the same ID inserted ahead of the node changes those
+// positions and nothing else, and a change of another rule can change Lacks and
+// Rival while the rule of w stays as it is. Siblings that share an ID and a
+// warning have one identity, so a caller that compares two loads counts the
+// identities of each.
 func (w Warning) Identity() Warning {
-	w.Where = w.node
+	w.Where, w.Lacks, w.Rival = w.node, Text{}, Text{}
 	return w
 }
 
@@ -229,7 +256,7 @@ func (t *Tree) Warnings() []Warning {
 // calls set alone and visits nothing inside it, so no path it passes holds
 // more than MaxSetDepth+1 sets. Under a set with [PolicySet.Isolated] or
 // [PolicySet.AlwaysFails], walk calls set for each set of [PolicySet.Nested]
-// and of the sets in it, and visits no condition or rule.
+// and for the sets in it, which hold no condition or rule.
 func (t *Tree) walk(cond func(where *node, c *Condition), set func(where *node, s *PolicySet, depth int, iterating bool),
 	rule func(where *node, r *Rule)) {
 	visit := func(where *node, c *Condition) {
@@ -245,48 +272,38 @@ func (t *Tree) walk(cond func(where *node, c *Condition), set func(where *node, 
 			visit(group.at(policies[j]).child("condition"), p.Condition)
 		}
 	}
-	// hidden marks a set under an isolated or always-failing one.
-	var visitSet func(here *node, s *PolicySet, depth int, iterating, hidden bool)
-	visitSet = func(here *node, s *PolicySet, depth int, iterating, hidden bool) {
+	var visitSet func(here *node, s *PolicySet, depth int, iterating bool)
+	visitSet = func(here *node, s *PolicySet, depth int, iterating bool) {
 		if set != nil {
 			set(here, s, depth, iterating)
 		}
 		if depth > MaxSetDepth {
 			return
 		}
-		if !hidden {
-			visit(here.child("target"), s.Target)
-			policies := labels(s.Policies, policyLabel)
-			for i, p := range s.Policies {
-				pp := here.at(policies[i])
-				visit(pp.child("target"), p.Target)
-				rules := labels(p.Rules, ruleLabel)
-				for j, r := range p.Rules {
-					rp := pp.at(rules[j])
-					visit(rp.child("target"), r.Target)
-					visit(rp.child("condition"), r.Condition)
-					if rule != nil {
-						rule(rp, r)
-					}
+		visit(here.child("target"), s.Target)
+		policies := labels(s.Policies, policyLabel)
+		for i, p := range s.Policies {
+			pp := here.at(policies[i])
+			visit(pp.child("target"), p.Target)
+			rules := labels(p.Rules, ruleLabel)
+			for j, r := range p.Rules {
+				rp := pp.at(rules[j])
+				visit(rp.child("target"), r.Target)
+				visit(rp.child("condition"), r.Condition)
+				if rule != nil {
+					rule(rp, r)
 				}
 			}
 		}
-		sets := s.Sets
-		if len(s.Nested) > 0 {
-			sets, hidden = s.Nested, true
-		}
-		if hidden && set == nil {
-			return
-		}
-		_, iterates := s.iterates()
+		sets := slices.Concat(s.Sets, s.Nested)
 		children := labels(sets, setLabel)
 		for i, c := range sets {
-			visitSet(here.at(children[i]), c, depth+1, iterating || iterates, hidden)
+			visitSet(here.at(children[i]), c, depth+1, iterating || s.Iterate != nil)
 		}
 	}
 	top := labels(t.Sets, setLabel)
 	for i, s := range t.Sets {
-		visitSet((*node)(nil).at(top[i]), s, 1, false, false)
+		visitSet((*node)(nil).at(top[i]), s, 1, false)
 	}
 }
 

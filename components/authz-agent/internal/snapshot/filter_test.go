@@ -315,14 +315,14 @@ func TestAnRSQLNegationThatIsAnOrIsParenthesized(t *testing.T) {
 	}
 }
 
-// A dialect the DENY predicate does not write cannot subtract its rows, so
-// that dialect gets no condition rather than the ALLOW predicate alone, which
-// would return rows the check denies.
-func TestADialectWithoutTheDenyPredicateGetsNoCondition(t *testing.T) {
+// A dialect the DENY predicate does not write cannot subtract its rows, so the
+// ALLOW predicate alone would return rows the check denies there. The filter
+// is DENY for every dialect (ADR-0099 R5).
+func TestADenyRuleWithoutADialectOfTheAllowRuleDenies(t *testing.T) {
 	set := pairSet("s", "DENY_OVERRIDES", `"rsqlPredicate": "a==1", "mongodbPredicate": "{\"a\": {\"$eq\": 1}}"`,
 		`"rsqlPredicate": "b==2"`)
-	if got, want := filter(t, false, "read", set), condition("rsqlFilterCondition", `(a==1);b!=2`); got != want {
-		t.Errorf("Filter(doc, read) = %s, want %s", got, want)
+	if got := filter(t, false, "read", set); got != deny {
+		t.Errorf("Filter(doc, read) = %s, want %s", got, deny)
 	}
 }
 
@@ -659,7 +659,7 @@ func TestADenyRuleWithAPredicateUnderAnUnknownTargetKeepsItsPredicate(t *testing
 }
 
 // A rule target over a PIP that the answer of the PIP leaves undefined, such
-// as a list with a null element, makes a DENY rule deny every row, in the
+// as == over [null], makes a DENY rule deny every row, in the
 // check and in the filter, and leaves an ALLOW rule out, so the policy beside
 // it allows. An ALLOW rule whose target compares the resource and a PIP
 // answering ["x"] does not apply either.
@@ -946,13 +946,10 @@ func TestADENYRuleWithAPredicateUnderAnUnknownTargetDeniesEveryRowOnceItsConditi
 // A comparison over the resource that the check finds unknown on every row
 // where the path holds a value, though no source failed, denies every row, as
 // a failed source does: a path that ends in a dot, permissionScope outside an
-// iterate, a PIP that answers a list of one number, and a PIP that answers a
-// number on the left of the comparison. On the right, a number is unknown
-// against some classes of the row value only; the filter has no leaf for
-// those rows and leaves them to the rule. A comparison of two paths and a PIP
-// that answers a list of strings leave no row unknown, so the probe rule,
-// which has no predicate, denies no row, and the filter is the predicate of
-// the sibling rule open.
+// iterate, and a PIP that answers a list of one number. A comparison of two
+// paths and a PIP that answers a number or a list of strings leave no row
+// unknown, so the probe rule, which has no predicate, denies no row, and the
+// filter is the predicate of the sibling rule open.
 func TestAComparisonUnknownOnEveryRowDeniesEveryRow(t *testing.T) {
 	open := answerOf("doc.allowed.eq(1)", `{"allowed": 1}`, "allowed==1", "allowed=1")
 	for _, tc := range []struct {
@@ -965,7 +962,7 @@ func TestAComparisonUnknownOnEveryRowDeniesEveryRow(t *testing.T) {
 		{"another path and a path ending in a dot", "resource.b == resource.a.", `["x"]`, deny},
 		{"two paths", "resource.a == resource.b", `["x"]`, open},
 		{"permissionScope outside an iterate", "resource.a == subject.permissionScope.k", `["x"]`, deny},
-		{"a PIP that answers a number, on the left", "subject.g == resource.a", `5`, deny},
+		{"a PIP that answers a number, on the left", "subject.g == resource.a", `5`, open},
 		{"a PIP that answers a number, on the right", "resource.a == subject.g", `5`, open},
 		{"a path ending in a dot AND a leaf over the resource", "resource.b == 'no' AND resource.a. == 'x'", `["x"]`,
 			deny},

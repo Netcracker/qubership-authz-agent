@@ -53,11 +53,11 @@ func TestEntResolve_ReadsTheIDsOfTheNamedReferences(t *testing.T) {
 		want Resolved
 	}{
 		{"ids of the type ignoring case, each once in order", entAnswer(200, ordersAndInvoice), resolved(t, "VALUE", `["o1", "o2", "o3"]`)},
-		{"ids that Python's == finds equal are one id, the first kept",
+		{"equal numbers are one id, the first kept, and a number and a boolean are two",
 			entAnswer(200, `{"entitlements": [{"resourceType": "order", "references": [{"name": "owner", "resources": [
 				{"resourceId": 1}, {"resourceId": 1.0}, {"resourceId": true}, {"resourceId": "1"},
 				{"resourceId": {"a": 1, "b": [2]}}, {"resourceId": {"b": [2.0], "a": true}}, {"resourceId": [2, 1]}]}]}]}`),
-			resolved(t, "VALUE", `[1, "1", {"a": 1, "b": [2]}, [2, 1]]`)},
+			resolved(t, "VALUE", `[1, true, "1", {"a": 1, "b": [2]}, {"b": [2.0], "a": true}, [2, 1]]`)},
 		{"no entitlement of the type", entAnswer(200, `{"entitlements": [{"resourceType": "invoice", "references": []}]}`),
 			Resolved{State: "EMPTY_COLL"}},
 		{"no entitlements", entAnswer(200, `{"entitlements": []}`), Resolved{State: "EMPTY_COLL"}},

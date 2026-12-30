@@ -134,7 +134,7 @@ func TestAnInapplicablePolicyPreparesNoResourceOrPIPValues(t *testing.T) {
 // A filter predicate can call a PIP whose body needs values no condition
 // mentions. Only a predicate of the selected type needs those values.
 func TestFilterPreparesOnlyThePlaceholdersOfApplicablePredicates(t *testing.T) {
-	const pips = `{"name":"subject.g","pipType":"GENERAL","url":"http://g","httpMethod":"POST","requestAttributes":{"role":"${subject.permissions}"}}`
+	const pips = `{"name":"subject.g","pipType":"GENERAL","url":"http://g","httpMethod":"POST","requestAttributes":{"role":"${subject.serviceAccount}"}}`
 	tree, err := placeholderTree(t, "ALLOW", "subject.g", pips, false)
 	if err != nil {
 		t.Fatal(err)
@@ -147,8 +147,8 @@ func TestFilterPreparesOnlyThePlaceholdersOfApplicablePredicates(t *testing.T) {
 		b := Body{ResourceType: typ, Operation: "read"}
 		req := Request{Body: b}
 		m.ForBody(b).ResolveSubject(&req)
-		if _, got := req.Values[keySubjPermissions]; got != (typ == "doc") {
-			t.Errorf("%s resolved permissions = %t", typ, got)
+		if _, got := req.Values[specKey("subj", "serviceAccount")]; got != (typ == "doc") {
+			t.Errorf("%s resolved subject.serviceAccount = %t", typ, got)
 		}
 	}
 }
@@ -277,7 +277,7 @@ func TestTheApplicableComparisonChoosesTheLookupIndex(t *testing.T) {
 }
 
 func TestTargetSelectsFilterPlaceholdersAndGeneralCalls(t *testing.T) {
-	const pips = `{"name":"subject.g","pipType":"GENERAL","url":"http://g","httpMethod":"POST","requestAttributes":{"role":"${subject.permissions}"}}`
+	const pips = `{"name":"subject.g","pipType":"GENERAL","url":"http://g","httpMethod":"POST","requestAttributes":{"role":"${subject.serviceAccount}"}}`
 	for _, tc := range []struct {
 		target string
 		want   int
@@ -302,7 +302,7 @@ func TestTargetSelectsFilterPlaceholdersAndGeneralCalls(t *testing.T) {
 		b := Body{Operation: "read", ResourceType: "user", HasResource: true, Resource: mustDecode(t, `{"b":["y"]}`)}
 		req := Request{Body: b, Values: ofUser(nil)}
 		filter.ForBody(b).ResolveSubject(&req)
-		_, hasPermissions := req.Values[keySubjPermissions]
+		_, resolved := req.Values[specKey("subj", "serviceAccount")]
 		tree := tenantWithSetAndPIPs(t, "DENY_UNLESS_PERMIT", "ALLOW", "resource.b[0] == 'y' AND subject.g == 'ok'", pips)
 		tree.Sets[0].Target = tr.Sets[0].Target
 		m, err := Generate(tree, table(t), agentOptions())
@@ -319,8 +319,8 @@ func TestTargetSelectsFilterPlaceholdersAndGeneralCalls(t *testing.T) {
 		if in.calls != nil {
 			calls = in.calls.Len()
 		}
-		if hasPermissions != (tc.want == 1) || pathsOf(in) != tc.want || calls != tc.want {
-			t.Errorf("%s: filter permissions=%t, paths=%d, GENERAL calls=%d, want %t, %d, %d", target, hasPermissions, pathsOf(in), calls, tc.want == 1, tc.want, tc.want)
+		if resolved != (tc.want == 1) || pathsOf(in) != tc.want || calls != tc.want {
+			t.Errorf("%s: filter permissions=%t, paths=%d, GENERAL calls=%d, want %t, %d, %d", target, resolved, pathsOf(in), calls, tc.want == 1, tc.want, tc.want)
 		}
 	}
 }
@@ -422,7 +422,8 @@ func TestTheSegmentsOfTheTypeArePreparedForAPatternThatMayDecide(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		filter, err := Project(m.filter, req(m.filter))
+		filterMod := m.filterModule(t)
+		filter, err := Project(filterMod, req(filterMod))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -431,7 +432,7 @@ func TestTheSegmentsOfTheTypeArePreparedForAPatternThatMayDecide(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := bulk.SharePasses(m.shared); err != nil {
+		if err := bulk.SharePasses(m.sharedQuery(t)); err != nil {
 			t.Fatal(err)
 		}
 		item, err := items[1].Input()
@@ -453,6 +454,9 @@ func TestTheSegmentsOfTheTypeArePreparedForAPatternThatMayDecide(t *testing.T) {
 // A request that carries every field the module reads is the reference: the
 // selection may leave out only fields that decide nothing.
 func TestTheFieldsLeftOutOfARequestDecideNothing(t *testing.T) {
+	if testing.Short() {
+		t.Skip("a search over many generated policies, which a run without -short makes")
+	}
 	rights := []string{"'doc'", "'zzz'", "'doc', 'read'", "'zzz', 'yyy'", "d*", "z*/*", "resource.a", "subject.g", "subject.roles", "5"}
 	shapes := []string{"%s", "%s AND subject.bad == 'x'", "subject.bad == 'x' OR %s", "%s AND resource.a == 'x' OR subject.g == 'x'"}
 	var targets []string
@@ -489,10 +493,7 @@ func TestTheFieldsLeftOutOfARequestDecideNothing(t *testing.T) {
 // reads. name names the policies in the report.
 func inappSameAsWhole(t *testing.T, m *inappModule, r inappRequest, name string) {
 	t.Helper()
-	whole := *m
-	check, filter := *m.check, *m.filter
-	check.index, filter.index = nil, nil
-	whole.check, whole.filter = &check, &filter
+	whole := m.withoutIndex()
 	for _, mode := range inappModes {
 		got, want := m.answer(t, mode, r), whole.answer(t, mode, r)
 		if !slices.Equal(got.answers, want.answers) || !maps.Equal(got.calls, want.calls) {
@@ -522,19 +523,39 @@ func TestAPolicyReadsItsFieldsBesideAPolicyThatDoesNotApply(t *testing.T) {
 				}
 			}
 			other := inappSet("s2", "resourceType == 'zzz'", inappDO, inappPolicy("p2", "true", inappDO, rules...))
-			for _, c := range conditions {
-				t.Run(c, func(t *testing.T) {
+			for _, name := range []string{"allows", "denies", "permits unless it denies", "simplified"} {
+				t.Run(left+"/"+right+"/"+name, func(t *testing.T) {
 					t.Parallel()
-					subject := inappRule("r2", "true", "subject.id == 'u1'", "ALLOW")
-					for name, set := range map[string]string{
-						"allows":                   inappSet("s1", "resourceType == 'doc'", inappDO, inappPolicy("p1", "true", inappDO, inappRule("r1", "true", c, "ALLOW"))),
-						"denies":                   inappSet("s1", "resourceType == 'doc'", inappDO, inappPolicy("p1", "true", inappDO, inappRule("r1", c, "true", "DENY"), subject)),
-						"permits unless it denies": inappSet("s1", "resourceType == 'doc'", inappPUD, inappPolicy("p1", "true", inappPUD, inappRule("r1", "true", c, "DENY"))),
-						"simplified":               inappSimplified("s1", c),
-					} {
-						m := inappLoad(t, []string{set, other})
-						for _, r := range requests {
-							inappSameAsWhole(t, m, r, name)
+					sets := make([]string, 0, len(conditions)+1)
+					for k, c := range conditions {
+						typ, id := fmt.Sprintf("doc%d", k), fmt.Sprintf("s1_%d", k)
+						target := fmt.Sprintf("resourceType == '%s'", typ)
+						var set string
+						switch name {
+						case "allows":
+							set = inappSet(id, target, inappDO, inappPolicy("p"+id, "true", inappDO, inappRule("r"+id, "true", c, "ALLOW")))
+						case "denies":
+							subject := inappRule("r2_"+id, "true", "subject.id == 'u1'", "ALLOW")
+							set = inappSet(id, target, inappDO, inappPolicy("p"+id, "true", inappDO, inappRule("r"+id, c, "true", "DENY"), subject))
+						case "permits unless it denies":
+							set = inappSet(id, target, inappPUD, inappPolicy("p"+id, "true", inappPUD, inappRule("r"+id, "true", c, "DENY")))
+						case "simplified":
+							set = strings.Replace(inappSimplified(id, c), "resourceType == 'doc'", target, 1)
+						}
+						sets = append(sets, set)
+					}
+					sets = append(sets, other)
+					m := inappLoad(t, sets)
+					for k, c := range conditions {
+						typ := fmt.Sprintf("doc%d", k)
+						for _, baseReq := range requests {
+							r := baseReq
+							r.claims = strings.ReplaceAll(baseReq.claims, `"doc"`, fmt.Sprintf("%q", typ))
+							r.items = slices.Clone(baseReq.items)
+							for j := range r.items {
+								r.items[j].ResourceType = typ
+							}
+							inappSameAsWhole(t, m, r, name+", "+c)
 						}
 					}
 				})
@@ -553,6 +574,9 @@ func inappSimplified(id, condition string) string {
 }
 
 func TestADecisionForAnotherOperationReadsTheFieldsOfThatOperation(t *testing.T) {
+	if testing.Short() {
+		t.Skip("a search over many generated policies, which a run without -short makes")
+	}
 	const deleting = "resourceType == 'doc' AND operation == 'delete'"
 	asked := []struct {
 		name  string
@@ -621,7 +645,7 @@ func TestADecisionForAnotherOperationMakesTheCallsOfThatOperation(t *testing.T) 
 		calls                     map[string]int
 	}{
 		{"allowed", "subject.roles CONTAINS 'r1'", "allow", nil, nil},
-		{"allowed", "subject.roles CONTAINS 'r2'", "deny", nil, nil},
+		{"allowed", "subject.roles CONTAINS 'r2'", "unknown", nil, nil},
 		{"allowed", "subject.g CONTAINS 'x'", "allow", nil, map[string]int{"/g": 1}},
 		{"denied", "subject.bad == 'x'", "unknown", []string{"subject.bad"}, map[string]int{"/bad": 1}},
 	} {

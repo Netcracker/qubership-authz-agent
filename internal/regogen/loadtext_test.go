@@ -49,7 +49,7 @@ func measureLoad(t *testing.T, sets, pips string) loadText {
 		}
 	}
 	for _, tree := range exp.Trees {
-		for _, w := range tree.Warnings() {
+		for _, w := range append(tree.Warnings(), EmptyListWarnings(tree, table(t))...) {
 			out.records += len(w.String())
 		}
 		for _, f := range tree.Unsupported() {

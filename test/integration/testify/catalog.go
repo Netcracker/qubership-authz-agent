@@ -96,7 +96,8 @@ var Catalog = []StepEntry{
 	{"check_filter.missing_operation", userOrderReader, epCheckFilter, "ATTACHMENT", "-", "ROLE_ORDER_MANAGEMENT_RO_USER"},
 	{"check_filter.unknown_tenant_id.403", "admin", epCheckFilter, "NONEXISTENT", "READ", "ROLE_ADMINISTRATOR"},
 	{"check_filter.no_token.401", "n/a", epCheckFilter, "ORDER", "READ", "none"},
-	{"check_filter.missing_resource_type.deny", "admin", epCheckFilter, "-", "READ", "ROLE_ADMINISTRATOR"},
+	{"check_filter.missing_resource_type.400", "admin", epCheckFilter, "-", "READ", "ROLE_ADMINISTRATOR"},
+	{"check_filter.empty_resource_type.deny", "admin", epCheckFilter, "-", "READ", "ROLE_ADMINISTRATOR"},
 	{"check_filter.wrong_address.404", "admin", "POST /access/v1/check/filte", "ORDER", "READ", "ROLE_ADMINISTRATOR"},
 	{"check_filter.predicate_subject_attr_substituted", "admin", epCheckFilter, "PUBLIC_DOC", "READ", "ROLE_ADMINISTRATOR"},
 
@@ -164,10 +165,9 @@ var Catalog = []StepEntry{
 	{"wildcard_access.restore_original_policies", "n/a", "PUT /access/v1/simplifiedPolicies/domainPolicies/{domain}", "-", "-", "none"},
 
 	// ── m2m_keycloak ────────────────────────────────────────────────────
-	// These steps run only when M2M_KEYCLOAK_PROFILE=true, as the kind
-	// harness sets it. Against an agent with a static token they are
-	// skipped — the step body calls t.Skip() so the catalog coverage check
-	// still passes.
+	// These steps run only when M2M_KEYCLOAK_PROFILE=true, as the kind and
+	// the Docker stands set it. Otherwise they skip, and a full run
+	// (FULL_RUNTIME_SUITE=true) fails on the skip.
 	{"m2m_keycloak.pull_succeeds_with_keycloak_token", "admin", epCheckResource, "ATTACHMENT", "READ", "ROLE_ADMINISTRATOR"},
 	{"m2m_keycloak.agent_functional_after_token_refresh", "admin", epCheckResource, "ATTACHMENT", "READ", "ROLE_ADMINISTRATOR"},
 

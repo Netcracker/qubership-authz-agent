@@ -263,7 +263,7 @@
       "$id": "#/properties/AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL",
       "type": "string",
       "title": "The AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL schema",
-      "description": "Token endpoint of the agent's client credentials token, which the chart passes while M2M_AUTH_MODE is legacy. Empty builds it from IDENTITY_PROVIDER_URL (authz-agent-ADR-0096 R19); set it where Keycloak serves its realms without /auth",
+      "description": "Token endpoint of the agent's client credentials token, which the chart passes while M2M_AUTH_MODE is legacy. Empty builds it from IDENTITY_PROVIDER_URL (authz-agent-ADR-0096 R19); set it where Keycloak serves its realms without /auth. The agent follows no redirect from the token endpoint, so set this to the URL that returns the token without a redirect",
       "default": "",
       "examples": [
         "",
@@ -814,6 +814,14 @@
       ],
       "internal": true,
       "envSpecific": true
+    }
+  },
+  "propertyNames": {
+    "not": {
+      "enum": [
+        "AUTHZ_HTTP_ADDR",
+        "AUTHZ_PUBLIC_ADDR"
+      ]
     }
   },
   "required": [

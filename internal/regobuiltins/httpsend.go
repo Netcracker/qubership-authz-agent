@@ -336,10 +336,9 @@ func StatusRead(code int) bool { return code == http.StatusOK }
 // neither, Body holds the decoded body.
 type Answer struct {
 	// Failed is set for a call that failed, for a status other than 200
-	// ([StatusRead]), and for a body that is not empty and does not
-	// decode as one JSON value: a page of a proxy, truncated JSON,
-	// whitespace alone, or bytes in a content coding the agent does not
-	// decode.
+	// ([StatusRead]), and for a body that is not empty and is not one JSON
+	// value in valid UTF-8: a page of a proxy, truncated JSON, whitespace
+	// alone, or bytes in a content coding the agent does not decode.
 	Failed bool
 	// Empty is set for a body of zero bytes.
 	Empty bool
@@ -351,7 +350,7 @@ type Answer struct {
 
 // ReadAnswer returns how the call that answered resp, a response of
 // nc.http.send, ended. Every source the agent calls reads its answer
-// through it, so a body that does not decode fails each of them alike. A
+// through it, so a body [Answer.Failed] rules out fails each of them alike. A
 // response without raw_body, which a mock gives, reads its body member,
 // and one without either is empty. The error is for resp that is not an
 // object.
@@ -403,6 +402,10 @@ var decodeBody = jsonvalue.Decode
 func answerOf(raw []byte) Answer {
 	if len(raw) == 0 {
 		return Answer{Empty: true}
+	}
+	if !utf8.Valid(raw) {
+		// the decoder replaces the invalid bytes of a string with U+FFFD
+		return Answer{Failed: true}
 	}
 	body, err := decodeBody(raw)
 	if err != nil {

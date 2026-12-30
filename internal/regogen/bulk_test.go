@@ -81,7 +81,7 @@ func checkBulk(t *testing.T, m *Module, shared Request, bodies ...string) {
 		expected.refs = append(slices.Clone(want.refs), slices.DeleteFunc(slices.Clone(bulk.in.refs), func(r Read) bool {
 			return slices.ContainsFunc(want.refs, func(w Read) bool { return w.Ref == r.Ref })
 		})...)
-		expected.FoldedRoles = bulk.in.FoldedRoles
+		expected.RoleKeys = bulk.in.RoleKeys
 		expected.Passes, expected.ScopeFailed, expected.SubjectGroups = bulk.in.Passes, bulk.in.ScopeFailed, bulk.in.SubjectGroups
 		if got, want := withListTexts(item, withoutSharedPasses(item.Value())), withListTexts(expected, expected.Value()); got.Compare(want) != 0 {
 			t.Errorf("Item(%s).Value() =\n%v\nwant\n%v", body, got, want)

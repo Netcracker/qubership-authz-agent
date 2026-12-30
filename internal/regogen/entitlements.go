@@ -17,6 +17,7 @@ package regogen
 import (
 	"fmt"
 	"strconv"
+	"strings"
 
 	"github.com/open-policy-agent/opa/v1/ast"
 	"github.com/open-policy-agent/opa/v1/rego"
@@ -92,7 +93,7 @@ func entRecordFunction() func(*rego.Rego) {
 // [regobuiltins.ReadAnswer] reads as failed; otherwise the resourceId of each
 // resource under a reference named in as of an entitlement whose resourceType
 // equals typ ignoring case, in the order of the answer, where an id is left
-// out when an earlier id has the same [pyKey], or EMPTY_COLL for none. A body
+// out when an earlier id has the same [repeatKey], or EMPTY_COLL for none. A body
 // the specification cannot walk, such as a list where it reads an object, is
 // ERROR: the legacy service fails on it.
 func entResolve(bctx rego.BuiltinContext, resp *ast.Term, typ string, as []string) Resolved {
@@ -148,7 +149,7 @@ func entResolve(bctx rego.BuiltinContext, resp *ast.Term, typ string, as []strin
 					return errorState
 				}
 				id, _ := res.Get("resourceId")
-				if k := pyKey(id); !seen[k] {
+				if k := repeatKey(id); !seen[k] {
 					seen[k] = true
 					ids = append(ids, id)
 					if len(ids) > maxValueElements {
@@ -202,7 +203,17 @@ func truthy(v jsonvalue.Value) bool {
 // it: a string as itself, null as None, a boolean as True or False, a
 // number as written, and a list or an object as its Java text.
 func pyStr(v jsonvalue.Value) string {
-	return roleText(v)
+	switch v := v.(type) {
+	case string:
+		return v
+	case jsonvalue.Number:
+		return string(v)
+	case bool:
+		return strings.ToUpper(strconv.FormatBool(v)[:1]) + strconv.FormatBool(v)[1:]
+	case nil:
+		return "None"
+	}
+	return legacyvalue.Text(v)
 }
 
 func containsString(list []string, s string) bool {

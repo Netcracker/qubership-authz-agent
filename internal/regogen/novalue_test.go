@@ -50,8 +50,8 @@ var noValueLegacy = []struct {
 	{nvToken, inFilter, []spectables.State{spectables.StateError}, formFail, "", "ADR-0099 R6"},
 	{nvPermissions, inFilter, []spectables.State{spectables.StateNull, spectables.StateEmptyColl,
 		spectables.StatePIPEmpty, spectables.StatePIPNull}, formEmpty, "", "ADR-0099 R13"},
-	// no MAPPING PIP
-	{nvPermissions, inFilter, []spectables.State{spectables.StateAbsent}, formFail, "", "ADR-0099 R6"},
+	// no MAPPING PIP, or an isolated one
+	{nvPermissions, inFilter, []spectables.State{spectables.StateError}, formFail, "", "ADR-0099 R6"},
 	{nvScopeKey, inFilter, []spectables.State{spectables.StateEmptyColl}, formEmpty, "", "ADR-0099 R13"},
 	{nvScopeKey, inFilter, []spectables.State{spectables.StateAbsent, spectables.StateError,
 		spectables.StateScopeOutside}, formFail, "", "ADR-0099 R6"},
@@ -64,9 +64,6 @@ var noValueLegacy = []struct {
 	// a call that answers 500
 	{nvRemote, inFilter, []spectables.State{spectables.StateError}, formFail,
 		"interpreter/substitution.json substitution-general-failed filter", ""},
-	// a number as the value is written as its text
-	{nvRemote, inFilter, []spectables.State{spectables.StateScalarOdd}, formValue,
-		"interpreter/substitution.json substitution-general-number filter", ""},
 	{nvRemote, inFilter, []spectables.State{spectables.StateSingleOdd}, formValue, "", "ADR-0099 R13"},
 	// an anonymous request, for which no remote PIP is called
 	{nvRemote, inFilter, []spectables.State{spectables.StateAbsent}, formFail, "", "ADR-0099 R6"},
@@ -78,10 +75,11 @@ var noValueLegacy = []struct {
 		formFail, "", "ADR-0098 R16"},
 	{nvSubjectScalar, inPath, []spectables.State{spectables.StateNull, spectables.StateAbsent},
 		formFail, "", "ADR-0098 R18"},
-	// a user without a realm role, ABSENT, sends "r": null
-	{nvSubjectRoles, inBody, []spectables.State{spectables.StateAbsent}, formNull,
+	// a user without the claim realm_access.roles, PIP_NULL, sends "r": null
+	{nvSubjectRoles, inBody, []spectables.State{spectables.StateAbsent, spectables.StatePIPNull}, formNull,
 		"round36/gaps-candidates.json r36gaps-ra-no-roles read-a-n", ""},
-	{nvSubjectRoles, inBody, []spectables.State{spectables.StateEmptyColl}, formNull, "", "no golden and no ADR rule: the form the agent wrote before"},
+	{nvSubjectRoles, inBody, []spectables.State{spectables.StateEmptyColl}, formEmpty, "",
+		"no golden; ADR-0098, Definitions, Subject without roles: the roles of the claim [] are an empty list"},
 	{nvSubjectRoles, inBody, []spectables.State{spectables.StateEmptySel}, formEmpty, "", "no golden and no ADR rule: the form the agent wrote before"},
 	// a named claim the token lacks sends "e": null
 	{nvToken, inBody, []spectables.State{spectables.StatePIPEmpty}, formNull,
@@ -101,8 +99,6 @@ var noValueLegacy = []struct {
 	{nvSubjectScopes, inBody, []spectables.State{spectables.StateEmptyColl, spectables.StateEmptySel}, formEmpty,
 		"", "no golden and no ADR rule: the form the agent wrote before"},
 	{nvSubjectOther, inBody, []spectables.State{spectables.StateEmptyColl, spectables.StateEmptySel}, formEmpty,
-		"", "no golden and no ADR rule: the form the agent wrote before"},
-	{nvPermissions, inBody, []spectables.State{spectables.StateEmptyColl, spectables.StateEmptySel}, formEmpty,
 		"", "no golden and no ADR rule: the form the agent wrote before"},
 	{nvResource, inBody, []spectables.State{spectables.StateEmptyColl, spectables.StateEmptySel}, formEmpty,
 		"", "no golden and no ADR rule: the form the agent wrote before"},

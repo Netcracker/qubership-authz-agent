@@ -29,11 +29,21 @@ A test that measures how that cost grows with the size of the input builds only 
 `make complexity-tests` runs it, and `go test ./...` leaves it out.
 
 A production installation serves at most 3 tenants and up to 10000 policies, a subject holds up to 1200 permissions, and
-a bulk request carries 20 to 50 items. A request, bulk included, has a budget of 5 ms. Size designs, limits, and caches
-for these numbers. In a review, leave out a cost that appears only beyond them, such as the start time of an
-installation with 100 tenants. This covers cost only: a correctness defect, such as one tenant reading the policies of
-another, stays in scope. A count that a caller or a PIP controls, such as the items of a bulk request, the bytes of a
-PIP response, the tenants that requests name, or the realms in `iss` claims, needs a bound at any size.
+a bulk request carries 20 to 50 items. ADR-0115 sets the latency targets by the number of entries a source returns. Size
+designs, limits, and caches for these numbers and targets. In a review, leave out a cost that appears only beyond them,
+such as the start time of an installation with 100 tenants. This covers cost only: a correctness defect, such as one
+tenant reading the policies of another, stays in scope. A count that a caller or a PIP controls, such as the items of a
+bulk request, the bytes of a PIP response, the tenants that requests name, or the realms in `iss` claims, needs a bound
+at any size.
+
+Where the target, the condition, and the predicates of a policy disagree with each other, or its predicates in different
+dialects do, the policy author is responsible, not authz-agent
+([ADR-0099 R11](docs/decisions/20261107-authz-agent-adr-0099-filter-as-a-check-of-each-row.md)). Do not report such a
+disagreement as a defect, and do not add code that guards against it beyond ADR-0099 R5 and ADR-0099 R15. A predicate
+that the agent itself negates, substitutes, or combines wrongly is a defect.
+
+When adding, changing, documenting, or reviewing a limit, timeout, or interval that a service applies in its own code,
+read [Numeric limits and timeouts](docs/AGENTS.md#numeric-limits-and-timeouts).
 
 Six known limits stay out of a review. The `failures` list of `/health` cuts each id to 64 bytes, so two sets whose ids
 share their first 64 bytes show as one entry; a `policySetId` in the export is a 36-character UUID, so only ids legacy
@@ -42,39 +52,36 @@ as two undeclared PIPs whose names share their first 64 bytes. A fault of a mapp
 cut shortens the name of its MAPPING PIP or its key, a SHA-256 suffix of the whole follows, longer where two faults
 would still read the same, so two such faults do not merge. A bulk request whose iterate over the permission scope
 compares the pass with the item's resource costs its items times the passes: with one bulk worker, 50 items and 32
-passes take about 15 ms against the 5 ms budget. An index of the passes by value would remove that cost (#421). A bulk
-request costs its items times the different resource attributes that the applicable policies compare with a literal,
-with an attribute of the subject, or with each other: with one bulk worker, 50 items and 100 policy sets that each
-compare another attribute with `subject.id` take up to 65 ms, and 100 policies such as `resource.a1 == resource.b1`
+passes take about 15 ms and miss the target of ADR-0115 R1. An index of the passes by value would remove that cost
+(#421). A bulk request costs its items times the different resource attributes that the applicable policies compare with
+a literal, with an attribute of the subject, or with each other: with one bulk worker, 50 items and 100 policy sets that
+each compare another attribute with `subject.id` take up to 65 ms, and 100 policies such as `resource.a1 == resource.b1`
 take about 70 ms.
 
 The other three concern a policy set with an iterate. A bulk request searches the passes also for the items whose
 operation or resource type rules the set out, when the target of the set reads a PIP: once per different combination of
 PIP fields the items read, so 50 items and 32 passes take up to 10 ms, and up to 60 ms when every item reads another
-combination (#530). The remaining two are exceptions to the rule above on a policy that provably cannot apply, for a
-policy inside an iterate. With a target over a failed PIP and a rule that reads a value of the pass, such a policy can
-leave `subject allowed` or `subject denied` unknown for an operation that the policy rules out, and the request that
-asks is denied (#528). A policy whose target compares a value of the pass and a PIP before the operation or the type
-that rules it out can make a check or filter request call that PIP, and any such policy can change the order in which
-the applicable policies are evaluated, and with it which of their own PIPs are called (#529). The last of these happens
-outside an iterate too: a policy for another operation or type that holds the same condition over PIPs as an applicable
-policy can change which PIPs of that policy are called, and with them the reason of a denial. A request that such a
-policy allows, or a bulk item whose decision differs from its single check, stays in scope.
-
-When adding, changing, documenting, or reviewing a limit, timeout, or interval that a service applies in its own code,
-read [Numeric limits and timeouts](docs/AGENTS.md#numeric-limits-and-timeouts).
+combination (#530). The remaining two are exceptions to the rule above on a policy that provably cannot apply, for a set
+with an iterate and for a policy inside one. Such a set whose own target reads a failed PIP can leave `subject allowed`
+or `subject denied` unknown for an operation that the targets below the set rule out, and the request that asks is
+denied (#528). A policy inside an iterate whose target compares a value of the pass and a PIP before the operation or
+the type that rules it out can make a check or filter request call that PIP, and any such policy can change the order in
+which the applicable policies are evaluated, and with it which of their own PIPs are called (#529). The last of these
+happens outside an iterate too: a policy for another operation or type that holds the same condition over PIPs as an
+applicable policy can change which PIPs of that policy are called, and with them the reason of a denial. A request that
+such a policy allows, or a bulk item whose decision differs from its single check, stays in scope.
 
 authz-agent runs with the chart in `helm-templates/authz-agent` and without it: in an OCI container runtime
 ([ADR-0101](docs/decisions/20261110-authz-agent-adr-0101-run-in-a-container-runtime-without-kubernetes.md)) or from the
 operator's own manifests. Where the chart sets a default for an agent variable, checks its value, or normalizes it,
-[ADR-0107](docs/decisions/20261125-authz-agent-adr-0107-agent-checks-its-own-settings.md) R1 and R3 state what the agent
-does with that variable. Anything else Kubernetes or the chart gives the running agent, such as a probe or a mounted
-secret, needs a row in ADR-0101 R33. A review reports a change that departs from ADR-0107 R1 or R3, and a change that
-adds such a thing, or makes the agent use one, without a row in ADR-0101 R33. Values that only Kubernetes reads, such as
-labels, need nothing. A chart value that has no row in the agent's settings table (ADR-0107 R4) and from which the chart
-computes agent variables, such as a parameter the platform's deployer passes to every service, is an input of the chart
-alone: without the chart, the operator sets those variables. A new input of this kind says why the agent cannot read the
-value itself.
+[ADR-0107 R1](docs/decisions/20261125-authz-agent-adr-0107-agent-checks-its-own-settings.md) and ADR-0107 R3 state what
+the agent does with that variable. Anything else Kubernetes or the chart gives the running agent, such as a probe or a
+mounted secret, needs a row in ADR-0101 R33. A review reports a change that departs from ADR-0107 R1 or ADR-0107 R3, and
+a change that adds such a thing, or makes the agent use one, without a row in ADR-0101 R33. Values that only Kubernetes
+reads, such as labels, need nothing. A chart value that has no row in the agent's settings table (ADR-0107 R4) and from
+which the chart computes agent variables, such as a parameter the platform's deployer passes to every service, is an
+input of the chart alone: without the chart, the operator sets those variables. A new input of this kind says why the
+agent cannot read the value itself.
 
 Tests: Go `testing` from the standard library, with `testing/synctest` for code that waits on goroutines or timers. testify is used only in `test/integration/testify`, `test/parity/suite`, and `test/suitecheck`, and go-cmp only in `test/parity/suite`; new tests elsewhere use neither. Mutation: mutago, through `make mutation-diff`.
 
@@ -86,7 +93,7 @@ It mutates the lines changed since the merge base with `MUTATION_BASE`, `origin/
 
 The preferences below apply by default to a design, to code, to an ADR you write or update, and to a review. A
 requirement, an ADR, another rule of this file, or compatibility with legacy access-control as
-ADR-0097 in [#226](https://github.com/Netcracker/qubership-authz-agent/pull/226) defines it outranks them, and a shape
+[ADR-0097](docs/decisions/20261107-authz-agent-adr-0097-departures-from-legacy.md) defines it outranks them, and a shape
 that one of these prescribes is not a defect under this section. Where a rule you write or change in an ADR departs from
 them, the record says why. A choice that no rule of [the decision records](docs/decisions/README.md) states is left to
 the implementer, and these preferences guide it.

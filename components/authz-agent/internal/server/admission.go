@@ -106,7 +106,8 @@ func (a admitted) subject(c *fiber.Ctx) (snapshot.Subject, error) {
 // refusal it answers itself, with an empty body: 503 for an Incoming-Token
 // whose keys are not available, 403 for a caller outside its tenant, and 503
 // where the request needs the default tenant before its name is translated.
-// Neither function is called then.
+// A request that none of these refuses and that names a user ([namesUser])
+// gets a 400 with a message. Neither function is called then.
 //
 // An empty Incoming-Token counts as no header. A repeated header has its last
 // value.
@@ -141,6 +142,9 @@ func (a *admission) admit(c *fiber.Ctx, caller *verify.Token, evaluate func(admi
 	}
 	if !caller.IsM2M() && !callerTenant.same(tenant) {
 		return answerRefusal(c, a.log, callerTenantMismatch, tenant.name)
+	}
+	if namesUser(c) {
+		return answerMalformed(c, a.log, errUserID)
 	}
 
 	if refused != nil {
@@ -194,7 +198,8 @@ func tokenReason(refused *verify.Error) string {
 // the zero tenantKey. A warning names each of the two others that
 // contradicts the claim (ADR-0093 R8).
 func (a *admission) tenant(c *fiber.Ctx, user *verify.Token) tenantKey {
-	query := tenantKey{name: lastQuery(c, tenantParameter), text: true}
+	inQuery, _ := lastQuery(c, tenantParameter)
+	query := tenantKey{name: inQuery, text: true}
 	header := tenantKey{name: legacy.Header(c.GetReqHeaders(), tenantHeader), text: true}
 	if user != nil && !user.IsM2M() {
 		if claim := tenantClaim(user); claim.given() {

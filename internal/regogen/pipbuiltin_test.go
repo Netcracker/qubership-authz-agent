@@ -25,10 +25,10 @@ import (
 // subject does not stand for that attribute where a call puts in a value,
 // as it does not in a condition. The url of a call gets ${subject.id} from
 // the subject alone, and no value for any other placeholder. In
-// requestAttributes a HEADER PIP of that name puts in the text of its
-// header, as the specification's lookup_placeholder reads it under
-// request_attr_local_raw=HEADER, and a PIP of any other kind gives way to
-// the subject's own attribute.
+// requestAttributes a PIP of that name gives way to the subject's own
+// attribute (ADR-0098 R20). subject.permissions is no attribute that
+// requestAttributes read, so a HEADER or TOKEN PIP of that name puts in its
+// value, and a PIP of another kind keeps the call from being made.
 func TestAPIPNamedLikeABuiltInSubjectAttributeDoesNotStandForIt(t *testing.T) {
 	builtin := map[string]string{
 		"id": `"u1"`, "name": `"n1"`, "type": `"USER"`, "serviceAccount": `"sa1"`, "roles": `["r1"]`,
@@ -61,11 +61,18 @@ func TestAPIPNamedLikeABuiltInSubjectAttributeDoesNotStandForIt(t *testing.T) {
 			})
 			t.Run(kind+" "+name+" in requestAttributes", func(t *testing.T) {
 				want := own
-				if kind == "HEADER" {
+				switch {
+				case kind == "HEADER" && attr == "permissions":
 					want = `"hdr"`
+				case kind == "TOKEN" && attr == "permissions":
+					want = `"tok"`
 				}
 				decl := `{"name": "subject.g", "pipType": "GENERAL", "url": "http://g",
 					"requestAttributes": {"u": "${` + name + `}"}}, ` + pip
+				if attr == "permissions" && kind != "HEADER" && kind != "TOKEN" {
+					checkPIPCases(t, decl, req, []pipCase{{name: "no call", response: answer, state: "ERROR"}})
+					return
+				}
 				checkPIPCases(t, decl, req, []pipCase{{name: "call", response: answer, state: "VALUE",
 					want: `{"method": "POST", "url": "http://g", "headers": {}, "raise_error": false,
 						"pip": "subject.g", "body": {"requestAttributes": {"u": ` + want + `}}}`}})

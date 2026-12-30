@@ -243,8 +243,19 @@ type predicateID struct{ set, policy, rule string }
 // A readSet is what the conditions of some nodes read: the operands in the
 // order of [Module.Refs], and the rest as sorted sets.
 type readSet struct {
-	refs           []Read
-	access         []string
+	// forFailedDenial holds the reads marked by [gen.forFailedDenial].
+	forFailedDenial *readSet
+	// failedDenial reports whether a node in this set may deny under
+	// a target over a failed source.
+	failedDenial bool
+	refs         []Read
+	// access holds the operations whose decisions the conditions name.
+	access []string
+	// asks maps an operation to the operations whose decisions its own
+	// decision reads in these conditions. It serves the decisions that another
+	// decision reads. For them access is too broad, as it also holds what only
+	// the decisions for other operations read.
+	asks           map[string][]string
 	placeholders   []string
 	iterate, roles bool
 	groups         []*groupSet
@@ -262,13 +273,16 @@ func (a *readSet) union(b *readSet) *readSet {
 		return a
 	}
 	out := &readSet{
-		refs:         make([]Read, 0, len(a.refs)+len(b.refs)),
-		access:       sortedUnion(a.access, b.access),
-		placeholders: sortedUnion(a.placeholders, b.placeholders),
-		iterate:      a.iterate || b.iterate,
-		roles:        a.roles || b.roles,
-		groups:       slices.Concat(a.groups, b.groups),
-		failing:      sortedUnion(a.failing, b.failing),
+		forFailedDenial: a.forFailedDenial.union(b.forFailedDenial),
+		failedDenial:    a.failedDenial || b.failedDenial,
+		refs:            make([]Read, 0, len(a.refs)+len(b.refs)),
+		access:          sortedUnion(a.access, b.access),
+		asks:            unionAsks(a.asks, b.asks),
+		placeholders:    sortedUnion(a.placeholders, b.placeholders),
+		iterate:         a.iterate || b.iterate,
+		roles:           a.roles || b.roles,
+		groups:          slices.Concat(a.groups, b.groups),
+		failing:         sortedUnion(a.failing, b.failing),
 	}
 	x, y := a.refs, b.refs
 	for len(x) > 0 && len(y) > 0 {
@@ -309,6 +323,22 @@ func sortedUnion(a, b []string) []string {
 	out := slices.Concat(a, b)
 	slices.Sort(out)
 	return slices.Compact(out)
+}
+
+// unionAsks returns the [readSet.asks] of two sets read together. It changes
+// neither.
+func unionAsks(a, b map[string][]string) map[string][]string {
+	if len(a) == 0 {
+		return b
+	}
+	if len(b) == 0 {
+		return a
+	}
+	out := maps.Clone(a)
+	for by, asked := range b {
+		out[by] = sortedUnion(out[by], asked)
+	}
+	return out
 }
 
 // indexSite is where the index files read sets: under the requests that guard
@@ -386,8 +416,11 @@ func (x *readIndex) matching(parts keyParts, p keyPair, e *guardEval) *readSet {
 
 // readSetBuilder collects a readSet from conditions that repeat operands.
 type readSetBuilder struct {
+	forFailedDenial      *readSetBuilder
+	failedDenial         bool
 	refs                 map[*Ref]Read
 	access, placeholders map[string]bool
+	asks                 map[string]map[string]bool
 	iterate, roles       bool
 	groups               map[string]bool
 	failing              []string
@@ -416,11 +449,21 @@ func addAll(set *map[string]bool, values []string) {
 func (b *readSetBuilder) build(m *Module) *readSet {
 	for r := range b.refs {
 		if r.pip != nil {
-			addAll(&b.placeholders, pipPlaceholders(r.pip, r.plan, m.pips))
+			addAll(&b.placeholders, pipPlaceholders(r.pip, r.plan))
 		}
 	}
 	s := &readSet{access: slices.Sorted(maps.Keys(b.access)), placeholders: slices.Sorted(maps.Keys(b.placeholders)),
 		iterate: b.iterate, roles: b.roles}
+	if len(b.asks) > 0 {
+		s.asks = make(map[string][]string, len(b.asks))
+		for by, asked := range b.asks {
+			s.asks[by] = slices.Sorted(maps.Keys(asked))
+		}
+	}
+	s.failedDenial = b.failedDenial
+	if b.forFailedDenial != nil {
+		s.forFailedDenial = b.forFailedDenial.build(m)
+	}
 	slices.Sort(b.failing)
 	s.failing = slices.Compact(b.failing)
 	for _, r := range b.refs {
@@ -492,8 +535,15 @@ func (g *gen) readIndex(m *Module, tops []*node) *readIndex {
 	}
 	add := func(dst *readSetBuilder, c *policyir.Condition) {
 		dst.failing = append(dst.failing, g.condFailing[c]...)
-		if !g.read[c] {
+		independent, ok := g.read[c]
+		if !ok {
 			return
+		}
+		if !independent {
+			if dst.forFailedDenial == nil {
+				dst.forFailedDenial = &readSetBuilder{}
+			}
+			dst = dst.forFailedDenial
 		}
 		addGroups(dst, groupOwner{condition: c})
 		for _, side := range g.operands[c] {
@@ -501,6 +551,15 @@ func (g *gen) readIndex(m *Module, tops []*node) *readIndex {
 		}
 		for r, input := range rails.conditions[c] {
 			dst.add(r, input, input)
+		}
+		for by, asked := range g.asks[c] {
+			if dst.asks == nil {
+				dst.asks = map[string]map[string]bool{}
+			}
+			if dst.asks[by] == nil {
+				dst.asks[by] = map[string]bool{}
+			}
+			maps.Copy(dst.asks[by], asked)
 		}
 		for _, d := range c.Disjuncts {
 			for _, a := range d {
@@ -515,7 +574,7 @@ func (g *gen) readIndex(m *Module, tops []*node) *readIndex {
 			return
 		}
 		for _, p := range g.predicateCalls[id] {
-			addAll(&dst.placeholders, pipPlaceholders(p, g.plan(p), m.pips))
+			addAll(&dst.placeholders, pipPlaceholders(p, g.plan(p)))
 		}
 	}
 	// visit files what n and the nodes below it read, and returns the keys
@@ -552,6 +611,7 @@ func (g *gen) readIndex(m *Module, tops []*node) *readIndex {
 		})
 		if len(applies) > 0 {
 			dst := at(applies)
+			dst.failedDenial = dst.failedDenial || n.failedDenial()
 			add(dst, n.tgt.owner.condition)
 			if n.failing != "" {
 				dst.failing = append(dst.failing, n.failing)
@@ -637,13 +697,20 @@ func (g *gen) keyReadSet(m *Module, rails *railReads) *readSet {
 // view of m read, sorted and without duplicates, and true. A policy may apply
 // where the type and the operation of the request allow it, or where subject
 // allowed or denied in such a policy asks about its operation, as for the reads
-// of the view. The missing scope of an iterate is not among them: the
-// projection of a request records it wherever an iterate may apply. It returns
-// false for a module that is not such a view, where every part may apply. The
-// slice must not be changed.
+// of the view. An operation whose decision those policies ask for deeper than
+// the agent evaluates is among them, as "operation <name>". The missing scope
+// of an iterate is not among them: the projection of a request records it
+// wherever an iterate may apply. It returns false for a module that is not such
+// a view, where every part may apply. The slice must not be changed.
 func (m *Module) ApplicableParts() ([]string, bool) {
 	return m.failing, m.narrowed
 }
+
+// UnevaluatedOperations returns "operation <name>" for each operation whose
+// decision some policy of m asks for deeper than the agent evaluates, sorted.
+// [Module.ApplicableParts] of a view holds those its requests may reach. The
+// slice must not be changed.
+func (m *Module) UnevaluatedOperations() []string { return m.unevaluated }
 
 // ForEntries returns m with only the reads that the operations of entries may
 // need, so that a bulk request resolves the subject for their union;
@@ -707,5 +774,8 @@ func (m *Module) forPairs(ks *keyReads, pairs []keyPair) *Module {
 	view := *m
 	view.Refs, view.placeholders, view.Iterates, view.readsRoles, view.groupSets = s.refs, s.placeholders, s.iterate, s.roles, s.groups
 	view.narrowed, view.failing = true, s.failing
+	if len(m.unevaluated) > 0 {
+		view.failing = sortedUnion(s.failing, ks.unevaluated(m.index, pairs))
+	}
 	return &view
 }

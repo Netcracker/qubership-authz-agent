@@ -141,7 +141,12 @@ func TestNewTreeRejects(t *testing.T) {
 			p.sets[0].Sets[0].AlwaysFails = "foreach"
 		}, `set "s2"`},
 		{"an isolated PIP with a type", func(p *parts) { p.pips[0].Isolated = "declared 2 times" },
-			`pip "subject.region": an isolated declaration`},
+			`pip "subject.region": an isolated declaration has other fields`},
+		{"an isolated PIP without the types of its declarations", func(p *parts) {
+			*p.pips[0] = PIP{Name: "subject.region", Isolated: "declared 2 times"}
+		}, `pip "subject.region": an isolated declaration names no type`},
+		{"a usable PIP with isolated types", func(p *parts) { p.pips[0].IsolatedTypes = []PIPType{PIPToken} },
+			`pip "subject.region": a usable declaration has isolated types`},
 		{"a comparison with a list on the left", func(p *parts) {
 			p.rule().Condition = one(PlaceRuleCondition, Compare{Op: OpEQ, Left: List{Items: []Literal{String{Value: "a"}}}, Right: String{Value: "x"}})
 		}, `rule "r1" > condition`},
@@ -266,6 +271,29 @@ func TestNewTreeCutsTheTextsItQuotes(t *testing.T) {
 			}
 			if msg := err.Error(); len(msg) > 512 || !strings.Contains(msg, `"…`) {
 				t.Errorf("NewTree() error has %d bytes, want at most 512 with each long value cut: %.300q", len(msg), msg)
+			}
+		})
+	}
+}
+
+func TestAnIsolatedPIPMayBeOfEachTypeBehindIt(t *testing.T) {
+	usable := &PIP{Name: "subject.m", Type: PIPMapping}
+	isolated := &PIP{Name: "subject.m", Isolated: "declared 2 times", IsolatedTypes: []PIPType{PIPToken, PIPMapping}}
+	for _, tc := range []struct {
+		name string
+		pip  *PIP
+		typ  PIPType
+		want bool
+	}{
+		{"a usable PIP of the type", usable, PIPMapping, true},
+		{"a usable PIP of another type", usable, PIPToken, false},
+		{"an isolated PIP with the type first", isolated, PIPToken, true},
+		{"an isolated PIP with the type second", isolated, PIPMapping, true},
+		{"an isolated PIP without the type", isolated, PIPHeader, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := tc.pip.MayBe(tc.typ); got != tc.want {
+				t.Errorf("MayBe(%s) = %v, want %v", tc.typ, got, tc.want)
 			}
 		})
 	}

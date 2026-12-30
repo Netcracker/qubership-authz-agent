@@ -24,7 +24,6 @@ import (
 	"net/http"
 	"os"
 	"path"
-	"runtime/debug"
 	"slices"
 	"strings"
 	"sync"
@@ -169,27 +168,28 @@ var specStringLists = []string{`["abc"]`, `["ABC"]`, `["abc", "x"]`, `["5"]`, `[
 
 // specGeneral are the bodies of a GENERAL or FILTERED PIP by the state and
 // the class they give, each with the value it gives. A body that repeats one
-// value gives that value, and one that repeats a list gives the list as an
-// answer of several values.
+// value, a list included, gives that value, except that one that repeats null
+// is the list [null]. So no body gives null in state VALUE.
 var specGeneral = map[string][][2]string{
 	"VALUE string": {{`["USER"]`, `"USER"`}, {`["abc"]`, `"abc"`}, {`["ABC"]`, `"ABC"`}, {`["5"]`, `"5"`}, {`["5.0"]`, `"5.0"`}, {`["x"]`, `"x"`},
 		{`["true"]`, `"true"`}, {`["/a/b"]`, `"/a/b"`}, {`["[abc]"]`, `"[abc]"`}, {`["[abc, x]"]`, `"[abc, x]"`},
 		{`["{k=v}"]`, `"{k=v}"`}, {`["[null]"]`, `"[null]"`}, {`["[]"]`, `"[]"`}},
-	"VALUE scalar": {{`[5, 5]`, `5`}, {`[5, 5.0]`, `5`}, {`[10, 10]`, `10`}, {`[true, true]`, `true`}},
+	"VALUE scalar": {{`5`, `5`}, {`10`, `10`}, {`true`, `true`}, {`[5, 5]`, `5`}, {`[5, 5.0]`, `5`}, {`[true, true]`, `true`}},
 	"VALUE pip_list": {{`["USER", "x"]`, ``}, {`["abc", "x"]`, ``}, {`["ABC", "5"]`, ``}, {`[5, 10]`, ``}, {`[true, "x"]`, ``}, {`["true", "x"]`, ``},
 		{`[null, "abc"]`, ``}, {`["abc", null]`, ``}, {`[5, null]`, ``}, {`["[abc]", "x"]`, ``}, {`["{k=v}", "x"]`, ``},
 		{`["[null]", "x"]`, ``}, {`["[[\"abc\"]]", "x"]`, ``}, {`[["abc"], "x"]`, ``}, {`[{"k": "v"}, "x"]`, ``},
-		{`[["abc"], ["abc"]]`, `["abc"]`}, {`[[5], [5]]`, `[5]`}, {`[[true], [true]]`, `[true]`}, {`[[null], [null]]`, `[null]`},
-		{`[["{k=v}"], ["{k=v}"]]`, `["{k=v}"]`}, {`[["[abc]"], ["[abc]"]]`, `["[abc]"]`},
+	},
+	"VALUE list": {{`[["abc"], ["abc"]]`, `["abc"]`}, {`[["abc", "x"], ["abc", "x"]]`, `["abc", "x"]`}, {`[[5], [5]]`, `[5]`},
+		{`[[true], [true]]`, `[true]`}, {`[["{k=v}"], ["{k=v}"]]`, `["{k=v}"]`}, {`[["[abc]"], ["[abc]"]]`, `["[abc]"]`},
 		{`[["[null]"], ["[null]"]]`, `["[null]"]`}, {`[["true"], ["true"]]`, `["true"]`}, {`[["[[\"abc\"]]"], ["[[\"abc\"]]"]]`, `["[[\"abc\"]]"]`},
-		{`[[["abc"]], [["abc"]]]`, `[["abc"]]`}, {`[[{"k": "v"}], [{"k": "v"}]]`, `[{"k": "v"}]`}, {`[[], []]`, `[]`}},
-	"VALUE object": {{`[{"k": "v"}, {"k": "v"}]`, `{"k": "v"}`}, {`[{}, {}]`, `{}`}},
-	"VALUE null":   {{`[null, null]`, `null`}},
-	"PIP_EMPTY":    {{`[]`, ``}},
-	"PIP_NULL":     {{`null`, ``}},
-	"ERROR":        {{``, ``}},
-	"SINGLE_ODD":   {{`[null]`, `[null]`}, {`[true]`, `[true]`}, {`[{"k": "v"}]`, `[{"k": "v"}]`}, {`[5]`, `[5]`}},
-	"SCALAR_ODD":   {{`5`, `5`}, {`10`, `10`}, {`true`, `true`}},
+		{`[[], []]`, `[]`}},
+	"VALUE list_with_null": {{`[[null], [null]]`, `[null]`}},
+	"VALUE nested_list":    {{`[[["abc"]], [["abc"]]]`, `[["abc"]]`}, {`[[{"k": "v"}], [{"k": "v"}]]`, `[{"k": "v"}]`}},
+	"VALUE object":         {{`[{"k": "v"}, {"k": "v"}]`, `{"k": "v"}`}, {`[{}, {}]`, `{}`}},
+	"PIP_EMPTY":            {{`[]`, ``}},
+	"PIP_NULL":             {{`null`, ``}},
+	"ERROR":                {{``, ``}},
+	"SINGLE_ODD":           {{`[null]`, `[null]`}, {`[null, null]`, `[null]`}, {`[true]`, `[true]`}, {`[{"k": "v"}]`, `[{"k": "v"}]`}, {`[5]`, `[5]`}},
 }
 
 // specLiterals are the texts of the literal kinds and the value of each.
@@ -227,6 +227,8 @@ func specOperands(t *testing.T, kind spectables.Kind, side string) []specOperand
 	// at returns the values of a state and a class
 	at := func(s spectables.State, c spectables.Class) []string {
 		switch {
+		case s == spectables.StateSingleOdd:
+			return []string{`[null]`, `[5]`, `[true]`, `[{"k": "v"}]`}
 		case s != spectables.StateValue:
 			return []string{""}
 		case kind == spectables.KindSubjType:
@@ -235,8 +237,21 @@ func specOperands(t *testing.T, kind spectables.Kind, side string) []specOperand
 			return append(slices.Clone(specValues[c]), `"USER"`, `"ANONYMOUS"`)
 		case kind == spectables.KindEntitled && c == spectables.ClassList:
 			return append(slices.Clone(specValues[c]), `["USER"]`, `["USER", "x"]`)
-		case kind == spectables.KindSubjScopes || kind == spectables.KindSubjPermissions,
-			kind == spectables.KindSubjPermissionScope && c == spectables.ClassList:
+		case kind == spectables.KindSubjRoles || kind == spectables.KindSubjScopes || kind == spectables.KindSubjPermissions:
+			// a list of the subject with two values is of class pip_list
+			// whatever its elements are
+			values := specStringLists
+			switch {
+			case kind == spectables.KindSubjScopes:
+			case c == spectables.ClassPIPList:
+				values = slices.Concat(values, specValues[spectables.ClassNullElement], specValues[spectables.ClassNested])
+			case c != spectables.ClassList:
+				values = specValues[c]
+			}
+			return slices.DeleteFunc(slices.Clone(values), func(v string) bool {
+				return (len(mustDecode(t, v).([]jsonvalue.Value)) > 1) != (c == spectables.ClassPIPList)
+			})
+		case kind == spectables.KindSubjPermissionScope && c == spectables.ClassList:
 			return specStringLists
 		case c == spectables.ClassPIPList:
 			return []string{`["abc", "x"]`, `["ABC", "5"]`, `["5", "5.0"]`, `["true", "x"]`, `["[abc]", "x"]`, `["{k=v}", "x"]`,
@@ -280,6 +295,10 @@ func specOperands(t *testing.T, kind spectables.Kind, side string) []specOperand
 			before := len(out)
 			switch kind {
 			case spectables.KindPIPGeneral, spectables.KindPIPFiltered:
+				if c == spectables.ClassNull {
+					// no body gives it ([specGeneral])
+					continue
+				}
 				host := strings.TrimPrefix(name, "subject.")
 				if s == spectables.StateAbsent {
 					// only the request of an anonymous subject makes no call
@@ -477,7 +496,7 @@ func specValueOutcome(t *testing.T, op spectables.Operator, l specOperand, r *sp
 	if !negated {
 		positive = op
 	}
-	o := specOddList(positive, negated, l, r)
+	o := specOddList(positive, l, r)
 	if o == "" {
 		// a list of one element that the operator reads is a value like the
 		// list of an answer of several values
@@ -533,42 +552,21 @@ func boolOutcome(b bool) spectables.Outcome {
 	return spectables.OutcomeF
 }
 
-// specOddList is the outcome of a comparison that a PIP body of one element
-// that is null, a boolean, a number, or an object decides without its value,
-// or "" where it does not. Such a body is a list for an operator that reads a
-// collection on its side, and a failure for any other; a null element also
-// fails IN on the right, and CONTAINS and CONTAINS ANY on the left.
-func specOddList(op spectables.Operator, negated bool, l specOperand, r *specOperand) spectables.Outcome {
-	null := func(o specOperand) bool { return slices.Contains(o.value.([]jsonvalue.Value), nil) }
+// specOddList is the outcome of a comparison that a PIP body or a claim of one
+// element that is null, a boolean, a number, or an object decides without its
+// value, or "" where it does not. Such a list is a list for an operator that
+// reads a collection on its side, and a failure for any other (ADR-0083 R11).
+func specOddList(op spectables.Operator, l specOperand, r *specOperand) spectables.Outcome {
 	if l.State == spectables.StateSingleOdd {
 		switch op {
-		case spectables.OpIsEmpty, spectables.OpIsSubset:
-		case spectables.OpContains, spectables.OpContainsAny:
-			if !null(l) || op == spectables.OpContainsAny && negated {
-				break
-			}
-			if slices.Contains(specResourceKinds, r.Kind) {
-				// an attribute without a value decides before the null element
-				switch {
-				case r.State == spectables.StateAbsent:
-					return specAborts
-				case r.State == spectables.StateNull,
-					r.State == spectables.StateEmptyColl && op == spectables.OpContainsAny:
-					return spectables.OutcomeF
-				}
-			}
-			return spectables.OutcomeU
+		case spectables.OpIsEmpty, spectables.OpIsSubset, spectables.OpContains, spectables.OpContainsAny:
 		default:
 			return spectables.OutcomeU
 		}
 	}
 	if r != nil && r.State == spectables.StateSingleOdd {
 		switch op {
-		case spectables.OpIsSubset, spectables.OpContainsAny:
-		case spectables.OpIn:
-			if null(*r) {
-				return spectables.OutcomeU
-			}
+		case spectables.OpIsSubset, spectables.OpContainsAny, spectables.OpIn:
 		default:
 			return spectables.OutcomeU
 		}
@@ -595,10 +593,6 @@ func specByValue(op spectables.Operator, l specOperand, r *specOperand) spectabl
 		}
 		return []jsonvalue.Value{v}
 	}
-	hasNull := func(v jsonvalue.Value) bool {
-		x, _ := list(v)
-		return slices.Contains(x, nil)
-	}
 	if r == nil {
 		x, ok := list(l.value)
 		return boolOutcome(ok && len(x) == 0)
@@ -613,23 +607,21 @@ func specByValue(op spectables.Operator, l specOperand, r *specOperand) spectabl
 		return boolOutcome(m)
 	}
 	hasValue := r.State == spectables.StateValue || r.State == spectables.StateSingleOdd
+	if x, ok := list(r.value); ok && len(x) > 0 && op == spectables.OpContainsAny && l.State == spectables.StateNull {
+		// a null attribute on the left fails the comparison with any list on
+		// the right but an empty one (ADR-0098, item 8 of the unknown values)
+		return spectables.OutcomeU
+	}
 	// a state without a value compares as an empty list
 	var rv jsonvalue.Value = []jsonvalue.Value{}
-	if hasValue || r.State == spectables.StateScalarOdd {
+	if hasValue {
 		rv = r.value
 	}
 	attribute := slices.Contains(specResourceKinds, r.Kind)
 	_, literal := specLiterals[r.Kind]
 	rl, rIsList := list(rv)
-	if (op == spectables.OpEQ || op == spectables.OpContains) && len(rl) > 1 && !literal && !attribute {
+	if op == spectables.OpContains && len(rl) > 1 && !literal && !attribute {
 		return specAborts
-	}
-	if hasValue {
-		// a null element ends the comparison before the values are compared
-		if op == spectables.OpIn && hasNull(rv) || op == spectables.OpContains && hasNull(l.value) ||
-			op == spectables.OpContainsAny && hasNull(l.value) && !hasNull(rv) {
-			return spectables.OutcomeU
-		}
 	}
 	any2 := func(ls, rs []jsonvalue.Value) bool {
 		return slices.ContainsFunc(ls, func(a jsonvalue.Value) bool {
@@ -639,6 +631,9 @@ func specByValue(op spectables.Operator, l specOperand, r *specOperand) spectabl
 	ll, lIsList := list(l.value)
 	switch op {
 	case spectables.OpEQ:
+		if isEmptyList(l.State) {
+			ll, lIsList, l.value = nil, true, []jsonvalue.Value{}
+		}
 		if lIsList && rIsList {
 			// two lists compare as Set.equals
 			in := func(xs, ys []jsonvalue.Value) bool {
@@ -661,7 +656,12 @@ func specByValue(op spectables.Operator, l specOperand, r *specOperand) spectabl
 	case spectables.OpIn, spectables.OpContains:
 		_, object := l.value.(*jsonvalue.Object)
 		if object && op == spectables.OpContains && rIsList {
-			// an object contains its Java text or an equal object, never a list
+			// an object contains its Java text or an equal object, never a
+			// list; the one value of a list of the subject is no list
+			// (ADR-0083 R16)
+			if multiValuedSubject(r.Kind) {
+				return boolOutcome(any2([]jsonvalue.Value{l.value}, rl))
+			}
 			return spectables.OutcomeF
 		}
 		if object || op == spectables.OpIn {
@@ -970,21 +970,29 @@ func (p specPair) String() string {
 	return s
 }
 
-// specAliases returns the kinds that the tables answer as another kind, each
-// with that kind.
-func specAliases(t *testing.T) map[spectables.Kind]spectables.Kind {
-	t.Helper()
+var specAliasesOnce = sync.OnceValues(func() (map[spectables.Kind]spectables.Kind, error) {
 	text, err := os.ReadFile("agent-tables.json")
 	if err != nil {
-		t.Fatal(err)
+		return nil, err
 	}
 	var tables struct {
 		Aliases map[spectables.Kind]spectables.Kind `json:"aliases"`
 	}
 	if err := json.Unmarshal(text, &tables); err != nil {
+		return nil, err
+	}
+	return tables.Aliases, nil
+})
+
+// specAliases returns the kinds that the tables answer as another kind, each
+// with that kind.
+func specAliases(t *testing.T) map[spectables.Kind]spectables.Kind {
+	t.Helper()
+	aliases, err := specAliasesOnce()
+	if err != nil {
 		t.Fatal(err)
 	}
-	return tables.Aliases
+	return aliases
 }
 
 // specPairs returns every pair of kinds the operators take. An alias of the
@@ -1138,9 +1146,9 @@ func (a specAnswer) outcome() string {
 // Every operator is asked over every pair of points of the tables, each by the
 // values specOperands gives it.
 func TestEveryComparisonDecidesAsTheSpecification(t *testing.T) {
-	// the check allocates much and keeps little: fewer collections halve its time
-	percent := debug.SetGCPercent(200)
-	t.Cleanup(func() { debug.SetGCPercent(percent) })
+	if testing.Short() {
+		t.Skip("a search over many generated policies, which a run without -short makes")
+	}
 	var mu sync.Mutex
 	decided := 0
 	outcomes := map[string]bool{} // the operators beside each outcome one got
@@ -1153,7 +1161,9 @@ func TestEveryComparisonDecidesAsTheSpecification(t *testing.T) {
 				if len(examples) == 0 {
 					return
 				}
-				rails, negated := specAnswers(t, p, cases, examples, false), specAnswers(t, p, cases, examples, true)
+				tree := specTree(t, cases, p.perItem, specSelector)
+				rails := specAnswers(t, tree, cases, examples)
+				negated := specAnswersNegated(t, p, cases, examples, rails)
 				mu.Lock()
 				defer mu.Unlock()
 				for x, e := range examples {
@@ -1244,15 +1254,21 @@ func (r *specRequest) context() context.Context {
 	return regobuiltins.WithCalls(h.Context(context.Background()))
 }
 
-// specAnswers decides the examples with the module of the cases. The DENY
-// rule of a three-valued comparison reads where it is not false from the rails
-// of its leaves, as the agent does, or with negate from the negation of its
-// false rail.
-func specAnswers(t *testing.T, p specPair, cases []specCase, examples []specExample, negate bool) [][]specAnswer {
+// specQueryF decides only the f rail for cases evaluated with Options.negateNotF.
+const specQueryF = `package spec
+
+rails := [decide(c) | some c in input.cases]
+
+decide(name) := v if v := data.gen.allow with input.key[%q] as name
+`
+
+// specAnswers decides the examples with the module of the cases, reading where
+// a three-valued comparison is not false from the rails of its leaves.
+func specAnswers(t *testing.T, tree *policyir.Tree, cases []specCase, examples []specExample) [][]specAnswer {
 	t.Helper()
 	opt := agentOptions()
-	opt.negateNotF, opt.Decision = negate, false
-	m, err := Generate(specTree(t, cases, p.perItem, specSelector), table(t), opt)
+	opt.negateNotF, opt.Decision = false, false
+	m, err := Generate(tree, table(t), opt)
 	if err != nil {
 		t.Fatalf("Generate: %v", err)
 	}
@@ -1291,6 +1307,55 @@ func specAnswers(t *testing.T, p specPair, cases []specCase, examples []specExam
 		for i, v := range rs[0].Expressions[0].Value.([]any) {
 			v := v.([]any)
 			out[x][i] = specAnswer{v[0] == true, v[1] == true, v[2] == true}
+		}
+	}
+	return out
+}
+
+// specAnswersNegated decides the DENY rail of every case under
+// Options.negateNotF, reusing rails for the ALLOW rails.
+func specAnswersNegated(t *testing.T, p specPair, cases []specCase, examples []specExample, rails [][]specAnswer) [][]specAnswer {
+	t.Helper()
+	sets := make([]string, len(cases))
+	for i, c := range cases {
+		sets[i] = specSets(i, c, specSelector)[1]
+	}
+	if len(sets) == 0 {
+		return rails
+	}
+	opt := agentOptions()
+	opt.negateNotF, opt.Decision = true, false
+	m, err := Generate(specLoad(t, sets, specPIPsOf(p.perItem)), table(t), opt)
+	if err != nil {
+		t.Fatalf("Generate: %v", err)
+	}
+	pq := specPrepare(t, "data.spec.rails", m.Text, fmt.Sprintf(specQueryF, specSelector))
+	selectors := make([]*ast.Term, len(cases))
+	for c := range cases {
+		selectors[c] = ast.StringTerm(fmt.Sprintf("%df", c))
+	}
+	out := make([][]specAnswer, len(examples))
+	for x, e := range examples {
+		out[x] = slices.Clone(rails[x])
+		ids := make([]*ast.Term, len(e.cases))
+		for i, c := range e.cases {
+			ids[i] = selectors[c]
+		}
+		q := specAsk(m, e.l, e.r)
+		in, err := Project(m, q.req)
+		if err != nil {
+			t.Errorf("Project with %s: %v", e, err)
+			continue
+		}
+		obj := in.Value().(ast.Object)
+		obj.Insert(ast.StringTerm("cases"), ast.ArrayTerm(ids...))
+		rs, err := pq.Eval(in.Context(q.context()), rego.EvalParsedInput(obj))
+		if err != nil || len(rs) != 1 {
+			t.Errorf("Eval with %s: %v, %d results", e, err, len(rs))
+			continue
+		}
+		for j, v := range rs[0].Expressions[0].Value.([]any) {
+			out[x][j].f = v == true
 		}
 	}
 	return out
@@ -1474,6 +1539,7 @@ func specFilterPair(t *testing.T, rowKind, kind spectables.Kind) (decided, mixed
 // everything, under DENY_OVERRIDES. A set with iterate over the permission
 // scope does not enclose its own target.
 func TestAScopeComparisonLeavesTheRestOfATargetItsValue(t *testing.T) {
+	t.Parallel()
 	comparisons := map[spectables.Operator][]string{}
 	for _, op := range spectables.Operators {
 		const scope = "subject.permissionScope.region"

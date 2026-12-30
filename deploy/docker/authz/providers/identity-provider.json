@@ -1,0 +1,16 @@
+{
+  "$schema": "https://raw.githubusercontent.com/Netcracker/qubership-authz-agent/main/api/provider-file.v1.schema.json",
+  "providers": {
+    "identity-provider": {
+      "type": "realms",
+      "issuerTemplate": "https://keycloak.example.com/auth/realms/{realm}",
+      "jwksUri": "https://keycloak.example.com/auth/realms/{realm}/protocol/openid-connect/certs",
+      "readinessRealms": [
+        "cloud-common"
+      ],
+      "audience": {
+        "mode": "ignore"
+      }
+    }
+  }
+}

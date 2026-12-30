@@ -64,9 +64,9 @@ func TestResolveSubject_ComputesPermissionsFromTheMappingTables(t *testing.T) {
 		{"a permission granted twice is listed once, in the order of the tables",
 			mapping(`{"subject.roles": {"a": ["p1", "p2"], "b": ["p2", "p3"]}}`, `null`), roles(`["b", "a"]`), nil,
 			resolved(t, "VALUE", `["p1", "p2", "p3"]`)},
-		{"permissions that Python's == finds equal are listed once",
+		{"equal numbers are one permission, and a number and a boolean are two",
 			mapping(`{"subject.roles": {"a": [1, 1.0, true, {"x": 1, "y": [2]}], "b": [{"y": [2.0], "x": true}, "1"]}}`, `null`),
-			roles(`["a", "b"]`), nil, resolved(t, "VALUE", `[1, {"x": 1, "y": [2]}, "1"]`)},
+			roles(`["a", "b"]`), nil, resolved(t, "VALUE", `[1, true, {"x": 1, "y": [2]}, {"y": [2.0], "x": true}, "1"]`)},
 		{"a HEADER PIP key",
 			`{"name": "subject.region", "pipType": "HEADER", "header": "X-Region"}, ` +
 				mapping(`{"subject.region": {"eu": ["p-eu"]}}`, `null`),
@@ -162,6 +162,22 @@ func TestResolveSubject_ComputesPermissionsFromTheMappingTables(t *testing.T) {
 			`{"name": "subject.remote", "pipType": "GENERAL", "url": "http://pip"}, ` +
 				mapping(`{"subject.remote": {"x": ["p-x"]}, "subject.roles": {"r": ["p1"]}}`, `null`),
 			roles(`["r"]`), nil, Resolved{State: "ERROR"}},
+		{"a key naming a GENERAL PIP below subject.permissions fails the whole value",
+			`{"name": "subject.permissions.remote", "pipType": "GENERAL", "url": "http://pip"}, ` +
+				mapping(`{"subject.permissions.remote": {"x": ["p-x"]}, "subject.roles": {"r": ["p1"]}}`, `null`),
+			roles(`["r"]`), nil, Resolved{State: "ERROR"}},
+		{"a key naming a TOKEN PIP below subject.permissions matches its value",
+			`{"name": "subject.permissions.dept", "pipType": "TOKEN", "claim": "dept"}, ` +
+				mapping(`{"subject.permissions.dept": {"hr": ["p-hr"]}}`, `null`),
+			`{"dept": "hr"}`, nil, resolved(t, "VALUE", `["p-hr"]`)},
+		{"a key naming a HEADER PIP below subject.permissions matches its value",
+			`{"name": "subject.permissions.dept", "pipType": "HEADER", "header": "X-Dept"}, ` +
+				mapping(`{"subject.permissions.dept": {"hr": ["p-hr"]}}`, `null`),
+			`{}`, map[string]string{"x-dept": "hr"}, resolved(t, "VALUE", `["p-hr"]`)},
+		{"a key naming a MAPPING PIP below subject.permissions grants nothing",
+			`{"name": "subject.permissions.other", "pipType": "MAPPING"}, ` +
+				mapping(`{"subject.permissions.other": {"p1": ["p-x"]}, "subject.roles": {"r": ["p1"]}}`, `null`),
+			roles(`["r"]`), nil, resolved(t, "VALUE", `["p1"]`)},
 		{"a key on the permission scope fails the whole value",
 			mapping(`{"subject.permissionScope.domain": {"d": ["p-d"]}, "subject.roles": {"r": ["p1"]}}`, `null`),
 			roles(`["r"]`), nil, Resolved{State: "ERROR"}},
@@ -179,7 +195,11 @@ func TestResolveSubject_ComputesPermissionsFromTheMappingTables(t *testing.T) {
 		{"a key under subject.permissions grants nothing and fails nothing",
 			mapping(`{"subject.permissions.x": {"p1": ["p-self"]}, "subject.roles": {"r": ["p1"]}}`, `null`),
 			roles(`["r"]`), nil, resolved(t, "VALUE", `["p1"]`)},
-		{"no MAPPING PIP", ``, roles(`["admin"]`), nil, Resolved{State: "ABSENT"}},
+		{"no MAPPING PIP", ``, roles(`["admin"]`), nil, Resolved{State: "ERROR"}},
+		{"a MAPPING PIP declared twice differently beside another",
+			mapping(`{"subject.roles": {"r": ["p1"]}}`, `null`) + `, ` + mapping(`{"subject.roles": {"r": ["p2"]}}`, `null`) +
+				`, {"name": "subject.grants", "pipType": "MAPPING", "customMapping": {"subject.roles": {"r": ["p3"]}}}`,
+			roles(`["r"]`), nil, Resolved{State: "ERROR"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := permissionsOf(t, tc.pips, tc.claims, tc.headers); !reflect.DeepEqual(got, tc.want) {
@@ -235,49 +255,6 @@ func TestTheIndexOfAMappingTableMatchesByText(t *testing.T) {
 		}
 		if !slices.Equal(got, tc.want) {
 			t.Errorf("match(%s) = %q, want %q", tc.val, got, tc.want)
-		}
-	}
-}
-
-// A PIP request that reads ${subject.permissions} carries the permissions
-// the mapping tables grant whether or not a condition of the tenant reads
-// subject.permissions: in requestAttributes and inside a nested object.
-// Without a MAPPING PIP the placeholder is null.
-func TestAPIPRequestCarriesThePermissionsWhetherOrNotAConditionReadsThem(t *testing.T) {
-	const grants = `{"name": "subject.permissions", "pipType": "MAPPING",
-		"customMapping": {"subject.roles": {"admin": ["p1"]}}, "productMapping": null}`
-	general := func(fields string) string {
-		return `{"name": "subject.g", "pipType": "GENERAL", "url": "http://g` + fields + `}`
-	}
-	for _, tc := range []struct {
-		name, pips, want string
-	}{
-		{"requestAttributes", general(`", "requestAttributes": {"p": "${subject.permissions}"}`) + ", " + grants,
-			`"body": {"requestAttributes": {"p": ["p1"]}}`},
-		{"a nested object", general(`", "requestAttributes": {"o": {"p": "${subject.permissions}"}}`) + ", " + grants,
-			`"body": {"requestAttributes": {"o": {"p": ["p1"]}}}`},
-		{"no MAPPING PIP", general(`", "requestAttributes": {"p": "${subject.permissions}"}`),
-			`"body": {"requestAttributes": {"p": null}}`},
-	} {
-		for _, cond := range []string{"subject.g == 'x'", "subject.g == 'x' OR subject.permissions CONTAINS 'zz'"} {
-			t.Run(tc.name+"/"+cond, func(t *testing.T) {
-				m, err := Generate(tenantWithSetAndPIPs(t, "DENY_UNLESS_PERMIT", "ALLOW", cond, tc.pips), table(t),
-					DefaultOptions())
-				if err != nil {
-					t.Fatalf("Generate: %v", err)
-				}
-				req := Request{Claims: mustDecode(t, `{"sub": "u1", "realm_access": {"roles": ["admin"]}}`).(*jsonvalue.Object)}
-				SubjectOf(tokenOf(req.Claims)).Apply(&req)
-				m.ResolveSubject(&req)
-				req.Body = Body{Operation: "read", ResourceType: "doc", HasResource: true, Resource: jsonvalue.NewObject()}
-				in, err := Project(m, req)
-				if err != nil {
-					t.Fatalf("Project: %v", err)
-				}
-				if got := in.calls.String(); !strings.Contains(got, tc.want) {
-					t.Errorf("the request of subject.g is %s, want it to hold %s", got, tc.want)
-				}
-			})
 		}
 	}
 }

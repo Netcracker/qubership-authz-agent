@@ -162,6 +162,7 @@ func TestANodeWithABlankAlgorithmDeniesWhateverTheTablesAbsentAlgorithm(t *testi
 // edited entry is permit. The set above the policy passes permit and deny on
 // and has another algorithm, so the edit changes the policy alone.
 func TestEachAlgorithmEntryDecidesItsNode(t *testing.T) {
+	t.Parallel()
 	rules := map[string]string{
 		"permit": `{"ruleId": "r1", "target": "true", "effect": "ALLOW", "tenantId": "t1"}`,
 		"deny":   `{"ruleId": "r1", "target": "true", "effect": "DENY", "tenantId": "t1"}`,
@@ -263,11 +264,10 @@ func TestAnEffectCountsAsTheTablesEffects(t *testing.T) {
 	}
 }
 
-// The setting right_list_scalar_ops is the outcome of a comparison with a
-// list of two or more values on the right, and a shorter list compares by
-// value whatever the setting: the string "[x]" equals the list of x by its
-// text. ERR comes with the cells that name the rule listing ERR among their
-// outcomes, as a table exported with that setting has them.
+// The setting right_list_scalar_ops is the outcome of CONTAINS with a list of
+// two or more values on the right, and a shorter list compares by value whatever
+// the setting. ERR comes with the cells that name the rule listing ERR among
+// their outcomes, as a table exported with that setting has them.
 func TestRightListScalarOpsIsTheOutcomeOfALongListOnTheRight(t *testing.T) {
 	const setting = `"right_list_scalar_ops": "ABORT"`
 	tables := map[string]func(t *testing.T) *spectables.Table{
@@ -281,25 +281,28 @@ func TestRightListScalarOpsIsTheOutcomeOfALongListOnTheRight(t *testing.T) {
 		},
 	}
 	for _, tc := range []struct {
-		setting, a, roles, want string
+		setting, a, k, want string
 	}{
 		{"ABORT", `"x"`, `["x", "y"]`, "F"},
 		{"T", `"x"`, `["x", "y"]`, "T"},
 		{"ERR", `"x"`, `["x", "y"]`, "U"},
-		{"ABORT", `"[x]"`, `["x"]`, "T"},
-		{"T", `"[x]"`, `["x"]`, "T"},
-		{"ERR", `"[x]"`, `["x"]`, "T"},
+		{"ABORT", `"x"`, `["x"]`, "T"},
+		{"T", `"z"`, `["x"]`, "F"},
+		{"ERR", `"x"`, `["x"]`, "T"},
 	} {
-		t.Run(tc.setting+"/roles "+tc.roles, func(t *testing.T) {
+		t.Run(tc.setting+"/k "+tc.k, func(t *testing.T) {
 			tab := tables[tc.setting](t)
-			values := map[string]Resolved{keyA: resolved(t, "VALUE", tc.a),
-				`["subj","roles"]`: resolved(t, "VALUE", tc.roles)}
+			request := Request{Body: Body{Operation: "read", ResourceType: "doc"},
+				Values: map[string]Resolved{keyA: resolved(t, "VALUE", tc.a)},
+				Scope: &Scope{Passes: []map[string]Resolved{
+					{`["subj","permissionScope.k"]`: resolved(t, "VALUE", tc.k)}}}}
 			outcome := func(algorithm, effect string) (bool, error) {
-				m, err := Generate(tenantWithSet(t, algorithm, effect, "resource.a == subject.roles"), tab, DefaultOptions())
+				m, err := Generate(iterateTreeOf(t, algorithm, effect, "resource.a CONTAINS subject.permissionScope.k", ""),
+					tab, DefaultOptions())
 				if err != nil {
 					return false, err
 				}
-				return evalModule(t, m, Request{Body: Body{Operation: "read", ResourceType: "doc"}, Values: values}), nil
+				return evalModule(t, m, request), nil
 			}
 			failure := ""
 			onT, errT := outcome("DENY_UNLESS_PERMIT", "ALLOW")
@@ -310,8 +313,8 @@ func TestRightListScalarOpsIsTheOutcomeOfALongListOnTheRight(t *testing.T) {
 			case errors.Join(errT, errF) != nil:
 				failure = fmt.Sprintf("Generate: %v", errors.Join(errT, errF))
 			case got != tc.want:
-				failure = fmt.Sprintf("resource.a == subject.roles with a = %s, roles = %s under %s: %s, want %s",
-					tc.a, tc.roles, tc.setting, got, tc.want)
+				failure = fmt.Sprintf("resource.a CONTAINS subject.permissionScope.k with a = %s, k = %s under %s: %s, want %s",
+					tc.a, tc.k, tc.setting, got, tc.want)
 			}
 			reportFailure(t, t.Name(), failure)
 		})
@@ -375,7 +378,7 @@ func TestAnUnknownValueOfASettingFailsGeneration(t *testing.T) {
 	for _, tc := range []struct {
 		setting, value, cond string
 	}{
-		{"right_list_scalar_ops", "ABORT", "resource.a == subject.roles"},
+		{"right_list_scalar_ops", "ABORT", "resource.a CONTAINS subject.roles"},
 		{"trailing_dot_path", "ERROR", "resource.a. == 'w'"},
 		{"string_list_split", "SPLIT_TRIM", "resource.a IN 'x', 'y'"},
 		{"idiom_list_item_trim", "java_trim", "resource.a IN 'x', 'y'"},
@@ -394,23 +397,39 @@ func TestAnUnknownValueOfASettingFailsGeneration(t *testing.T) {
 	}
 }
 
+func TestContainsWithoutTheRuleForALongListOnTheRightFailsGeneration(t *testing.T) {
+	tab := editedTableAll(t, `, "right_list_scalar_ops"]`, `]`, `, "right_list_scalar_ops", `, `, `)
+	for _, cond := range []string{"resource.a CONTAINS subject.roles", "resource.a NOT CONTAINS subject.roles"} {
+		t.Run(cond, func(t *testing.T) {
+			_, err := Generate(tenantWithSet(t, "DENY_UNLESS_PERMIT", "ALLOW", cond), tab, DefaultOptions())
+			var rej *RejectedError
+			failure := ""
+			if !errors.As(err, &rej) || !strings.Contains(err.Error(), string(spectables.RuleRightListScalarOps)) {
+				failure = fmt.Sprintf("Generate(%s) with cells that do not name %s: err = %v, want a *RejectedError "+
+					"naming the rule", cond, spectables.RuleRightListScalarOps, err)
+			}
+			reportFailure(t, t.Name(), failure)
+		})
+	}
+}
+
 // A cell the specification answers unsupported or bad_request refuses the
 // rule that reaches it with a rejection of form FormSpecification. The cell
 // edited is EQ of a string resource attribute and a string literal in every
 // context.
 func TestACellTheSpecificationRefusesRejectsTheRule(t *testing.T) {
-	const cell = `"EQ res:path lit:str a a d d d a A F F E"`
+	const cell = `"EQ res:path lit:str a a d d d a A F d E"`
 	for _, tc := range []struct {
 		name string
 		tab  func(t *testing.T) *spectables.Table
 	}{
 		{"unsupported", func(t *testing.T) *spectables.Table {
-			return editedTable(t, cell, `"EQ res:path lit:str X a d d d a A F F E"`)
+			return editedTable(t, cell, `"EQ res:path lit:str X a d d d a A F d E"`)
 		}},
 		{"bad_request", func(t *testing.T) *spectables.Table {
 			return editedTableAll(t, `"X": {"outcome": "unsupported"}`,
 				`"X": {"outcome": "unsupported"}, "Y": {"outcome": "bad_request"}`,
-				cell, `"EQ res:path lit:str Y a d d d a A F F E"`)
+				cell, `"EQ res:path lit:str Y a d d d a A F d E"`)
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

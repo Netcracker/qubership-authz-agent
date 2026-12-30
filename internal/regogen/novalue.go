@@ -73,7 +73,8 @@ type nvKey struct {
 // fails (ADR-0098 R16). In the path of the scope or the entitlements call,
 // which takes subject.id, the agent makes no call either, and the source
 // fails (ADR-0098 R18). In requestAttributes it is null, the value the
-// legacy service sends for a placeholder it reads no value for.
+// legacy service sends for a placeholder it reads no value for; a value the
+// agent could not read ([Resolved.refusedBy]) does not reach the table.
 var noValueDefault = map[nvConsumer]nvForm{
 	inFilter: formFail,
 	inURL:    formFail,
@@ -82,8 +83,8 @@ var noValueDefault = map[nvConsumer]nvForm{
 }
 
 // noValueTable lists the cells that differ from noValueDefault: the forms
-// legacy writes for a source without a value (ADR-0099 R13), and the states
-// of a remote PIP that hold a value of an odd shape.
+// legacy writes for a source without a value (ADR-0099 R13), and the state
+// SINGLE_ODD of a remote PIP, which holds a value.
 var noValueTable = func() map[nvKey]nvForm {
 	t := map[nvKey]nvForm{}
 	set := func(c nvConsumer, f nvForm, states []spectables.State, srcs ...nvSource) {
@@ -98,7 +99,7 @@ var noValueTable = func() map[nvKey]nvForm {
 	// No roles, no scopes, no header, and no claim are the empty form of a
 	// list in every dialect.
 	set(inFilter, formEmpty, none, nvSubjectRoles, nvSubjectScopes, nvHeader, nvToken)
-	// Without a MAPPING PIP the source is ABSENT, which the tenant lacks, and
+	// Without a MAPPING PIP, or with an isolated one, the source is ERROR and
 	// fails the filter; a mapping that gives no permission is the empty form.
 	set(inFilter, formEmpty, []spectables.State{spectables.StateNull, spectables.StateEmptyColl,
 		spectables.StatePIPEmpty, spectables.StatePIPNull}, nvPermissions)
@@ -111,12 +112,10 @@ var noValueTable = func() map[nvKey]nvForm {
 	// and fails the filter (ADR-0099 R6).
 	set(inFilter, formKeep, []spectables.State{spectables.StatePIPNull}, nvRemote)
 	set(inFilter, formEmpty, []spectables.State{spectables.StatePIPEmpty}, nvRemote)
-	set(inFilter, formValue, []spectables.State{spectables.StateScalarOdd, spectables.StateSingleOdd}, nvRemote)
-	// An empty collection or selection goes into a call as []; no roles go
-	// in as null.
+	set(inFilter, formValue, []spectables.State{spectables.StateSingleOdd}, nvRemote)
+	// An empty collection or selection goes into a call as [].
 	set(inBody, formEmpty, []spectables.State{spectables.StateEmptyColl, spectables.StateEmptySel},
-		nvSubjectScalar, nvSubjectScopes, nvSubjectOther, nvPermissions, nvToken, nvResource)
-	set(inBody, formEmpty, []spectables.State{spectables.StateEmptySel}, nvSubjectRoles)
+		nvSubjectScalar, nvSubjectRoles, nvSubjectScopes, nvSubjectOther, nvToken, nvResource)
 	return t
 }()
 
@@ -144,8 +143,6 @@ func subjectSource(expr string) nvSource {
 		return nvSubjectRoles
 	case "scopes":
 		return nvSubjectScopes
-	case "permissions":
-		return nvPermissions
 	}
 	return nvSubjectOther
 }

@@ -97,7 +97,7 @@ func TestTheDebugLineOfADecisionGivesTheOutcomeAndTheReasonOfADenial(t *testing.
 		{"a filter with a predicate that reads a failed source", "u1", "/access/v1/check/filter?tenant_id=q&resourceType=doc&operation=read", "",
 			"tenant=q result=DENY " + failed},
 		{"a filter with a condition that reads a failed source", "u1", "/access/v1/check/filter?tenant_id=p&resourceType=doc&operation=read", "",
-			"tenant=p result=DENY"},
+			"tenant=p result=DENY " + failed},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			reported := &levels{}

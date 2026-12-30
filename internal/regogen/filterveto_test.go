@@ -19,6 +19,7 @@ import (
 	"strings"
 	"testing"
 
+	"authz-agent/internal/jsonvalue"
 	"authz-agent/internal/policyir"
 	"authz-agent/internal/regogen/spectables"
 )
@@ -42,7 +43,7 @@ func filterOfRead(t *testing.T, sets string, values map[string]Resolved) FilterA
 	if err != nil {
 		t.Fatalf("GenerateFilter: %v", err)
 	}
-	req := Request{Body: Body{Operation: "read", ResourceType: "doc"}, Values: ofUser(values), Roles: []string{"R"}}
+	req := Request{Body: Body{Operation: "read", ResourceType: "doc"}, Values: ofUser(values), Roles: []jsonvalue.Value{"R"}}
 	return evalFilter(t, m, prepareFilter(t, m), req)
 }
 
@@ -264,7 +265,7 @@ func TestTheFilterOverAPathThatEndsInADotAnswersAsTheCheck(t *testing.T) {
 	for _, tc := range []struct{ condition, check, want string }{
 		{"resource.a. == 'x'", "unknown", FilterDeny},
 		{"resource.a. == resource.b", "unknown", FilterDeny},
-		{"resource.a. MATCH x*", "allow", FilterAllow},
+		{"resource.a. MATCH x*", "unknown", FilterDeny},
 	} {
 		t.Run(tc.condition, func(t *testing.T) {
 			set := inappSet("s1", "true", inappDO, inappPolicy("p1", "true", inappPUD, inappRule("r1", "true", tc.condition, "ALLOW")))

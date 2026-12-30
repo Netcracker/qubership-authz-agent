@@ -157,9 +157,17 @@ type side struct {
 	pattern string
 	ref     *Ref
 	// fixed is the only state the operand can be in at this leaf, when the
-	// generator knows it: subject.permissionScope outside a pass of iterate.
+	// generator knows it: subject.permissionScope outside a pass of iterate, or
+	// a PIP without a usable declaration.
 	fixed spectables.State
-	// row is set on a side over the resource in check/filter ([gen.rowSide]).
+	// domain is the domain of a source whose reference holds no value of it:
+	// one that fails on every request, whose values decide the outcome of the
+	// failure ([failedCells]), and one that check/filter does not call
+	// ([side.uncalled]). It is empty for any other side.
+	domain spectables.Domain
+	// row is set on a side of check/filter whose value differs from row to row:
+	// an operand over the resource ([gen.rowSide]), and the answers of a PIP
+	// that check/filter does not call ([side.readings]).
 	row bool
 }
 
@@ -523,7 +531,7 @@ func (g *gen) side(o policyir.Operand) (*side, error) {
 	case policyir.Subject:
 		if o.Attr == policyir.SubjectPermissionScope {
 			name := "subject.permissionScope." + o.Key
-			fit, _ := placeholderSource(name, false, false, nil)
+			fit, _ := placeholderSource(name, false, nil)
 			if !targetPlaces[g.where.place] {
 				g.failAt(g.conditionSite(), name, fit.why)
 			}
@@ -546,7 +554,13 @@ func (g *gen) side(o policyir.Operand) (*side, error) {
 		return nil, err
 	}
 	if !declared {
-		return nil, errUndeclared
+		// a PIP without a usable declaration fails on every request, as a
+		// GENERAL PIP whose every call fails does
+		dom, ok := g.tab.Domain(spectables.KindPIPGeneral)
+		if !ok {
+			return nil, fmt.Errorf("kind %s has no domain", spectables.KindPIPGeneral)
+		}
+		return &side{kind: spectables.KindPIPGeneral, fixed: spectables.StateError, domain: dom}, nil
 	}
 	r, err := g.ref(o, kind, network)
 	if err != nil {
@@ -558,6 +572,12 @@ func (g *gen) side(o policyir.Operand) (*side, error) {
 		r.pip, _ = g.tree.PIP(p.Name)
 		r.plan = g.plan(r.pip)
 		r.pipPath = r.plan.jp
+		if g.filter && r.plan.readsResource {
+			r.domain = spectables.Domain{States: []spectables.State{spectables.StateAbsent, spectables.StateError, stateUncalled}}
+		}
+	}
+	if s.uncalled() {
+		s.domain, _ = g.tab.Domain(kind)
 	}
 	if e, ok := o.(policyir.Entitled); ok && r.ent == nil {
 		r.ent = &policyir.Entitled{ResourceType: e.ResourceType, As: e.As}

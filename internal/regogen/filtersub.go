@@ -31,7 +31,6 @@ import (
 	"authz-agent/internal/legacyvalue"
 	"authz-agent/internal/policyir"
 	"authz-agent/internal/regobuiltins"
-	"authz-agent/internal/regogen/spectables"
 )
 
 // A placeholder ${…} of a predicate is replaced by the value of its source,
@@ -49,7 +48,7 @@ import (
 //
 // The knobs of the agent profile this follows, the template idiom aside:
 // idiom_render_number_text=java, idiom_render_quote=none,
-// list_order=sorted, dedupe_lists=true,
+// list_order=sorted, dedupe_lists=true, list_null_placeholder=SKIP,
 // mongo_uuid_for_mapping=true, mongo_uuid_for_untyped=true,
 // mongo_uuid_for_regular=false, object_placeholder=EMPTY,
 // scalar_body_placeholder=KEEP, null_body_keeps_placeholder=true,
@@ -94,11 +93,21 @@ type sourceValue struct {
 	list *itemList // valList, valUUID
 }
 
-// itemList is the items of a list, without repeats.
+// itemList is the items of a list, without repeats and without null: a null
+// element equals nothing, so no text stands for it (list_null_placeholder=SKIP).
 type itemList struct {
 	vals []jsonvalue.Value
 	// unsorted marks a list that [itemList.items] has yet to order by text.
 	unsorted bool
+}
+
+// newItemList is the list of vals without its nulls. It does not modify vals.
+func newItemList(vals []jsonvalue.Value, unsorted bool) *itemList {
+	isNull := func(v jsonvalue.Value) bool { return v == nil }
+	if slices.ContainsFunc(vals, isNull) {
+		vals = slices.DeleteFunc(slices.Clone(vals), isNull)
+	}
+	return &itemList{vals: vals, unsorted: unsorted}
 }
 
 // items returns the items in the order they are written in, or errFilterTooLong
@@ -130,7 +139,7 @@ type substituter struct {
 	// filter. permissions caches subject.permissions, which the mapping
 	// tables give: one lookup per filter, whatever the number of
 	// placeholders that read it.
-	general     map[string]sourceValue
+	general     map[string]generalValue
 	permissions *Resolved
 	// values caches the value of each placeholder that reads no permission
 	// scope key, which every pass gives alike, and scoped that of each other
@@ -151,6 +160,13 @@ type substituter struct {
 	// passes holds, for each template that reads the pass and the values its
 	// scope keys have there, the first pass that gives them.
 	passes map[passValues]int
+}
+
+// generalValue is the value of a GENERAL or FILTERED PIP, or the error that
+// fails a placeholder of it.
+type generalValue struct {
+	sourceValue
+	err error
 }
 
 // scopedSource is the placeholder name, which reads a permission scope key, in
@@ -313,7 +329,8 @@ func (s *substituter) text(name string, d policyir.Dialect, pass, left int) (str
 }
 
 // source returns the value of the placeholder expr. A source that fails the
-// filter is a [failedSource].
+// filter is a [failedSource], or an [uncalledSource] where check/filter does not
+// call the PIP that expr reads.
 func (s *substituter) source(expr string, pass int) (sourceValue, error) {
 	if v, ok := s.values[expr]; ok {
 		return v, nil
@@ -323,7 +340,9 @@ func (s *substituter) source(expr string, pass int) (sourceValue, error) {
 		return v.sourceValue, nil
 	}
 	v, err := s.resolve(expr, pass)
+	_, uncalled := errors.AsType[uncalledSource](err)
 	switch {
+	case uncalled:
 	case errors.Is(err, errDenyAll):
 		err = failedSource(expr)
 	case err != nil:
@@ -345,7 +364,7 @@ func (s *substituter) source(expr string, pass int) (sourceValue, error) {
 // decide about the source of expr is [placeholderSource]'s; a source they
 // leave to the request is read from it.
 func (s *substituter) resolve(expr string, pass int) (sourceValue, error) {
-	fit, kind := placeholderSource(expr, pass >= 0, len(s.m.mappings) > 0, s.m.pips)
+	fit, kind := placeholderSource(expr, pass >= 0, s.m.pips)
 	if fit.state != "" {
 		return filterValue(fit.src, Resolved{State: fit.state}, kind, expr)
 	}
@@ -362,12 +381,21 @@ func (s *substituter) resolve(expr string, pass int) (sourceValue, error) {
 		return filterValue(nvScopeKey, s.req.Scope.key(pass, strings.TrimPrefix(expr, "subject.permissionScope.")),
 			kind, expr)
 	case nvHeader, nvToken:
-		return filterValue(fit.src, s.m.locals.read(fit.decl, s.req), kind, expr)
+		return carriedFilterValue(fit.src, s.m.locals.read(fit.decl, s.req), kind, expr)
 	case nvRemote:
 		return s.generalValue(fit.decl, expr)
 	}
 	// an attribute of the subject itself
-	return filterValue(fit.src, s.req.Values[specKey("subj", strings.TrimPrefix(expr, "subject."))], kind, expr)
+	return carriedFilterValue(fit.src, s.req.Values[specKey("subj", strings.TrimPrefix(expr, "subject."))], kind, expr)
+}
+
+// carriedFilterValue is [filterValue] of a value v that the request carries. A
+// value over a limit of recordLimits fails the filter (ADR-0099 R6).
+func carriedFilterValue(src nvSource, v Resolved, kind valueKind, expr string) (sourceValue, error) {
+	if overLimits(v.Value, recordLimits) != withinLimits {
+		return sourceValue{}, errDenyAll
+	}
+	return filterValue(src, v, kind, expr)
 }
 
 // filterValue is the value of the placeholder expr, whose source src the
@@ -393,7 +421,7 @@ func filterValue(src nvSource, v Resolved, kind valueKind, expr string) (sourceV
 			l = d
 		}
 	}
-	return sourceValue{kind: kind, list: &itemList{vals: l}}, nil
+	return sourceValue{kind: kind, list: newItemList(l, false)}, nil
 }
 
 // filterForm is the value of the placeholder expr in the form f that
@@ -410,19 +438,12 @@ func filterForm(f nvForm, expr string) (sourceValue, error) {
 
 // generalValue calls the GENERAL or FILTERED PIP decl, once per filter.
 func (s *substituter) generalValue(decl *policyir.PIP, expr string) (sourceValue, error) {
-	if v, ok := s.general[decl.Name]; ok {
-		if v.kind < 0 {
-			return sourceValue{}, errDenyAll
-		}
-		return v, nil
+	g, ok := s.general[decl.Name]
+	if !ok {
+		g.sourceValue, g.err = s.callGeneral(decl, expr)
+		s.general[decl.Name] = g
 	}
-	v, err := s.callGeneral(decl, expr)
-	if err != nil {
-		s.general[decl.Name] = sourceValue{kind: -1}
-		return sourceValue{}, err
-	}
-	s.general[decl.Name] = v
-	return v, nil
+	return g.sourceValue, g.err
 }
 
 // callGeneral calls the GENERAL or FILTERED PIP decl and renders its value. A
@@ -430,8 +451,9 @@ func (s *substituter) generalValue(decl *policyir.PIP, expr string) (sourceValue
 // that [noValue] gives the state of the record for a filter. A call the agent
 // does not make that fails the filter is noted as a failed call, as the check
 // path notes one ([noteFailedCall]): an anonymous request, a refused url, a
-// value of requestAttributes that a limit refuses, and a subject the agent does
-// not send to a PIP, such as a service account.
+// value of requestAttributes that the agent could not read, and a subject the agent does
+// not send to a PIP, such as a service account. The error of a PIP in
+// [stateUncalled] is an [uncalledSource], and nothing is noted.
 func (s *substituter) callGeneral(decl *policyir.PIP, expr string) (sourceValue, error) {
 	kind := valUUID
 	if decl.ReturnType == "JSON" || decl.ReturnType == "REGULAR" {
@@ -443,6 +465,8 @@ func (s *substituter) callGeneral(decl *policyir.PIP, expr string) (sourceValue,
 	q := pipCall(&Ref{pip: decl, plan: plan}, &req)
 	if st, ok, err := callState(q); err != nil {
 		return sourceValue{}, errDenyAll
+	} else if st == stateUncalled {
+		return sourceValue{}, uncalledSource(expr)
 	} else if ok {
 		v, err := filterForm(noValue(nvRemote, st, inFilter), expr)
 		if err != nil {
@@ -457,29 +481,42 @@ func (s *substituter) callGeneral(decl *policyir.PIP, expr string) (sourceValue,
 	if plan.replyErr != nil {
 		return sourceValue{}, errDenyAll
 	}
-	r, err := readPIPResponse(rego.BuiltinContext{Context: s.ctx}, resp, plan.reply, 0)
+	selected, err := selectPIPValue(rego.BuiltinContext{Context: s.ctx}, resp, plan.reply)
 	if err != nil {
 		return sourceValue{}, errDenyAll
 	}
-	if f := noValue(nvRemote, r.State, inFilter); f != formValue {
-		return filterForm(f, expr)
+	if selected.refusedBy.kind == refusedWork {
+		refusal{regobuiltins.RefusedTooBigValue, refusedSelection}.note(s.ctx, decl.Name)
+		noteFailedCall(s.ctx, q)
 	}
-	if r.State == spectables.StateScalarOdd {
+	if selected.Value == nil {
+		return filterForm(noValue(nvRemote, selected.State, inFilter), expr)
+	}
+	switch selected.Value.(type) {
+	case bool, jsonvalue.Number:
 		if decl.JSONPath == "" && decl.ReturnType != "JSON" {
 			// a number or a boolean as the whole body of a declaration
 			// without jsonPath and of a type other than JSON: the
 			// placeholder stays (scalar_body_placeholder=KEEP)
 			return sourceValue{kind: valKeep, text: expr}, nil
 		}
-		return sourceValue{kind: kind, list: &itemList{vals: []jsonvalue.Value{r.Value}}}, nil
+	}
+	r := readPIPValue(selected.Value, 0)
+	if f := noValue(nvRemote, r.State, inFilter); f != formValue {
+		return filterForm(f, expr)
 	}
 	switch x := r.Value.(type) {
 	case *jsonvalue.Object:
 		return sourceValue{kind: valEmpty}, nil
 	case []jsonvalue.Value:
-		return sourceValue{kind: kind, list: &itemList{vals: x, unsorted: true}}, nil
+		if !r.PIPList {
+			// readPIPValue dropped the repeats among the values of the answer,
+			// not those inside a list that is one value
+			x = dedupe(x)
+		}
+		return sourceValue{kind: kind, list: newItemList(x, true)}, nil
 	}
-	return sourceValue{kind: kind, list: &itemList{vals: []jsonvalue.Value{r.Value}}}, nil
+	return sourceValue{kind: kind, list: newItemList([]jsonvalue.Value{r.Value}, false)}, nil
 }
 
 // param is the value of a customPredicate parameter that reads the placeholder

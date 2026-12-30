@@ -180,9 +180,9 @@ var errTooManyItems = &RequestError{Message: "The request asks for more than " +
 
 // maxOperationIDBytes is the most bytes of ids one bulk/operations request
 // may have, with the id of an item counted in UTF-8 once for each of its
-// operations. The answer repeats the id for every operation it allows, so the
-// length of the answer grows with this sum and not with the length of the
-// body.
+// operations, null ones included. The answer repeats the id for every
+// operation it allows, so the length of the answer grows with this sum and not
+// with the length of the body.
 //
 // The Limits section of components/authz-agent/README.md lists this limit.
 const maxOperationIDBytes = 1 << 20
@@ -345,6 +345,8 @@ func CheckResourceBulkOperations(body []byte) ([]regogen.Entry, []Entry, *Reques
 	// seen counts the operations read so far, null ones included, against
 	// maxItems
 	seen := 0
+	// idBytes is the sum that maxOperationIDBytes limits
+	idBytes := 0
 	rawIDs := make([]json.RawMessage, 0, len(items))
 	for _, raw := range items {
 		var it operationsItem
@@ -359,15 +361,17 @@ func CheckResourceBulkOperations(body []byte) ([]regogen.Entry, []Entry, *Reques
 			return nil, nil, err
 		}
 		seen += len(ops)
+		id := text(it.ID)
+		idBytes += len(id) * len(ops)
 		var null bool
-		entries, asked, null, err = appendEntry(entries, asked, nil, it.Type, ops, it.Resource, text(it.ID))
+		entries, asked, null, err = appendEntry(entries, asked, nil, it.Type, ops, it.Resource, id)
 		if err != nil {
 			return nil, nil, err
 		}
 		nullOperation = nullOperation || null
 		rawIDs = append(rawIDs, it.ID)
 	}
-	return finishOperations(entries, asked, rawIDs, nullOperation)
+	return finishOperations(entries, asked, rawIDs, idBytes, nullOperation)
 }
 
 // CheckResourceBulkOperationsV2 parses the body of the v2 bulk/operations
@@ -405,6 +409,8 @@ func CheckResourceBulkOperationsV2(body []byte) ([]regogen.Entry, []Entry, *Requ
 	// seen counts the operations read so far, null ones included, against
 	// maxItems
 	seen := 0
+	// idBytes is the sum that maxOperationIDBytes limits
+	idBytes := 0
 	rawIDs := make([]json.RawMessage, 0, len(items))
 	for _, raw := range items {
 		var e v2Entry
@@ -416,31 +422,29 @@ func CheckResourceBulkOperationsV2(body []byte) ([]regogen.Entry, []Entry, *Requ
 			return nil, nil, err
 		}
 		seen += len(ops)
+		id := text(e.ID)
+		idBytes += len(id) * len(ops)
 		var null bool
-		entries, asked, null, err = appendEntry(entries, asked, key, nil, ops, e.Resource, text(e.ID))
+		entries, asked, null, err = appendEntry(entries, asked, key, nil, ops, e.Resource, id)
 		if err != nil {
 			return nil, nil, err
 		}
 		nullOperation = nullOperation || null
 		rawIDs = append(rawIDs, e.ID)
 	}
-	return finishOperations(entries, asked, rawIDs, nullOperation)
+	return finishOperations(entries, asked, rawIDs, idBytes, nullOperation)
 }
 
 // finishOperations applies to a whole bulk/operations request the refusals
 // that both versions of the route make after they read every item: a repeated
-// id, [errTooManyIDBytes], and an operation that is null, in this order. The
-// sum of the id bytes leaves out the null operations, so a request that passes
-// [maxOperationIDBytes] only with them counted is refused for the null instead.
-func finishOperations(entries []regogen.Entry, asked []Entry, rawIDs []json.RawMessage, nullOperation bool) ([]regogen.Entry, []Entry, *RequestError) {
+// id, an idBytes over [maxOperationIDBytes], and an operation that is null, in
+// this order.
+func finishOperations(entries []regogen.Entry, asked []Entry, rawIDs []json.RawMessage, idBytes int, nullOperation bool) ([]regogen.Entry, []Entry, *RequestError) {
 	if err := uniqueIDs(rawIDs); err != nil {
 		return nil, nil, err
 	}
-	size := 0
-	for _, e := range asked {
-		if size += len(e.ID); size > maxOperationIDBytes {
-			return nil, nil, errTooManyIDBytes
-		}
+	if idBytes > maxOperationIDBytes {
+		return nil, nil, errTooManyIDBytes
 	}
 	if nullOperation {
 		return nil, nil, errBadRequest
@@ -449,10 +453,9 @@ func finishOperations(entries []regogen.Entry, asked []Entry, rawIDs []json.RawM
 }
 
 // CheckFilter builds the question of the check/filter routes from the query
-// parameters. Neither parameter is required: both values are kept as sent,
-// spaces included, and a parameter the request left out is empty, so the
-// policies decide a request without resourceType for the empty type, as the
-// specification's model of legacy does.
+// parameters. Both values are kept as sent, spaces included. An empty
+// resourceType is a type like any other, which the policies decide, and an
+// operation the request left out is empty.
 func CheckFilter(resourceType, operation string) FilterQuery {
 	return FilterQuery{ResourceType: resourceType, Operation: operation}
 }

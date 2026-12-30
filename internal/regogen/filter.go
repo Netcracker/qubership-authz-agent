@@ -46,6 +46,9 @@ type status struct {
 	// resource is set when a leaf reads the resource, so that the status may
 	// be unknown because of the row alone.
 	resource bool
+	// source is set when the status may be unknown because of a value other
+	// than one of the resource.
+	source bool
 	// leaves are the statuses of the leaves, by disjunct, from which the
 	// filter reads the value on each row: of a condition that a failed source
 	// may leave unknown, or that reads the resource beside a leaf that may be
@@ -77,8 +80,9 @@ type fnode struct {
 	simp []fsimp
 
 	// setID names the set of an iterate, which prefixes the keys of the
-	// custom predicates of its passes.
-	setID string
+	// custom predicates of its passes. setID and policyID of a rule name the
+	// innermost set and the policy that hold it.
+	setID, policyID string
 	// passFree is set where no pass of an iterate above the node changes what
 	// it gives: no status of the node or below it is answered per pass, and
 	// no rule at or below it has a predicate, whose custom key names its pass.
@@ -174,7 +178,8 @@ func (fg *filterGen) status(key string, prefix dnf, c *cond) status {
 		return status{konst: *c.isTrue && !prefix.isFalse()}
 	}
 	g := fg.g
-	s := status{key: key, three: c.undefined, resource: anyLeaf(c, func(l leafRails) bool { return l.row })}
+	s := status{key: key, three: c.undefined, resource: anyLeaf(c, func(l leafRails) bool { return l.row }),
+		source: anyLeaf(c, func(l leafRails) bool { return !l.row && l.undefined() || l.undecided || !l.failed.isFalse() })}
 	fg.record(key, g.product(prefix, c.T()))
 	if s.three {
 		fg.nf[key] = g.product(prefix, c.notF())
@@ -261,7 +266,7 @@ func (fg *filterGen) set(n *node, s *policyir.PolicySet, prefix dnf) *fnode {
 	inner := g.product(prefix, n.tgt.notF())
 	for i, k := range n.kids {
 		if i < len(s.Policies) {
-			f.kids = append(f.kids, fg.policy(k, s.Policies[i], inner))
+			f.kids = append(f.kids, fg.policy(k, s.Policies[i], s.ID, inner))
 		} else {
 			f.kids = append(f.kids, fg.set(k, s.Sets[i-len(s.Policies)], inner))
 		}
@@ -277,8 +282,8 @@ func (f *fnode) inheritVetoes() {
 	}
 }
 
-// policy returns the node of policy n, translated from p.
-func (fg *filterGen) policy(n *node, p *policyir.Policy, prefix dnf) *fnode {
+// policy returns the node of policy n, translated from p, in the set setID.
+func (fg *filterGen) policy(n *node, p *policyir.Policy, setID string, prefix dnf) *fnode {
 	if n.kind == kindUnknown {
 		return &fnode{kind: kindUnknown, tgt: fg.status(n.id+".t", fg.g.targetRegion(n, prefix), n.tgt), own: n.own}
 	}
@@ -289,6 +294,7 @@ func (fg *filterGen) policy(n *node, p *policyir.Policy, prefix dnf) *fnode {
 		// the filter reads a rule's condition only where its target is not
 		// false
 		rule := &fnode{kind: kindRule, effect: k.effect, tmpl: fg.templates.of(r.Predicates), ruleID: r.ID,
+			setID: setID, policyID: p.ID,
 			tgt:  fg.status(k.id+".t", inner, k.tgt),
 			cond: fg.condStatus(k.id+".c", fg.g.product(inner, k.tgt.notF()), k.cond)}
 		rule.vetoes = k.cond.fails
@@ -505,10 +511,13 @@ func (m *Module) Filter(ctx context.Context, st *Statuses, req *Request) (Filter
 		return FilterAnswer{}, errors.New("the module answers check/resource, not check/filter")
 	}
 	e := &filterEval{m: m, req: req, st: st, approx: m.filter.approx,
-		sub: &substituter{m: m, ctx: ctx, req: req, general: map[string]sourceValue{}}}
+		sub: &substituter{m: m, ctx: ctx, req: req, general: map[string]generalValue{}}}
 	a, err := e.top(m.filter)
 	if failed, ok := errors.AsType[failedSource](err); ok {
 		return FilterAnswer{Result: FilterDeny, Reason: failed.Error()}, nil
+	}
+	if uncalled, ok := errors.AsType[uncalledSource](err); ok {
+		return FilterAnswer{Result: FilterDeny, Reason: uncalled.Error()}, nil
 	}
 	if errors.Is(err, errDenyAll) {
 		return FilterAnswer{Result: FilterDeny}, nil
@@ -519,7 +528,16 @@ func (m *Module) Filter(ctx context.Context, st *Statuses, req *Request) (Filter
 	if err != nil {
 		return FilterAnswer{}, err
 	}
-	return filterAnswer(a), nil
+	if a.kind == rowsSome {
+		if unwritten := a.unwritten(e.declared); len(unwritten) > 0 {
+			return FilterAnswer{Result: FilterDeny, Reason: e.unwrittenReason(unwritten)}, nil
+		}
+	}
+	out := filterAnswer(a)
+	if out.Result == FilterDeny && out.Reason == "" {
+		out.Unknown = e.unknown
+	}
+	return out, nil
 }
 
 // leafStatus is the status of one leaf of a condition: keys of the module that

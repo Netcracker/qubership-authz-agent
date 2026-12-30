@@ -32,8 +32,8 @@ The chart assembles the agent Pod as this one container.
 | Variable | Default | Required | Meaning |
 | --- | --- | --- | --- |
 | `LOG_LEVEL` | `info` | No | Level of the platform logger: `debug`, `info`, `warn`, `error`, or `fatal`. A non-empty `LOGGING_LEVEL_ROOT` takes precedence over it. The agent checks no other variable that the logger reads |
-| `AUTHZ_PUBLIC_ADDR` | `0.0.0.0:8080` | No | Listen address of the public surface |
-| `AUTHZ_HTTP_ADDR` | `0.0.0.0:8181` | No | Listen address of the internal surface: the probes, the metrics, and `/api-version` |
+| `AUTHZ_PUBLIC_ADDR` | `0.0.0.0:8080` | No | Listen address of the public surface. The chart sets it to this address and refuses a values key of this name |
+| `AUTHZ_HTTP_ADDR` | `0.0.0.0:8181` | No | Listen address of the internal surface: the probes, the metrics, and `/api-version`. The chart sets it to this address and refuses a values key of this name |
 | `POD_NAMESPACE` | empty | While a provider file holds the provider `kubernetes` | Kubernetes namespace that the agent runs in, whose service account tokens it accepts from that provider ([The tokens the agent accepts](#the-tokens-the-agent-accepts)). Empty fits a run outside Kubernetes, without that provider; with it, an empty value stops the start |
 | `AUTHZ_TENANT_MANAGER_URL` | empty | No | Base URL of tenant-manager, which translates `AUTHZ_DEFAULT_TENANT` to the ID of that tenant. The lookup carries the token that `M2M_AUTH_MODE` chooses, and `/ready` answers 503 until it succeeds. Empty disables the lookup, and the agent then uses the display name as the ID. The chart sets it from its `AUTHZ_TENANT_MANAGER_URL` value, `http://tenant-manager:8080` by default |
 | `AUTHZ_PAP_CLIENT_SOURCE_URL` | empty | No | Base URL of the policy source; empty disables the pull |
@@ -42,7 +42,7 @@ The chart assembles the agent Pod as this one container.
 | `AUTHZ_PIP_TIMEOUT` | `2` | No | Seconds a policy waits for one call of a PIP, at least `1`; a call that takes longer is a failed PIP, as is a response whose status is other than 200 ([Status codes and redirects of a PIP](#status-codes-and-redirects-of-a-pip)), whose body exceeds the limit of a PIP response or would take the answers of the decision request past their memory limit ([Limits](#limits)), or whose body is not empty and is not one JSON value, such as an HTML page or truncated JSON. A request may wait for several calls in turn: [How long a request waits for a PIP](#how-long-a-request-waits-for-a-pip) |
 | `AUTHZ_ENTITLEMENTS_URL` | empty | No | Base URL of the entitlements service, which a condition on `subject.entitledResources` calls with a GET of `/api/v3/user-entitlements/user/<subject id>` and the tenant of the decision in the `Tenant` header, once per decision request, within `AUTHZ_PIP_TIMEOUT` and without retries. The agent calls the service for a user alone: for a service and for an anonymous subject a rule with such a condition does not apply, whether or not the URL is set. Empty makes the condition's operand fail for a user, and the item is denied; the `debug` line of the decision gives the reason `PIP resolution failed: subject.entitledResources` |
 | `M2M_AUTH_MODE` | `legacy` | No | `legacy`, `hybrid`, or `k8s`. Chooses the token that the agent sends ([ADR-0096](../../docs/decisions/20261105-authz-agent-adr-0096-token-the-agent-sends.md) R2); in `hybrid` the agent logs its choice at the start (R21) |
-| `AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL` | empty | In `legacy`, and in `hybrid` while no file is present at `/var/run/secrets/tokens/netcracker/token` at the start | Token endpoint of the agent's client credentials token (ADR-0096 R20), a URL. Empty is the same as unset: while the Required condition holds, the start stops with a message that names `IDENTITY_PROVIDER_URL`, from which the chart builds it (R19), and says that a run without the chart sets it whole; otherwise the agent does not use it |
+| `AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL` | empty | In `legacy`, and in `hybrid` while no file is present at `/var/run/secrets/tokens/netcracker/token` at the start | Token endpoint of the agent's client credentials token (ADR-0096 R20), a URL. Empty is the same as unset: while the Required condition holds, the start stops with a message that names `IDENTITY_PROVIDER_URL`, from which the chart builds it (R19), and says that a run without the chart sets it whole; otherwise the agent does not use it. The agent follows no redirect from this endpoint: a 3xx response fails the token request, retries with backoff, and logs `m2m token: fetch failed: POST <url>: HTTP <code> to "<target>": redirects are not followed, so set AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL to the address that answers; retrying in <delay>` (or `without a Location` when no `Location` header is sent). Set `AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL` to the URL that returns the token without a redirect |
 | `AUTHZ_CLIENT_CREDENTIALS_CLIENT_ID_FILE` | `/etc/secret/username` | No | The file that holds the client id; empty takes the default. While the agent sends its client credentials token, a file that it cannot use stops the start (ADR-0096 R20) |
 | `AUTHZ_CLIENT_CREDENTIALS_CLIENT_SECRET_FILE` | `/etc/secret/password` | No | The file that holds the client secret; empty takes the default. While the agent sends its client credentials token, a file that it cannot use stops the start (ADR-0096 R20) |
 | `AUTHZ_CLIENT_CREDENTIALS_RENEW_BEFORE_SECONDS` | `60` | No | Seconds before its expiry at which the client credentials token is renewed, at least `0`; the renewal comes no earlier than half the token's lifetime and no later than a tenth of it before the expiry. With a smaller value, `0` included, a token that lives 300 seconds is renewed 30 seconds before its expiry. A renewal that takes longer than the time left leaves the agent without a token until it completes |
@@ -116,11 +116,16 @@ tenant, the number of decisions, how many of them deny, and the reasons of the d
 decision path=authorize tenant=default decisions=3 denied=1 reason="PIP resolution failed: subject.g; PIP \"subject.g\" answered 204; only 200 is read"
 ```
 
-For check/filter it carries `result` in place of the numbers, and `reason` where `Incoming-Token` was refused, the tenant has no published policies, a predicate reads a source that failed, or the filter is
-[over its size limit](#the-size-of-a-filter). Any other `DENY` carries `result` alone, including one where a condition
-reads a source that failed; `authz_agent_pip_calls_total` counts such a failed call. The tenant is the one the request is
-decided in ([The tenant of a request](#the-tenant-of-a-request)). The line holds no other claim, no header, and no value
-of the resource.
+For check/filter it carries `result` in place of the numbers, and `reason` where `Incoming-Token` was refused, the
+tenant has no published policies, a target, a condition, or a predicate depends on a value the agent does not know, the
+filter [cannot be written in a dialect](#a-deny-rule-that-empties-a-list) that a rule declares, or the filter is
+[over its size limit](#the-size-of-a-filter). For a target or a condition, the reason is that of a check, such as
+`PIP resolution failed: subject.g`. It also names a PIP that check/filter does not call because the call would
+[send the resource](#a-pip-that-depends-on-the-resource). The reason can name a failed source that the filter read but
+that did not change the answer, such as one in the target of a policy whose rules allow nothing. Any other `DENY`
+carries `result` alone. The tenant is the one the request is decided in
+([The tenant of a request](#the-tenant-of-a-request)). The line holds no other claim, no header, and no value of the
+resource.
 
 A request whose token in `Authorization` is refused writes a line with the header and the reason code instead, and a
 refused `Incoming-Token` writes one before the line of the denial. Once the signature of the token verified, the reason
@@ -214,6 +219,7 @@ packets, a request waits up to about
   ([Limits](#limits)).
 - `per-item calls` is the largest number of PIP calls one item makes whose request differs from item to item, such as
   a FILTERED PIP or `requestAttributes` that carry resource values. An item makes these calls one after another.
+  `check/filter` makes no call that would [carry an attribute of the resource](#a-pip-that-depends-on-the-resource).
 - `shared calls` counts the calls made once per request: the entitlements service, the permission scope, and each PIP
   whose request is the same for every item. A failed call is not repeated within the request.
 
@@ -250,16 +256,47 @@ URL must also pass the check the agent makes before every call. It refuses a spa
 hex digits do not follow. It refuses `[` and `]` in the path, and before the path anywhere but around an IP address that
 is the whole host. The reason under `failures` says what it refused, as in
 `the url holds "\u00a0", which a url may not hold`.
-`requestAttributes` are not limited this way: their values go into the JSON body of the request. Where a limit refuses
-a value that they read, the agent makes no call and the PIP fails, instead of sending `null`. This covers a jsonPath
-selection over the claims or the resource that stops at the [work limit](#limits), and a `defaultValue` of a HEADER or
-TOKEN PIP over a [value limit](#the-limits-on-the-size-of-a-value) on a request that needs the default, also through a
-mapping key that `${subject.permissions}` reads. A value the agent does not have still goes in as `null`. The agent
-warns of such a refusal once for each PIP and kind of limit, the work limit or the `defaultValue`, for as long as the
-process runs. Neither the interval of the other PIP warnings nor the record of a later `ok` call applies to it.
+`requestAttributes` are not limited this way: their values go into the JSON body of the request. Where they read a value
+that the agent cannot read, the agent makes no call and the PIP fails, instead of sending `null`:
+
+- a jsonPath selection over the claims or the resource that stops at the [work limit](#limits);
+- a `defaultValue` of a HEADER or TOKEN PIP over a [value limit](#the-limits-on-the-size-of-a-value), on a request that
+  needs the default;
+- a PIP with two declarations that differ, which `/health` lists as `isolated: declared 2 times`. One named like a
+  built-in attribute of the subject, such as `subject.id`, does not count, since `requestAttributes` read the attribute;
+- a `${subject.…}` placeholder that is a whole value, such as `{"a": "${subject.inner}"}`, and names anything but
+  `subject.id`, `subject.name`, `subject.type`, `subject.roles`, `subject.scopes`, `subject.serviceAccount`,
+  `subject.isM2M`, or a HEADER or TOKEN PIP that the tenant declares. That covers `${subject.permissions}`,
+  `${subject.entitledResources}`, a GENERAL or FILTERED PIP, and a PIP the tenant does not declare. `/health` lists the
+  PIP that has the `requestAttributes`, with a reason such as
+  `${subject.inner} in requestAttributes: it names a GENERAL PIP, and a call carries only the value of a HEADER or TOKEN
+  PIP`. A placeholder inside a longer text or a list goes in as written.
+
+A value the request does not have, such as a claim the token lacks, goes in as `null`. A PIP with the `httpMethod`
+`GET` sends no `requestAttributes`, so none of these keeps it from being called. The agent warns of a call it does not
+make once for each PIP and kind of refusal, for as long as the process runs. Neither the interval of the other PIP
+warnings nor the record of a later `ok` call applies to it.
 
 The agent appends the path of its call to the `url` of a PERMISSION_SCOPE PIP, so that URL may hold no `?` and no `#`.
 A URL it refuses fails the permission scope of every request.
+
+### A PIP that depends on the resource
+
+`check/filter` has no resource, so it does not call a GENERAL or FILTERED PIP whose `requestAttributes` read an attribute
+of the resource, such as `{"id": "${resource.id}"}` or `{"id": "${resource}"}`. The value of the PIP is unknown there,
+which is not a failure: the agent writes no warning, and `authz_agent_pip_calls_total` counts no call.
+
+- An `ALLOW` rule whose target or condition depends on the PIP adds no rows, also with a predicate.
+- A `DENY` rule whose condition depends on the PIP denies every row, also with a predicate.
+- A predicate that holds the PIP as a placeholder, such as `x==${subject.p}`, makes the whole answer `DENY` where its
+  rule applies. The `debug` line of the decision then carries the reason `${subject.p} reads a PIP that depends on the
+  resource, which check/filter does not have`.
+
+To filter by such a value, write the comparison with the resource into the condition and the predicate of the rule, or
+declare a PIP that sends only attributes of the subject. `check/filter` calls a PIP whose call carries no attribute of
+the resource: `${resourceType}` is not one, a placeholder inside a longer text or a list, such as `["${resource.id}"]`,
+goes in as written, and a PIP with the `httpMethod` `GET` sends no `requestAttributes`. The other checks have the
+resource and call every one of these PIPs.
 
 ### Status codes and redirects of a PIP
 
@@ -325,20 +362,21 @@ m2m token: fetch failed: HTTP 307, and a token request follows no redirect; set 
 `authz_agent_pip_calls_total` on `/prometheus` counts the calls of a PIP, the entitlements service, and the permission
 scope by `tenant`, `pip`, and `outcome`. Equal calls of one decision request count once, and a call whose decision
 request ended first, cancelled or past its deadline, is not counted. The outcomes are `ok` (status 200 with an empty
-body or one JSON value), `status` (any other status), `body` (status 200 with a body that is not JSON, or a permission
-scope of a shape the agent cannot read), `timeout`, `transport`, `too_big` (a body over the limit of a PIP response, one
-whose estimated memory would exceed the budget of the decision request, or a permission scope with too many
-policies, see [Limits](#limits)), `redirect` (a redirect not followed), `no_token`,
-`url` (no call made, see [The url of a PIP](#the-url-of-a-pip)), or `request_attributes` (no call made, because a limit
-refuses a value that `requestAttributes` read). Every outcome but `ok` fails the source, and the
-warning for a permission scope names what is at fault.
+body or one JSON value), `status` (any other status), `body` (status 200 with a body that is not one JSON value in valid
+UTF-8, or a permission scope of a shape the agent cannot read), `timeout`, `transport`, `too_big` (a body over the limit
+of a PIP response, one whose estimated memory would exceed the budget of the decision request, or a permission scope
+with too many policies, see [Limits](#limits)), `redirect` (a redirect not followed), `no_token`,
+`url` (no call made, see [The url of a PIP](#the-url-of-a-pip)), or `request_attributes` (no call made, because
+`requestAttributes` read a value the agent cannot read, see [The url of a PIP](#the-url-of-a-pip)). Every outcome but
+`ok` fails the source, and the warning for a permission scope names what is at fault.
 
 `authz_agent_pip_answers_refused_total` counts by `tenant`, `pip`, and `reason` the values of a source that the agent
 read and then refused, though the call that brought it counts `ok`. The reasons are `too_big_record` (a record that
 would take what the decision request keeps past its limit, see [Limits](#limits)), `index` (a list too big to look up,
 see [The limit on looking up spellings of one number](#the-limit-on-looking-up-spellings-of-one-number)), and
 `too_big_value` (too many elements or too many bytes in strings, member keys and numbers, individually or in total, see
-[The limits on the size of a value](#the-limits-on-the-size-of-a-value)). A refusal fails the source for the decision
+[The limits on the size of a value](#the-limits-on-the-size-of-a-value), or an answer in which the `jsonPath` of the PIP
+stopped at its work limit, see [Limits](#limits)). A refusal fails the source for the decision
 request, except that `index` fails a source other than the permission scope only for the decisions that need the lookup
 in this list, which a list on the left of `IS SUBSET` or `IS NOT SUBSET` can need
 ([the table](#the-limit-on-looking-up-spellings-of-one-number) says when); the other items of a bulk request read the
@@ -403,16 +441,30 @@ tenant does not declare, a PIP whose url gets no value, an isolated set or polic
 evaluates. The rest of the tenant is served, and the part decides a check request as its kind does:
 
 - A missing or unusable PIP gives a failed value, as a PIP whose call failed does. A rule whose condition depends
-  on that failure denies the resource. If only the `defaultValue` of a HEADER or TOKEN PIP exceeds a
-  [value limit](#the-limits-on-the-size-of-a-value), the failure applies only when the request needs the default.
+  on that failure denies the resource. A comparison with a second operand that decides it alone, such as an attribute
+  the resource does not have, does not depend on the failure. If only the `defaultValue` of a HEADER or TOKEN PIP
+  exceeds a [value limit](#the-limits-on-the-size-of-a-value), the failure applies only when the request needs the
+  default.
+- `subject.permissions` is such a failed value where the tenant declares no MAPPING PIP, and where two declarations of
+  one PIP name differ and one of them is a MAPPING PIP, even beside another MAPPING PIP that is usable. The entry under
+  `failures` reads `the tenant declares no MAPPING PIP to give the permissions` or `isolated: declared 2 times`. The
+  permission scope of an iterate fails the same way where two declarations of one PIP name differ and one of them is a
+  PERMISSION_SCOPE PIP, even beside another PERMISSION_SCOPE PIP that is usable. A PIP fails too, without a call, where
+  its `requestAttributes` read a value that the agent cannot read ([The url of a PIP](#the-url-of-a-pip)).
 - A set or a policy under `failures` has an unknown decision wherever its target lets it apply: a resource whose answer
   depends on it is denied, and one that the other parts decide whatever it gives is decided by them.
+
+`subject allowed` and `subject denied` ask for the decision of an operation, whose policies may ask for another one. The
+agent evaluates these decisions up to level 5 ([Limits](#limits)). A deeper one, such as the sixth in a cycle where
+reading requires `subject denied 'write' on resource` and writing requires `subject allowed 'read' on resource`, has an
+unknown value under both operators and reads no source. A resource whose answer depends on it is denied.
 
 The internal reason starts with `PIP resolution failed`, followed, where it has names to give, by `:` and a
 sorted list of the sources the denial may rest on: the PIPs whose call failed during the request, the sources that
 failed before evaluation, such as `subject.entitledResources` of a user when no entitlements URL is set, and
 every part under `failures` that a policy reads which may apply to the type and the operation of the resource, a policy
-as `policy <id>` and a set as `set <id>`, as in `PIP resolution failed: policy p, subject.g`. A policy may apply where
+as `policy <id>` and a set as `set <id>`, as in `PIP resolution failed: policy p, subject.g`. An operation whose
+decision such policies ask for deeper than level 5 is in the list as `operation <name>`. A policy may apply where
 its targets on the resource type and the operation allow it; what else they test, such as a role or an attribute, is not
 weighed. A policy of another operation of the type counts too where one of those policies asks for that operation with
 `subject allowed` or `subject denied`. A part that fails only on a request that needs a `defaultValue` over a value limit is left out of that list: the
@@ -425,11 +477,22 @@ one whose condition is unknown, and the combining algorithms combine it with its
 
 A `target`, `condition`, `combiningAlgorithm`, `effect`, `status`, `type`, or `ruleType` that is empty or holds only
 characters up to U+0020 isolates its node: a field of a rule or a policy isolates the policy, and a field of a set
-isolates the set. The node is a part the agent cannot evaluate ([Parts the agent cannot
-evaluate](#parts-the-agent-cannot-evaluate)), and `/health` lists it with the reason `the <field> is blank`, after the
-rule that holds it where a rule does, as in `isolated: rule "r1": the condition is blank`. Leave the field out instead
-to get its default. Issue [#406](https://github.com/Netcracker/qubership-authz-agent/issues/406) asks for goldens of
-legacy's answer.
+isolates the set. The node is a part the agent cannot evaluate
+([Parts the agent cannot evaluate](#parts-the-agent-cannot-evaluate)), and `/health` lists it with the reason
+`the <field> is blank`, after the rule that holds it where a rule does, as in
+`isolated: rule "r1": the condition is blank`. Leave the field out instead to get its default. Issue
+[#406](https://github.com/Netcracker/qubership-authz-agent/issues/406) asks for goldens of legacy's answer.
+
+An isolated node, and a set the legacy service never evaluates, such as one with an `iterate` over anything but
+`subject.permissionScope`, keeps only its target. Its other text rejects no candidate of the tenant: not an unknown
+`effect` or `combiningAlgorithm`, a condition the agent cannot parse, or an `iterate` inside an `iterate`. In a node the
+agent evaluates, each of these rejects the candidate. A field with a JSON value of the wrong type, such as a number in
+`effect`, rejects it in any node. The exception is
+[the depth of policy sets](#the-depth-of-policy-sets), which counts the sets inside such a node too.
+
+The `type` `SIMPLIFIED` has no other effect on a decision: a set is evaluated by its targets, conditions, and
+algorithms. A set of the `type` `SIMPLIFIED` with the target `true` applies to every resource type, and its policies may
+name an operation, a condition, and predicates.
 
 A warning of the tree and a form of a rejected candidate in `/health` name the node by its path from the top-level set
 down, as in `set "a" > set "b" > set "c" > set "d" > policy "p" > rule "r"`. A form of a comparison the agent cannot
@@ -520,6 +583,34 @@ allows no id, and `check/filter` answers `DENY`. Until tenant-manager resolves t
 that names no tenant, and a request whose token in `Authorization` is not an M2M token and has no non-empty `tenant-id`
 claim, are answered 503, as described under `/ready` above.
 
+## The `userId` query parameter
+
+The agent does not support `userId` yet. A request to a check, bulk, or filter route, `/access` or `/preview`, v1 or v2,
+whose `userId` query parameter is not empty is answered 400, and no policy of the tenant is evaluated and no source is
+called for it. An absent or empty `userId` changes nothing. Its `message` reads:
+
+```text
+The userId query parameter is not supported yet. To get the decision for another user, send that user's token in the Incoming-Token header.
+```
+
+This differs from the legacy service, which decides such a request for the user that `userId` names.
+[#397](https://github.com/Netcracker/qubership-authz-agent/issues/397) tracks the support. The checks of the caller and
+the tenant come first: a request that they refuse gets the same answer as without `userId`. A request whose
+`Incoming-Token` is refused gets the 400.
+
+## The `resourceType` query parameter of `check/filter`
+
+`check/filter` needs the `resourceType` query parameter. A request without it is answered 400, and no policy of the
+tenant is evaluated and no source is called for it. Only the 413 for a body over its limit and the
+refusal of the token in `Authorization` come first. The `message` reads:
+
+```text
+The resourceType query parameter is missing. Send the type of the resources to filter, as in ?resourceType=ORDER.
+```
+
+An empty value, `?resourceType=`, is not refused: the policies decide the request for the empty string as its resource
+type.
+
 ## Which policies apply to a request
 
 A policy whose target rules out a request cannot change its decision or cause the agent to read more data or call
@@ -540,7 +631,7 @@ does not let a request bypass a [value limit](#the-limits-on-the-size-of-a-value
 ## Comparisons in conditions
 
 The rules by which a condition compares two values are
-[ADR-0083](../../docs/decisions/20261024-authz-agent-adr-0083-operands-as-java-values.md). Two of them change what a
+[ADR-0083](../../docs/decisions/20261024-authz-agent-adr-0083-operands-as-java-values.md). The ones below change what a
 policy author can write and what a client can receive.
 
 ### Case
@@ -564,18 +655,30 @@ holds none of `*`, `?`, `.`, and the pair `()`, which match more than themselves
 The regular expression a pattern stands for follows the RE2 syntax of the Go `regexp` package, not that of Java. A
 pattern that this syntax refuses, such as `a)|(b` or the backreference `(a)\1`, leaves its policy out of
 the evaluation: the decision of the policy, or of the set whose target holds the pattern, is unknown under its target,
-and the tenant's other policies are evaluated as usual. A set of simplified policies with such a pattern in a condition
-is a part the agent cannot evaluate as a whole ([Parts the agent cannot evaluate](#parts-the-agent-cannot-evaluate)).
-The tenant then counts as `failing`. The internal `/health` lists the isolated node under both `dropped` and `failures`.
+and the tenant's other policies are evaluated as usual. The tenant then counts as `failing`. The internal `/health`
+lists the isolated node under both `dropped` and `failures`.
 
 An operand written `subject.<name>` reads the subject: a built-in attribute such as `subject.roles`, a key such as
 `subject.permissionScope.region`, or a PIP of that name. An operand that is none of these, such as `subject.roles[0]`,
-`subject.x-y`, or `subject.a.`, leaves its policy, the set whose target holds it, or its set of simplified policies out
-of the evaluation in the same way. In both `dropped` and `failures` the reason starts with `isolated:` followed by the
-rule name if the operand occurs in a rule, as in `isolated: rule "r1": operand subject.roles[0] names no subject
-attribute, subject.permissionScope.<key>, or PIP`. To read the resource, write `resource.subject.roles[0]`. To check
-a role, write `subject.roles CONTAINS 'admin'`. The admin refuses an invalid operand on upload. A `MATCH` pattern
-written `subject.x-y` is the text of the pattern.
+`subject.x-y`, or `subject.a.`, leaves its policy, or the set whose target holds it, out of the evaluation in the same
+way. In both `dropped` and `failures` the reason starts with `isolated:` followed by the rule name if the operand occurs
+in a rule, as in `isolated: rule "r1": operand subject.roles[0] names no subject attribute,
+subject.permissionScope.<key>, or PIP`. To read the resource, write `resource.subject.roles[0]`. To check a role, write
+`subject.roles CONTAINS 'admin'`. The admin refuses an invalid operand on upload. A `MATCH` pattern written
+`subject.x-y` is the text of the pattern.
+
+`subject.permissionScope` without a key is such an operand too, even where the tenant declares a PIP of that name, and
+even inside a set with `iterate`. Its reason reads `operand subject.permissionScope names nothing of the subject without
+a key; write subject.permissionScope.<key>, such as subject.permissionScope.region CONTAINS resource.region`. The admin
+accepts the operand on upload, as the PAP of legacy does. Legacy then answers 400 to every check of the tenant, where
+the agent lets the other policies decide.
+
+An operand that names a PERMISSION_SCOPE PIP the tenant declares under another name, such as `subject.grants`, is such
+an operand as well, since the PIP gives no value by its name. Its reason reads `operand subject.grants names a
+PERMISSION_SCOPE PIP, which gives no value by its name; write subject.permissionScope.<key> inside a set with iterate,
+such as subject.permissionScope.region CONTAINS resource.region`. The admin does not read the PIP declarations when it
+checks a policy, so it accepts the operand. Where two declarations of that name differ, the operand reads a failed PIP
+instead.
 
 A comparison with `subject.isM2M`, such as `subject.isM2M == true`, is never true. The condition `subject.isM2M` alone
 tests whether the token is M2M. The internal `/health` lists each such comparison under the tenant's `warnings`. The
@@ -587,17 +690,164 @@ scope, and the target of that set is outside it. Outside, the comparison is fals
 target keeps its value: a rule with the target `subject.permissionScope.region CONTAINS 'r1' OR resource.a == 'x'`
 applies where `resource.a` is `x`. In a condition it fails, as a comparison with a PIP whose call failed does.
 
-A `null` in a list that a PIP returns fails `IN` and `NOT IN` with that list on the right, and `CONTAINS` and `NOT
-CONTAINS` with it on the left. It fails `CONTAINS ANY` and `NOT CONTAINS ANY` with it on the left, unless the list on
-the right holds a `null` too. The list `[null]` that a GENERAL or FILTERED PIP returns fails `CONTAINS ANY` on the left
-whatever the right holds. A longer list of `null` alone, and one of any length in a claim, is read as the value `null`
-and not as a list. A rule whose condition depends on such a comparison denies the resource, and check/filter answers
-DENY. Return the list without the `null`.
+Inside such a set, a comparison with a key that the grant of the pass lacks is true under `IS NULL` and false under
+every other operator, `!=`, `NOT IN`, and `NOT CONTAINS` included. It is false also where the other operand is a PIP
+whose call failed.
+
+A `null` in a list equals nothing, not even another `null`, whatever source gives the list and on whichever side of the
+operator it stands. The other elements compare as usual: over `["v", null]`, `CONTAINS 'v'` and `NOT CONTAINS 'x'` are
+true. The `null` still counts as an element: `IS EMPTY` over `[null]` is false, and `IS SUBSET` with a list that holds a
+`null` on the left is false. A filter predicate and a parameter of `customPredicate` leave the `null` out, and a list of
+`null` alone is written there as an empty list.
+
+A list of one element that is not a string, such as `[5]`, `[true]`, or `[null]`, stays a list where a GENERAL,
+FILTERED, or TOKEN PIP gives it. A comparison that reads one value from it fails: `==`, `!=`, `<`, `<=`, `>`, `>=`, `IS
+NULL`, and `IS NOT NULL` over it, `IN`, `NOT IN`, `MATCH`, and `NOT MATCH` with it on the left, and `CONTAINS` and `NOT
+CONTAINS` with it on the right. Return `5` instead of `[5]`, or use an operator that reads a list, such as `subject.p
+CONTAINS 5`.
+
+A PIP that returns several different values, such as the header `v,w`, equals no single value. `==`, `!=`, `<`, `<=`,
+`>`, `>=`, `IS NULL`, and `IS NOT NULL` over it are false. So are `IN`, `NOT IN`, `MATCH`, and `NOT MATCH` with it on
+the left, and `CONTAINS` and `NOT CONTAINS` with it on the right. The rest of the condition or of the target keeps its
+value, also when the other operand failed. To test such a PIP, use an operator that reads a list, such as
+`subject.p CONTAINS 'v'`. A value that the PIP repeats, as in `v,v`, is that one value. Two numbers are one value where
+`==` between them holds, such as `5` and `5.0`. The number `1` and the boolean `true` are two values.
+
+`CONTAINS` and `NOT CONTAINS` treat `subject.roles`, `subject.scopes`, `subject.permissions`, and
+`subject.entitledResources.of(...).as(...)` on the right in the same way: over a subject with two or more different
+roles, `resource.tags CONTAINS subject.roles` and `resource.tags NOT CONTAINS subject.roles` are both false, and one role
+compares as that role. To compare with each role, write `resource.tags CONTAINS ANY subject.roles`. Under the other
+operators the four are lists however many values they hold, so `resource.tags == subject.roles` compares two whole lists
+on either side of `==`.
+
+Under `==`, an empty list equals an empty list and the string `'[]'`, on either side. An empty list is one of these:
+
+- an attribute of the resource that is `[]`;
+- a path with a filter, a wildcard, a slice, or `..key` that selects nothing from a list or an object that exists;
+- `subject.roles`, `subject.permissions`, or `subject.entitledResources.of(...).as(...)` with no element;
+- a key of the permission scope with an empty list.
+
+An attribute that the resource does not have is not an empty list: `==` and `!=` over it are both false.
+
+An operand that has no value equals nothing, also not `[]`, `'[]'`, or another operand without a value: an attribute,
+`subject.id`, or `subject.name` that is `null`, the roles or the scopes of a subject without any, or a PIP that gives
+`null` or `[]` or finds no header or claim. `!=` is the reverse, so `resource.tags != subject.roles` is true for
+`tags: []` where the token has no list of roles, and false where that list is empty. A PIP with several values on the
+other side makes both `==` and `!=` false.
+
+A comparison with a failed value fails also beside an empty list or a `null`. For a tenant without a MAPPING PIP
+`subject.permissions` has no value, so `resource.tags NOT CONTAINS subject.permissions` fails for a resource with `tags:
+[]`: an `ALLOW` rule with this condition does not allow the resource, and a `DENY` rule denies it.
+
+`CONTAINS`, `CONTAINS ANY`, and `IN` fail where the list they search is an attribute that is `null`: the left operand
+of the first two, and the right operand of `IN`. The attribute is one of the resource, or `subject.serviceAccount`.
+Their negations fail in the same cases. The exceptions, where the comparison is false and its negation is true, depend
+on the other operand:
+
+| Operator | Failed operand | Exception |
+| --- | --- | --- |
+| `CONTAINS` | An attribute that is `null`, on the left | The right operand has no value |
+| `IN` | An attribute that is `null`, on the right | The left operand has no value |
+| `CONTAINS ANY` | An attribute that is `null`, on the left | The right operand is an attribute that is `null`, an empty list, or a HEADER or TOKEN PIP that finds no header or claim |
+| `CONTAINS ANY` | On the right, a GENERAL or FILTERED PIP that gives `null`, or the roles or the scopes of a subject without roles or without scopes | None |
+
+An operand has no value where it is an attribute, `subject.id`, or `subject.name` that is `null`, or a PIP that gives
+`null` or `[]` or finds no header or claim. So for a resource with `owners: null`, `resource.tags NOT IN
+resource.owners` fails, also for `tags: []`.
+
+A subject is without roles where its token has no `realm_access.roles` claim or `null` in it. A claim of `[]` is an
+empty list of roles instead, and `CONTAINS ANY` with it on the right is false. A subject is without scopes where the
+`scope` claim of its token is absent, `null`, or empty: `subject.scopes IS EMPTY` and `subject.scopes IS NOT EMPTY` then
+fail, as they do over the roles of a subject without roles.
+
+Where the `resource` of a request is `null` as a whole, the resource itself and every attribute of it are absent, as an
+attribute that a resource does not have is. A comparison over them is false under every operator other than `IS NULL`,
+the negated ones included: `resource CONTAINS 'v'`, `resource NOT CONTAINS 'v'`, and `resource IS NOT NULL` are all
+false, also beside a source that failed.
+
+The word `null` in a comparison reads the attribute of the resource named `null`. Where the resource has no such
+attribute, or it is `null` or `[]`, `resource.x == null` and `resource.x != null` are both false. To test for a missing
+value, write `resource.x IS NULL` or `resource.x IS NOT NULL`. On the right of `MATCH` and `NOT MATCH`, `null` is the
+text of the pattern.
 
 A rule with no `effect` counts as `NOT_APPLICABLE`: it neither permits nor denies, so under `PERMIT_UNLESS_DENY` the
 resource it was written to deny is allowed. The internal `/health` lists each such rule under the tenant's `warnings`.
 The load that finds it logs it once, and a later load logs it again only where a policy or a rule with no ID is
 inserted before it.
+
+### A DENY rule that empties a list
+
+A `DENY` rule can make `check/filter` answer `DENY`, so that the application shows an empty list, or can remove rows
+that no rule denies. The load warns of a rule in the three cases below. Other filters can be `DENY` without a warning,
+such as one whose `DENY` predicate has an operator that the agent cannot negate; the `debug` line of the decision gives
+the reason of such an answer.
+
+The `DENY` rule has no predicate, such as `rsqlPredicate`, and its target or its condition reads an attribute of the
+resource or a [PIP that depends on the resource](#a-pip-that-depends-on-the-resource), or holds `subject allowed` or
+`subject denied`: the agent knows that the rule may deny some rows, and not which.
+
+```text
+policies: tenant default: set "s" > policy "p" > rule "r": the DENY rule depends on the resource and has no predicate, so check/filter can answer DENY because of the DENY rule, whatever dialect the client reads
+```
+
+To keep the other rows in the list, give the rule a predicate that selects the rows it denies. A predicate removes the
+warning but does not keep the rows in three cases:
+
+- The target of a policy or a set above the rule reads an attribute of the resource. Move that comparison to the target
+  of the rule.
+- The condition of the rule, or the target of a policy or a set above it, reads a PIP that depends on the resource.
+  [Write the comparison without that PIP](#a-pip-that-depends-on-the-resource).
+- The condition of the rule holds `subject allowed` or `subject denied`, and the decision it asks for depends on the
+  resource. Write the comparisons with the resource that decide it into the condition instead.
+
+The `DENY` rule has a predicate, but not in a dialect in which another rule has one. The agent then has no condition in
+that dialect that leaves the denied rows out, so the filter in that dialect holds only the rows that another part of the
+policy set allows. Where nothing else allows rows in it, the whole answer is `DENY`, also for a client that reads another
+dialect. The five dialects are `rsqlPredicate`, `sqlPredicate`, `mongodbPredicate`, `predicate`, and `customPredicate`.
+
+```text
+policies: tenant default: set "s" > policy "p" > rule "r": the DENY rule lacks sqlPredicate, and the rule set "s" > policy "p" > rule "a" has such a predicate, so the list of a client that reads one of these dialects can lack rows because of the DENY rule, and check/filter can answer DENY to the clients of every dialect if nothing else leaves rows in such a dialect
+```
+
+Give the `DENY` rule a predicate in each dialect that the warning names, or remove that dialect from the other rules if
+no client reads it. The warning names one other rule, and more rules can have the same dialect. When a filter is `DENY`
+for this reason, the `debug` line of the decision names the fields of the answer that cannot be written and, for each of
+them, at most one `ALLOW` and one `DENY` rule whose missing predicate causes it:
+
+```text
+decision path=authorize tenant=default result=DENY reason="the filter cannot be written in sqlFilterCondition: the DENY rule set \"s\" > policy \"p\" > rule \"r\" has no sqlPredicate"
+```
+
+More rules than these two can lack a predicate, so after you add it, the next reason can name others. The reason names no
+rule where a predicate in that dialect would not help, such as where the `rsqlPredicate` of the `DENY` rule compares with
+`=like=`, which has no negation, or where the target of a policy that can deny reads the resource.
+
+An `ALLOW` rule has a predicate, but not in a dialect in which a `DENY` rule has one, such as an `ALLOW` rule with
+`rsqlPredicate` beside a `DENY` rule with `rsqlPredicate` and `sqlPredicate`. Where the `DENY` rule can apply to the
+request and nothing allows rows in that dialect, the whole answer is `DENY`, also where the combining algorithm gives the
+`DENY` rule no effect.
+
+```text
+policies: tenant default: set "s" > policy "p" > rule "a": the ALLOW rule lacks sqlPredicate, which the DENY rule set "s" > policy "p" > rule "r" has, so check/filter can answer DENY to the clients of every dialect because of the ALLOW rule
+```
+
+Give the `ALLOW` rule a predicate in each dialect that the warning names, or remove that dialect from the `DENY` rules if
+no client reads it. The warning names one `DENY` rule for each dialect, and others can have it too.
+
+The load warns of a `DENY` rule where a policy or a set above it is `PERMIT_UNLESS_DENY`, which allows every row that
+nothing denies, or is `DENY_OVERRIDES` and holds something else that can allow rows. It does not warn of an `ALLOW` rule
+below a `PERMIT_UNLESS_DENY` policy or set, nor where the smallest policy or set that holds both rules also holds one of
+these:
+
+- an `ALLOW` rule with a predicate in the missing dialect;
+- an `ALLOW` rule without a predicate that applies wherever the named rule does;
+- a `PERMIT_UNLESS_DENY` policy or set.
+
+The load evaluates no condition for this, so a rule that it names may leave the answer as it is for some subjects, or for
+all, and an answer can be `DENY` without a warning where one of these three gives the subject no rows. The warning changes
+no decision. The internal `/health` lists each such rule under the tenant's `warnings`. The load that finds it logs it
+once, and a later load logs it again only where a policy or a rule with no ID is inserted before it. A change of the other
+rule or of the dialects that the warning names does not log it again; `/health` shows the current ones.
 
 ## Limits
 
@@ -624,7 +874,8 @@ stays until the operations on that resource are decided, and the answer for the 
 
 **A value a condition reads.** The three limits bound the record the agent builds of each value it compares, wherever
 the value comes from: the request body, a token claim, a header, the roles of the token, the permissions of the
-MAPPING tables, the answer of a PIP or of the entitlements service, or one pass of the permission scope.
+MAPPING tables, the answer of a PIP or of the entitlements service, or one pass of the permission scope. They bound a
+value of the request that such a source takes too, in its call or as a key of the MAPPING tables.
 
 | Limit | Value | Over the limit | Constant |
 | --- | --- | --- | --- |
@@ -646,14 +897,15 @@ body of a response bounds one answer, and the memory of one request bounds how m
 | Limit | Value | Over the limit | Constant |
 | --- | --- | --- | --- |
 | Steps of looking a value up among the elements of a list on the left of `IS SUBSET` or `IS NOT SUBSET` whose right side can change while the list stays the same | 16 | 400 for a value the request carries; the source fails for a value a source gives, counted under `authz_agent_pip_answers_refused_total` with the reason `index`: [The limit on looking up spellings of one number](#the-limit-on-looking-up-spellings-of-one-number) | `internal/regogen.maxLookup` |
-| Work of one jsonPath selection over the resource: a multiple of the weight of the resource, one for each value plus the length of each string, member key, and number, and an amount added to it | 4; 4096 | The path reads as a failed source, so a resource whose decision depends on it is denied with a reason that starts with `PIP resolution failed`. A PIP whose `requestAttributes` read it is not called | `internal/jsonpath.budgetFactor`, `internal/jsonpath.budgetFloor` |
+| Work of one jsonPath selection over the resource or the answer of a PIP: a multiple of the weight of the document, one for each value plus the length of each string, member key, and number, and an amount added to it | 4; 4096 | The path reads as a failed source, so a resource whose decision depends on it is denied with a reason that starts with `PIP resolution failed`. A PIP whose `requestAttributes` read it is not called. A PIP whose answer it reads fails, counted under `authz_agent_pip_answers_refused_total` with the reason `too_big_value` | `internal/jsonpath.budgetFactor`, `internal/jsonpath.budgetFloor` |
 
 **The shape of what the agent reads.** These limits refuse a document nested too deep to be a real one.
 
 | Limit | Value | Over the limit | Constant |
 | --- | --- | --- | --- |
 | Levels of nested lists and objects in a JSON value: the entire body of a check request, the answer of a source, or the groups of the `rsqlPredicate` or `mongodbPredicate` of a rule | 10000 | 400 with the message that lists the rules of a readable body, for a request; the source fails, with the outcome `body`, for an answer; a predicate is refused as one that does not parse | `internal/jsonvalue.MaxDepth` |
-| Levels of nested policy sets, a top-level set being at level 1 | 8 | The tenant is rejected whole: [The depth of policy sets](#the-depth-of-policy-sets) | `internal/policyir.MaxSetDepth` |
+| Levels of the decisions that `subject allowed` and `subject denied` ask for, the decision a request asks for being at level 0 and a decision that such a condition asks for being one level deeper than the decision that reads it <!-- ADR-0098 R32 --> | 5 | The operator gives an unknown value, so a resource whose answer depends on it is denied: [Parts the agent cannot evaluate](#parts-the-agent-cannot-evaluate) | `internal/regogen.maxAccessLevel` |
+| Levels of nested policy sets, a top-level set being at level 1 <!-- ADR-0100 R14 --> | 8 | The tenant is rejected whole: [The depth of policy sets](#the-depth-of-policy-sets) | `internal/policyir.MaxSetDepth` |
 
 **The pull, the default tenant, and the stop.** These limits bound the work outside a decision request.
 
@@ -691,6 +943,8 @@ how often the agent warns. Nothing fails over them.
 | Body of a policy source answer other than 2xx that the error of the pull quotes | 256 bytes | The rest is left out, and `and more` follows the quote | `components/authz-agent/internal/pull.maxErrorBody` |
 | A url in a warning of a PIP, or the origin of a redirect in a warning or an error | 256 bytes | The rest is left out, and `...` follows the url | `internal/httpclient.MaxURLText` |
 | Keys of a provider that a warning about skipped keys describes | 5 | The others are counted, as in `2 more skipped keys` | `internal/token/keys.maxListedSkippedKeys` |
+| Characters of the `Location` of a redirect from the token endpoint of the client credentials, in the warning that refuses the redirect | 200 | The rest is left out, and `...` follows the quoted `Location` | `components/authz-agent/internal/m2m.maxLocationRunes` |
+| Characters of the cause of a failed request for the keys of a provider, in the warning about it | 200 | The rest is left out, and `...` follows the quoted cause | `internal/token/keys.maxCauseRunes` |
 | Spellings of equal elements that the 400 of a lookup names | 4 | The others are counted, as in `and 12 more` | `internal/regogen.maxNamedElements` |
 | Bytes of each spelling that the 400 of a lookup quotes | 40 bytes | The start and end remain, with `…` between them | `internal/regogen.maxElementText` |
 | PIPs whose failures the agent warns of, and the warnings it writes once, counted together: of followed redirects, refused urls, and refused `requestAttributes` | 1024 each | A new PIP or a new warning writes no line; the counters still count | `internal/regobuiltins.maxWarned` |
@@ -779,7 +1033,13 @@ value, and its indexes. Each value a condition reads can cost that much. The sam
 simplified policy names a role and when a condition reads `subject.roles`.
 
 A value the request carries over any of the limits, in the body, a token claim, or a header, fails the request with 400,
-as a malformed body does, and one such item refuses a whole bulk request.
+as a malformed body does, and one such item refuses a whole bulk request. That includes a value that no condition
+compares, where a source that a condition or a target reads takes it: a value that the call of a GENERAL or FILTERED PIP
+sends in `requestAttributes`, in the `url`, or in a header that its `headers` list; the `subject.id` in the call of the
+entitlements or the permission scope service; and an attribute that a key of the MAPPING tables names. The agent answers
+before it calls any source. A value that no call sends does not count, such as one of a PIP that the agent does not call
+for an anonymous subject. A value that only a predicate of `check/filter` takes, itself or through the call of a PIP,
+does not refuse the request either: the answer is `DENY`, and the PIP is not called.
 The `message` of the response names the operand, as in:
 
 ```text
@@ -810,8 +1070,7 @@ counts under `authz_agent_pip_answers_refused_total` with the reason `too_big_va
 the limit.
 
 The agent checks the `defaultValue` of a HEADER or TOKEN PIP at load. If it exceeds a size or lookup limit, the
-internal `/health` lists the fault, also where only a mapping key that `${subject.permissions}` in `requestAttributes`
-reads uses the PIP. A default over a size limit fails the source whenever the request uses that default, and a PIP
+internal `/health` lists the fault. A default over a size limit fails the source whenever the request uses that default, and a PIP
 whose `requestAttributes` read it is not called. If the default exceeds just the lookup limit, only items that need the lookup see a failure. For example,
 a bulk operation that checks only `IS NOT NULL` can still use the default when another operation compares it by
 `IS SUBSET`. An explicit header or claim within the limits still works. The fault names the limit. To restore the
@@ -934,6 +1193,9 @@ the default 10 seconds.
 
 ## Running it
 
+Without Kubernetes, the agent runs under Docker: [`deploy/docker`](../../deploy/docker/README.md) holds a Compose
+example and its steps.
+
 On a kind cluster:
 
 ```bash
@@ -941,5 +1203,5 @@ make e2e           # cluster, images, test stand, charts, runtime suite
 make parity        # the parity replay in its own namespace
 ```
 
-Both suites gate the service in CI: the runtime suite in `Kind end-to-end`, the
-parity replay in `Parity on kind`.
+Both suites gate the service in CI: the runtime suite in `Kind end-to-end` and
+`Docker end-to-end`, the parity replay in `Parity on kind`.

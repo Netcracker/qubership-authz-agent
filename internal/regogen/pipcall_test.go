@@ -17,6 +17,7 @@ package regogen
 import (
 	"compress/gzip"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"maps"
@@ -34,6 +35,7 @@ import (
 	"authz-agent/internal/policyir"
 	"authz-agent/internal/regobuiltins"
 	"authz-agent/internal/regobuiltins/regotest"
+	"authz-agent/internal/regogen/refusalcases"
 	"authz-agent/internal/regogen/spectables"
 )
 
@@ -181,8 +183,8 @@ func anonymousType() map[string]Resolved {
 // response of its call as the agent profile does. A failed call, a status
 // other than 200, and a body that is not JSON, which the recorded answers
 // read as a null body, are ERROR. An empty body, null, an object, and a
-// string are PIP_NULL; a number and a boolean are SCALAR_ODD; a list of one
-// value other than a string is SINGLE_ODD. An empty list is PIP_EMPTY, and a
+// string are PIP_NULL; a number and a boolean are the value; a list of
+// one value other than a string is SINGLE_ODD. An empty list is PIP_EMPTY, and a
 // list of strings is the value, its duplicates dropped.
 func TestPIPFunction_ReadsTheResponse(t *testing.T) {
 	ok := func(raw string) string {
@@ -206,8 +208,8 @@ func TestPIPFunction_ReadsTheResponse(t *testing.T) {
 			{name: "a string", response: ok(`"acc-7"`), state: "PIP_NULL"},
 			{name: "a body that is not JSON", response: ok(`acc-7`), state: "ERROR"},
 			{name: "status 200 with an empty body", response: ok(``), state: "PIP_NULL"},
-			{name: "a boolean", response: ok(`true`), state: "SCALAR_ODD"},
-			{name: "a number", response: ok(`7`), state: "SCALAR_ODD"},
+			{name: "a boolean", response: ok(`true`), state: "VALUE"},
+			{name: "a number", response: ok(`7`), state: "VALUE"},
 			{name: "a list of one null", response: ok(`[null]`), state: "SINGLE_ODD"},
 			{name: "a list of one number", response: ok(`[7]`), state: "SINGLE_ODD"},
 			{name: "a list of one object", response: ok(`[{"id": "acc-7"}]`), state: "SINGLE_ODD"},
@@ -297,13 +299,20 @@ func TestPIPFunction_SendsTheRequestOfTheDeclaration(t *testing.T) {
 				"raise_error": false, "pip": "subject.g", "body": {"requestAttributes": null}}`,
 		},
 		{
+			name: "a header the agent sets ahead of one it forwards",
+			decl: `{"name": "subject.g", "pipType": "GENERAL", "url": "http://g", "headers": "Authorization,X-Corr"}`,
+			want: `{"method": "POST", "url": "http://g", "headers": {"Tenant": "t1", "x-corr": "c1"},
+				"raise_error": false, "pip": "subject.g", "body": {"requestAttributes": null}}`,
+		},
+		{
 			name: "placeholders in requestAttributes",
 			decl: `{"name": "subject.g", "pipType": "GENERAL", "url": "http://g", "requestAttributes":
 				{"id": "${subject.id}", "n": {"r": "${resource.a}"}, "in_text": "x ${subject.id}",
-				 "list": ["${subject.id}"], "rt": "${resourceType}", "other": "${request.id}"}}`,
+				 "resource_in_text": "id-${resource.a}", "two": "${resource.a}${resource.a}", "list": ["${subject.id}"], "rt": "${resourceType}", "other": "${request.id}"}}`,
 			want: `{"method": "POST", "url": "http://g", "headers": {"Tenant": "t1"}, "raise_error": false,
 				"pip": "subject.g", "body": {"requestAttributes": {"id": "u1", "n": {"r": "r1"},
-				"in_text": "x ${subject.id}", "list": ["${subject.id}"], "rt": "${resourceType}",
+				"in_text": "x ${subject.id}", "resource_in_text": "id-${resource.a}",
+				"two": "${resource.a}${resource.a}", "list": ["${subject.id}"], "rt": "${resourceType}",
 				"other": "${request.id}"}}}`,
 		},
 		{
@@ -353,13 +362,19 @@ func TestPIPFunction_SendsTheRequestOfTheDeclaration(t *testing.T) {
 			name: "M2M", want: `{"method": "POST", "url": "http://g", "headers": {}, "raise_error": false,
 				"pip": "subject.g", "body": {"requestAttributes": {"m": true}}}`, response: answer, state: "VALUE"}})
 	})
-	t.Run("subject.roles without roles in requestAttributes", func(t *testing.T) {
-		req := Request{Values: map[string]Resolved{`["subj","roles"]`: resolved(t, "EMPTY_COLL", "")}}
-		checkPIPCases(t, `{"name": "subject.g", "pipType": "GENERAL", "url": "http://g", "requestAttributes":
-			{"r": "${subject.roles}"}}`, req, []pipCase{{name: "no roles",
-			want: `{"method": "POST", "url": "http://g", "headers": {}, "raise_error": false, "pip": "subject.g",
-				"body": {"requestAttributes": {"r": null}}}`, response: answer, state: "VALUE"}})
-	})
+	for _, tt := range []struct{ name, state, sent string }{
+		{"subject.roles without the claim in requestAttributes", "PIP_NULL", `null`},
+		{"subject.roles of an empty list in requestAttributes", "EMPTY_COLL", `[]`},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			req := Request{Values: map[string]Resolved{`["subj","roles"]`: resolved(t, tt.state, "")}}
+			checkPIPCases(t, `{"name": "subject.g", "pipType": "GENERAL", "url": "http://g", "requestAttributes":
+				{"r": "${subject.roles}", "in_text": "roles: ${subject.roles}"}}`, req, []pipCase{{name: tt.state,
+				want: `{"method": "POST", "url": "http://g", "headers": {}, "raise_error": false, "pip": "subject.g",
+					"body": {"requestAttributes": {"r": ` + tt.sent + `, "in_text": "roles: ${subject.roles}"}}}`,
+				response: answer, state: "VALUE"}})
+		})
+	}
 	t.Run("a HEADER PIP in requestAttributes", func(t *testing.T) {
 		const decl = `{"name": "subject.g", "pipType": "GENERAL", "url": "http://g", "requestAttributes":
 			{"h": "${subject.hd}", "n": "${subject.hn}"}},
@@ -395,6 +410,8 @@ func TestModule_PlaceholdersAreThoseOfTheDecodedRequestAttributes(t *testing.T) 
 		{"a placeholder as written", `{"id": "${subject.id}"}`, []string{`["subj","id"]`}},
 		{"a placeholder written with an escape", `{"id": "\u0024{subject.id}"}`, []string{`["subj","id"]`}},
 		{"a placeholder in a nested object", `{"n": {"r": "${subject.id}"}}`, []string{`["subj","id"]`}},
+		{"a placeholder after subject.isM2M", `{"a": "${subject.isM2M}", "b": "${subject.id}"}`,
+			[]string{`["subj","id"]`}},
 		{"a placeholder in a list", `{"l": ["${subject.id}"]}`, nil},
 		{"a placeholder among other text", `{"t": "x ${subject.id}"}`, nil},
 		{"a placeholder a repeated member replaces", `{"o": {"id": "${subject.id}", "id": "lit"}}`, nil},
@@ -416,21 +433,25 @@ func TestModule_PlaceholdersAreThoseOfTheDecodedRequestAttributes(t *testing.T) 
 
 // TestPIPFunction_ReadsATokenPlaceholderFromTheClaims: a TOKEN PIP that only
 // a placeholder reads takes its value from the subject's claims: the claim,
-// the default value split at commas, and [] for a claim path that selects no
-// element. A default that is false, 0, "", [], or {} applies to no claim, so
-// an absent claim with it sends null and a claim path that selects no element
-// sends [].
+// the default value split at commas, which a claim path that selects no
+// element sends too, and [] for such a path without a default. A null claim sends what an absent one sends. A default that is
+// false, 0, "", [], or {} applies to no claim, so an absent claim with it sends
+// null and a claim path that selects no element sends [].
 func TestPIPFunction_ReadsATokenPlaceholderFromTheClaims(t *testing.T) {
-	claims, ok := mustDecode(t, `{"department": "finance", "groups": []}`).(*jsonvalue.Object)
+	claims, ok := mustDecode(t, `{"department": "finance", "groups": [], "nulled": null}`).(*jsonvalue.Object)
 	if !ok {
 		t.Fatal("the claims are not an object")
 	}
 	const decl = `{"name": "subject.g", "pipType": "GENERAL", "url": "http://g", "requestAttributes":
 			{"v": "${subject.dept}", "x": "${subject.listed}", "d": "${subject.none}", "e": "${subject.lacking}",
-			 "f": "${subject.falsy}", "z": "${subject.zero}"}},
+			 "f": "${subject.falsy}", "z": "${subject.zero}", "n": "${subject.nulled}", "nd": "${subject.nulleddefault}",
+			 "dd": "${subject.nonedefault}"}},
+		{"name": "subject.nulled", "pipType": "TOKEN", "claim": "nulled"},
+		{"name": "subject.nulleddefault", "pipType": "TOKEN", "claim": "nulled", "defaultValue": "d3"},
 		{"name": "subject.dept", "pipType": "TOKEN", "claim": "department"},
 		{"name": "subject.listed", "pipType": "TOKEN", "claim": "absent", "defaultValue": "d1,d2"},
 		{"name": "subject.none", "pipType": "TOKEN", "claim": "$..x"},
+		{"name": "subject.nonedefault", "pipType": "TOKEN", "claim": "$..x", "defaultValue": "d4"},
 		{"name": "subject.lacking", "pipType": "TOKEN", "claim": "absent"},
 		{"name": "subject.falsy", "pipType": "TOKEN", "claim": "absent", "defaultValue": false},
 		{"name": "subject.zero", "pipType": "TOKEN", "claim": "$..x", "defaultValue": 0}`
@@ -438,7 +459,64 @@ func TestPIPFunction_ReadsATokenPlaceholderFromTheClaims(t *testing.T) {
 		name: "the claims", response: answer, state: "VALUE",
 		want: `{"method": "POST", "url": "http://g", "headers": {}, "raise_error": false, "pip": "subject.g",
 			"body": {"requestAttributes": {"v": "finance", "x": ["d1", "d2"], "d": [], "e": null,
-				"f": null, "z": []}}}`}})
+				"f": null, "z": [], "n": null, "nd": "d3", "dd": "d4"}}}`}})
+}
+
+func TestRequestAttributes_CarryTheValueOfALocalPIP(t *testing.T) {
+	const none = ""
+	claims, ok := mustDecode(t, `{"nulled": null, "empty": [], "one": "v", "several": ["v", "w"]}`).(*jsonvalue.Object)
+	if !ok {
+		t.Fatal("the claims are not an object")
+	}
+	req := &Request{Claims: claims, Headers: map[string]string{"x-sent": "v,w", "x-empty": ""}}
+	token := func(claim string) policyir.PIP {
+		return policyir.PIP{Type: policyir.PIPToken, Name: "subject.p", Claim: claim}
+	}
+	header := func(name string) policyir.PIP {
+		return policyir.PIP{Type: policyir.PIPHeader, Name: "subject.p", Header: name}
+	}
+	tests := []struct {
+		name string
+		pip  policyir.PIP
+		// defaultValue is the JSON text of the declaration's defaultValue
+		defaultValue string
+		want         string
+	}{
+		{"an absent claim, no default", token("absent"), none, `null`},
+		{"an absent claim, an empty default", token("absent"), `""`, `null`},
+		{"an absent claim, a default", token("absent"), `"d"`, `"d"`},
+		{"a null claim, no default", token("nulled"), none, `null`},
+		{"a null claim, an empty default", token("nulled"), `""`, `null`},
+		{"a null claim, a default", token("nulled"), `"d"`, `"d"`},
+		{"an empty list, no default", token("empty"), none, `[]`},
+		{"an empty list, an empty default", token("empty"), `""`, `[]`},
+		{"an empty list, a default", token("empty"), `"d"`, `"d"`},
+		{"an empty list, a default of two values", token("empty"), `"d,e"`, `["d","e"]`},
+		{"a path that selects nothing, no default", token("$..x"), none, `[]`},
+		{"a path that selects nothing, an empty default", token("$..x"), `""`, `[]`},
+		{"a path that selects nothing, a default", token("$..x"), `"d"`, `"d"`},
+		{"a claim of one value, a default", token("one"), `"d"`, `"v"`},
+		{"a claim of a list, a default", token("several"), `"d"`, `["v","w"]`},
+		{"an absent header, no default", header("X-Absent"), none, `null`},
+		{"an absent header, an empty default", header("X-Absent"), `""`, `null`},
+		{"an absent header, a default", header("X-Absent"), `"d"`, `"d"`},
+		{"an empty header, an empty default", header("X-Empty"), `""`, `null`},
+		{"a header, a default", header("X-Sent"), `"d"`, `"v,w"`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			pip := tt.pip
+			pip.DefaultValue = tt.defaultValue
+			fit := bodySource("subject.p", func(name string) (*policyir.PIP, bool) { return &pip, name == pip.Name })
+			v, refusal := placeholderValue("subject.p", req, fit)
+			if refusal.kind != "" {
+				t.Fatalf("the value is refused: %+v", refusal)
+			}
+			if got := string(jsonvalue.Encode(v)); got != tt.want {
+				t.Errorf("${subject.p} = %s, want %s", got, tt.want)
+			}
+		})
+	}
 }
 
 // TestPIPFunction_ReadsABracketPlaceholderFromTheMemberResource: a
@@ -464,7 +542,7 @@ func TestPIPFunction_ReadsABracketPlaceholderFromTheMemberResource(t *testing.T)
 // The call of a PIP whose headers name Incoming-Token asks nc.http.send to
 // forward it, and the request the policies see never holds the token.
 func TestPIPFunction_ForwardsTheIncomingTokenItNames(t *testing.T) {
-	req := Request{Values: ofUser(nil), Headers: map[string]string{}, HasIncomingToken: true}
+	req := Request{Values: ofUser(nil), Headers: map[string]string{}, IncomingTokenBytes: 1}
 	t.Run("named", func(t *testing.T) {
 		checkPIPCases(t, `{"name": "subject.g", "pipType": "GENERAL", "url": "http://g", "headers": "Incoming-Token"}`,
 			req, []pipCase{{name: "named", response: answer, state: "VALUE",
@@ -475,6 +553,13 @@ func TestPIPFunction_ForwardsTheIncomingTokenItNames(t *testing.T) {
 		checkPIPCases(t, `{"name": "subject.g", "pipType": "GENERAL", "url": "http://g", "headers": "Incoming-Token"}`,
 			Request{Values: ofUser(nil), Headers: map[string]string{}},
 			[]pipCase{{name: "no token", response: answer, state: "VALUE",
+				want: `{"method": "POST", "url": "http://g", "headers": {}, "raise_error": false,
+					"pip": "subject.g", "body": {"requestAttributes": null}}`}})
+	})
+	t.Run("named, none received", func(t *testing.T) {
+		req := Request{Values: map[string]Resolved{}, Headers: map[string]string{}}
+		checkPIPCases(t, `{"name": "subject.g", "pipType": "GENERAL", "url": "http://g", "headers": "Incoming-Token"}`,
+			req, []pipCase{{name: "none received", response: answer, state: "VALUE",
 				want: `{"method": "POST", "url": "http://g", "headers": {}, "raise_error": false,
 					"pip": "subject.g", "body": {"requestAttributes": null}}`}})
 	})
@@ -685,6 +770,10 @@ func TestCallURL_NamesThePlaceholderOrTheCharacterItRefuses(t *testing.T) {
 			`the url holds ${subject.who}, and only ${subject.id} gets a value in a url`},
 		{"a placeholder in the host", "http://${subject.id}/u", "g",
 			`the url holds ${subject.id} before its path, where no value is put`},
+		{"a placeholder in the host of a url without a path", "http://${subject.id}", "g",
+			`the url holds ${subject.id} before its path, where no value is put`},
+		{"a placeholder in the fragment of a url without a path", "http://g#${subject.id}", "u1",
+			`the url holds ${subject.id} in its fragment, where no value is put`},
 		{"a placeholder in the fragment", "http://g/u#${subject.id}", "u1",
 			`the url holds ${subject.id} in its fragment, where no value is put`},
 		{"a percent sign before the placeholder", "http://g/u/%${subject.id}/roles", "2E",
@@ -746,6 +835,28 @@ func TestCallURL_PutsTheValueBeforeTheFragment(t *testing.T) {
 		if err != nil || got != want {
 			t.Errorf("callURL(%s) = %q, %v, want %q", url, got, err, want)
 		}
+	}
+}
+
+func TestCallURL_PutsTheValueIntoEveryPlaceholder(t *testing.T) {
+	const url = "http://g/u/${subject.id}/r/${subject.id}"
+
+	got, err := callURL(url, func(string) jsonvalue.Value { return "u1" })
+
+	if want := "http://g/u/u1/r/u1"; err != nil || got != want {
+		t.Errorf("callURL(%s) = %q, %v, want %q", url, got, err, want)
+	}
+}
+
+// A url that opens with :// has no scheme and no host. callURL refuses it
+// with an error.
+func TestCallURL_RefusesAURLWithAnEmptySchemeAndHost(t *testing.T) {
+	const url = ":///u/${subject.id}"
+
+	got, err := callURL(url, func(string) jsonvalue.Value { return "u1" })
+
+	if err == nil {
+		t.Errorf("callURL(%s) = %q, want an error", url, got)
 	}
 }
 
@@ -857,32 +968,6 @@ func evalPIPCondition(t *testing.T, condition, extra, answer, body string) bool 
 	return len(rs) == 1 && rs[0].Expressions[0].Value == true
 }
 
-// MATCH reads a number beyond the range of a double that a resource path
-// with an index reads, whose record [Record.term] builds apart from the
-// body's, as its text Infinity or -Infinity, as it reads the same number in
-// the body. A GENERAL PIP's scalar answer, the other form Record.term takes,
-// reads as SCALAR_ODD instead.
-func TestMATCHReadsANumberBeyondADoubleAtAnIndexAsInTheBody(t *testing.T) {
-	for _, tc := range []struct {
-		number, pattern string
-		want            bool
-	}{
-		{"1e400", "Inf.*", true},
-		{"-1e400", "-Inf.*", true},
-		{"-1e400", "Inf.*", false},
-		{"1e300", "Inf.*", false},
-	} {
-		fromPath := evalPIPCondition(t, "resource.l[0] MATCH "+tc.pattern, "", "null",
-			`{"operation": "read", "type": "doc", "resource": {"l": [`+tc.number+`]}}`)
-		fromBody := evalPIPCondition(t, "resource.a MATCH "+tc.pattern, "", "null",
-			`{"operation": "read", "type": "doc", "resource": {"a": `+tc.number+`}}`)
-		if fromPath != tc.want || fromBody != tc.want {
-			t.Errorf("%s MATCH %s: from resource.l[0] %v, from the body %v, want %v",
-				tc.number, tc.pattern, fromPath, fromBody, tc.want)
-		}
-	}
-}
-
 // urlValueError takes each end of the ranges of unreserved characters and
 // refuses the character just outside each end.
 func TestURLValueError_AcceptsTheUnreservedCharactersAndNoNeighbour(t *testing.T) {
@@ -896,26 +981,6 @@ func TestURLValueError_AcceptsTheUnreservedCharactersAndNoNeighbour(t *testing.T
 			t.Errorf("urlValueError(%q) = nil, want an error", c)
 		}
 	}
-}
-
-// A placeholder of requestAttributes that names a subject attribute neither
-// built in nor declared as a PIP gets its value from ResolveSubject alone,
-// and goes into the call as null, at the top of requestAttributes and inside
-// an object they hold.
-func TestResolveSubject_SendsNullForAnAttributeNothingGives(t *testing.T) {
-	const decl = `{"name": "subject.g", "pipType": "GENERAL", "url": "http://g", "requestAttributes":
-		{"d": "${subject.department}", "o": {"d": "${subject.department}"}}}`
-	m, err := Generate(tenantWithSetAndPIPs(t, "DENY_UNLESS_PERMIT", "ALLOW", "subject.g == 'acc-7'", decl),
-		table(t), DefaultOptions())
-	if err != nil {
-		t.Fatalf("Generate: %v", err)
-	}
-	req := Request{}
-	m.ResolveSubject(&req)
-	checkPIPCases(t, decl, req, []pipCase{{name: "an attribute nothing gives",
-		want: `{"method": "POST", "url": "http://g", "headers": {}, "raise_error": false, "pip": "subject.g",
-			"body": {"requestAttributes": {"d": null, "o": {"d": null}}}}`,
-		response: `{"status_code": 200, "raw_body": "[\"acc-7\"]", "body": ["acc-7"]}`, state: "VALUE"}})
 }
 
 // A call that the declaration alone keeps the agent from making, for a
@@ -974,10 +1039,9 @@ func TestAnHTTPMethodIsCheckedBeforeItsCaseIsChanged(t *testing.T) {
 	}
 }
 
-// A requestAttributes placeholder whose PIP gives no value, an isolated
-// declaration or a TOKEN PIP with a blank claim, goes into the body as null,
-// and the call is made; a TOKEN PIP whose claim the token holds puts its value
-// in.
+// A requestAttributes placeholder of a TOKEN PIP with a blank claim, which
+// gives no value, goes into the body as null, and the call is made; a TOKEN
+// PIP whose claim the token holds puts its value in.
 func TestARequestAttributeWithoutAValueGoesInAsNull(t *testing.T) {
 	decl := &policyir.PIP{Name: "subject.g", Type: policyir.PIPGeneral, URL: "http://g",
 		RequestAttributes: map[string]string{"a": `"${subject.x}"`}}
@@ -990,7 +1054,6 @@ func TestARequestAttributeWithoutAValueGoesInAsNull(t *testing.T) {
 		x    *policyir.PIP
 		want string
 	}{
-		{"an isolated declaration", &policyir.PIP{Name: "subject.x", Isolated: "declared twice"}, `null`},
 		{"a TOKEN PIP with a blank claim", &policyir.PIP{Name: "subject.x", Type: policyir.PIPToken, Claim: "  "}, `null`},
 		{"a TOKEN PIP whose claim the token holds", &policyir.PIP{Name: "subject.x", Type: policyir.PIPToken, Claim: "c"},
 			`"v"`},
@@ -1014,22 +1077,22 @@ func TestARequestAttributeWithoutAValueGoesInAsNull(t *testing.T) {
 // declaration with no url, and a POST to a url the agent refuses register
 // none; the url's ${subject.id} counts in each case that has a url.
 func TestAPIPRegistersTheBodyPlaceholdersOnlyWhereItsCallSendsThem(t *testing.T) {
-	perms := specKey("subj", "permissions")
+	roles := specKey("subj", "roles")
 	id := specKey("subj", "id")
 	for _, tc := range []struct {
 		name, url, method string
 		want              []string
 	}{
-		{"a POST", "http://f/${subject.id}", "POST", []string{id, perms}},
+		{"a POST", "http://f/${subject.id}", "POST", []string{id, roles}},
 		{"a GET", "http://f/${subject.id}", "GET", []string{id}},
 		{"no url", "", "POST", nil},
 		{"a POST to a url the agent refuses", "ftp://f/${subject.id}", "POST", []string{id}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			decl := &policyir.PIP{Name: "subject.f", Type: policyir.PIPGeneral, URL: tc.url, HTTPMethod: tc.method,
-				RequestAttributes: map[string]string{"perms": `"${subject.permissions}"`}}
+				RequestAttributes: map[string]string{"r": `"${subject.roles}"`}}
 			lookup := func(string) (*policyir.PIP, bool) { return nil, false }
-			got := pipPlaceholders(decl, planCall(decl, lookup), lookup)
+			got := pipPlaceholders(decl, planCall(decl, lookup))
 			if !slices.Equal(got, tc.want) {
 				t.Errorf("pipPlaceholders = %q, want %q", got, tc.want)
 			}
@@ -1054,8 +1117,8 @@ func TestACallThatSendsNoBodyReadsNoneOfItsAttributes(t *testing.T) {
 			decl := &policyir.PIP{Name: "subject.f", Type: policyir.PIPGeneral, URL: "http://f", HTTPMethod: tc.method,
 				RequestAttributes: map[string]string{"items": `"${resource.items}"`}}
 			plan := planCall(decl, func(string) (*policyir.PIP, bool) { return nil, false })
-			if got := pipReadsItem(plan); got != tc.readsItem {
-				t.Errorf("pipReadsItem = %t, want %t", got, tc.readsItem)
+			if got := plan.readsResource; got != tc.readsItem {
+				t.Errorf("readsResource = %t, want %t", got, tc.readsItem)
 			}
 			if got := len(plan.body) > 0; got != tc.body {
 				t.Errorf("plan.body = %v, want some %t", plan.body, tc.body)
@@ -1129,5 +1192,206 @@ func TestPIPCall_SharesTheEncodedBodyAndSendsItsExactBytes(t *testing.T) {
 		if got := <-bodies; got != want {
 			t.Errorf("body (%d bytes) starts with %.120q, want (%d bytes) %.120q", len(got), got, len(want), want)
 		}
+	}
+}
+
+// A HEADER PIP that a placeholder reads takes its value from its header, so
+// the request resolves no operand for it. The placeholders after it in
+// requestAttributes are still resolved.
+func TestAPIPPlaceholderAfterOneThatReadsAHeaderPIPIsResolved(t *testing.T) {
+	decl := &policyir.PIP{Name: "subject.g", Type: policyir.PIPGeneral, URL: "http://g",
+		RequestAttributes: map[string]string{"a": `"${subject.h}"`, "b": `"${subject.id}"`}}
+	pips := func(name string) (*policyir.PIP, bool) {
+		return &policyir.PIP{Name: "subject.h", Type: policyir.PIPHeader, Header: "X-H"}, name == "subject.h"
+	}
+
+	got := pipPlaceholders(decl, planCall(decl, pips))
+
+	if want := []string{specKey("subj", "id")}; !slices.Equal(got, want) {
+		t.Errorf("pipPlaceholders = %q, want %q", got, want)
+	}
+}
+
+// The declared headers name every header the agent sets itself, and the
+// caller sends each of them.
+func TestPIPFunction_DoesNotForwardTheHeadersTheAgentSets(t *testing.T) {
+	req := Request{Values: map[string]Resolved{}, Tenant: "t1", Headers: map[string]string{
+		"authorization": "Bearer caller", "tenant": "t2", "x-request-id": "r1", "accept-encoding": "br", "te": "trailers"}}
+
+	checkPIPCases(t, `{"name": "subject.g", "pipType": "GENERAL", "url": "http://g",
+		"headers": "Authorization,Tenant,X-Request-Id,Accept-Encoding,TE"}`, req, []pipCase{{
+		name: "the caller's headers", response: answer, state: "VALUE",
+		want: `{"method": "POST", "url": "http://g", "headers": {"Tenant": "t1"}, "raise_error": false,
+			"pip": "subject.g", "body": {"requestAttributes": null}}`}})
+}
+
+// An httpMethod may use every character of an HTTP token. The
+// accepted method holds both ends of each range of letters and digits and every
+// other token character; a refused one holds a character next to a range.
+func TestAnHTTPMethodTakesEveryTokenCharacter(t *testing.T) {
+	for _, tc := range []struct {
+		method  string
+		refused bool
+	}{
+		{"AZaz09!#$%&'*+-.^_`|~", false},
+		{"M/", true},
+		{"M:", true},
+		{"M@", true},
+		{"M[", true},
+		{"M{", true},
+	} {
+		t.Run(tc.method, func(t *testing.T) {
+			p := planCall(&policyir.PIP{Name: "subject.g", Type: policyir.PIPGeneral, URL: "http://g",
+				HTTPMethod: tc.method}, nil)
+
+			if got := p.refused != ""; got != tc.refused {
+				t.Errorf("planCall(httpMethod %q) refused = %q, want refused %t", tc.method, p.refused, tc.refused)
+			}
+		})
+	}
+}
+
+// Where a limit refuses a value that requestAttributes read, the agent makes
+// no call, however large the body is, and the reason names the first
+// placeholder with a refused value.
+func TestAPIPWithARefusedRequestAttributeMakesNoCall(t *testing.T) {
+	longText := `"` + strings.Repeat("v", maxTextBytes+1) + `"`
+	const textLimit = "its defaultValue holds a string, a member key, or a number of more than 65536 bytes"
+	pips := func(name string) (*policyir.PIP, bool) {
+		if name != "subject.a" {
+			return nil, false
+		}
+		return &policyir.PIP{Name: name, Type: policyir.PIPToken, Claim: "absent", DefaultValue: longText}, true
+	}
+	const apart = `{"a": "\"${subject.a}\"", "b": "\"${resource..secret}\""}`
+	for _, tc := range []struct{ name, attributes, padding string }{
+		{"a small body", apart, "p"},
+		{"a body over 1024 bytes", apart, strings.Repeat("p", 2000)},
+		{"two placeholders of one nested object",
+			`{"a": "{\"x\": \"${subject.a}\", \"y\": \"${resource..secret}\"}"}`, "p"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			attrs := map[string]string{}
+			if err := json.Unmarshal([]byte(tc.attributes), &attrs); err != nil {
+				t.Fatal(err)
+			}
+			attrs["pad"] = `"` + tc.padding + `"`
+			decl := &policyir.PIP{Name: "subject.g", Type: policyir.PIPGeneral, URL: "http://g",
+				RequestAttributes: attrs}
+			req := &Request{Values: subjectValues(t, `"u1"`),
+				Body: Body{Resource: mustDecode(t, refusalcases.Resource), HasResource: true}}
+
+			q := pipCall(&Ref{pip: decl, plan: planCall(decl, pips)}, req)
+
+			checkRefusedCall(t, q, refusedDefault, "${subject.a} in requestAttributes: "+textLimit)
+		})
+	}
+}
+
+// Each item of the default is within the limit, but requestAttributes take the
+// default as one string.
+func TestAPIPWhoseRequestAttributesReadALongDefaultHeaderMakesNoCall(t *testing.T) {
+	half := strings.Repeat("x", maxTextBytes/2)
+	header := &policyir.PIP{Name: "subject.h", Type: policyir.PIPHeader, Header: "X-H", DefaultValue: `"` + half + "," + half + `"`}
+	pips := func(name string) (*policyir.PIP, bool) { return header, name == "subject.h" }
+	decl := &policyir.PIP{Name: "subject.g", Type: policyir.PIPGeneral, URL: "http://g",
+		RequestAttributes: map[string]string{"a": `"${subject.h}"`}}
+	p := readPIPRequest(&Ref{pip: decl, plan: planCall(decl, pips)}, &Request{Values: subjectValues(t, `"u1"`)})
+
+	if _, err := p.tooBig(); err != nil {
+		t.Errorf("tooBig() = %v, want nil: the request does not carry the default", err)
+	}
+	checkRefusedCall(t, p.term(&Request{}), refusedDefault, "${subject.h} in requestAttributes: "+
+		"its defaultValue holds a string, a member key, or a number of more than 65536 bytes")
+}
+
+// An isolated PIP is refused under a kind of its own, so that the warning of a
+// default over a limit does not keep it out of the log.
+func TestAPIPWhoseRequestAttributesReadAnIsolatedPIPMakesNoCall(t *testing.T) {
+	isolated := &policyir.PIP{Name: "subject.x", Isolated: "declared 2 times", IsolatedTypes: []policyir.PIPType{policyir.PIPToken}}
+	pips := func(name string) (*policyir.PIP, bool) { return isolated, name == "subject.x" }
+	decl := &policyir.PIP{Name: "subject.g", Type: policyir.PIPGeneral, URL: "http://g",
+		RequestAttributes: map[string]string{"a": `"${subject.x}"`}}
+
+	q := pipCall(&Ref{pip: decl, plan: planCall(decl, pips)}, &Request{Values: subjectValues(t, `"u1"`)})
+
+	checkRefusedCall(t, q, refusedDeclaration, "${subject.x} in requestAttributes: isolated: declared 2 times")
+}
+
+// The resource path stops at the work limit of jsonPath, so the agent makes
+// no call.
+func TestAPIPWithAResourcePathOverTheWorkLimitMakesNoCall(t *testing.T) {
+	decl := &policyir.PIP{Name: "subject.g", Type: policyir.PIPGeneral, URL: "http://g",
+		RequestAttributes: map[string]string{"a": `"${resource..secret}"`}}
+	req := &Request{Values: subjectValues(t, `"u1"`),
+		Body: Body{Resource: mustDecode(t, refusalcases.Resource), HasResource: true}}
+
+	q := pipCall(&Ref{pip: decl, plan: planCall(decl, nil)}, req)
+
+	checkRefusedCall(t, q, refusedWork,
+		"${resource..secret} in requestAttributes: its jsonPath selection stopped at the work limit")
+}
+
+// checkRefusedCall fails the test unless q is a call the agent does not make
+// for its requestAttributes, with the kind and the reason.
+func checkRefusedCall(t *testing.T, q *ast.Term, kind refusalKind, why string) {
+	t.Helper()
+	member := func(name string) string {
+		term := q.Get(ast.StringTerm(name))
+		if term == nil {
+			return ""
+		}
+		text, _ := term.Value.(ast.String)
+		return string(text)
+	}
+	got := [3]string{member(queryState), member(queryBody), member(queryWhy)}
+	if want := [3]string{string(spectables.StateError), string(kind), why}; got != want {
+		t.Errorf("pipCall: state, kind, and reason = %q, want %q", got, want)
+	}
+}
+
+// ${resource} puts a resource that is a list into the body.
+func TestAPIPSendsAResourceThatIsAList(t *testing.T) {
+	req := Request{Values: map[string]Resolved{},
+		Body: Body{Resource: mustDecode(t, `["r1", "r2"]`), HasResource: true}}
+
+	checkPIPCases(t, `{"name": "subject.g", "pipType": "GENERAL", "url": "http://g",
+		"requestAttributes": {"r": "${resource}"}}`, req, []pipCase{{name: "a list", response: answer, state: "VALUE",
+		want: `{"method": "POST", "url": "http://g", "headers": {}, "raise_error": false, "pip": "subject.g",
+			"body": {"requestAttributes": {"r": ["r1", "r2"]}}}`}})
+}
+
+func TestPIPFunction_ReadsWhatAJSONPathOfSeveralPlacesSelectsAsAList(t *testing.T) {
+	for _, tc := range []struct{ name, jsonPath, body, state, allow string }{
+		{"members of several rows", "$.a[*].id", `{"a": [{"id": "acc-7"}, {"id": "acc-8"}]}`, "VALUE", "false"},
+		{"one value repeated", "$.a[*].id", `{"a": [{"id": "acc-7"}, {"id": "acc-7"}]}`, "VALUE", "true"},
+		{"one value", "$.a[*].id", `{"a": [{"id": "acc-7"}]}`, "VALUE", "true"},
+		{"one value and rows without the member", "$.a[*].id", `{"a": [{}, {"id": "acc-7"}]}`, "VALUE", "true"},
+		{"one number", "$.a[*].id", `{"a": [{"id": 5}]}`, "SINGLE_ODD", "false"},
+		{"one object", "$.a[*]", `{"a": [{"id": "acc-7"}]}`, "SINGLE_ODD", "false"},
+		{"one null", "$.a[*].id", `{"a": [{"id": null}]}`, "SINGLE_ODD", "false"},
+		{"one list", "$.a[*]", `{"a": [["acc-7"]]}`, "SINGLE_ODD", "false"},
+		{"any depth", "$..id", `{"a": {"id": "acc-7"}, "b": [{"id": "acc-7"}]}`, "VALUE", "true"},
+		{"a filter", "$.a[?(@.on == true)].id", `{"a": [{"id": "acc-7", "on": true}, {"id": "x", "on": false}]}`, "VALUE", "true"},
+		{"a slice", "$.a[0:2]", `{"a": ["acc-7", "acc-7", "x"]}`, "VALUE", "true"},
+		{"a union", "$.a[0,2]", `{"a": ["acc-7", "x", "acc-7"]}`, "VALUE", "true"},
+		{"no row", "$.a[*].id", `{"a": []}`, "PIP_NULL", "false"},
+		{"no row with the member", "$.a[*].id", `{"a": [{}]}`, "PIP_NULL", "false"},
+	} {
+		checkPIPCases(t, fmt.Sprintf(`{"name": "subject.g", "pipType": "GENERAL", "url": "http://g", "type": "JSON",
+			"jsonPath": %q}`, tc.jsonPath), Request{Values: map[string]Resolved{}}, []pipCase{{name: tc.name,
+			response: fmt.Sprintf(`{"status_code": 200, "raw_body": %q, "body": %s}`, tc.body, tc.body),
+			state:    tc.state, allow: tc.allow}})
+	}
+}
+
+// Without a base url, the call that appends the subject to it is not made, and
+// no url is reported as refused.
+func TestASubjectCallWithoutABaseURLIsNotARefusedURL(t *testing.T) {
+	q := subjectCall(&Request{Values: subjectValues(t, `"u1"`)}, "pip", "", "/a/", "")
+
+	st, noCall, err := callState(q)
+	if err != nil || !noCall || st != spectables.StateError || q.Get(ast.StringTerm(queryWhy)) != nil {
+		t.Errorf("subjectCall = %v, want the state ERROR alone", q)
 	}
 }

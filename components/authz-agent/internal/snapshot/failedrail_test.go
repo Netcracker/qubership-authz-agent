@@ -17,9 +17,11 @@ package snapshot
 import (
 	"fmt"
 	"net/http"
+	"strings"
 	"testing"
 
 	"authz-agent/internal/jsonvalue"
+	"authz-agent/internal/regogen"
 )
 
 // denyBesideAllow is a set of tenant a whose policy, under algorithm alg,
@@ -34,31 +36,38 @@ func denyBesideAllow(alg, condition string) string {
 }
 
 // A DENY rule over a comparison that the PIP's answer leaves without an
-// outcome (ERR in the specification's table, such as CONTAINS over a list
-// with a null element) denies the resource whole, as a failed PIP does, on
-// check/resource and check/filter alike. Under PERMIT_OVERRIDES the ALLOW
+// outcome (ERR in the specification's table, such as == over [null]) denies
+// the resource whole, as a failed PIP does, on check/resource and check/filter
+// alike. Under PERMIT_OVERRIDES the ALLOW
 // rule beside it decides wherever the comparison has an outcome.
 func TestADenyOverAComparisonThePIPValueLeavesWithoutAnOutcomeDenies(t *testing.T) {
-	unknown := Result{Reason: ReasonUnknown}
+	unknown, allowed, denied := Result{Reason: ReasonUnknown}, Result{Allowed: true}, Result{Reason: ReasonDenied}
 	for _, tc := range []struct {
 		name, alg, condition, body string
 		want                       Result
 		wantFilter                 string
 	}{
+		{"== over [null] under PERMIT_OVERRIDES", "PERMIT_OVERRIDES", "subject.g == 'x'", `[null]`, unknown, deny},
+		{"== over [null] under DENY_OVERRIDES", "DENY_OVERRIDES", "subject.g == 'x'", `[null]`, unknown, deny},
+		{"!= over [true]", "PERMIT_OVERRIDES", "subject.g != 'x'", `[true]`, unknown, deny},
+		{"IS EMPTY over null", "PERMIT_OVERRIDES", "subject.g IS EMPTY", `null`, unknown, deny},
 		{"CONTAINS over [null] under PERMIT_OVERRIDES", "PERMIT_OVERRIDES", "subject.g CONTAINS 'x'", `[null]`,
-			unknown, deny},
+			allowed, allow},
 		{"CONTAINS over [null] under DENY_OVERRIDES", "DENY_OVERRIDES", "subject.g CONTAINS 'x'", `[null]`,
-			unknown, deny},
-		{"NOT CONTAINS over [null]", "PERMIT_OVERRIDES", "subject.g NOT CONTAINS 'x'", `[null]`, unknown, deny},
-		{"CONTAINS over a list of two with a null element", "PERMIT_OVERRIDES", "subject.g CONTAINS 'x'",
-			`["y", null]`, unknown, deny},
-		{"IN a list with a null element", "PERMIT_OVERRIDES", "'x' IN subject.g", `["y", null]`, unknown, deny},
-		{"IN [null]", "PERMIT_OVERRIDES", "'x' IN subject.g", `[null]`, unknown, deny},
-		{"CONTAINS ANY over [null]", "PERMIT_OVERRIDES", "subject.g CONTAINS ANY 'x'", `[null]`, unknown, deny},
+			allowed, allow},
+		{"NOT CONTAINS over [null]", "DENY_OVERRIDES", "subject.g NOT CONTAINS 'x'", `[null]`, denied, deny},
+		{"CONTAINS over a list of two with a null element", "DENY_OVERRIDES", "subject.g CONTAINS 'x'",
+			`["y", null]`, allowed, allow},
+		{"NOT CONTAINS over a list of two with a null element", "DENY_OVERRIDES", "subject.g NOT CONTAINS 'x'",
+			`["y", null]`, denied, deny},
+		{"IN a list with a null element", "DENY_OVERRIDES", "'x' IN subject.g", `["y", null]`, allowed, allow},
+		{"NOT IN a list with a null element", "DENY_OVERRIDES", "'x' NOT IN subject.g", `["y", null]`, denied, deny},
+		{"IN [null]", "DENY_OVERRIDES", "'x' IN subject.g", `[null]`, allowed, allow},
+		{"CONTAINS ANY over [null]", "DENY_OVERRIDES", "subject.g CONTAINS ANY 'x'", `[null]`, allowed, allow},
 		{"CONTAINS over a list without null under PERMIT_OVERRIDES", "PERMIT_OVERRIDES", "subject.g CONTAINS 'x'",
-			`["x"]`, Result{Allowed: true}, allow},
+			`["x"]`, allowed, allow},
 		{"CONTAINS over a list without null under DENY_OVERRIDES", "DENY_OVERRIDES", "subject.g CONTAINS 'x'",
-			`["x"]`, Result{Reason: ReasonDenied}, deny},
+			`["x"]`, denied, deny},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			srv, _ := pipServer(t, http.StatusOK, tc.body)
@@ -154,35 +163,36 @@ func TestAFailedPermissionScopeDeniesThroughAnIterate(t *testing.T) {
 	}
 }
 
-// A DENY over a comparison of two PIP answers denies the resource whole
-// where a list of one null element leaves the comparison without an outcome,
-// as in TestADenyOverAComparisonThePIPValueLeavesWithoutAnOutcomeDenies. On
-// the left of CONTAINS ANY a null element ends the rule only against a right
-// list without one; with a null on both sides the values are compared.
-func TestADenyOverAComparisonOfTwoPIPListsWithANullElement(t *testing.T) {
-	unknown := Result{Reason: ReasonUnknown}
+// CONTAINS with a PIP of several values on the right is false whatever the left
+// holds (ADR-0083 R16).
+func TestANullElementOfTwoPIPListsIsNoCommonElement(t *testing.T) {
+	allowed, denied := Result{Allowed: true}, Result{Reason: ReasonDenied}
 	for _, tc := range []struct {
 		name, condition, left, right string
 		want                         Result
 		wantFilter                   string
 	}{
-		{"CONTAINS ANY of [null] and [null]", "subject.g CONTAINS ANY subject.h", `[null]`, `[null]`, unknown, deny},
+		{"CONTAINS ANY of [null] and [null]", "subject.g CONTAINS ANY subject.h", `[null]`, `[null]`, allowed, allow},
 		{"CONTAINS ANY of [null] and a list holding null", "subject.g CONTAINS ANY subject.h", `[null]`,
-			`["y", null]`, unknown, deny},
+			`["y", null]`, allowed, allow},
+		{"NOT CONTAINS ANY of [null] and a list holding null", "subject.g NOT CONTAINS ANY subject.h", `[null]`,
+			`["y", null]`, denied, deny},
+		{"CONTAINS ANY of two lists holding null and a common value", "subject.g CONTAINS ANY subject.h", `["y", null]`,
+			`["y", null]`, denied, deny},
 		{"CONTAINS ANY of a list holding null and [null]", "subject.g CONTAINS ANY subject.h", `["y", null]`,
-			`[null]`, Result{Allowed: true}, allow},
-		{"CONTAINS of [null] and a list of two", "subject.g CONTAINS subject.h", `[null]`, `["a", "b"]`, unknown,
-			deny},
-		{"CONTAINS of [null] and a list of one", "subject.g CONTAINS subject.h", `[null]`, `["x"]`, unknown, deny},
+			`[null]`, allowed, allow},
+		{"CONTAINS of [null] and a list of two", "subject.g CONTAINS subject.h", `[null]`, `["a", "b"]`,
+			allowed, allow},
+		{"CONTAINS of [null] and a list of one", "subject.g CONTAINS subject.h", `[null]`, `["x"]`, allowed, allow},
 		{"CONTAINS of a list without null and a list of two", "subject.g CONTAINS subject.h", `["x"]`, `["a", "b"]`,
-			Result{Allowed: true}, allow},
+			allowed, allow},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			g, _ := pipServer(t, http.StatusOK, tc.left)
 			h, _ := pipServer(t, http.StatusOK, tc.right)
 			r := pipRegistry(t)
 			load(t, r, generalPIP(g.URL, "")+`, {"tenantId": "a", "name": "subject.h", "pipType": "GENERAL",
-				"url": "`+h.URL+`", "httpMethod": "GET"}`, denyBesideAllow("PERMIT_OVERRIDES", tc.condition))
+				"url": "`+h.URL+`", "httpMethod": "GET"}`, denyBesideAllow("DENY_OVERRIDES", tc.condition))
 			if got := decide(t, r, readDoc(t, "a", "y", 1)); got[0] != tc.want {
 				t.Errorf("Decide(%s, g = %s, h = %s) = %+v, want %+v", tc.condition, tc.left, tc.right, got[0], tc.want)
 			}
@@ -191,5 +201,94 @@ func TestADenyOverAComparisonOfTwoPIPListsWithANullElement(t *testing.T) {
 					tc.wantFilter)
 			}
 		})
+	}
+}
+
+// The literal null reads the attribute of the resource named null, which the
+// filter does not have, so the predicate of the rule stays.
+func TestANullElementLeavesAListContainsTheLiteralNullToTheAttributeNull(t *testing.T) {
+	for _, tc := range []struct {
+		op, body   string
+		want       Result
+		wantFilter string
+	}{
+		// each answer repeats one list, so its value is that list
+		{"CONTAINS", `[["x", null], ["x", null]]`, Result{Reason: ReasonDenied}, condition("rsqlFilterCondition", "k!=1")},
+		{"NOT CONTAINS", `[["x", null], ["x", null]]`, Result{Allowed: true}, condition("rsqlFilterCondition", "k!=1")},
+		{"CONTAINS", `[["x", "y"], ["x", "y"]]`, Result{Reason: ReasonDenied}, condition("rsqlFilterCondition", "k!=1")},
+		{"NOT CONTAINS", `[["x", "y"], ["x", "y"]]`, Result{Allowed: true}, condition("rsqlFilterCondition", "k!=1")},
+	} {
+		t.Run(tc.op+" over "+tc.body, func(t *testing.T) {
+			srv, _ := pipServer(t, http.StatusOK, tc.body)
+			r := pipRegistry(t)
+			set := strings.Replace(denyBesideAllow("DENY_OVERRIDES", "subject.g "+tc.op+" null"),
+				`"effect": "DENY"`, `"effect": "DENY", "rsqlPredicate": "k==1"`, 1)
+			load(t, r, generalPIP(srv.URL, ""), set)
+			req := readDoc(t, "a", "y", 1)
+			req.Entries[0] = readEntry(t, `{"null": "x"}`)
+			if got := decide(t, r, req)[0]; got != tc.want {
+				t.Errorf("Decide over the resource {\"null\": \"x\"} = %+v, want %+v", got, tc.want)
+			}
+			if got := filterOf(t, r, "a", "read"); got != tc.wantFilter {
+				t.Errorf("Filter = %s, want %s", got, tc.wantFilter)
+			}
+		})
+	}
+}
+
+// An order comparison of a number or a boolean of a PIP with a value the
+// agent could not read is unknown, and a DENY rule over it denies the
+// resource. With a string read on the other side the comparison is false, and
+// the ALLOW rule beside the DENY rule decides.
+func TestAnOrderComparisonOfAPIPScalarIsUnknownOnlyOverAFailedOperand(t *testing.T) {
+	// a jsonPath with .. over a tree of this depth stops at the work limit
+	tree := `{"children": []}`
+	for range 8 {
+		tree = `{"children": [` + tree + `, ` + tree + `]}`
+	}
+	entry := `{"a": "y", "w": ` + tree + `}`
+	failedPIP := Result{Reason: ReasonUnknown + ": subject.h"}
+	for _, other := range []struct {
+		name, operand string
+		status        int
+		body          string
+		want          Result
+		wantFilter    string
+	}{
+		{"a PIP that answers 500", "subject.h", http.StatusInternalServerError, `oops`, failedPIP, deny},
+		{"a jsonPath over the resource that stops at the work limit", "resource.w..children", http.StatusOK, `7`,
+			Result{Reason: ReasonUnknown}, allow},
+		{"a string of a PIP", "subject.h", http.StatusOK, `"7"`, Result{Allowed: true}, allow},
+		{"a string of the resource", "resource.a", http.StatusOK, `7`, Result{Allowed: true}, allow},
+	} {
+		for _, scalar := range []struct{ name, pipType, body string }{
+			{"a number of a GENERAL PIP", "GENERAL", `5`},
+			{"a boolean of a GENERAL PIP", "GENERAL", `true`},
+			{"a number of a FILTERED PIP", "FILTERED", `5`},
+		} {
+			for _, op := range []string{"<", "<=", ">", ">="} {
+				for _, c := range []struct{ name, condition string }{
+					{scalar.name + " " + op + " " + other.name, "subject.g " + op + " " + other.operand},
+					{other.name + " " + op + " " + scalar.name, other.operand + " " + op + " subject.g"},
+				} {
+					t.Run(c.name, func(t *testing.T) {
+						g, _ := pipServer(t, http.StatusOK, scalar.body)
+						h, _ := pipServer(t, other.status, other.body)
+						r := pipRegistry(t)
+						load(t, r, fmt.Sprintf(`{"tenantId": "a", "name": "subject.g", "pipType": %q, "url": %q,
+							"httpMethod": "GET"}, {"tenantId": "a", "name": "subject.h", "pipType": "GENERAL", "url": %q,
+							"httpMethod": "GET"}`, scalar.pipType, g.URL, h.URL), denyBesideAllow("PERMIT_OVERRIDES", c.condition))
+						req := readDoc(t, "a", "y", 1)
+						req.Entries = []regogen.Entry{readEntry(t, entry)}
+						if got := namedSources(decide(t, r, req)); got[0] != other.want {
+							t.Errorf("Decide(%s, g = %s) = %+v, want %+v", c.condition, scalar.body, got[0], other.want)
+						}
+						if got := filterOf(t, r, "a", "read"); got != other.wantFilter {
+							t.Errorf("Filter(%s, g = %s) = %s, want %s", c.condition, scalar.body, got, other.wantFilter)
+						}
+					})
+				}
+			}
+		}
 	}
 }

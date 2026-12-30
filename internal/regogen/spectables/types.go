@@ -154,14 +154,13 @@ const (
 	StatePIPNull      State = "PIP_NULL"
 	StateError        State = "ERROR"
 	StateSingleOdd    State = "SINGLE_ODD"
-	StateScalarOdd    State = "SCALAR_ODD"
 	StateScopeOutside State = "SCOPE_OUTSIDE"
 )
 
 // States lists every operand state.
 var States = []State{
 	StateValue, StateAbsent, StateNull, StatePIPEmpty, StateEmptyColl, StateEmptySel,
-	StateIndexOOB, StatePIPNull, StateError, StateSingleOdd, StateScalarOdd, StateScopeOutside,
+	StateIndexOOB, StatePIPNull, StateError, StateSingleOdd, StateScopeOutside,
 }
 
 // Class is the class of value an operand in state VALUE holds.
@@ -175,11 +174,12 @@ const (
 	ClassScalar Class = "scalar"
 	// ClassList is a list of scalars.
 	ClassList Class = "list"
-	// ClassPIPList is a list that a HEADER, GENERAL, or FILTERED PIP builds
-	// from an answer of several values: two or more strings of a HEADER PIP;
-	// for a GENERAL or FILTERED PIP two or more values of any type, or the
-	// elements of the one list an answer repeats, however many. An operator
-	// that reads one value treats it apart from [ClassList].
+	// ClassPIPList is the list of a PIP with several values: two or more
+	// elements that differ, strings alone for a HEADER PIP and of any type for
+	// the others. It is also a list of two or more different values of a
+	// multi-valued subject attribute: subject.roles, subject.scopes,
+	// subject.permissions, or subject.entitledResources. An operator that reads
+	// one value treats it apart from [ClassList].
 	ClassPIPList Class = "pip_list"
 	// ClassNullElement is a list with a null element.
 	ClassNullElement Class = "list_with_null"
@@ -188,8 +188,7 @@ const (
 	ClassNested Class = "nested_list"
 	// ClassObject is an object.
 	ClassObject Class = "object"
-	// ClassNull is a null value in state VALUE, such as a whole resource that
-	// is JSON null; it differs from state NULL.
+	// ClassNull is a null value in state VALUE; it differs from state NULL.
 	ClassNull Class = "null"
 )
 
@@ -231,27 +230,18 @@ const (
 	RuleSubset ValueRule = "subset"
 	// RuleMatch is the pattern of MATCH.
 	RuleMatch ValueRule = "match"
-	// RuleNullElementEnds is a null element of a list that fails the
-	// comparison before the values are compared; the name is the
-	// specification's.
-	RuleNullElementEnds ValueRule = "null_element_ends"
-	// RuleRightListScalarOps is a list on the right of ==, !=, CONTAINS, or
-	// NOT CONTAINS.
+	// RuleRightListScalarOps is a list of two or more values on the right of
+	// CONTAINS or NOT CONTAINS.
 	RuleRightListScalarOps ValueRule = "right_list_scalar_ops"
-	// RuleSingleOdd is a one-element GENERAL list of null, a boolean, or an
-	// object, read as a value.
+	// RuleSingleOdd is a list of one element that is not a string, which a PIP
+	// gives, read as a value.
 	RuleSingleOdd ValueRule = "single_odd"
-	// RuleScalarOddRel is a GENERAL body that is a number or a boolean
-	// (state SCALAR_ODD) on either side of <, <=, >, or >=: a boolean and a
-	// number each give the outcome their setting names, before the values
-	// are compared.
-	RuleScalarOddRel ValueRule = "scalar_odd_rel"
 )
 
 // ValueRules lists every value rule.
 var ValueRules = []ValueRule{RuleEq, RuleListEq, RuleStructureTextLeft, RuleArrayEq, RuleObjectEq, RuleRel,
 	RuleEmpty, RuleInAny, RuleContainsAny, RuleContainsRightAttributeList, RuleSubset, RuleMatch,
-	RuleNullElementEnds, RuleRightListScalarOps, RuleSingleOdd, RuleScalarOddRel}
+	RuleRightListScalarOps, RuleSingleOdd}
 
 // NodeOutcome is the outcome of a node of the policy tree.
 type NodeOutcome string
@@ -393,10 +383,10 @@ func valueOutcomes(p Profile) []Outcome {
 // RequiredKnobs lists the specification settings a table carries, and no
 // other: a knob is added here and to
 // schema.json when a template of the generator starts to read it.
-// right_list_scalar_ops is the outcome of ==, !=, CONTAINS, and NOT CONTAINS
-// with a list of two or more values on the right that is not a literal list,
-// and right_list_attribute says whether a resource attribute there is
-// compared instead (EVAL). string_list_split says how a literal list of two
+// right_list_scalar_ops is the outcome of a cell whose value rules name it,
+// where the list on the right holds two or more values, and
+// right_list_attribute says whether a resource attribute there is compared
+// instead (EVAL). string_list_split says how a literal list of two
 // or more quoted strings is read (SPLIT_TRIM: from its token, split at every
 // comma), and idiom_list_item_trim how each part is trimmed.
 // trailing_dot_path is what a resource path that ends in one dot reads as:

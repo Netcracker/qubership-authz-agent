@@ -55,8 +55,6 @@ type fterm struct {
 	sub  *substituter
 }
 
-func hasPredicate(p policyir.Predicates) bool { return len(p.Text) > 0 || p.Custom != nil }
-
 // orOf is the OR of terms, the term alone where there is one.
 func orOf(terms []*fexpr) *fexpr {
 	if len(terms) == 1 {
@@ -173,14 +171,14 @@ var filterFields = []struct {
 }
 
 // outputs are what a predicate may be written in: the dialects of
-// [filterFields], and "" for customFilterCondition.
+// [filterFields], and [policyir.DialectCustom] for customFilterCondition.
 var outputs = [...]policyir.Dialect{policyir.DialectQueryDSL, policyir.DialectMongoDB, policyir.DialectRSQL,
-	policyir.DialectSQL, ""}
+	policyir.DialectSQL, policyir.DialectCustom}
 
-// canWrite reports whether x can be written in d, "" for
-// customFilterCondition, without writing it: an OR keeps the parts that can,
-// which only drops rows, and an AND needs every part, since an operand left out
-// would add rows the others exclude.
+// canWrite reports whether x can be written in d, one of [outputs], without
+// writing it: an OR keeps the parts that can, which only drops rows, and an
+// AND needs every part, since an operand left out would add rows the others
+// exclude.
 func (x *fexpr) canWrite(d policyir.Dialect) bool {
 	at := &x.can[slices.Index(outputs[:], d)]
 	if *at == 0 {
@@ -205,9 +203,6 @@ func (x *fexpr) canWriteParts(d policyir.Dialect) bool {
 }
 
 func (t *fterm) canWrite(d policyir.Dialect, neg bool) bool {
-	if d == "" {
-		return t.tmpl.custom != nil
-	}
 	return t.tmpl.hasDialect(d, neg)
 }
 
@@ -717,7 +712,27 @@ type FilterAnswer struct {
 	// policies allow, "" where the agent names nothing. It is for the operator:
 	// MarshalJSON leaves it out.
 	Reason string
+	// Unknown says whether a DENY without a Reason may rest on a value the
+	// agent does not know. The caller names the sources of such a value, as
+	// [Input.FailedSources] and [Input.UncalledPIPs] give them.
+	Unknown Unknown
 }
+
+// Unknown says whether a filter met an unknown value other than an attribute of
+// the resource, which no filter has: in a target, in a condition, or as the
+// decision of a node that the agent cannot evaluate.
+type Unknown int
+
+const (
+	// UnknownNone means that it met no such value.
+	UnknownNone Unknown = iota
+	// UnknownWithSource means that a target over both the resource and a
+	// source was unknown. The source is the reason only where it failed or was
+	// not called.
+	UnknownWithSource
+	// UnknownCertain means that it met one.
+	UnknownCertain
+)
 
 // OverLimit reports whether the filter was denied for its size.
 func (a FilterAnswer) OverLimit() bool { return a.Reason == tooLongFilter.Reason }
@@ -751,7 +766,8 @@ func (a FilterAnswer) MarshalJSON() ([]byte, error) {
 
 var _ json.Marshaler = FilterAnswer{}
 
-// filterAnswer is the answer whose allowed rows are a.
+// filterAnswer is the answer whose allowed rows are a, which have a text in
+// some dialect ([rows.unwritten]) where they are rowsSome.
 func filterAnswer(a rows) FilterAnswer {
 	switch a.kind {
 	case rowsAll:
@@ -776,11 +792,28 @@ func filterAnswer(a rows) FilterAnswer {
 		return tooLongFilter
 	}
 	out.Custom = custom
-	if len(out.Text) == 0 && out.Custom == nil {
-		// every group needs a subtraction no dialect can write
-		return FilterAnswer{Result: FilterDeny}
-	}
 	return out
+}
+
+// unwritten returns the indexes in [outputs] of the dialects for whose want of
+// a text the filter with the allowed rows a, some rows, is DENY (ADR-0099 R5):
+// those that declared marks and a has no text in, or all of them where a has a
+// text in none.
+func (a rows) unwritten(declared [len(outputs)]bool) []int {
+	var every, needed []int
+	for i, d := range outputs {
+		if a.canWrite(d) {
+			continue
+		}
+		every = append(every, i)
+		if declared[i] {
+			needed = append(needed, i)
+		}
+	}
+	if len(every) == len(outputs) && len(needed) == 0 {
+		return every
+	}
+	return needed
 }
 
 func customObject(logic jsonvalue.Value, data *jsonvalue.Object) *jsonvalue.Object {
@@ -802,7 +835,7 @@ func opObject(op string, apply []jsonvalue.Value) *jsonvalue.Object {
 // than [maxFilterBytes]. The same path may occur many times in logic and only
 // once in data.
 func customCondition(root *fexpr) (*jsonvalue.Object, error) {
-	if !root.canWrite("") {
+	if !root.canWrite(policyir.DialectCustom) {
 		return nil, nil
 	}
 	c := &customBuilder{
@@ -905,7 +938,7 @@ func (c *customBuilder) logic(x *fexpr) jsonvalue.Value {
 	}
 	var parts []jsonvalue.Value
 	for _, p := range x.parts {
-		if !p.canWrite("") {
+		if !p.canWrite(policyir.DialectCustom) {
 			continue
 		}
 		if len(parts) > 0 {

@@ -452,6 +452,175 @@ the address of the keys|${own_issuer}|k8s|While trustedProviders.identity-provid
 nothing|${own_issuer} ${own_jwks}|k8s|
 EOF
 
+# ADR-0096 R4, R17, R19, R20, R24: additional M2M render assertions (#450).
+# hybrid and k8s mount projected-tokens with expirationSeconds 1200, mount no
+# client-credentials Secret, and pass no AUTHZ_CLIENT_CREDENTIALS_* env var,
+# whether AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL is empty or set.
+for m2m_token_url in "" "https://idp.example/realms/a/protocol/openid-connect/token"; do
+  if [[ -z "${m2m_token_url}" ]]; then
+    m2m_token_label="AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL empty"
+  else
+    m2m_token_label="AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL set"
+  fi
+  for non_legacy_mode in k8s hybrid; do
+    if ! m2m_doc="$(decoded_deployment "${CHART_DIR}" \
+      --set "M2M_AUTH_MODE=${non_legacy_mode}" \
+      --set "AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL=${m2m_token_url}" 2>&1)"; then
+      fail "M2M_AUTH_MODE=${non_legacy_mode} (${m2m_token_label}) failed render: $(head -3 <<<"${m2m_doc}" | paste -sd ' ' -)"
+    elif jq -e --arg mode "${non_legacy_mode}" '
+        .spec.template.spec as $pod
+        | ([$pod.containers[] | select(.name == "authz-agent")] | first) as $c
+        | (($c.env // []) | map({key: .name, value: .value}) | from_entries) as $env
+        | ($env.M2M_AUTH_MODE == $mode)
+        and (($env | keys | map(select(startswith("AUTHZ_CLIENT_CREDENTIALS_"))) | length) == 0)
+        and ((($pod.volumes // []) | map(select(.name == "client-credentials")) | length) == 0)
+        and ((($c.volumeMounts // []) | map(select(.name == "client-credentials")) | length) == 0)
+        and ((($pod.volumes // []) | map(select(.name == "projected-tokens") | .projected.sources[]?.serviceAccountToken | select(.path == "netcracker/token" and .audience == "netcracker" and .expirationSeconds == 1200)) | length) == 1)
+        and ((($c.volumeMounts // []) | map(select(.name == "projected-tokens" and .mountPath == "/var/run/secrets/tokens" and .readOnly == true)) | length) == 1)
+      ' >/dev/null <<<"${m2m_doc}"; then
+      pass "M2M_AUTH_MODE=${non_legacy_mode} (${m2m_token_label}) mounts projected-tokens (1200s) and omits client-credentials volume and env"
+    else
+      got_m2m="$(jq -c '
+        .spec.template.spec as $pod
+        | ([$pod.containers[] | select(.name == "authz-agent")] | first) as $c
+        | {mode: (($c.env // []) | map(select(.name == "M2M_AUTH_MODE")) | first | .value),
+           cc_env: (($c.env // []) | map(select(.name | startswith("AUTHZ_CLIENT_CREDENTIALS_")) | .name)),
+           volumes: (($pod.volumes // []) | map(select(.name == "client-credentials" or .name == "projected-tokens"))),
+           mounts: (($c.volumeMounts // []) | map(select(.name == "client-credentials" or .name == "projected-tokens")))}
+      ' <<<"${m2m_doc}")"
+      fail "M2M_AUTH_MODE=${non_legacy_mode} (${m2m_token_label}) rendered ${got_m2m}, expected mode ${non_legacy_mode}, no client-credentials env/volume/mount, and projected-tokens (1200s) mounted read-only at /var/run/secrets/tokens"
+    fi
+  done
+done
+
+# legacy builds AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL from IDENTITY_PROVIDER_URL
+# with and without a trailing slash (#310, ADR-0096 R19).
+for idp_url in "https://identity-provider.example" "https://identity-provider.example/"; do
+  want_token_url="https://identity-provider.example/auth/realms/cloud-common/protocol/openid-connect/token"
+  if ! m2m_slash="$(decoded_deployment "${CHART_DIR}" --set "IDENTITY_PROVIDER_URL=${idp_url}" 2>&1)"; then
+    fail "M2M_AUTH_MODE=legacy with IDENTITY_PROVIDER_URL=${idp_url} failed render: $(head -3 <<<"${m2m_slash}" | paste -sd ' ' -)"
+  else
+    got_token_url="$(jq -r '((([.spec.template.spec.containers[] | select(.name == "authz-agent")] | first).env // []) | map(select(.name == "AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL")) | first | .value) // "none"' <<<"${m2m_slash}")"
+    if [[ "${got_token_url}" == "${want_token_url}" ]]; then
+      pass "M2M_AUTH_MODE=legacy builds AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL from IDENTITY_PROVIDER_URL=${idp_url}"
+    else
+      fail "M2M_AUTH_MODE=legacy with IDENTITY_PROVIDER_URL=${idp_url} rendered AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL='${got_token_url}', expected '${want_token_url}'"
+    fi
+  fi
+done
+
+# legacy passes an explicit AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL unchanged (R19).
+want_explicit_url="https://idp.example/realms/a/protocol/openid-connect/token"
+if ! m2m_explicit="$(decoded_deployment "${CHART_DIR}" --set "AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL=${want_explicit_url}" 2>&1)"; then
+  fail "M2M_AUTH_MODE=legacy with explicit AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL failed render: $(head -3 <<<"${m2m_explicit}" | paste -sd ' ' -)"
+else
+  got_explicit_url="$(jq -r '((([.spec.template.spec.containers[] | select(.name == "authz-agent")] | first).env // []) | map(select(.name == "AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL")) | first | .value) // "none"' <<<"${m2m_explicit}")"
+  if [[ "${got_explicit_url}" == "${want_explicit_url}" ]]; then
+    pass "M2M_AUTH_MODE=legacy passes explicit AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL unchanged"
+  else
+    fail "M2M_AUTH_MODE=legacy rendered AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL='${got_explicit_url}', expected '${want_explicit_url}'"
+  fi
+fi
+
+# KUBERNETES_M2M_ENABLED is retired and ignored (R17): setting it as a boolean
+# or a string succeeds and leaves M2M_AUTH_MODE at legacy.
+for k8s_flag in "--set" "--set-string"; do
+  if ! m2m_retired="$(decoded_deployment "${CHART_DIR}" "${k8s_flag}" KUBERNETES_M2M_ENABLED=true 2>&1)"; then
+    fail "retired KUBERNETES_M2M_ENABLED (${k8s_flag}) failed render: $(head -3 <<<"${m2m_retired}" | paste -sd ' ' -)"
+  elif jq -e '
+      .spec.template.spec as $pod
+      | ([$pod.containers[] | select(.name == "authz-agent")] | first) as $c
+      | (($c.env // []) | map({key: .name, value: .value}) | from_entries) as $env
+      | ($env.M2M_AUTH_MODE == "legacy")
+      and ((($pod.volumes // []) | map(select(.name == "client-credentials")) | length) == 1)
+      and (([$pod.volumes[]? | .projected.sources[]? | .serviceAccountToken.path // empty] | index("netcracker/token")) == null)
+    ' >/dev/null <<<"${m2m_retired}"; then
+    pass "retired KUBERNETES_M2M_ENABLED (${k8s_flag}) is accepted and ignored, keeping M2M_AUTH_MODE=legacy"
+  else
+    got_m2m="$(jq -c '
+      .spec.template.spec as $pod
+      | ([$pod.containers[] | select(.name == "authz-agent")] | first) as $c
+      | {mode: (($c.env // []) | map(select(.name == "M2M_AUTH_MODE")) | first | .value),
+         volumes: (($pod.volumes // []) | map(.name)),
+         tokens: [$pod.volumes[]? | .projected.sources[]? | .serviceAccountToken.path // empty]}
+    ' <<<"${m2m_retired}")"
+    fail "retired KUBERNETES_M2M_ENABLED (${k8s_flag}) altered M2M config: got ${got_m2m}, expected mode legacy with client-credentials and no token netcracker/token"
+  fi
+done
+
+# The schema refuses uppercase and empty M2M_AUTH_MODE (R4), and when schema
+# validation is skipped authz-agent.m2mAuthMode lowercases M2M_AUTH_MODE=K8S so
+# the chart and agent agree.
+for bad_mode in K8S ""; do
+  if m2m_bad_schema="$(helm template t "${CHART_DIR}" -f "${SIZING}" --set "M2M_AUTH_MODE=${bad_mode}" 2>&1)"; then
+    fail "values schema accepted M2M_AUTH_MODE='${bad_mode}' instead of refusing it"
+  elif [[ "${m2m_bad_schema}" == *"M2M_AUTH_MODE"* ]]; then
+    pass "values schema refuses M2M_AUTH_MODE='${bad_mode}' naming the key"
+  else
+    fail "values schema refused M2M_AUTH_MODE='${bad_mode}' without naming it: $(head -3 <<<"${m2m_bad_schema}" | paste -sd ' ' -)"
+  fi
+done
+if ! m2m_upper="$(decoded_deployment "${CHART_DIR}" --set M2M_AUTH_MODE=K8S --skip-schema-validation 2>&1)"; then
+  fail "authz-agent.m2mAuthMode with M2M_AUTH_MODE=K8S --skip-schema-validation failed render: $(head -3 <<<"${m2m_upper}" | paste -sd ' ' -)"
+elif jq -e '
+    .spec.template.spec as $pod
+    | ([$pod.containers[] | select(.name == "authz-agent")] | first) as $c
+    | (($c.env // []) | map({key: .name, value: .value}) | from_entries) as $env
+    | ($env.M2M_AUTH_MODE == "k8s")
+    and (([$pod.volumes[]? | .projected.sources[]? | .serviceAccountToken.path // empty] | index("netcracker/token")) != null)
+  ' >/dev/null <<<"${m2m_upper}"; then
+  pass "authz-agent.m2mAuthMode lowercases M2M_AUTH_MODE=K8S when schema validation is skipped"
+else
+  got_upper="$(jq -c '
+    .spec.template.spec as $pod
+    | ([$pod.containers[] | select(.name == "authz-agent")] | first) as $c
+    | {mode: (($c.env // []) | map(select(.name == "M2M_AUTH_MODE")) | first | .value),
+       volumes: (($pod.volumes // []) | map(.name)),
+       tokens: [$pod.volumes[]? | .projected.sources[]? | .serviceAccountToken.path // empty]}
+  ' <<<"${m2m_upper}")"
+  fail "authz-agent.m2mAuthMode with M2M_AUTH_MODE=K8S rendered ${got_upper}, expected mode k8s with the token netcracker/token"
+fi
+
+# IDENTITY_PROVIDER_URL may be empty in k8s and hybrid (or in legacy with an
+# explicit AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL) when
+# trustedProviders.identity-provider sets both addresses, while legacy still
+# refuses it when AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL is empty (R19, R20).
+explicit_provider='{"issuerTemplate":"https://idp.example/realms/{realm}","jwksUri":"https://idp.example/realms/{realm}/certs"}'
+for non_legacy_mode in k8s hybrid; do
+  if ! err="$(decoded_deployment "${CHART_DIR}" \
+    --set "M2M_AUTH_MODE=${non_legacy_mode}" \
+    --set IDENTITY_PROVIDER_URL= \
+    --set-json "trustedProviders.identity-provider=${explicit_provider}" 2>&1)"; then
+    fail "M2M_AUTH_MODE=${non_legacy_mode} rejected empty IDENTITY_PROVIDER_URL with an explicit trustedProviders.identity-provider: $(head -3 <<<"${err}" | paste -sd ' ' -)"
+  else
+    pass "M2M_AUTH_MODE=${non_legacy_mode} renders with empty IDENTITY_PROVIDER_URL when trustedProviders.identity-provider sets both addresses"
+  fi
+done
+if ! m2m_legacy_explicit="$(decoded_deployment "${CHART_DIR}" \
+  --set M2M_AUTH_MODE=legacy \
+  --set IDENTITY_PROVIDER_URL= \
+  --set "AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL=${want_explicit_url}" \
+  --set-json "trustedProviders.identity-provider=${explicit_provider}" 2>&1)"; then
+  fail "M2M_AUTH_MODE=legacy rejected empty IDENTITY_PROVIDER_URL even with explicit AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL and trustedProviders.identity-provider: $(head -3 <<<"${m2m_legacy_explicit}" | paste -sd ' ' -)"
+else
+  got_legacy_explicit="$(jq -r '((([.spec.template.spec.containers[] | select(.name == "authz-agent")] | first).env // []) | map(select(.name == "AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL")) | first | .value) // "none"' <<<"${m2m_legacy_explicit}")"
+  if [[ "${got_legacy_explicit}" == "${want_explicit_url}" ]]; then
+    pass "M2M_AUTH_MODE=legacy renders with empty IDENTITY_PROVIDER_URL when AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL and both addresses of trustedProviders.identity-provider are set"
+  else
+    fail "M2M_AUTH_MODE=legacy with empty IDENTITY_PROVIDER_URL and explicit token URL rendered '${got_legacy_explicit}', expected '${want_explicit_url}'"
+  fi
+fi
+if err="$(helm template t "${CHART_DIR}" -f "${SIZING}" \
+  --set M2M_AUTH_MODE=legacy \
+  --set IDENTITY_PROVIDER_URL= \
+  --set-json "trustedProviders.identity-provider=${explicit_provider}" 2>&1)"; then
+  fail "M2M_AUTH_MODE=legacy accepted empty IDENTITY_PROVIDER_URL without AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL"
+elif [[ "${err}" == *"IDENTITY_PROVIDER_URL is empty"* ]]; then
+  pass "M2M_AUTH_MODE=legacy refuses empty IDENTITY_PROVIDER_URL without AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL"
+else
+  fail "M2M_AUTH_MODE=legacy with empty IDENTITY_PROVIDER_URL failed with unexpected error: $(head -3 <<<"${err}" | paste -sd ' ' -)"
+fi
+
 # Every setting the service reads has to reach it, and the objects it reads
 # them from have to be mounted.
 for env_name in AUTHZ_PUBLIC_ADDR AUTHZ_HTTP_ADDR \
@@ -462,6 +631,21 @@ for env_name in AUTHZ_PUBLIC_ADDR AUTHZ_HTTP_ADDR \
   else
     fail "the agent Pod does not set ${env_name}"
   fi
+done
+
+# The chart fixes AUTHZ_HTTP_ADDR and AUTHZ_PUBLIC_ADDR to match its fixed
+# container ports, probes, Service, PodMonitor, and mesh routes; setting either
+# key in chart values must fail schema validation naming the key (#440).
+for fixed_addr_key in AUTHZ_HTTP_ADDR AUTHZ_PUBLIC_ADDR; do
+  for val in ":9999" "" "0.0.0.0:8181" "0.0.0.0:8080" "null"; do
+    if err="$(helm template t "${CHART_DIR}" -f "${SIZING}" --set "${fixed_addr_key}=${val}" 2>&1)"; then
+      fail "the agent chart accepted ${fixed_addr_key}='${val}' instead of refusing it"
+    elif grep -qF "invalid propertyName '${fixed_addr_key}'" <<<"${err}"; then
+      pass "the agent chart refuses ${fixed_addr_key}='${val}' as an invalid propertyName"
+    else
+      fail "the agent chart error for ${fixed_addr_key}='${val}' did not report invalid propertyName '${fixed_addr_key}': ${err}"
+    fi
+  done
 done
 
 for volume in "authz-agent-provider-files" "authz-agent-client-credentials"; do
@@ -1243,6 +1427,105 @@ for chart in "${CHART_DIR}" "${STUB_CHART_DIR}"; do
     fail "$(basename "${chart}"): no string key reaches the environment, so the check above checked nothing"
   fi
 done
+
+# -- Test-stand suite.envFile parsing, overrides, and guards ---------------
+decoded_suite_env() {
+  local d out s=0
+  d="$(mktemp -d)"
+  mkdir "${d}/templates"
+  helm template t "${TEST_STAND_CHART_DIR}" --set TAG=test --set suite.enabled=true \
+    --show-only templates/suite.yaml "$@" >"${d}/render.yaml" 2>"${d}/err" || s=$?
+  if [[ "${s}" -ne 0 ]]; then
+    cat "${d}/err" >&2
+    rm -rf "${d}"
+    return "${s}"
+  fi
+  printf 'apiVersion: v2\nname: decoder\nversion: 0.0.0\n' >"${d}/Chart.yaml"
+  cat >"${d}/templates/decoded.yaml" <<'EOF'
+{{- $docs := list }}
+{{- range regexSplit "(?m)^---$" (.Files.Get "render.yaml") -1 }}
+{{- if trim . }}{{ $docs = append $docs (fromYaml .) }}{{ end }}
+{{- end }}
+{{- toJson (dict "docs" $docs) }}
+EOF
+  out="$(helm template d "${d}" 2>"${d}/err")" || s=$?
+  if [[ "${s}" -ne 0 ]]; then
+    cat "${d}/err" >&2
+    rm -rf "${d}"
+    return "${s}"
+  fi
+  rm -rf "${d}"
+  if ! printf '%s\n' "${out##*$'\n'}" | jq -e 'all(.docs[]; has("Error") | not)' >/dev/null; then
+    printf 'YAML decode failed for suite.yaml\n' >&2
+    return 1
+  fi
+  printf '%s\n' "${out##*$'\n'}" \
+    | jq -c '[.docs[] | select(.kind == "Job") | .spec.template.spec.containers[0].env[] | {key: .name, value: .value}] | from_entries'
+}
+
+suite_env_fixture="$(mktemp)"
+cat >"${suite_env_fixture}" <<'EOF'
+# comment line
+
+SHARED=from-file
+WITH_EQ=a=b=c
+EMPTY_IN_FILE=
+SPECIAL=a'b"c\d: #e
+KEEP_ON_NULL=from-file
+OVERRIDE_ME=old
+CLEAR_ME=keep-until-cleared
+EOF
+
+if suite_env_json="$(decoded_suite_env \
+  --set-file "suite.envFile=${suite_env_fixture}" \
+  --set suite.env.OVERRIDE_ME=new \
+  --set suite.env.CLEAR_ME= \
+  --set suite.env.KEEP_ON_NULL=null \
+  --set suite.env.NULL_ONLY=null \
+  --set suite.env.ONLY_ENV=extra)" \
+  && jq -e '
+    .SHARED == "from-file" and
+    .WITH_EQ == "a=b=c" and
+    .EMPTY_IN_FILE == "" and
+    .SPECIAL == "a'\''b\"c\\d: #e" and
+    .KEEP_ON_NULL == "from-file" and
+    (has("NULL_ONLY") | not) and
+    .OVERRIDE_ME == "new" and
+    .CLEAR_ME == "" and
+    .ONLY_ENV == "extra"
+  ' >/dev/null <<<"${suite_env_json}"; then
+  pass "test-stand suite.envFile parses dotenv entries, preserves YAML-special values, and honors suite.env overrides"
+else
+  fail "test-stand suite.envFile decoded env mismatch: ${suite_env_json:-render failed}"
+fi
+
+# Negative control: omitting suite.envFile keeps suite.env intact.
+if suite_env_only="$(decoded_suite_env --set suite.env.BASE_URL=https://authz-agent.example)" \
+  && jq -e '. == {"BASE_URL": "https://authz-agent.example"}' >/dev/null <<<"${suite_env_only}"; then
+  pass "test-stand suite renders suite.env intact when suite.envFile is omitted"
+else
+  fail "test-stand suite without suite.envFile decoded env mismatch: ${suite_env_only:-render failed}"
+fi
+
+# Fail guards on malformed suite.envFile lines.
+if err="$(helm template t "${TEST_STAND_CHART_DIR}" --set TAG=test --set suite.enabled=true \
+  --set 'suite.envFile=BADLINE' 2>&1)"; then
+  fail "test-stand suite.envFile accepted a line without '=': ${err}"
+elif grep -q "has no '='" <<<"${err}"; then
+  pass "test-stand suite.envFile refuses a line without '='"
+else
+  fail "test-stand suite.envFile error for line without '=' lacked expected text: ${err}"
+fi
+
+if err="$(helm template t "${TEST_STAND_CHART_DIR}" --set TAG=test --set suite.enabled=true \
+  --set 'suite.envFile==val' 2>&1)"; then
+  fail "test-stand suite.envFile accepted an empty variable name: ${err}"
+elif grep -q "has an empty variable name" <<<"${err}"; then
+  pass "test-stand suite.envFile refuses an empty variable name"
+else
+  fail "test-stand suite.envFile error for empty variable name lacked expected text: ${err}"
+fi
+rm -f "${suite_env_fixture}"
 
 echo
 if (( failures > 0 )); then

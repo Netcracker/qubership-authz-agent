@@ -64,7 +64,12 @@ type customParam struct {
 	v          jsonvalue.Value
 }
 
+// hasDialect reports whether the predicate, or its negation where neg is set,
+// has a text in d, one of [outputs].
 func (t *predTemplate) hasDialect(d policyir.Dialect, neg bool) bool {
+	if d == policyir.DialectCustom {
+		return t.custom != nil
+	}
 	dt, ok := t.text[d]
 	return ok && (!neg || dt.hasNeg)
 }
@@ -74,7 +79,7 @@ type templates map[policyir.Key]*predTemplate
 
 // of returns the template of p, nil where p has no predicate.
 func (ts templates) of(p policyir.Predicates) *predTemplate {
-	if !hasPredicate(p) {
+	if !p.Present() {
 		return nil
 	}
 	key := p.Key()

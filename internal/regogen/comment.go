@@ -348,9 +348,9 @@ const legend = `# Generated from the policies of one tenant; the comments name t
 # source as false.
 # <node>_onFailedRail_<suffix> holds where failed holds at or below the node,
 # and <node>_dependsOnUnknown_<suffix> where the value of the node, a permit
-# or a denial, may depend on a set or a policy the agent never executes, or
-# on subject allowed or denied over a decision that may be unknown, under
-# targets that are not false; mayPermit of the node reads it only where the
+# or a denial, may depend on a set or a policy the agent never executes, on
+# subject allowed or denied over a decision that may be unknown, or on a PIP
+# that check/filter does not call, under targets that are not false; mayPermit of the node reads it only where the
 # node may permit;
 # <node>_in_<flag>_<suffix> when its children combine to the flag, and
 # <node>_any_<flag> when some child of the node has the flag; for an
@@ -395,10 +395,8 @@ const legend = `# Generated from the policies of one tenant; the comments name t
 # segments_from_end, and segment_count the path segments from the start, from
 # the end, and their count, has_null whether a list holds null, text_key the
 # key of the text a string equals a list or an object by, length, number the
-# key < and > compare a number by, a list that sorts as the numbers do,
-# beyond_double the text Infinity or -Infinity of a number beyond the range of
-# a double, which MATCH reads, and list the number of the value among those
-# nc.list.compare reads.
+# key < and > compare a number by, a list that sorts as the numbers do, and
+# list the number of the value among those nc.list.compare reads.
 # Two scalars are equal when the own tokens of one meet the match tokens of
 # the other. key is the folded text of a string or a boolean and N<value> of
 # a number, and is both an own and a match token; value_key, an own token of
@@ -413,12 +411,12 @@ const legend = `# Generated from the policies of one tenant; the comments name t
 # for eq, elements are equal by their exact shapes alone. The kind match is
 # MATCH of the regular expression <y>. A comparison is decided once for equal
 # arguments, so items of a bulk request that share both values share it.
-# A class is string, scalar (a number or a boolean), list, pip_list (a list
-# a HEADER, GENERAL, or FILTERED PIP builds from an answer of several
-# values, of any length where a GENERAL answer repeats one list),
-# list_with_null, nested_list (a list with a list or an object element),
-# object, or null. input.folded_roles holds the folded roles,
-# input.subject_groups the subject groups the request is in, input.m2m
+# A class is string, scalar (a number or a boolean), list, pip_list (two or
+# more different values of a PIP, or of the roles, the scopes, the
+# permissions, or the entitlements of the subject), list_with_null,
+# nested_list (a list with a list or an object element), object, or null.
+# input.role_keys holds the keys of the roles, as element_keys holds those of
+# a list, input.subject_groups the subject groups the request is in, input.m2m
 # whether the subject is machine-to-machine, input.scope_passes the passes of
 # an iterate over the permission scope, and input.scope_failed whether
 # reading the scope failed.

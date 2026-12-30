@@ -112,7 +112,7 @@ func algorithm(a Algorithm) string {
 
 func pipFields(p *PIP) string {
 	if p.Isolated != "" {
-		return fmt.Sprintf(" isolated=%q", p.Isolated)
+		return fmt.Sprintf(" isolated=%q types=%v", p.Isolated, p.IsolatedTypes)
 	}
 	var b strings.Builder
 	str := func(k, v string) {

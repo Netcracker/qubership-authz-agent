@@ -23,6 +23,7 @@ import (
 )
 
 func TestTheClausesOfAPolicyDoNotGrowWithThePointsOfItsComparison(t *testing.T) {
+	t.Parallel()
 	regular := func(ruleTarget string) func(i int, condition string) string {
 		return func(i int, condition string) string {
 			return inappSet(fmt.Sprintf("s%03d", i), fmt.Sprintf("resourceType == 't%d'", i), inappDO,
@@ -64,6 +65,7 @@ func TestTheClausesOfAPolicyDoNotGrowWithThePointsOfItsComparison(t *testing.T) 
 			few, many := stats(20), stats(40)
 			return (many.Clauses - few.Clauses) / 20, (many.DecisionClauses - few.DecisionClauses) / 20
 		}
+		maxAllow, maxDecision := perPolicy(t, "resource.b == 'x'")
 		for _, condition := range []string{
 			"resource.b == resource.c",
 			"resource.b != resource.c",
@@ -74,7 +76,6 @@ func TestTheClausesOfAPolicyDoNotGrowWithThePointsOfItsComparison(t *testing.T) 
 			"resource.b == resource.c OR resource.d == resource.e",
 		} {
 			t.Run(form.name+"/"+condition, func(t *testing.T) {
-				maxAllow, maxDecision := perPolicy(t, "resource.b == 'x'")
 				allow, decision := perPolicy(t, condition)
 				if allow > maxAllow || decision > maxDecision {
 					t.Errorf("a policy adds %d clauses to allow and %d to the decision, want at most %d and %d, as one with resource.b == 'x' adds",

@@ -358,7 +358,7 @@ func TestTheOperationsOfOneEntryBuildEachRecordOnce(t *testing.T) {
 		{"an empty list", `[]`, []string{every}, []string{whole, a, f}},
 		{"a string", `"x"`, []string{every}, []string{whole, a, f}},
 		{"a number", `5`, []string{every}, []string{whole, a, f}},
-		{"a null", `null`, []string{every}, []string{whole, a, f}},
+		{"a null", `null`, []string{every}, []string{a, f}},
 		{"no resource", "", []string{every}, []string{a, f}},
 		{"an object of which one operation reads one attribute more", `{"a": ["x"], "b": "x"}`,
 			[]string{every, equivalenceSet("w", "operation == 'write'", "ALLOW", "resource.b == 'x'")}, []string{whole, a, f}},

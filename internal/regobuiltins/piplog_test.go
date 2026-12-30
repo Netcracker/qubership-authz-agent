@@ -117,6 +117,7 @@ func TestPIPLog_A200WithABodyThatIsNotJSONFails(t *testing.T) {
 		{"a page", `<html>login</html>`},
 		{"truncated JSON", `{"a":`},
 		{"white space", "  \n"},
+		{"a string of invalid UTF-8", "[\"v\", \"\xff\"]"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			srv, _ := pipServer(t, func(w http.ResponseWriter, r *http.Request) {
@@ -139,8 +140,8 @@ func TestPIPLog_A200WithABodyThatIsNotJSONFails(t *testing.T) {
 					t.Errorf("authz_agent_pip_calls_total{pip=\"subject.a\", outcome=%q} = %v, want %v", outcome, got, want)
 				}
 			}
-			want := `warn: PIP "subject.a": ` + srv.URL + `/body answered 200 with a body that is not JSON, so the ` +
-				`PIP fails; make the service answer JSON, or set the url of the PIP to an address that does`
+			want := `warn: PIP "subject.a": ` + srv.URL + `/body answered 200 with a body that is not JSON in UTF-8, so the ` +
+				`PIP fails; make the service answer JSON in UTF-8, or set the url of the PIP to an address that does`
 			if len(log) != 2 || log[1] != want {
 				t.Errorf("records =\n%s\nwant the warning of the 500, then\n%s", strings.Join(log, "\n"), want)
 			}

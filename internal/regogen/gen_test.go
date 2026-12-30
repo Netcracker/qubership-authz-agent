@@ -134,12 +134,13 @@ func evalRule(t *testing.T, m *Module, req Request, rule string) any {
 	return evalInput(t, m, in, rule)
 }
 
-// lastQuery is the query evalInput prepared last, so that a test that
-// evaluates one module many times prepares it once.
+type queryCacheKey struct{ query, text string }
+
+// lastQuery caches recently prepared queries so tests that evaluate one
+// module many times, or run in parallel, do not recompile it on every call.
 var lastQuery struct {
 	sync.Mutex
-	query, text string
-	pq          rego.PreparedEvalQuery
+	m map[queryCacheKey]rego.PreparedEvalQuery
 }
 
 // evalInput is evalRule on the input in.
@@ -150,19 +151,24 @@ func evalInput(t *testing.T, m *Module, in *Input, rule string) any {
 		pkg, text = pkg+"_decision", m.DecisionText
 	}
 	query := "data." + pkg + "." + rule
+	key := queryCacheKey{query, text}
 	lastQuery.Lock()
-	pq := lastQuery.pq
-	if lastQuery.query != query || lastQuery.text != text {
+	pq, ok := lastQuery.m[key]
+	lastQuery.Unlock()
+	if !ok {
 		var err error
 		pq, err = rego.New(append([]func(*rego.Rego){rego.Query(query),
 			rego.Module("gen.rego", text)}, Builtins()...)...).PrepareForEval(context.Background())
 		if err != nil {
-			lastQuery.Unlock()
 			t.Fatalf("PrepareForEval: %v\n%s", err, text)
 		}
-		lastQuery.query, lastQuery.text, lastQuery.pq = query, text, pq
+		lastQuery.Lock()
+		if lastQuery.m == nil || len(lastQuery.m) >= 64 {
+			lastQuery.m = map[queryCacheKey]rego.PreparedEvalQuery{}
+		}
+		lastQuery.m[key] = pq
+		lastQuery.Unlock()
 	}
-	lastQuery.Unlock()
 	rs, err := pq.Eval(in.Context(replayContext(t, in)), rego.EvalParsedInput(in.Value()))
 	if err != nil {
 		t.Fatalf("Eval: %v", err)
@@ -244,7 +250,6 @@ func TestAWholeResourceStringComparesByValue(t *testing.T) {
 		{"the named string allows", `"btn"`, true},
 		{"another string denies", `"menu"`, false},
 		{"an object denies", `{"id": "btn"}`, false},
-		{"null in state VALUE denies", `null`, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := decide(t, tree, DefaultOptions(), `["res",""]`, resolved(t, "VALUE", tc.value)); got != tc.want {
@@ -281,11 +286,7 @@ func TestARootBracketReadsTheMemberResource(t *testing.T) {
 	}
 }
 
-// A null element on the left of CONTAINS ends the rule in legacy, and the
-// agent reads the end as an undefined leaf. Under PERMIT_UNLESS_DENY a DENY
-// rule permits only when its condition is false, so the null element denies
-// where a list without the value permits.
-func TestANullElementLeavesContainsUndefined(t *testing.T) {
+func TestANullElementLeavesTheOtherElementsToContains(t *testing.T) {
 	tree := tenantWithSet(t, "PERMIT_UNLESS_DENY", "DENY", "resource.a CONTAINS 'v'")
 	for _, tc := range []struct {
 		name, value string
@@ -293,7 +294,8 @@ func TestANullElementLeavesContainsUndefined(t *testing.T) {
 	}{
 		{"a list without the value is false and permits", `["w"]`, true},
 		{"a list with the value is true and denies", `["v"]`, false},
-		{"a null element is undefined and denies", `[null, "w"]`, false},
+		{"a null element beside another value is false and permits", `[null, "w"]`, true},
+		{"a null element beside the value is true and denies", `[null, "v"]`, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := decide(t, tree, DefaultOptions(), keyA, resolved(t, "VALUE", tc.value)); got != tc.want {
@@ -328,17 +330,15 @@ func TestAValueDependentCellWithoutATemplateFailsGeneration(t *testing.T) {
 	}
 }
 
-// A subject list of two or more values on the right of == or != answers
-// with the profile's setting right_list_scalar_ops, false for the agent,
-// before the lists are compared; a list of one compares as a set, and !=
-// negates it.
-func TestALongListOnTheRightOfEqualityAnswersTheSetting(t *testing.T) {
+// Two lists of the subject compare under == as sets of their elements, in which
+// a string keeps its case, however many values the right one holds.
+func TestTwoListsOfTheSubjectAreEqualAsSets(t *testing.T) {
 	for _, tc := range []struct {
 		name, op, roles, scopes string
 		want                    bool
 	}{
-		{"== with two scopes is false however the lists compare", "==", `["x", "y"]`, `["y", "x"]`, false},
-		{"!= with two scopes is false too", "!=", `["x"]`, `["x", "y"]`, false},
+		{"== with two scopes in another order holds", "==", `["x", "y"]`, `["y", "x"]`, true},
+		{"!= with one scope more holds", "!=", `["x"]`, `["x", "y"]`, true},
 		{"== with one scope compares the lists", "==", `["x"]`, `["x"]`, true},
 		{"!= with one scope negates the comparison", "!=", `["x"]`, `["y"]`, true},
 		{"!= with one scope in another case is true", "!=", `["x"]`, `["X"]`, true},
@@ -456,7 +456,7 @@ func TestAnAbsentConditionTakesTheExportsAbsentExpression(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Generate: %v", err)
 			}
-			got := evalModule(t, m, Request{Body: Body{Operation: "read", ResourceType: tc.rtype}, Roles: []string{"reader"}})
+			got := evalModule(t, m, Request{Body: Body{Operation: "read", ResourceType: tc.rtype}, Roles: []jsonvalue.Value{"reader"}})
 			if got != tc.want {
 				t.Errorf("allow(read %s) = %v, want %v", tc.rtype, got, tc.want)
 			}
@@ -575,49 +575,36 @@ func TestADenyFiresOnAStructureByItsText(t *testing.T) {
 	}
 }
 
-// A string compared under == with a right operand in state NULL equals it
-// only as the text [], since the profile reads that operand as an empty list.
-func TestAStringEqualsANullOperandOnlyAsAnEmptyList(t *testing.T) {
+func TestAnEmptyListEqualsAnEmptyListAndItsTextAndNullEqualsNothing(t *testing.T) {
+	empty, null := resolved(t, "EMPTY_COLL", ""), resolved(t, "NULL", "")
 	for _, tc := range []struct {
-		name, op, b string
-		want        bool
+		name, left, value string
+		a                 Resolved
+		want              bool
 	}{
-		{"[] equals it", "==", `"[]"`, true},
-		{"another string does not", "==", `"x"`, false},
-		{"another string differs from it", "!=", `"x"`, true},
+		{"the text of an empty list and an empty list", "resource.b", `"[]"`, empty, true},
+		{"another string and an empty list", "resource.b", `"x"`, empty, false},
+		{"the text of an empty list and null", "resource.b", `"[]"`, null, false},
+		{"an empty resource and an empty list", "resource", `[]`, empty, true},
+		{"a resource with an element and an empty list", "resource", `["x"]`, empty, false},
+		{"an empty resource and null", "resource", `[]`, null, false},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			tree := tenantWithSet(t, "DENY_UNLESS_PERMIT", "ALLOW", "resource.b "+tc.op+" resource.a")
-			values := map[string]Resolved{keyA: resolved(t, "NULL", ""), `["res",".b"]`: resolved(t, "VALUE", tc.b)}
-			if got := decideValues(t, tree, DefaultOptions(), values); got != tc.want {
-				t.Errorf("allow(resource.b %s resource.a, resource.b = %s, resource.a in NULL) = %v, want %v", tc.op,
-					tc.b, got, tc.want)
+		for _, operands := range [][2]string{{tc.left, "resource.a"}, {"resource.a", tc.left}} {
+			for op, want := range map[string]bool{"==": tc.want, "!=": !tc.want} {
+				condition := operands[0] + " " + op + " " + operands[1]
+				t.Run(tc.name+"/"+condition, func(t *testing.T) {
+					tree := tenantWithSet(t, "DENY_UNLESS_PERMIT", "ALLOW", condition)
+					key := `["res",".b"]`
+					if tc.left == "resource" {
+						key = `["res",""]`
+					}
+					values := map[string]Resolved{keyA: tc.a, key: resolved(t, "VALUE", tc.value)}
+					if got := decideValues(t, tree, DefaultOptions(), values); got != want {
+						t.Errorf("allow(%s, %s = %s, resource.a = %s) = %v, want %v", condition, tc.left, tc.value, tc.a.State, got, want)
+					}
+				})
 			}
-		})
-	}
-}
-
-// A whole resource that is a list, compared under == with a right operand in
-// state NULL, equals it only when the list is empty, since the profile reads
-// that operand as an empty list and compares two lists as sets.
-func TestAListEqualsANullOperandOnlyWhenEmpty(t *testing.T) {
-	for _, tc := range []struct {
-		name, op, resource string
-		want               bool
-	}{
-		{"an empty list equals it", "==", `[]`, true},
-		{"a list with an element does not", "==", `["x"]`, false},
-		{"an empty list does not differ from it", "!=", `[]`, false},
-		{"a list with an element differs from it", "!=", `["x"]`, true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			tree := tenantWithSet(t, "DENY_UNLESS_PERMIT", "ALLOW", "resource "+tc.op+" resource.a")
-			values := map[string]Resolved{keyA: resolved(t, "NULL", ""), `["res",""]`: resolved(t, "VALUE", tc.resource)}
-			if got := decideValues(t, tree, DefaultOptions(), values); got != tc.want {
-				t.Errorf("allow(resource %s resource.a, resource = %s, resource.a in NULL) = %v, want %v", tc.op,
-					tc.resource, got, tc.want)
-			}
-		})
+		}
 	}
 }
 
@@ -725,10 +712,7 @@ func TestTheExportDecidesHowALiteralListIsRead(t *testing.T) {
 	}
 }
 
-// CONTAINS ANY with a null element on both sides compares the values, and a
-// null equals nothing; with a null on the left only, it ends the rule, which
-// the agent reads as undefined.
-func TestContainsAnyWithNullsOnBothSidesCompares(t *testing.T) {
+func TestContainsAnyComparesTheElementsBesideANull(t *testing.T) {
 	tree := tenantWithSet(t, "DENY_UNLESS_PERMIT", "ALLOW", "resource.a CONTAINS ANY resource.b")
 	for _, tc := range []struct {
 		name, a, b string
@@ -736,32 +720,12 @@ func TestContainsAnyWithNullsOnBothSidesCompares(t *testing.T) {
 	}{
 		{"a common value allows", `[null, "x"]`, `[null, "x"]`, true},
 		{"no common value but the nulls denies", `[null, "y"]`, `[null, "x"]`, false},
-		{"a null on the left only is undefined and denies", `[null, "x"]`, `["x"]`, false},
+		{"a common value beside a null on the left allows", `[null, "x"]`, `["x"]`, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			values := map[string]Resolved{keyA: resolved(t, "VALUE", tc.a), `["res",".b"]`: resolved(t, "VALUE", tc.b)}
 			if got := decideValues(t, tree, DefaultOptions(), values); got != tc.want {
 				t.Errorf("allow(resource.a = %s, resource.b = %s) = %v, want %v", tc.a, tc.b, got, tc.want)
-			}
-		})
-	}
-}
-
-// A null element that leaves CONTAINS undefined does not make an ALLOW rule
-// permit either: with the value in a list without a null, the same rule
-// permits.
-func TestANullElementDoesNotMakeContainsTrue(t *testing.T) {
-	tree := tenantWithSet(t, "DENY_UNLESS_PERMIT", "ALLOW", "resource.a CONTAINS 'v'")
-	for _, tc := range []struct {
-		name, value string
-		want        bool
-	}{
-		{"a list with the value is true and allows", `["v"]`, true},
-		{"a null element beside the value is undefined and denies", `[null, "v"]`, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := decide(t, tree, DefaultOptions(), keyA, resolved(t, "VALUE", tc.value)); got != tc.want {
-				t.Errorf("allow(resource.a = %s) = %v, want %v", tc.value, got, tc.want)
 			}
 		})
 	}
@@ -840,39 +804,42 @@ func TestMatchAPathPattern(t *testing.T) {
 	}
 }
 
-// A number beyond the range of a double is matched as the text it prints as,
-// Infinity or -Infinity, against a pattern written in the condition and
-// against the text of a resource path on the right of MATCH. A number in the
-// range, up to the largest double, takes the outcome the tables give every
-// number on the left of MATCH. Under an ALLOW rule a miss and a failed leaf
-// both deny; the DENY rule of a PERMIT_UNLESS_DENY set tells them apart, since
-// a miss allows there and a failed leaf denies.
-func TestANumberBeyondTheDoubleRangeMatchesAsItsText(t *testing.T) {
+// MATCH and NOT MATCH are false over a number, whatever its range and whether
+// the pattern is written in the condition or is the text of a resource path
+// (ADR-0083 R15). Under an ALLOW rule a comparison that is false and one that
+// is unknown both deny; the DENY rule of a PERMIT_UNLESS_DENY set tells them
+// apart, since the first allows there and the second denies.
+func TestMATCHAndNOTMATCHAreFalseOverANumber(t *testing.T) {
 	for _, tc := range []struct {
 		name, condition, a, b string
 		deny                  bool
 		want                  bool
 	}{
-		{"1e400 matches Inf.*", "resource.a MATCH Inf.*", `1e400`, `"n"`, false, true},
-		{"1e400 does not match 1.*", "resource.a MATCH 1.*", `1e400`, `"n"`, false, false},
-		{"-1e400 matches -Inf.*", "resource.a MATCH -Inf.*", `-1e400`, `"n"`, false, true},
-		{"-1e400 does not match Inf.*", "resource.a MATCH Inf.*", `-1e400`, `"n"`, false, false},
-		{"1e400 is not NOT MATCH Inf.*", "resource.a NOT MATCH Inf.*", `1e400`, `"n"`, false, false},
-		{"an ALLOW rule does not permit a number in range NOT MATCH Inf.*", "resource.a NOT MATCH Inf.*", `5`, `"n"`, false, false},
-		{"the largest double does not match Inf.*", "resource.a MATCH Inf.*", `1.7976931348623157e308`, `"n"`, false, false},
-		{"1.8e308, just past the largest double, matches Inf.*", "resource.a MATCH Inf.*", `1.8e308`, `"n"`, false, true},
-		{"1e400 decides MATCH in an OR", "resource.a MATCH Inf.* OR resource.b == 'y'", `1e400`, `"n"`, false, true},
-		{"1e400 is NOT MATCH the text of a resource path", "resource.a NOT MATCH resource.q", `1e400`, `"n"`, false, true},
-		{"the string Infinity is NOT MATCH the text of a resource path", "resource.a NOT MATCH resource.q", `"Infinity"`, `"n"`, false, true},
-		{"the text of the path itself matches it", "resource.a NOT MATCH resource.q", `"resource.q"`, `"n"`, false, false},
-		{"a DENY rule denies 1e400 MATCH Inf.*", "resource.a MATCH Inf.*", `1e400`, `"n"`, true, false},
-		{"a DENY rule allows -1e400 that misses Inf.*", "resource.a MATCH Inf.*", `-1e400`, `"n"`, true, true},
-		{"a DENY rule allows 1e400 that is not NOT MATCH Inf.*", "resource.a NOT MATCH Inf.*", `1e400`, `"n"`, true, true},
-		{"a DENY rule denies -1e400 NOT MATCH Inf.*", "resource.a NOT MATCH Inf.*", `-1e400`, `"n"`, true, false},
-		{"a DENY rule allows a number in range NOT MATCH Inf.*", "resource.a NOT MATCH Inf.*", `5`, `"n"`, true, true},
-		{"a DENY rule allows the largest double under MATCH Inf.*", "resource.a MATCH Inf.*", `1.7976931348623157e308`, `"n"`, true, true},
-		{"a DENY rule denies 1.8e308 MATCH Inf.*", "resource.a MATCH Inf.*", `1.8e308`, `"n"`, true, false},
-		{"-1e400 is NOT MATCH Inf.*", "resource.a NOT MATCH Inf.*", `-1e400`, `"n"`, false, true},
+		{"a DENY rule on a number selected by index MATCH 5*", "resource.l[0] MATCH 5*", `5`, `"n"`, true, true},
+		{"a DENY rule on a number selected by index NOT MATCH 5*", "resource.l[0] NOT MATCH 5*", `5`, `"n"`, true, true},
+		{"a DENY rule on a string selected by index MATCH 5*", "resource.l[0] MATCH 5*", `"5"`, `"n"`, true, false},
+		{"an ALLOW rule on 1e400 MATCH Inf.*", "resource.a MATCH Inf.*", `1e400`, `"n"`, false, false},
+		{"an ALLOW rule on 1e400 MATCH 1.*", "resource.a MATCH 1.*", `1e400`, `"n"`, false, false},
+		{"an ALLOW rule on -1e400 MATCH -Inf.*", "resource.a MATCH -Inf.*", `-1e400`, `"n"`, false, false},
+		{"an ALLOW rule on -1e400 MATCH Inf.*", "resource.a MATCH Inf.*", `-1e400`, `"n"`, false, false},
+		{"an ALLOW rule on 1e400 NOT MATCH Inf.*", "resource.a NOT MATCH Inf.*", `1e400`, `"n"`, false, false},
+		{"an ALLOW rule on -1e400 NOT MATCH Inf.*", "resource.a NOT MATCH Inf.*", `-1e400`, `"n"`, false, false},
+		{"an ALLOW rule on a number in range NOT MATCH Inf.*", "resource.a NOT MATCH Inf.*", `5`, `"n"`, false, false},
+		{"an ALLOW rule on the largest double MATCH Inf.*", "resource.a MATCH Inf.*", `1.7976931348623157e308`, `"n"`, false, false},
+		{"an ALLOW rule on 1.8e308, just past the largest double, MATCH Inf.*", "resource.a MATCH Inf.*", `1.8e308`, `"n"`, false, false},
+		{"an ALLOW rule on 1e400 MATCH Inf.* beside a false alternative", "resource.a MATCH Inf.* OR resource.b == 'y'", `1e400`, `"n"`, false, false},
+		{"an ALLOW rule on 1e400 NOT MATCH the text of a resource path", "resource.a NOT MATCH resource.q", `1e400`, `"n"`, false, false},
+		{"an ALLOW rule on the string Infinity NOT MATCH the text of a resource path", "resource.a NOT MATCH resource.q", `"Infinity"`, `"n"`, false, true},
+		{"an ALLOW rule on the string Infinity MATCH Inf.*", "resource.a MATCH Inf.*", `"Infinity"`, `"n"`, false, true},
+		{"an ALLOW rule on the text of the path itself NOT MATCH it", "resource.a NOT MATCH resource.q", `"resource.q"`, `"n"`, false, false},
+		{"a DENY rule on 1e400 MATCH Inf.*", "resource.a MATCH Inf.*", `1e400`, `"n"`, true, true},
+		{"a DENY rule on -1e400 MATCH Inf.*", "resource.a MATCH Inf.*", `-1e400`, `"n"`, true, true},
+		{"a DENY rule on 1e400 NOT MATCH Inf.*", "resource.a NOT MATCH Inf.*", `1e400`, `"n"`, true, true},
+		{"a DENY rule on -1e400 NOT MATCH Inf.*", "resource.a NOT MATCH Inf.*", `-1e400`, `"n"`, true, true},
+		{"a DENY rule on a number in range NOT MATCH Inf.*", "resource.a NOT MATCH Inf.*", `5`, `"n"`, true, true},
+		{"a DENY rule on the largest double MATCH Inf.*", "resource.a MATCH Inf.*", `1.7976931348623157e308`, `"n"`, true, true},
+		{"a DENY rule on 1.8e308 MATCH Inf.*", "resource.a MATCH Inf.*", `1.8e308`, `"n"`, true, true},
+		{"a DENY rule on the string Infinity MATCH Inf.*", "resource.a MATCH Inf.*", `"Infinity"`, `"n"`, true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			algorithm, effect := "DENY_UNLESS_PERMIT", "ALLOW"
@@ -880,9 +847,17 @@ func TestANumberBeyondTheDoubleRangeMatchesAsItsText(t *testing.T) {
 				algorithm, effect = "PERMIT_UNLESS_DENY", "DENY"
 			}
 			tree := tenantWithSet(t, algorithm, effect, tc.condition)
-			values := map[string]Resolved{keyA: resolved(t, "VALUE", tc.a), `["res",".b"]`: resolved(t, "VALUE", tc.b)}
-			if got := decideValues(t, tree, DefaultOptions(), values); got != tc.want {
-				t.Errorf("allow(%s %s, resource.a = %s, resource.b = %s) = %v, want %v",
+			m, err := Generate(tree, table(t), DefaultOptions())
+			if err != nil {
+				t.Fatalf("Generate: %v", err)
+			}
+			// a path with an index is read from the document
+			req := Request{
+				Body:   Body{Operation: "read", ResourceType: "doc", HasResource: true, Resource: mustDecode(t, `{"l": [`+tc.a+`]}`)},
+				Values: map[string]Resolved{keyA: resolved(t, "VALUE", tc.a), `["res",".b"]`: resolved(t, "VALUE", tc.b)},
+			}
+			if got := evalModule(t, m, req); got != tc.want {
+				t.Errorf("allow(%s %s, resource.a = resource.l[0] = %s, resource.b = %s) = %v, want %v",
 					effect, tc.condition, tc.a, tc.b, got, tc.want)
 			}
 		})
@@ -945,7 +920,7 @@ func TestTheFormsOfTheModuleAnswerAlike(t *testing.T) {
 		{"a guest reading a listed value is denied", `["guest"]`, `"y"`, false},
 		{"an admin reading an unlisted value is denied", `["admin"]`, `"w"`, false},
 		{"anyone reading a list with z is allowed", `["guest"]`, `["z"]`, true},
-		{"a null element beside z is denied", `["guest"]`, `[null, "z"]`, false},
+		{"anyone reading a list with a null and z is allowed", `["guest"]`, `[null, "z"]`, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			values := map[string]Resolved{roles: resolved(t, "VALUE", tc.roles), keyA: resolved(t, "VALUE", tc.value)}
@@ -960,9 +935,7 @@ func TestTheFormsOfTheModuleAnswerAlike(t *testing.T) {
 }
 
 // Under == a number, a boolean, or an object equals no list, whatever it
-// holds: only a string compares with a list's text. A subject list of two or
-// more values answers != with the setting right_list_scalar_ops, false for
-// the agent, before that.
+// holds: only a string compares with a list's text.
 func TestANumberOrAnObjectEqualsNoList(t *testing.T) {
 	const nested, id = `["res",".a.b"]`, `["subj","id"]`
 	for _, tc := range []struct {
@@ -972,7 +945,7 @@ func TestANumberOrAnObjectEqualsNoList(t *testing.T) {
 		{"a number is not a list that holds its text", "!=", `5`, `["5"]`, true},
 		{"a number equals no list", "==", `5`, `["5"]`, false},
 		{"an object is not a list that holds its text", "!=", `{"k": "v"}`, `["{k=v}"]`, true},
-		{"a list of two values answers the setting", "!=", `5`, `["5", "6"]`, false},
+		{"a number is not a list of two values", "!=", `5`, `["5", "6"]`, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			tree := tenantWithSet(t, "DENY_UNLESS_PERMIT", "ALLOW", "resource.a.b "+tc.op+" subject.id")
@@ -985,9 +958,6 @@ func TestANumberOrAnObjectEqualsNoList(t *testing.T) {
 	}
 }
 
-// Under == a null subject attribute equals no subject list, so != holds for a
-// list of one value; a list of two or more answers the setting
-// right_list_scalar_ops, false for the agent.
 func TestANullEqualsNoList(t *testing.T) {
 	const name, id = `["subj","name"]`, `["subj","id"]`
 	for _, tc := range []struct {
@@ -996,7 +966,7 @@ func TestANullEqualsNoList(t *testing.T) {
 	}{
 		{"a null equals no list", "==", `["x"]`, false},
 		{"a null is not a list of one value", "!=", `["x"]`, true},
-		{"a list of two values answers the setting", "!=", `["x", "y"]`, false},
+		{"a null is not a list of two values", "!=", `["x", "y"]`, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			tree := tenantWithSet(t, "DENY_UNLESS_PERMIT", "ALLOW", "subject.name "+tc.op+" subject.id")
@@ -1070,11 +1040,6 @@ func TestAnObjectOnTheRightIsOneCandidate(t *testing.T) {
 const generalPIPs = `{"name": "subject.g", "pipType": "GENERAL", "url": "http://g"},
 	{"name": "subject.h", "pipType": "GENERAL", "url": "http://h"}`
 
-// A one-element GENERAL list of null (SINGLE_ODD) fails the PIP on the left
-// of CONTAINS ANY, and the agent reads that as undefined; one of a boolean
-// is a list without a null. On the right the list of null is a value, so a
-// null element on the left fails the comparison only against the list of a
-// boolean.
 // Under PERMIT_UNLESS_DENY a DENY rule permits only when its condition is
 // false, which tells false from undefined.
 func TestASingleOddListUnderContainsAny(t *testing.T) {
@@ -1085,12 +1050,12 @@ func TestASingleOddListUnderContainsAny(t *testing.T) {
 		want                 bool
 	}{
 		{"a boolean against an empty PIP is false", "SINGLE_ODD", `[true]`, "PIP_EMPTY", "", true},
-		{"a null against an empty PIP is undefined", "SINGLE_ODD", `[null]`, "PIP_EMPTY", "", false},
+		{"a null against an empty PIP is false", "SINGLE_ODD", `[null]`, "PIP_EMPTY", "", true},
 		{"a boolean against a list with a null is false", "SINGLE_ODD", `[true]`, "VALUE", `[null, "x"]`, true},
-		{"a null on the left is undefined against a list with a null", "SINGLE_ODD", `[null]`, "VALUE",
-			`[null, "x"]`, false},
-		{"a null element against a boolean fails the comparison", "VALUE", `[null, "x"]`, "SINGLE_ODD", `[true]`, false},
-		{"a null element against a null compares the values", "VALUE", `[null, "x"]`, "SINGLE_ODD", `[null]`, true},
+		{"a null against a list with a null is false", "SINGLE_ODD", `[null]`, "VALUE", `[null, "x"]`, true},
+		{"a null element against a boolean is false", "VALUE", `[null, "x"]`, "SINGLE_ODD", `[true]`, true},
+		{"a null element against a null is false", "VALUE", `[null, "x"]`, "SINGLE_ODD", `[null]`, true},
+		{"a boolean beside a null against the boolean is true", "VALUE", `[null, true]`, "SINGLE_ODD", `[true]`, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			values := map[string]Resolved{`["subj","g"]`: resolved(t, tc.gState, tc.g),
@@ -1105,7 +1070,7 @@ func TestASingleOddListUnderContainsAny(t *testing.T) {
 
 // A null on the left of CONTAINS contains nothing, so NOT CONTAINS holds for
 // it, and with a subject list of two or more values on the right the
-// condition is false (right_list_scalar_ops). Under PERMIT_UNLESS_DENY a
+// condition is false (ADR-0083 R16). Under PERMIT_UNLESS_DENY a
 // DENY rule permits only when its condition is false, which tells false
 // from undefined.
 func TestNotContainsWithANullOnTheLeft(t *testing.T) {
@@ -1128,9 +1093,6 @@ func TestNotContainsWithANullOnTheLeft(t *testing.T) {
 	}
 }
 
-// A list contains no null on the right of CONTAINS, so NOT CONTAINS holds,
-// unless a null element of the list fails the comparison, which leaves the
-// ALLOW rule undefined.
 func TestNotContainsWithANullOnTheRight(t *testing.T) {
 	tree := tenantWithSetAndPIPs(t, "DENY_UNLESS_PERMIT", "ALLOW", "subject.g NOT CONTAINS subject.id", generalPIPs)
 	for _, tc := range []struct {
@@ -1138,7 +1100,7 @@ func TestNotContainsWithANullOnTheRight(t *testing.T) {
 		want    bool
 	}{
 		{"a list without a null holds", `["a", "b"]`, true},
-		{"a null element fails the comparison", `[null, "a"]`, false},
+		{"a list with a null holds", `[null, "a"]`, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			values := map[string]Resolved{`["subj","g"]`: resolved(t, "VALUE", tc.g),
@@ -1150,18 +1112,14 @@ func TestNotContainsWithANullOnTheRight(t *testing.T) {
 	}
 }
 
-// NOT CONTAINS ANY negates CONTAINS ANY and keeps its undefined cell: a null
-// element on the left fails the comparison against a one-element GENERAL list
-// (SINGLE_ODD) of a boolean, and against a list of null the values are
-// compared, so the null equals nothing and no element is common. ALLOW under
-// DENY_UNLESS_PERMIT tells true from the rest, and DENY under
+// ALLOW under DENY_UNLESS_PERMIT tells true from the rest, and DENY under
 // PERMIT_UNLESS_DENY tells false from the rest.
 func TestASingleOddListOnTheRightOfNotContainsAny(t *testing.T) {
 	for _, tc := range []struct {
 		name, alg, effect, a, g string
 		want                    bool
 	}{
-		{"a null element against a boolean is not true", "DENY_UNLESS_PERMIT", "ALLOW", `[null, "x"]`, `[true]`, false},
+		{"a null element against a boolean is true", "DENY_UNLESS_PERMIT", "ALLOW", `[null, "x"]`, `[true]`, true},
 		{"a null element against a boolean is not false", "PERMIT_UNLESS_DENY", "DENY", `[null, "x"]`, `[true]`, false},
 		{"a null element against a null is true", "DENY_UNLESS_PERMIT", "ALLOW", `[null, "x"]`, `[null]`, true},
 		{"a list without a null against a boolean is true", "DENY_UNLESS_PERMIT", "ALLOW", `["x"]`, `[true]`, true},
@@ -1177,32 +1135,31 @@ func TestASingleOddListOnTheRightOfNotContainsAny(t *testing.T) {
 	}
 }
 
-// On the left of NOT CONTAINS ANY a one-element GENERAL list of null is a
-// list, where CONTAINS ANY reads it as a failed PIP, so against an empty PIP
-// it shares no element and the condition is true, as for a list of a boolean.
+// Against an empty PIP a one-element GENERAL list on the left of NOT CONTAINS
+// ANY shares no element, so the condition is true.
 func TestASingleOddListOnTheLeftOfNotContainsAny(t *testing.T) {
 	tree := tenantWithSetAndPIPs(t, "DENY_UNLESS_PERMIT", "ALLOW", "subject.g NOT CONTAINS ANY subject.h", generalPIPs)
-	for _, g := range []string{`[true]`, `[null]`} {
-		t.Run(g, func(t *testing.T) {
-			values := map[string]Resolved{`["subj","g"]`: resolved(t, "SINGLE_ODD", g),
+	for _, tc := range []struct {
+		g    string
+		want bool
+	}{{`[true]`, true}, {`[null]`, true}} {
+		t.Run(tc.g, func(t *testing.T) {
+			values := map[string]Resolved{`["subj","g"]`: resolved(t, "SINGLE_ODD", tc.g),
 				`["subj","h"]`: resolved(t, "PIP_EMPTY", "")}
-			if got := decideValues(t, tree, DefaultOptions(), values); !got {
-				t.Errorf("allow(subject.g = SINGLE_ODD %s, subject.h = PIP_EMPTY) = false, want true", g)
+			if got := decideValues(t, tree, DefaultOptions(), values); got != tc.want {
+				t.Errorf("allow(subject.g = SINGLE_ODD %s, subject.h = PIP_EMPTY) = %v, want %v", tc.g, got, tc.want)
 			}
 		})
 	}
 }
 
-// On the left, a one-element GENERAL list (SINGLE_ODD) of null fails CONTAINS
-// ANY against a list that holds a null, and NOT CONTAINS ANY is true there.
-// The outcomes are the specification's.
 func TestContainsAnyAndItsNegationOfASingleOddListAgainstAListWithANull(t *testing.T) {
 	const g, h, b = `["subj","g"]`, `["subj","h"]`, `["res",".b"]`
 	for _, tc := range []struct{ condition, g, rightKey, rightState, right, want string }{
-		{"subject.g CONTAINS ANY resource.b", `[null]`, b, "VALUE", `[null, "x"]`, "U"},
+		{"subject.g CONTAINS ANY resource.b", `[null]`, b, "VALUE", `[null, "x"]`, "F"},
 		{"subject.g NOT CONTAINS ANY resource.b", `[null]`, b, "VALUE", `[null, "x"]`, "T"},
 		{"subject.g NOT CONTAINS ANY resource.b", `[null]`, b, "VALUE", `[true, null]`, "T"},
-		{"subject.g NOT CONTAINS ANY resource.b", `[null]`, b, "VALUE", `["x"]`, "U"},
+		{"subject.g NOT CONTAINS ANY resource.b", `[null]`, b, "VALUE", `["x"]`, "T"},
 		{"subject.g NOT CONTAINS ANY subject.h", `[null]`, h, "SINGLE_ODD", `[null]`, "T"},
 		{"subject.g CONTAINS ANY resource.b", `[true]`, b, "VALUE", `[true, null]`, "T"},
 		{"subject.g NOT CONTAINS ANY resource.b", `[true]`, b, "VALUE", `[true, null]`, "F"},
@@ -1223,8 +1180,8 @@ func TestContainsAnyAndItsNegationOfASingleOddListAgainstAListWithANull(t *testi
 
 // CONTAINS and NOT CONTAINS compare a GENERAL PIP with a GENERAL or a HEADER
 // PIP. With a one-element list of a non-string (SINGLE_ODD) on the left and a
-// list of several values on the right, both operators are false, and a null
-// in the left list fails the PIP. ALLOW under DENY_UNLESS_PERMIT tells true
+// list of several values on the right, both operators are false, also where
+// the left list holds a null. ALLOW under DENY_UNLESS_PERMIT tells true
 // from the rest, and DENY under PERMIT_UNLESS_DENY tells false from the rest.
 func TestContainsBetweenTwoPIPs(t *testing.T) {
 	noflat := DefaultOptions()
@@ -1233,7 +1190,7 @@ func TestContainsBetweenTwoPIPs(t *testing.T) {
 	groups.Groups = true
 	forms := map[string]Options{"flat": DefaultOptions(), "without inlining": noflat, "with groups": groups}
 	pips := generalPIPs + `, {"name": "subject.r", "pipType": "HEADER", "header": "X-R"}`
-	five := resolved(t, "SCALAR_ODD", `5`)
+	five := resolved(t, "VALUE", `5`)
 	// a GENERAL or a HEADER PIP answers a list of several values so
 	ab := resolved(t, "VALUE", `["a", "b"]`)
 	ab.PIPList = true
@@ -1259,24 +1216,24 @@ func TestContainsBetweenTwoPIPs(t *testing.T) {
 			"subject.g CONTAINS subject.h", "SINGLE_ODD", `[{"k": "a"}]`, ab, `"n"`, true},
 		{"CONTAINS of a listed null and a GENERAL list is not true", "DENY_UNLESS_PERMIT", "ALLOW",
 			"subject.g CONTAINS subject.h", "SINGLE_ODD", `[null]`, ab, `"n"`, false},
-		{"CONTAINS of a listed null and a GENERAL list is not false", "PERMIT_UNLESS_DENY", "DENY",
-			"subject.g CONTAINS subject.h", "SINGLE_ODD", `[null]`, ab, `"n"`, false},
+		{"CONTAINS of a listed null and a GENERAL list is false", "PERMIT_UNLESS_DENY", "DENY",
+			"subject.g CONTAINS subject.h", "SINGLE_ODD", `[null]`, ab, `"n"`, true},
 		{"NOT CONTAINS of a listed boolean and a GENERAL list is not true", "DENY_UNLESS_PERMIT", "ALLOW",
 			"subject.g NOT CONTAINS subject.h", "SINGLE_ODD", `[true]`, ab, `"n"`, false},
 		{"NOT CONTAINS of a listed boolean and a GENERAL list is false", "PERMIT_UNLESS_DENY", "DENY",
 			"subject.g NOT CONTAINS subject.h", "SINGLE_ODD", `[true]`, ab, `"n"`, true},
 		{"NOT CONTAINS of a listed null and a GENERAL list is not true", "DENY_UNLESS_PERMIT", "ALLOW",
 			"subject.g NOT CONTAINS subject.h", "SINGLE_ODD", `[null]`, ab, `"n"`, false},
-		{"NOT CONTAINS of a listed null and a GENERAL list is not false", "PERMIT_UNLESS_DENY", "DENY",
-			"subject.g NOT CONTAINS subject.h", "SINGLE_ODD", `[null]`, ab, `"n"`, false},
+		{"NOT CONTAINS of a listed null and a GENERAL list is false", "PERMIT_UNLESS_DENY", "DENY",
+			"subject.g NOT CONTAINS subject.h", "SINGLE_ODD", `[null]`, ab, `"n"`, true},
 		{"CONTAINS of a listed boolean and a HEADER list is false", "PERMIT_UNLESS_DENY", "DENY",
 			"subject.g CONTAINS subject.r", "SINGLE_ODD", `[true]`, ab, `"n"`, true},
-		{"CONTAINS of a listed null and a HEADER list is not false", "PERMIT_UNLESS_DENY", "DENY",
-			"subject.g CONTAINS subject.r", "SINGLE_ODD", `[null]`, ab, `"n"`, false},
+		{"CONTAINS of a listed null and a HEADER list is false", "PERMIT_UNLESS_DENY", "DENY",
+			"subject.g CONTAINS subject.r", "SINGLE_ODD", `[null]`, ab, `"n"`, true},
 		{"NOT CONTAINS of a listed boolean and a HEADER list is false", "PERMIT_UNLESS_DENY", "DENY",
 			"subject.g NOT CONTAINS subject.r", "SINGLE_ODD", `[true]`, ab, `"n"`, true},
-		{"NOT CONTAINS of a listed null and a HEADER list is not false", "PERMIT_UNLESS_DENY", "DENY",
-			"subject.g NOT CONTAINS subject.r", "SINGLE_ODD", `[null]`, ab, `"n"`, false},
+		{"NOT CONTAINS of a listed null and a HEADER list is false", "PERMIT_UNLESS_DENY", "DENY",
+			"subject.g NOT CONTAINS subject.r", "SINGLE_ODD", `[null]`, ab, `"n"`, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			tree := tenantWithSetAndPIPs(t, tc.alg, tc.effect, tc.condition, pips)
@@ -1323,27 +1280,6 @@ func TestMatchInASubjectGroupAnswersAsTheFlatModule(t *testing.T) {
 				if got := decideValues(t, tree, opt, values); got != tc.want {
 					t.Errorf("allow(%s, subject.r = %s) %s = %v, want %v", tc.condition, tc.r, form, got, tc.want)
 				}
-			}
-		})
-	}
-}
-
-// A null whole resource is in no list, and a one-element GENERAL list of null
-// on the right of IN fails the comparison, which the agent reads as undefined.
-func TestANullResourceIsInNoSingleOddList(t *testing.T) {
-	tree := tenantWithSetAndPIPs(t, "PERMIT_UNLESS_DENY", "DENY", "resource IN subject.g", generalPIPs)
-	for _, tc := range []struct {
-		name, g string
-		want    bool
-	}{
-		{"a list of a boolean is false and permits", `[true]`, true},
-		{"a list of null is undefined and denies", `[null]`, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			values := map[string]Resolved{`["res",""]`: resolved(t, "VALUE", "null"),
-				`["subj","g"]`: resolved(t, "SINGLE_ODD", tc.g)}
-			if got := decideValues(t, tree, DefaultOptions(), values); got != tc.want {
-				t.Errorf("allow(resource = null, subject.g = SINGLE_ODD %s) = %v, want %v", tc.g, got, tc.want)
 			}
 		})
 	}
@@ -1397,9 +1333,6 @@ func TestASingleOddObjectContainsAnEqualObject(t *testing.T) {
 	}
 }
 
-// A one-element GENERAL list (SINGLE_ODD) contains no element of an empty
-// resource list, which CONTAINS reads as one value; a list of null fails the
-// PIP, and the agent reads that as undefined.
 func TestASingleOddListContainsNoEmptyAttributeList(t *testing.T) {
 	tree := tenantWithSetAndPIPs(t, "PERMIT_UNLESS_DENY", "DENY", "subject.g CONTAINS resource.b", generalPIPs)
 	for _, tc := range []struct {
@@ -1407,7 +1340,7 @@ func TestASingleOddListContainsNoEmptyAttributeList(t *testing.T) {
 		want    bool
 	}{
 		{"a list of a boolean is false and permits", `[true]`, true},
-		{"a list of null is undefined and denies", `[null]`, false},
+		{"a list of null is false and permits", `[null]`, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			values := map[string]Resolved{`["subj","g"]`: resolved(t, "SINGLE_ODD", tc.g),
@@ -1423,8 +1356,8 @@ func TestASingleOddListContainsNoEmptyAttributeList(t *testing.T) {
 // contains a subject list of one value, or a list is a subset of another, when
 // two structure elements are exactly equal: an object by its members and a
 // list by its elements in order, a number equal only to a number of the same
-// value, a string with its case, a boolean only to the same boolean, and null
-// equal to null (ADR-0083 R6, R7).
+// value, a string with its case, a boolean only to the same boolean, and a
+// null inside the structure to a null (ADR-0083 R6, R7).
 func TestStructureElementsCompareExactly(t *testing.T) {
 	for _, tc := range []struct {
 		name, condition, a, b string
@@ -1502,23 +1435,6 @@ func TestAResourceListOnTheRightIsOneValue(t *testing.T) {
 			if got := decideValues(t, tree, DefaultOptions(), values); !got {
 				t.Errorf("allow(resource.a = %s CONTAINS resource.b = %s) = false, want true: the condition is false",
 					tc.a, tc.b)
-			}
-		})
-	}
-}
-
-// A null whole resource is in no list without a null, and NOT IN holds.
-func TestANullResourceIsInNoList(t *testing.T) {
-	for _, tc := range []struct {
-		op   string
-		want bool
-	}{{"IN", false}, {"NOT IN", true}} {
-		t.Run(tc.op, func(t *testing.T) {
-			tree := tenantWithSet(t, "DENY_UNLESS_PERMIT", "ALLOW", "resource "+tc.op+" subject.id")
-			values := map[string]Resolved{`["res",""]`: resolved(t, "VALUE", "null"),
-				`["subj","id"]`: resolved(t, "VALUE", `["x"]`)}
-			if got := decideValues(t, tree, DefaultOptions(), values); got != tc.want {
-				t.Errorf("allow(resource = null %s subject.id = [\"x\"]) = %v, want %v", tc.op, got, tc.want)
 			}
 		})
 	}
@@ -1612,6 +1528,8 @@ func TestAPathThatEndsInADotIsAStateOfItsOwn(t *testing.T) {
 		{"a nested path with a resource", "resource.a.b. == 'w'", `["res",".a.b."]`, "ERROR", "", "U"},
 		{"a nested path without a resource", "resource.a.b. == 'w'", `["res",".a.b."]`, "ABSENT", "", "F"},
 		{"a path with an index", "resource.l[0]. == 'w'", `["res",".l[0]."]`, "ERROR", "", "U"},
+		{"a nested path under MATCH", "resource.a.b. MATCH w*", `["res",".a.b."]`, "ERROR", "", "U"},
+		{"a nested path under NOT MATCH", "resource.a.b. NOT MATCH w*", `["res",".a.b."]`, "ERROR", "", "U"},
 		{"the path without the dot", "resource.a.b == 'w'", `["res",".a.b"]`, "VALUE", `"w"`, "T"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1953,7 +1871,7 @@ func TestASimplifiedPolicyOfTheResourceTypeALLGrantsThatTypeAlone(t *testing.T) 
 			want         bool
 		}{{"ALL", true}, {"doc", false}} {
 			t.Run(opt.name+"/"+c.resourceType, func(t *testing.T) {
-				req := Request{Body: Body{Operation: "read", ResourceType: c.resourceType}, Roles: []string{"reader"}}
+				req := Request{Body: Body{Operation: "read", ResourceType: c.resourceType}, Roles: []jsonvalue.Value{"reader"}}
 				if got := evalModule(t, m, req); got != c.want {
 					t.Errorf("read of resource type %q under set target %q: allow = %v, want %v",
 						c.resourceType, target, got, c.want)
@@ -2060,17 +1978,17 @@ func TestASubjectGroupIsAnsweredForEachInputAlone(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Generate: %v", err)
 	}
-	long := []string{"x1", "x2", "x3", "x4", "x5", "x6", "x7", "x8", "x9"}
+	long := []jsonvalue.Value{"x1", "x2", "x3", "x4", "x5", "x6", "x7", "x8", "x9"}
 	cases := []struct {
 		name  string
-		roles []string
+		roles []jsonvalue.Value
 		perms string
 		want  bool
 	}{
 		{"a role in a long list", append(slices.Clone(long), "r6"), `["p1"]`, true},
 		{"the other role in a long list", append(slices.Clone(long), "r7"), `["q"]`, true},
 		{"no role in a long list", append(slices.Clone(long), "x10"), `["p1"]`, false},
-		{"a role in a short list", []string{"r2"}, `["p1"]`, true},
+		{"a role in a short list", []jsonvalue.Value{"r2"}, `["p1"]`, true},
 		{"a role without the permission", append(slices.Clone(long), "r3"), `["q"]`, false},
 	}
 	request := func(i int) Request {
@@ -2326,9 +2244,7 @@ func TestTwoContainsAnyOfLiteralsShareAClause(t *testing.T) {
 }
 
 // The clauses CONTAINS ANY shares among attribute classes, on its true and
-// false rails, hold for a value of each class they join and for no list with
-// a null element, whose keys hold the literal too: a null element leaves
-// CONTAINS ANY undefined. A subject attribute joins a subject group, whose
+// false rails, hold for a value of each class they join. A subject attribute joins a subject group, whose
 // evaluator reads the shared class check in Go.
 func TestAJoinedClassCheckAdmitsOnlyTheClassesItJoins(t *testing.T) {
 	grouped := DefaultOptions()
@@ -2348,7 +2264,8 @@ func TestAJoinedClassCheckAdmitsOnlyTheClassesItJoins(t *testing.T) {
 			{"a number literal", `5`, "T"},
 			{"a list holding a literal", `["w", "x"]`, "T"},
 			{"a list holding no literal", `["w"]`, "F"},
-			{"a list holding a literal and a null element", `[null, "x"]`, "U"},
+			{"a list holding a literal and a null element", `[null, "x"]`, "T"},
+			{"a list holding no literal and a null element", `[null, "w"]`, "F"},
 		} {
 			t.Run(operand.name+"/"+tc.name, func(t *testing.T) {
 				values := map[string]Resolved{operand.key: resolved(t, "VALUE", tc.value)}
@@ -2549,7 +2466,7 @@ func TestSetsWhoseIDsShareAShortLabelGetTheirFullLabels(t *testing.T) {
 		t.Fatalf("Generate: %v", err)
 	}
 	for _, role := range []string{"PARITY_R1", "PARITY_R2"} {
-		req := Request{Body: Body{Operation: "read", ResourceType: "doc"}, Roles: []string{role}}
+		req := Request{Body: Body{Operation: "read", ResourceType: "doc"}, Roles: []jsonvalue.Value{role}}
 		if !evalModule(t, m, req) {
 			t.Errorf("read of doc with role %s: allow = false, want true", role)
 		}
@@ -2872,8 +2789,8 @@ func TestARepeatedIDAndAnIterateSetHaveLabelsOfTheirOwn(t *testing.T) {
 }
 
 // A DENY rule over a subject list applies where the record of either operand
-// lies at no point of its domain, such as a list with a null element or a
-// scalar that a mapping table may grant, as it applies where the list failed,
+// lies at no point of its domain, such as a scalar, as it applies where the
+// list failed,
 // whether the rule reads where its condition is not false from the rails of
 // the leaf or as the negation of the false rail, and with the subject groups
 // or without.
@@ -2881,8 +2798,6 @@ func TestADenyRuleAppliesWhereItsRecordLiesOutsideTheDomain(t *testing.T) {
 	for _, tc := range []struct {
 		name, condition, state, perms, roles string
 	}{
-		{"a null element", "subject.permissions IS SUBSET 'x', 'y'", "VALUE", `["x", null]`, `[]`},
-		{"a nested list", "subject.permissions CONTAINS 'x'", "VALUE", `[["x"]]`, `[]`},
 		{"a scalar", "subject.permissions == 'x'", "VALUE", `"x"`, `[]`},
 		{"an object", "subject.permissions IN 'x', 'y'", "VALUE", `{"a": 1}`, `[]`},
 		{"a failed list", "subject.permissions IS SUBSET 'x', 'y'", "ERROR", `null`, `[]`},
@@ -3225,8 +3140,10 @@ func TestTheReportPlacesEachComparison(t *testing.T) {
 		}
 	}
 	undeclared := where{"s1", "p1", "r3", spectables.PlaceRuleCondition, "", 0, `pip("subject.nope") == "x"`}
-	if r, ok := entries[undeclared]; !ok || len(r.Cells) != 0 {
-		t.Errorf("entry %+v = %+v, present %v; want one without cells", undeclared, r, ok)
+	if r := entries[undeclared]; len(r.Cells) == 0 || slices.ContainsFunc(r.Cells, func(c CellReport) bool {
+		return c.Left.State != spectables.StateError
+	}) {
+		t.Errorf("entry %+v = %+v, want cells of the state ERROR alone", undeclared, r)
 	}
 	template := func(w where, left spectables.State) string {
 		for _, c := range entries[w].Cells {
@@ -3656,6 +3573,34 @@ func TestAnIsolatedOrUndeclaredPIPFails(t *testing.T) {
 	}
 }
 
+func TestAComparisonWithAnAbsentAttributeIsFalseBesideAPIPWithoutAUsableDeclaration(t *testing.T) {
+	const twice = `{"name": "subject.x", "pipType": "TOKEN", "claim": "c"}, {"name": "subject.x", "pipType": "TOKEN", "claim": "d"}`
+	for _, pip := range []struct{ name, decls string }{{"an isolated PIP", twice}, {"an undeclared PIP", ""}} {
+		for _, tc := range []struct {
+			condition string
+			want      bool
+		}{
+			{"subject.x != resource.none", true},
+			{"resource.none NOT IN subject.x", true},
+			{"subject.x != resource.a", false},
+		} {
+			t.Run(pip.name+"/"+tc.condition, func(t *testing.T) {
+				tree := tenantWithSetAndPIPs(t, "PERMIT_UNLESS_DENY", "DENY", tc.condition, pip.decls)
+				m, err := Generate(tree, table(t), DefaultOptions())
+				if err != nil {
+					t.Fatalf("Generate: %v", err)
+				}
+				doc := mustDecode(t, `{"a": "v"}`)
+				req := Request{Body: Body{Operation: "read", ResourceType: "doc", Resource: doc, HasResource: true}, Values: map[string]Resolved{}}
+				m.Resolve(req.Body, req.Values)
+				if got := evalModule(t, m, req); got != tc.want {
+					t.Errorf("allow beside a DENY rule on %s = %v, want %v", tc.condition, got, tc.want)
+				}
+			})
+		}
+	}
+}
+
 // A set the legacy service never evaluates, such as one whose iterate runs
 // over something other than the permission scope, is listed as a failure too.
 func TestASetLegacyNeverEvaluatesIsAFailure(t *testing.T) {
@@ -3890,7 +3835,7 @@ func TestAFailedConditionDeniesBesideAPermitInEveryForm(t *testing.T) {
 				if err != nil {
 					t.Fatalf("Generate: %v", err)
 				}
-				req := Request{Body: Body{Operation: "read", ResourceType: "doc"}, Roles: []string{tc.roles},
+				req := Request{Body: Body{Operation: "read", ResourceType: "doc"}, Roles: []jsonvalue.Value{tc.roles},
 					Scope: &Scope{Passes: []map[string]Resolved{{domain: resolved(t, "VALUE", `["d"]`)}}},
 					Values: ofUser(map[string]Resolved{`["subj","g"]`: resolved(t, "ERROR", ""),
 						`["res",".domain"]`: resolved(t, "VALUE", `"`+tc.resourceDomain+`"`)})}
@@ -4089,7 +4034,7 @@ func TestAnIterateInEveryFormOfTheModule(t *testing.T) {
 			{"the same condition false outside the iterate permits", "note", `["q"]`, `"y"`, true},
 		} {
 			t.Run(form.name+"/"+tc.name, func(t *testing.T) {
-				req := Request{Body: Body{Operation: "read", ResourceType: tc.resourceType}, Roles: []string{"r"},
+				req := Request{Body: Body{Operation: "read", ResourceType: tc.resourceType}, Roles: []jsonvalue.Value{"r"},
 					Scope: &Scope{Passes: []map[string]Resolved{{domain: resolved(t, "VALUE", `["d"]`)}}},
 					Values: ofUser(map[string]Resolved{`["res",".domain"]`: resolved(t, "VALUE", `"d"`),
 						`["subj","roles"]`: resolved(t, "VALUE", tc.roles), `["subj","g"]`: resolved(t, "VALUE", tc.g)})}
@@ -4429,7 +4374,7 @@ func TestEachSourceOfAnUnknownLeavesTheDenialUnknown(t *testing.T) {
 			Request{Body: Body{Operation: "read", ResourceType: "doc"}, Scope: &Scope{Failed: true},
 				Values: map[string]Resolved{`["res",".domain"]`: resolved(t, "VALUE", `"d"`)}}},
 		{"a simplified policy over a failed PIP", tree(simplified),
-			Request{Body: Body{Operation: "read", ResourceType: "doc"}, Roles: []string{"reader"},
+			Request{Body: Body{Operation: "read", ResourceType: "doc"}, Roles: []jsonvalue.Value{"reader"},
 				Values: ofUser(map[string]Resolved{`["subj","g"]`: resolved(t, "ERROR", "")})}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -4806,7 +4751,7 @@ func TestIsSubsetComparesElementsByTheOneRule(t *testing.T) {
 	}
 }
 
-// A GENERAL body of a number or a boolean (SCALAR_ODD), or a one-element list
+// A GENERAL body of a number or a boolean, or a one-element list
 // of a non-string (SINGLE_ODD), is a list of that element on the right of IS
 // SUBSET, and IS SUBSET compares with it by the one rule (ADR-0083 R7). The
 // module of such a condition builds, so an alternative under OR that holds
@@ -4821,15 +4766,15 @@ func TestIsSubsetOfAnOddGeneralBodyComparesByTheOneRule(t *testing.T) {
 		name, condition, state, g, a string
 		want                         bool
 	}{
-		{"a string of a number body's value", "resource.a IS SUBSET subject.g", "SCALAR_ODD", `5`, `"5.0"`, true},
-		{"another string and a number body", "resource.a IS SUBSET subject.g", "SCALAR_ODD", `5`, `"v"`, false},
-		{"a boolean body's text in another case", "resource.a IS SUBSET subject.g", "SCALAR_ODD", `true`, `"TRUE"`,
+		{"a string of a number body's value", "resource.a IS SUBSET subject.g", "VALUE", `5`, `"5.0"`, true},
+		{"another string and a number body", "resource.a IS SUBSET subject.g", "VALUE", `5`, `"v"`, false},
+		{"a boolean body's text in another case", "resource.a IS SUBSET subject.g", "VALUE", `true`, `"TRUE"`,
 			true},
-		{"another string and a boolean body", "resource.a IS NOT SUBSET subject.g", "SCALAR_ODD", `true`, `"x"`, true},
+		{"another string and a boolean body", "resource.a IS NOT SUBSET subject.g", "VALUE", `true`, `"x"`, true},
 		{"a string of a listed number's value", "resource.a IS SUBSET subject.g", "SINGLE_ODD", `[5]`, `"5"`, true},
 		{"a listed boolean's text", "resource.a IS NOT SUBSET subject.g", "SINGLE_ODD", `[true]`, `"true"`, false},
 		{"a listed null", "resource.a IS SUBSET subject.g", "SINGLE_ODD", `[null]`, `"v"`, false},
-		{"an alternative that holds", "resource.a IS SUBSET subject.g OR resource.b == 'y'", "SCALAR_ODD", `5`,
+		{"an alternative that holds", "resource.a IS SUBSET subject.g OR resource.b == 'y'", "VALUE", `5`,
 			`"v"`, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

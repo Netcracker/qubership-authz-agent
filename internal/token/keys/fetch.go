@@ -204,10 +204,15 @@ func (f *fetcher) get(ctx context.Context) ([]byte, error) {
 	return body, nil
 }
 
+// maxCauseRunes is the most runes of the cause of a failed request that a
+// requestError quotes. The Limits section of components/authz-agent/README.md
+// lists this limit.
+const maxCauseRunes = 200
+
 // requestError is err from [http.Client.Do] with the text of its cause cut:
 // the method and the URL as [url.Error] prints them, then the text of the
-// cause quoted and cut to its first 200 runes. The provider decides how long
-// that text is: net/http parses the Location header of a 3xx before
+// cause quoted and cut to its first maxCauseRunes runes. The provider decides
+// how long that text is: net/http parses the Location header of a 3xx before
 // CheckRedirect stops the redirect, quotes an unparsable header twice, and
 // by default accepts response headers up to 10 MiB. Unwrap returns err, so
 // errors.Is and errors.As reach the *url.Error and its cause.
@@ -220,9 +225,9 @@ func (e *requestError) Error() string {
 	if !errors.As(e.err, &urlErr) {
 		// Do documents a *url.Error for every error it returns; an error of
 		// any other type has its whole text quoted and cut.
-		return quoted(e.err.Error(), 200)
+		return quoted(e.err.Error(), maxCauseRunes)
 	}
-	return fmt.Sprintf("%s %q: %s", urlErr.Op, urlErr.URL, quoted(urlErr.Err.Error(), 200))
+	return fmt.Sprintf("%s %q: %s", urlErr.Op, urlErr.URL, quoted(urlErr.Err.Error(), maxCauseRunes))
 }
 
 func (e *requestError) Unwrap() error { return e.err }

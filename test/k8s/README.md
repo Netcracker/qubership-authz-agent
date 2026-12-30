@@ -12,6 +12,12 @@ install them by hand. CI runs the same targets one step at a time, and
 | `values.yaml` | Chart values that point the agent at the harness Services and at the stub |
 | `policy-admin-values.yaml` | Chart values for the `authz-policy-admin` stub, installed from its own chart |
 
+The Docker stand of the `docker-e2e-*` targets shares the runtime suite environment variables in
+[`test/runtime-suite.env`](../runtime-suite.env) (passed to `authz-test-stand` through `--set-file suite.envFile` and
+to `runtime-suite` through `env_file`), and its Keycloak imports every realm file of `authn/` as it is. The `chart` CI
+job runs `test/scripts/test-docker-stand-parity.sh` to keep `test/docker/compose.yaml` and
+`test/docker/authz/providers/identity-provider.json` in step with the `authz-agent` chart rendered from `values.yaml`.
+
 The test stand runs the public Keycloak image, `quay.io/keycloak/keycloak`, in
 dev mode. The chart puts the realm files into a ConfigMap, and Keycloak imports
 them with `--import-realm` at every start; no test adds a realm, a client, or a

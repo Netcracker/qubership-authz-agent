@@ -42,9 +42,9 @@ const ScopePIP = regobuiltins.ScopePIP
 //
 // The scope is read from an answer of status 200 alone, and it fails:
 //   - where [scopeFault] gives a reason, the one the load names: without a
-//     PERMISSION_SCOPE PIP, without its url, or with a url refused whatever
-//     the subject's id, which it records as nc.http.send records a refused
-//     url where the request has a subject.id;
+//     PERMISSION_SCOPE PIP, with an isolated one, without its url, or with a
+//     url refused whatever the subject's id, which it records as nc.http.send
+//     records a refused url where the request has a subject.id;
 //   - without a subject.id value, for which the agent makes no call
 //     (ADR-0098 R18);
 //   - on a failed call, and on any status but 200, 204 and 404 included;
@@ -251,12 +251,21 @@ const (
 // The Limits section of components/authz-agent/README.md lists this limit.
 const maxScopePasses = 10000
 
+// checkScopeCall fails where the call of [Module.ReadScope] would send a
+// subject.id over a limit of recordLimits.
+func (m *Module) checkScopeCall(req *Request) error {
+	if why, _ := scopeFault(m.scopePIP); why != "" {
+		return nil
+	}
+	return checkSubjectID(req, subjectCall(req, ScopePIP, m.scopePIP.URL, scopeBefore, scopeAfter))
+}
+
 // scopeFault says why every call of the permission scope service fails,
 // whatever the request holds; "" where the request decides. decl is the
-// tenant's first PERMISSION_SCOPE PIP that is not isolated ([scopePIPOf]).
+// PIP that decides the tenant's permission scope ([scopePIPOf]).
 // [Module.ReadScope] fails the scope of a request for the reason, and the
-// load names it for an iterate. The scope fails without such a PIP, without
-// its url, and where [subjectURL] refuses the url of the call,
+// load names it for an iterate. The scope fails without such a PIP, where it
+// is isolated, without its url, and where [subjectURL] refuses the url of the call,
 // whose error is urlErr. A subject's id that [urlValueError] takes decides no
 // part of the url that subjectURL checks, so a url refused for one id is
 // refused for every id.
@@ -264,6 +273,8 @@ func scopeFault(decl *policyir.PIP) (why string, urlErr error) {
 	switch {
 	case decl == nil:
 		return "the tenant declares no PERMISSION_SCOPE PIP", nil
+	case decl.Isolated != "":
+		return "the PERMISSION_SCOPE PIP " + decl.Name + " is isolated: " + decl.Isolated, nil
 	case decl.URL == "":
 		return "the PERMISSION_SCOPE PIP " + decl.Name + " has no url", nil
 	}
@@ -273,15 +284,22 @@ func scopeFault(decl *policyir.PIP) (why string, urlErr error) {
 	return "", nil
 }
 
-// scopePIPOf returns the first PERMISSION_SCOPE PIP of pips that is not
-// isolated, whose url [Module.ReadScope] calls; nil for none.
+// scopePIPOf returns the PIP of pips that decides the permission scope: an
+// isolated one that may be a PERMISSION_SCOPE PIP ([policyir.PIP.MayBe]),
+// wherever it stands, and without one the first PERMISSION_SCOPE PIP, whose url
+// [Module.ReadScope] calls; nil for none.
 func scopePIPOf(pips []*policyir.PIP) *policyir.PIP {
+	var first *policyir.PIP
 	for _, p := range pips {
-		if p.Isolated == "" && p.Type == policyir.PIPPermissionScope {
+		switch {
+		case !p.MayBe(policyir.PIPPermissionScope):
+		case p.Isolated != "":
 			return p
+		case first == nil:
+			first = p
 		}
 	}
-	return nil
+	return first
 }
 
 // scopeGrants returns the grants of ans, an answer of status 200 of the scope

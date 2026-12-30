@@ -28,6 +28,7 @@ import (
 
 	"github.com/open-policy-agent/opa/v1/rego"
 
+	"authz-agent/internal/jsonvalue"
 	"authz-agent/internal/policyir"
 )
 
@@ -48,13 +49,13 @@ func metamorphicSubjects(t *testing.T) []mmSubject {
 	t.Helper()
 	type state struct {
 		st, v string
-		roles []string
+		roles []jsonvalue.Value
 	}
 	var out []mmSubject
 	for _, g := range []state{{"VALUE", `"x"`, nil}, {"VALUE", `"y"`, nil}, {"ERROR", "", nil},
 		{"PIP_NULL", "", nil}} {
 		for _, h := range []state{{"VALUE", `"x"`, nil}, {"ERROR", "", nil}} {
-			for _, ro := range []state{{"VALUE", `["x"]`, []string{"x"}}, {"VALUE", `["z"]`, []string{"z"}}} {
+			for _, ro := range []state{{"VALUE", `["x"]`, []jsonvalue.Value{"x"}}, {"VALUE", `["z"]`, []jsonvalue.Value{"z"}}} {
 				s := mmSubject{
 					name: fmt.Sprintf("g=%s%s h=%s%s roles=%s%s", g.st, g.v, h.st, h.v, ro.st, ro.v),
 					values: map[string]Resolved{
@@ -73,7 +74,7 @@ func metamorphicSubjects(t *testing.T) []mmSubject {
 
 type mmSubject struct {
 	name   string
-	roles  []string
+	roles  []jsonvalue.Value
 	values map[string]Resolved
 }
 
@@ -235,10 +236,14 @@ func metamorphicViolations(t *testing.T, tr *genTree, subjects []mmSubject, seed
 	if err != nil {
 		return nil, false
 	}
+	baseText := tr.policySets()
 	out := map[string]string{}
 	for i, rel := range append([]genRelation{reverse}, genRelations...) {
 		rnd := rand.New(rand.NewPCG(seed, uint64(i)))
 		other := rel.apply(tr, rnd)
+		if other.policySets() == baseText {
+			continue
+		}
 		got, err := metamorphicAnswers(t, other, subjects)
 		if err != nil {
 			out[rel.name] = fmt.Sprintf("the tree generates, the transformed one does not: %v", err)

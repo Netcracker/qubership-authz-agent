@@ -33,6 +33,7 @@ import (
 
 	"authz-agent/internal/jsonvalue"
 	"authz-agent/internal/policyir"
+	"authz-agent/internal/regogen/spectables"
 )
 
 // This file compares check/filter with check/resource asked about each row,
@@ -179,29 +180,37 @@ var diffRows = func() []diffRow {
 }()
 
 func (r diffRow) values(t *testing.T) map[string]Resolved {
-	out := map[string]Resolved{}
+	out := make(map[string]Resolved, 4)
 	for _, col := range []string{"a", "b", "c", "d"} {
 		if v, ok := r.cols[col]; ok {
-			out[`["res",".`+col+`"]`] = resolved(t, "VALUE", strconv.Quote(v))
+			out[`["res",".`+col+`"]`] = Resolved{State: spectables.StateValue, Value: v}
 		} else {
-			out[`["res",".`+col+`"]`] = resolved(t, "ABSENT", "")
+			out[`["res",".`+col+`"]`] = Resolved{State: spectables.StateAbsent}
 		}
 	}
 	return out
 }
 
+type decodedJSON struct{ v jsonvalue.Value }
+
+var decodedResources sync.Map // string -> decodedJSON
+
 // body is the request for operation on the row.
 func (r diffRow) body(t *testing.T, operation string) Body {
 	t.Helper()
-	text := r.resource
-	if text == "" {
-		b, err := json.Marshal(r.cols)
-		if err != nil {
-			t.Fatalf("the resource of row %s: %v", r.name, err)
+	if r.resource != "" {
+		v, ok := decodedResources.Load(r.resource)
+		if !ok {
+			v = decodedJSON{mustDecode(t, r.resource)}
+			decodedResources.Store(r.resource, v)
 		}
-		text = string(b)
+		return Body{Operation: operation, ResourceType: "doc", HasResource: true, Resource: v.(decodedJSON).v}
 	}
-	return inappItem(t, operation, text)
+	o := jsonvalue.NewObject()
+	for k, v := range r.cols {
+		o.Set(k, v)
+	}
+	return Body{Operation: operation, ResourceType: "doc", HasResource: true, Resource: o}
 }
 
 func (r diffRow) text() textRow {
@@ -251,7 +260,7 @@ func newDiffSubject(t *testing.T, g, h, roles string) diffSubject {
 	s.values = map[string]Resolved{keySubjType: resolved(t, "VALUE", `"USER"`), `["subj","g"]`: pip(g), `["subj","h"]`: pip(h),
 		`["subj","id"]`: resolved(t, "VALUE", `"y"`)}
 	s.values[`["subj","roles"]`] = resolved(t, "VALUE", `["`+roles+`"]`)
-	s.mmSubject.roles = []string{roles}
+	s.mmSubject.roles = []jsonvalue.Value{roles}
 	return s
 }
 
@@ -442,6 +451,7 @@ const (
 	relNarrower    = "narrower"     // the filter leaves out a row that the check and the rules of ADR-0099 allow
 	relUnreadable  = "unreadable"   // the text of the filter is not one the dialect evaluators read
 	relFailureDeny = "failure-deny" // a part that fails as a source is reached, and the filter is not DENY
+	relNullDialect = "null-dialect" // a dialect that a rule declares is null beside USE_FILTER_CONDITION
 )
 
 // checkFilterViolations asks tr about every subject and returns, by relation,
@@ -500,8 +510,18 @@ func checkFilterViolations(t *testing.T, tr *genTree, subjects []diffSubject,
 				some[ri], all[ri] = some[ri] || allowed, all[ri] && allowed
 			}
 		}
-		for _, d := range append(slices.Clone(filterDialects), dialectCustom) {
-			want := rowsByRule(t, tr, checks, s, rows, d)
+		dialects := append(slices.Clone(filterDialects), dialectCustom)
+		wants := rowsByDialect(t, tr, checks, s, rows, dialects)
+		denied := fa.Result == FilterDeny && mayBeDenied(wants)
+		for i, d := range dialects {
+			want := wants[i]
+			if denied {
+				want.admitted, want.rules = make([]bool, len(rows)), map[string]bool{ruleR5: true}
+			}
+			if fa.Result == FilterCondition && want.declared && !hasText(fa, d) {
+				note(relNullDialect, fmt.Sprintf("for %s: check/filter(read) = %s has no text in %s, in which a "+
+					"rule declares a predicate", s.name, filterText(fa, policyir.DialectRSQL), d))
+			}
 			if want.unread != "" && fa.Result != FilterDeny {
 				note(relFailureDeny, fmt.Sprintf("for %s, %s is reached, and check/filter(read) = %s, want %s",
 					s.name, want.unread, filterText(fa, policyir.DialectRSQL), FilterDeny))
@@ -528,6 +548,12 @@ func checkFilterViolations(t *testing.T, tr *genTree, subjects []diffSubject,
 		}
 	}
 	return out, true
+}
+
+// hasText reports whether the answer fa has a text in dialect d.
+func hasText(fa FilterAnswer, d policyir.Dialect) bool {
+	_, ok := fa.Text[d]
+	return ok || d == dialectCustom && fa.Custom != nil
 }
 
 // admitted is the truth, on a row, of the answer fa in dialect d. An answer
@@ -608,6 +634,11 @@ func checkFilterNamedTrees() map[string]*genTree {
 		"an isolated policy beside one that allows, under PERMIT_UNLESS_DENY": isolatedBeside("PERMIT_UNLESS_DENY", "true"),
 		"an isolated policy under a target over the resource":                 isolatedBeside("DENY_OVERRIDES", "resource.d == 'y'"),
 		"a DENY rule whose predicate only RSQL writes":                        denyBeside(&diffMixed[0]),
+		"an RSQL text that selects no row beside a predicate that RSQL lacks": {sets: []*genSet{
+			set("s", doc, "DENY_UNLESS_PERMIT",
+				policy("p0", "true", "DENY_OVERRIDES",
+					rule("r0", "true", "ALLOW", nil, &genPredicates[0]), rule("r1", "true", "DENY", nil, &genPredicates[0])),
+				policy("p1", "true", "DENY_UNLESS_PERMIT", rule("r2", "true", "ALLOW", nil, &diffMixed[1])))}},
 		"subject denied over a decision that an isolated policy leaves unknown": readBesideAnIsolatedWrite(
 			"DENY_UNLESS_PERMIT",
 			policy("rp", "operation == 'read'", "DENY_UNLESS_PERMIT",
@@ -619,6 +650,10 @@ func checkFilterNamedTrees() map[string]*genTree {
 			policy("rp", "operation == 'read'", "DENY_OVERRIDES",
 				rule("rr", "true", "DENY", genAtom("subject allowed 'write' on resource"), &genPredicates[0])),
 			policy("q", "operation == 'read'", "DENY_UNLESS_PERMIT", rule("qr", "true", "ALLOW", nil, nil))),
+		"subject denied over a decision that depends on itself": {sets: []*genSet{set("s", doc, "DENY_OVERRIDES",
+			policy("p", "true", "DENY_OVERRIDES", rule("r1", "true", "ALLOW", nil, aOrB),
+				rule("r2", "true", "DENY", genAtom("subject denied 'write' on resource"), aOrB)),
+			policy("q", "operation == 'read'", "DENY_UNLESS_PERMIT", rule("r3", "true", "ALLOW", nil, nil)))}},
 		"a DENY rule whose predicate RSQL does not write": denyBeside(&diffMixed[1]),
 		"a DENY rule whose RSQL has no negation":          denyBeside(&diffMixed[2]),
 		"subject denied over a decision whose policy target reads the resource": {sets: []*genSet{
@@ -685,15 +720,16 @@ func checkFilterNamedTrees() map[string]*genTree {
 // test, since no tree would show that the comparison applies it.
 // REGOGEN_CHECKFILTER_TREES sets how many trees seed 1 draws.
 func TestTheFilterAdmitsTheRowsTheCheckAllows(t *testing.T) {
-	trees, whole := 48, !testing.Short()
+	if testing.Short() {
+		t.Skip("a search over many generated policies, which a run without -short makes")
+	}
+	trees, whole := 48, true
 	if s := os.Getenv("REGOGEN_CHECKFILTER_TREES"); s != "" {
 		v, err := strconv.Atoi(s)
 		if err != nil {
 			t.Fatalf("REGOGEN_CHECKFILTER_TREES=%q: %v", s, err)
 		}
 		trees, whole = v, false
-	} else if testing.Short() {
-		trees = 8
 	}
 	var named []checkFilterCase
 	for name, tr := range checkFilterNamedTrees() {

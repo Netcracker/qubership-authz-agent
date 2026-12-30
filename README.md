@@ -2,11 +2,13 @@
 
 [![codecov](https://codecov.io/gh/Netcracker/qubership-authz-agent/graph/badge.svg)](https://codecov.io/gh/Netcracker/qubership-authz-agent)
 
-An OPA-based authorization service for Kubernetes.  The deliverable is a
-**Helm chart** that assembles the agent Pod: one container, `authz-agent`, a Go
-service carrying the policy engine as a library, the check API, and the loops
-that feed the engine (authz-agent-ADR-0080).  See
-[`components/authz-agent/README.md`](components/authz-agent/README.md).
+An OPA-based authorization service.  It ships as one image,
+`qubership-authz-agent`: a Go service carrying the policy engine as a library,
+the check API, and the loops that feed the engine (authz-agent-ADR-0080).  See
+[`components/authz-agent/README.md`](components/authz-agent/README.md).  A
+**Helm chart** assembles the agent Pod in Kubernetes, and a Compose example runs
+the agent under Docker without Kubernetes:
+[`deploy/docker/README.md`](deploy/docker/README.md).
 
 `authz-policy-admin`, the primary policy source, is a service of its own with
 its own chart, `helm-templates/authz-policy-admin`: a Deployment with its
@@ -22,7 +24,8 @@ translates, is deliberately partly unimplemented:
 only the paths that the test suites exercise are wired.  The Helm chart deploys
 the agent into a Kubernetes cluster running the Netcracker platform (Keycloak
 realm structure, M2M credential provisioning, optional service-mesh route
-registration).  The end-to-end suite runs the chart in a cluster without
+registration), and the Compose example assumes its Keycloak realm structure.
+The end-to-end suite runs the chart in a cluster without
 the platform; [`test/k8s/README.md`](test/k8s/README.md) lists what it sets
 and supplies there.  A deployment without the chart, in
 Kubernetes or without it, configures the agent as the
@@ -90,8 +93,8 @@ verified from a clean clone on public images.
 ### Prerequisites
 
 - Go 1.24+
-- Docker, `kind`, and `kubectl` (for the integration and parity suites, which run on kind)
-- Docker Compose (for the load suite only)
+- Docker, `kind`, and `kubectl` (for the integration and parity suites on kind)
+- Docker Compose (for the load suite, and for the runtime suite under Docker)
 - `helm` 3.19 or later, or 4.x (for the chart render test, and to install the test stand and run the suites on kind); see
   [docs/local-integration-tests.md](docs/local-integration-tests.md#2-prerequisites) for the versions the kind targets
   need
@@ -235,7 +238,9 @@ bash test/scripts/test-image-ca.sh local/authz-agent:ci
 
 Runs the Testify suite as a Job inside a kind cluster, against the Helm chart.
 This is the check CI runs (`.github/workflows/integration-tests.yaml`).
-Requires Docker, `kind`, `kubectl`, and `helm`.
+Requires Docker, `kind`, `kubectl`, and `helm`.  CI also runs the suite under
+Docker, against the Compose example of `deploy/docker`; see
+[docs/local-integration-tests.md](docs/local-integration-tests.md#under-docker-without-kubernetes).
 
 ```sh
 make e2e          # cluster, images, harness, chart, suite

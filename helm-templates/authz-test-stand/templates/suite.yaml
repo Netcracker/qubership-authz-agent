@@ -42,9 +42,29 @@ spec:
           args:
             {{- toYaml .Values.suite.args | nindent 12 }}
           env:
-            {{- range $name, $value := .Values.suite.env }}
-            - name: {{ $name }}
-              value: {{ $value | toString | quote }}
+            {{- $env := dict }}
+            {{- range $raw := splitList "\n" ((.Values.suite).envFile | default "") }}
+            {{- $line := trim $raw }}
+            {{- if and $line (not (hasPrefix "#" $line)) }}
+            {{- if not (contains "=" $line) }}
+            {{- fail (printf "suite.envFile line %v has no '='" ($line | quote)) }}
+            {{- end }}
+            {{- $parts := splitn "=" 2 $line }}
+            {{- $key := trim $parts._0 }}
+            {{- if not $key }}
+            {{- fail (printf "suite.envFile line %v has an empty variable name" ($line | quote)) }}
+            {{- end }}
+            {{- $_ := set $env $key $parts._1 }}
+            {{- end }}
+            {{- end }}
+            {{- range $name, $value := (.Values.suite).env }}
+            {{- if not (kindIs "invalid" $value) }}
+            {{- $_ := set $env $name $value }}
+            {{- end }}
+            {{- end }}
+            {{- range $name := keys $env | sortAlpha }}
+            - name: {{ $name | quote }}
+              value: {{ index $env $name | toString | quote }}
             {{- end }}
             {{- range $name, $ref := .Values.suite.secretEnv }}
             - name: {{ $name }}

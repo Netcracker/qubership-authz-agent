@@ -93,7 +93,7 @@ func NewFilterRequest(sub Subject, q legacy.FilterQuery) FilterRequest {
 // under.
 func (r *Registry) prepare(ctx context.Context, m *regogen.Module, sub Subject) (regogen.Request, []string, context.Context) {
 	req := regogen.Request{Tenant: sub.Tenant, Claims: sub.Claims, Headers: sub.Headers,
-		HasIncomingToken: sub.IncomingToken != "", Entitlements: r.cfg.Entitlements}
+		IncomingTokenBytes: len(sub.IncomingToken), Entitlements: r.cfg.Entitlements}
 	regogen.SubjectOf(regogen.SubjectToken{Claims: sub.Claims, M2M: sub.M2M, Kubernetes: sub.Kubernetes,
 		Anonymous: sub.Anonymous}).Apply(&req)
 	unread := m.ResolveSubject(&req)

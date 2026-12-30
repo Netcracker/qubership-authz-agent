@@ -45,11 +45,8 @@ const pipNamePermissions = "subject.permissions"
 // the module, which calls the entitlements service, unless req names no
 // such service: then it is ERROR for a user, and the result holds
 // [entitlementsPIP], the name the reason of a denial gives that source. For
-// any other subject it is ABSENT ([Request.isUser]). A placeholder a PIP's
-// request reads takes its value from its source as an operand does:
-// ${subject.permissions} from the mapping tables, whether or not a
-// condition reads subject.permissions; any other that nothing gives is
-// ABSENT. An operand
+// any other subject it is ABSENT ([Request.isUser]). An attribute of the
+// subject that a PIP's request reads and nothing gives is ABSENT. An operand
 // req.Values already holds is left as it is.
 //
 // The knobs of the agent profile these follow, which the export of the
@@ -60,7 +57,8 @@ const pipNamePermissions = "subject.permissions"
 // idiom_header_item_trim=unicode, token_odd_claim=ERROR,
 // jsonpath_root_bracket=KEY, token_default_split_comma=true,
 // token_absent_state=PIP_EMPTY, on_behalf_token_default=apply,
-// pip_set_dedupe=true, idiom_pip_set_key=value, pip_single_as_scalar=true.
+// pip_set_dedupe=true, idiom_pip_set_key=value, pip_single_as_scalar=true,
+// token_single_odd=list.
 func (m *Module) ResolveSubject(req *Request) []string {
 	if req.Values == nil {
 		req.Values = map[string]Resolved{}
@@ -80,7 +78,7 @@ func (m *Module) ResolveSubject(req *Request) []string {
 			if !ok {
 				continue
 			}
-			v = m.locals.read(decl, req)
+			v = m.locals.readOperand(decl, req)
 		case spectables.KindPIPGeneral, spectables.KindPIPFiltered:
 			// the module calls them itself
 			continue
@@ -106,15 +104,9 @@ func (m *Module) ResolveSubject(req *Request) []string {
 		req.Values[r.Key] = v
 	}
 	for _, k := range m.placeholders {
-		if _, ok := req.Values[k]; ok {
-			continue
+		if _, ok := req.Values[k]; !ok {
+			req.Values[k] = Resolved{State: spectables.StateAbsent}
 		}
-		if k == keySubjPermissions {
-			// the mapping tables give it whether or not a condition reads it
-			req.Values[k] = m.permissions(req)
-			continue
-		}
-		req.Values[k] = Resolved{State: spectables.StateAbsent}
 	}
 	return unread
 }
@@ -151,12 +143,7 @@ func readHeader(decl *policyir.PIP, headers map[string]string, source *localSour
 	if !ok || hv == "" {
 		return Resolved{State: spectables.StatePIPEmpty}
 	}
-	r := pipList(splitItems(hv))
-	if r.State == spectables.StateValue {
-		_, list := r.Value.([]jsonvalue.Value)
-		r.PIPList = list
-	}
-	return r
+	return pipList(splitItems(hv))
 }
 
 // latin1 reads the bytes of a header value as ISO-8859-1, each byte one
@@ -169,33 +156,28 @@ func latin1(s string) string {
 	return b.String()
 }
 
-// selectedToken is the value of the TOKEN PIP of source for the selection
-// sel of its claim; body is set for a placeholder of requestAttributes.
-func selectedToken(sel jsonpath.Result, source *localSource, body bool) Resolved {
-	missing := false
+// selectedToken returns the value that use reads from the TOKEN PIP of source
+// for the selection sel of its claim.
+func selectedToken(sel jsonpath.Result, source *localSource, use claimUse) Resolved {
 	switch sel.Kind {
-	case jsonpath.KindMissing, jsonpath.KindNullParent, jsonpath.KindIndexOutOfBounds:
-		missing = true
-	case jsonpath.KindMany:
-		l, _ := sel.Value.([]jsonvalue.Value)
-		missing = len(l) == 0
-	case jsonpath.KindOne:
-		missing = sel.Value == nil
+	case jsonpath.KindMissing, jsonpath.KindNullParent, jsonpath.KindIndexOutOfBounds,
+		jsonpath.KindMany, jsonpath.KindOne:
 	case jsonpath.KindTooLarge:
 		return Resolved{State: spectables.StateError, refusedBy: readRefusal{kind: refusedWork}}
 	default:
 		return Resolved{State: spectables.StateError}
 	}
-	if missing {
-		if body && sel.Kind == jsonpath.KindMany && !source.hasDefault {
-			return Resolved{State: spectables.StateEmptySel}
-		}
+	l, isList := sel.Value.([]jsonvalue.Value)
+	empty := isList && len(l) == 0
+	switch {
+	case empty && use == claimBody && source.fallback.State == spectables.StatePIPEmpty:
+		return Resolved{State: spectables.StateEmptySel}
+	case sel.Value == nil, empty && (use == claimBody || sel.Kind == jsonpath.KindMany):
 		return source.fallback
-	}
-	if l, ok := sel.Value.([]jsonvalue.Value); ok {
+	case isList && use != claimOperand:
 		return pipList(l)
 	}
-	return Resolved{State: spectables.StateValue, Value: sel.Value}
+	return readPIPValue(sel.Value, 0)
 }
 
 // claimPath returns the claim of TOKEN PIP decl compiled, a path from the
@@ -272,7 +254,7 @@ func splitItems(s string) []jsonvalue.Value {
 }
 
 // pipList is a list a PIP gives, its repeats dropped: PIP_EMPTY for none,
-// the value itself for one, the list for more.
+// the value itself for one, a list also, and the PIP list for more.
 func pipList(l []jsonvalue.Value) Resolved {
 	l = dedupe(l)
 	switch len(l) {
@@ -281,5 +263,5 @@ func pipList(l []jsonvalue.Value) Resolved {
 	case 1:
 		return Resolved{State: spectables.StateValue, Value: l[0]}
 	}
-	return Resolved{State: spectables.StateValue, Value: l}
+	return Resolved{State: spectables.StateValue, Value: l, PIPList: true}
 }

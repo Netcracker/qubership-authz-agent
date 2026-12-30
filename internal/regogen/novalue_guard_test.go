@@ -29,7 +29,7 @@ var noValueConsumers = []string{"filtersub.go", "filtertext.go", "pipcall.go", "
 
 // valueStates are the states a consumer may still test for: each holds a
 // value whose shape, not its absence, decides how it is written.
-var valueStates = map[string]bool{"StateScalarOdd": true, "StateSingleOdd": true}
+var valueStates = map[string]bool{"StateSingleOdd": true}
 
 // A consumer of a placeholder asks [noValue] what a source without a value
 // becomes and never tests the state itself: no file of noValueConsumers

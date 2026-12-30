@@ -40,7 +40,8 @@ import (
 // rule.
 //
 // The answer is a of the root, the union of the top-level nodes' a: empty is
-// DENY, all rows ALLOW, anything else USE_FILTER_CONDITION with its text.
+// DENY, all rows ALLOW, anything else USE_FILTER_CONDITION with its text, or
+// DENY where a dialect that a rule declares would have none.
 // Where the condition of a rule that applies is unknown on some row because a
 // value it reads failed, the check denies that resource whole, whatever the
 // algorithms give: a veto. The vetoes are collected by a walk of their own
@@ -70,6 +71,11 @@ type rows struct {
 	allowed bool
 }
 
+// canWrite reports whether x has a text in d or needs none.
+func (x rows) canWrite(d policyir.Dialect) bool {
+	return x.kind == rowsAll || slices.ContainsFunc(x.groups, func(g *fexpr) bool { return g.canWrite(d) })
+}
+
 // pair is what a node guarantees on the rows: a, those it allows, and n, those
 // it does not deny. The zero pair guarantees nothing: a node that denies rows
 // the filter cannot name.
@@ -94,6 +100,16 @@ type failedSource string
 func (e failedSource) Error() string { return "PIP resolution failed: " + string(e) }
 
 func (failedSource) Is(target error) bool { return target == errDenyAll }
+
+// uncalledSource is the errDenyAll of a predicate whose placeholder, which it
+// holds, reads a PIP in [stateUncalled].
+type uncalledSource string
+
+func (e uncalledSource) Error() string {
+	return "${" + string(e) + "} reads a PIP that depends on the resource, which check/filter does not have"
+}
+
+func (uncalledSource) Is(target error) bool { return target == errDenyAll }
 
 // unionRows is the union of xs, without the repeats of a group. Its cost
 // follows the groups of xs.
@@ -142,12 +158,22 @@ type filterEval struct {
 	st  *Statuses
 	// vetoAll is set where a failed condition denies some row.
 	vetoAll bool
+	// unknown is the greatest [Unknown] of the targets and the conditions read
+	// so far.
+	unknown Unknown
 	// approx is [Options.FirstApproximation]: a child that denies rows the
 	// filter can name counts as denying every row ([filterEval.combine]).
 	approx bool
 	sub    *substituter
 	// belowUnknown is set while a node whose target is unknown is evaluated.
 	belowUnknown bool
+	// declared marks, by the index of [outputs], the dialects in which a rule
+	// that counts has a predicate (ADR-0099 R5). An ALLOW or a DENY rule of a
+	// set counts where it gives the rows of its predicate and no target above
+	// it is unknown, also where a combining algorithm then leaves its rows
+	// without effect. A simplified policy needs no mark: its rows are part of
+	// the answer in every dialect of its predicate.
+	declared [len(outputs)]bool
 	// once holds the pair of each node marked [fnode.passFree], from the
 	// first pass that evaluated it. Later passes reuse the pair.
 	once map[*fnode]pair
@@ -163,6 +189,9 @@ type filterEval struct {
 	// fixedKids holds, for each set evaluated in a pass, what
 	// [filterEval.passFreeKids] returns.
 	fixedKids map[*fnode]pair
+	// fixedCauses holds, for each set or policy whose causes are read in a
+	// pass, what [filterEval.passFreeCauses] returns.
+	fixedCauses map[*fnode]causeSums
 }
 
 // tri is a three-valued status: true, false, or unknown. veto, of a
@@ -194,9 +223,34 @@ func (e *filterEval) status(s status, pass int) tri {
 	return tri{v: -1}
 }
 
+// target is the status of the target s, whose unknown value it notes in
+// e.unknown.
+func (e *filterEval) target(s status, pass int) tri {
+	t := e.status(s, pass)
+	switch {
+	case t.v != -1:
+	case !s.resource:
+		e.unknown = UnknownCertain
+	case s.source:
+		e.unknown = max(e.unknown, UnknownWithSource)
+	}
+	return t
+}
+
 // cond is the status of the condition s, with its rows where a failed source
-// leaves it unknown and its rows where it is unknown for another reason.
+// leaves it unknown and its rows where it is unknown for another reason. It
+// notes either in e.unknown.
 func (e *filterEval) cond(s status, pass int) tri {
+	c := e.condRows(s, pass)
+	if c.veto != rowsFalse || c.unknown != rowsFalse {
+		e.unknown = UnknownCertain
+	}
+	return c
+}
+
+// condRows returns the status of the condition s, with the rows where it is
+// unknown. It does not change e.unknown.
+func (e *filterEval) condRows(s status, pass int) tri {
 	c := e.status(s, pass)
 	if c.v != -1 {
 		return c
@@ -358,7 +412,7 @@ func (e *filterEval) collectVetoes(n *fnode, pass int) {
 		return
 	}
 	if e.failsAt(n.own) {
-		e.vetoAll = true
+		e.vetoAll, e.unknown = true, UnknownCertain
 		return
 	}
 	if n.kind == kindIterate {
@@ -464,7 +518,7 @@ func (e *filterEval) node(n *fnode, pass int, prefix string) (pair, error) {
 
 // nodeIn evaluates n in pass as node describes, without reusing a pass.
 func (e *filterEval) nodeIn(n *fnode, pass int, prefix string) (pair, error) {
-	t := e.status(n.tgt, pass)
+	t := e.target(n.tgt, pass)
 	if t.v == 0 {
 		return notApplicable, nil
 	}
@@ -484,6 +538,7 @@ func (e *filterEval) nodeIn(n *fnode, pass int, prefix string) (pair, error) {
 // body evaluates node n as node does where its target holds.
 func (e *filterEval) body(n *fnode, pass int, prefix string) (pair, error) {
 	if e.failsAt(n.own) {
+		e.unknown = UnknownCertain
 		// the node's decision is unknown on every row, so its denied rows
 		// are unknown and its parent's algorithm combines them as such
 		// (ADR-0099 R9); a node whose unknown value is a failed one also
@@ -633,15 +688,35 @@ func (e *filterEval) passFreeKids(n *fnode, pass int, prefix string) (pair, erro
 type ruleRows struct {
 	allow, deny       []*fexpr
 	allowAll, denyAll bool
+	// noPredicate is set where a rule without a predicate gives less than the
+	// rows of one would: an ALLOW rule no rows, or a DENY rule denied rows that
+	// the filter cannot name.
+	noPredicate bool
+}
+
+// declare marks in e.declared the dialects of the predicate of r, which gives
+// the rows of that predicate, unless a target above r is unknown.
+func (e *filterEval) declare(r *fnode) {
+	if e.belowUnknown {
+		return
+	}
+	for i, d := range outputs {
+		e.declared[i] = e.declared[i] || r.tmpl.hasDialect(d, false)
+	}
 }
 
 // rule adds to acc what rule r gives in pass.
 func (e *filterEval) rule(r *fnode, pass int, prefix string, acc *ruleRows) error {
-	t := e.status(r.tgt, pass)
+	known := e.unknown
+	t := e.target(r.tgt, pass)
 	if t.v == 0 {
 		return nil
 	}
 	c := e.cond(r.cond, pass)
+	if c.v == 0 && c.unknown == rowsFalse {
+		// the rule gives nothing, whatever its target is
+		e.unknown = known
+	}
 	if t.v == -1 {
 		// the filter cannot name the rows where the target holds, so an
 		// ALLOW rule allows none, and a DENY rule whose condition is not
@@ -650,8 +725,12 @@ func (e *filterEval) rule(r *fnode, pass int, prefix string, acc *ruleRows) erro
 		if r.effect != "DENY" || c.v == 0 && c.unknown == rowsFalse {
 			return nil
 		}
-		if c.unknown != rowsFalse || r.tmpl == nil {
+		if c.unknown != rowsFalse {
 			acc.denyAll = true
+			return nil
+		}
+		if r.tmpl == nil {
+			acc.denyAll, acc.noPredicate = true, true
 			return nil
 		}
 		err := e.sub.check(r.tmpl, pass)
@@ -662,6 +741,7 @@ func (e *filterEval) rule(r *fnode, pass int, prefix string, acc *ruleRows) erro
 		case err != nil:
 			return err
 		default:
+			e.declare(r)
 			acc.deny = append(acc.deny, e.sub.term(r.tmpl, prefix+r.ruleID, pass))
 		}
 		return nil
@@ -703,6 +783,7 @@ func (e *filterEval) rule(r *fnode, pass int, prefix string, acc *ruleRows) erro
 		if c.v == 0 {
 			return nil
 		}
+		e.declare(r)
 		term := e.sub.term(r.tmpl, prefix+r.ruleID, pass)
 		if r.effect == "ALLOW" {
 			acc.allow = append(acc.allow, term)
@@ -711,11 +792,14 @@ func (e *filterEval) rule(r *fnode, pass int, prefix string, acc *ruleRows) erro
 		}
 		return nil
 	}
-	switch {
-	case c.v == 1 && r.effect == "ALLOW":
-		acc.allowAll = true
-	case c.v != 0 && r.effect == "DENY":
+	if c.v == 0 {
+		return nil
+	}
+	acc.noPredicate = acc.noPredicate || c.v == -1
+	if r.effect == "DENY" {
 		acc.denyAll = true
+	} else if c.v == 1 {
+		acc.allowAll = true
 	}
 	return nil
 }

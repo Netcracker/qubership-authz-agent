@@ -46,6 +46,7 @@ func TestTreeUnsupportedListsEveryForm(t *testing.T) {
 		readOp, Unsupported{Form: FormSyntax, Text: "resource.a  == 1"})
 	p.sets[0].Policies[0].Target = one(PlacePolicyTarget,
 		Compare{Op: OpEQ, Left: Resource{Path: ".a"}, Right: Unsupported{Form: FormJSONPath, Text: "resource.b[0:2:1]"}})
+	p.rule().Target = one(PlaceRuleTarget, Unsupported{Form: FormSyntax, Text: "resource.b  == 1"})
 	p.sets[0].Sets = append(p.sets[0].Sets,
 		&PolicySet{ID: "s3", Sets: []*PolicySet{{ID: "s4", Iterate: &Iterate{Var: "w", Algorithm: AlgorithmDenyOverrides}}}})
 	p.pips[0].Unsupported = "query, body"
@@ -58,6 +59,7 @@ func TestTreeUnsupportedListsEveryForm(t *testing.T) {
 		{Where: Text{`pip "subject.region"`}, Form: FormPIPExtension, Text: Text{"query, body"}},
 		{Where: Text{`simplified "d"/"c"/"uri" > policy "sp1" > condition`}, Form: FormJSONPath, Text: Text{"resource.a[0:2:1]"}},
 		{Where: Text{`set "s1" > policy "p1" > target`}, Form: FormJSONPath, Text: Text{"resource.b[0:2:1]"}},
+		{Where: Text{`set "s1" > policy "p1" > rule "r1" > target`}, Form: FormSyntax, Text: Text{"resource.b  == 1"}},
 		{Where: Text{`set "s1" > policy "p1" > rule "r1" > condition`}, Form: FormSyntax, Text: Text{"resource.a  == 1"}},
 		{Where: Text{`set "s1" > set "s3" > set "s4"`}, Form: FormNestedIterate, Text: Text{"iterate var w"}},
 	}

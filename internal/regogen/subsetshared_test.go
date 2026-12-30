@@ -21,6 +21,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/open-policy-agent/opa/v1/rego"
+
 	"authz-agent/internal/jsonvalue"
 	"authz-agent/internal/regobuiltins"
 )
@@ -30,9 +32,8 @@ import (
 // decision. The answers are lists of three consecutive elements of
 // comparedElements, which together hold every element, lists drawn at random,
 // and the states of a PIP that failed, answered null, or answered an empty list.
-// Each module decides every pair before the other one starts, so that evalRule
-// prepares each once.
 func TestAPIPPerItemIsComparedAsAPIPTheItemsShare(t *testing.T) {
+	t.Parallel()
 	const pips = `{"name": "subject.g", "pipType": "GENERAL", "url": "http://g"},
 		{"name": "subject.h", "pipType": "GENERAL", "url": "http://h"},
 		{"name": "subject.r", "pipType": "GENERAL", "url": "http://r", "requestAttributes": {"id": "${resource.id}"}}`
@@ -62,11 +63,29 @@ func TestAPIPPerItemIsComparedAsAPIPTheItemsShare(t *testing.T) {
 			}
 			shared, perItem := generate("subject.g"), generate("subject.r")
 			decide := func(m *Module, left string) []any {
+				pq, err := rego.New(append([]func(*rego.Rego){rego.Query("data." + opt.Package + "_decision.decision"),
+					rego.Module("gen.rego", m.DecisionText)}, Builtins()...)...).PrepareForEval(context.Background())
+				if err != nil {
+					t.Fatalf("PrepareForEval: %v", err)
+				}
 				var out []any
 				for _, l := range answers {
 					for _, r := range answers {
-						out = append(out, evalRule(t, m, Request{Body: Body{Operation: "read", ResourceType: "doc"},
-							Values: ofUser(map[string]Resolved{left: l, `["subj","h"]`: r})}, "decision"))
+						req := Request{Body: Body{Operation: "read", ResourceType: "doc"},
+							Values: ofUser(map[string]Resolved{left: l, `["subj","h"]`: r})}
+						in, err := Project(m, req)
+						if err != nil {
+							t.Fatalf("Project: %v", err)
+						}
+						rs, err := pq.Eval(in.Context(context.Background()), rego.EvalParsedInput(in.Value()))
+						if err != nil {
+							t.Fatalf("Eval: %v", err)
+						}
+						var v any
+						if len(rs) > 0 && len(rs[0].Expressions) > 0 {
+							v = rs[0].Expressions[0].Value
+						}
+						out = append(out, v)
 					}
 				}
 				return out

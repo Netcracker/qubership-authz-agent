@@ -203,7 +203,8 @@ func TestARefusedValueCountsARefusalByItsReasonAndItsCallStaysOK(t *testing.T) {
 					if tc.pip == "subject.permissions" {
 						remedy = "write equal permissions the same way in the tables of the MAPPING PIP"
 					}
-					want := "so the source fails for each decision that needs this lookup, which a list on the left of IS SUBSET " +
+					want := "a value of the source " + indexWords + ", so the source fails for each decision that needs this " +
+						"lookup, which a list on the left of IS SUBSET " +
 						"or IS NOT SUBSET can need; " + remedy
 					if strings.Count(strings.Join(log, "\n"), want) != 1 {
 						t.Errorf("warnings = %q, want one with %q", log, want)
@@ -219,6 +220,9 @@ func TestARefusedValueCountsARefusalByItsReasonAndItsCallStaysOK(t *testing.T) {
 					}
 					if strings.Count(strings.Join(log, "\n"), remedy) != 1 {
 						t.Errorf("warnings = %q, want one advising %q", log, remedy)
+					}
+					if cause := limitWords[overElements] + refusedValueEnd; !strings.Contains(strings.Join(log, "\n"), cause) {
+						t.Errorf("warnings = %q, want one that says %q", log, cause)
 					}
 				}
 				for _, reason := range []string{regobuiltins.RefusedIndex, regobuiltins.RefusedTooBigValue} {
@@ -399,7 +403,8 @@ func TestAPassTooBigToLookUpWarnsThatThePermissionScopeFailsForTheRequest(t *tes
 	}
 	evalBulkItem(t, allowQuery(t, m), b, requestContext(&regobuiltins.HTTP{Token: own, Log: pipLog}),
 		`{"operation": "read", "type": "doc", "resource": {"a": ["x"]}}`)
-	want := "so the permission scope fails for this decision request; make the permission scope service write equal IDs the same way"
+	want := "a value of the source " + indexWords + ", so the permission scope fails for this decision request; " +
+		"make the permission scope service write equal IDs the same way"
 	if len(log) != 1 || !strings.Contains(log[0], want) {
 		t.Errorf("warnings = %q, want one with %q", log, want)
 	}

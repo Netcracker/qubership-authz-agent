@@ -214,6 +214,7 @@ func TestListsCompareAsTheirElementsDoInPairs(t *testing.T) {
 }
 
 func TestAConditionOverTwoListsAnswersAsTheirElementsDoInPairs(t *testing.T) {
+	t.Parallel()
 	pips := `{"name": "subject.t", "pipType": "TOKEN", "claim": "t"}`
 	for _, c := range []struct{ condition, left, kind string }{
 		{"subject.t IS SUBSET resource.a", `["subj","t"]`, compareSubset},
@@ -222,11 +223,19 @@ func TestAConditionOverTwoListsAnswersAsTheirElementsDoInPairs(t *testing.T) {
 		{"resource.b == resource.a", `["res",".b"]`, compareEq},
 	} {
 		tree := tenantWithSetAndPIPs(t, "DENY_UNLESS_PERMIT", "ALLOW", c.condition, pips)
+		m, err := Generate(tree, table(t), DefaultOptions())
+		if err != nil {
+			t.Fatalf("Generate: %v", err)
+		}
+		pq := prepareAllow(t, m)
 		for _, l := range comparedLists {
+			left := resolved(t, "VALUE", l)
+			leftList := asList(left.Value)
 			for _, r := range comparedLists {
-				left, right := resolved(t, "VALUE", l), resolved(t, "VALUE", r)
-				want := comparesByPairs[c.kind](asList(left.Value), asList(right.Value))
-				if got := decideValues(t, tree, DefaultOptions(), map[string]Resolved{c.left: left, keyA: right}); got != want {
+				right := resolved(t, "VALUE", r)
+				want := comparesByPairs[c.kind](leftList, asList(right.Value))
+				req := Request{Body: Body{Operation: "read", ResourceType: "doc"}, Values: map[string]Resolved{c.left: left, keyA: right}}
+				if got := evalAllow(t, m, pq, req); got != want {
 					t.Errorf("allow(%s) of %s and %s = %v, want %v", c.condition, l, r, got, want)
 				}
 			}

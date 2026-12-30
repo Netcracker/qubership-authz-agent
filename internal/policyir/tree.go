@@ -75,7 +75,26 @@ var dialects = []Dialect{DialectRSQL, DialectSQL, DialectMongoDB, DialectQueryDS
 // the caller owns.
 func Dialects() []Dialect { return slices.Clone(dialects) }
 
+// DialectCustom is the customPredicate of a rule where the five forms of a
+// predicate are treated alike. It is not one of [Dialects], and no key of
+// [Predicates.Text].
+const DialectCustom Dialect = "custom"
+
+// Field returns the name of the field of a rule that holds its predicate in d.
+func (d Dialect) Field() string {
+	if d == DialectQueryDSL {
+		return "predicate"
+	}
+	return string(d) + "Predicate"
+}
+
 // Predicates are the filter predicates of a rule or a simplified policy.
+//
+// The author of the policy keeps the condition, the target, and the predicates
+// consistent with one another, and the predicates of different dialects too.
+// The agent neither checks nor corrects a difference between them (ADR-0099
+// R11). How the agent negates, combines, and fills in the predicates is its own
+// responsibility.
 type Predicates struct {
 	// Text maps a dialect to its template. A dialect without one is not a key.
 	Text map[Dialect]PredicateTemplate
@@ -151,10 +170,9 @@ type PolicySet struct {
 	AlwaysFails string
 	// Isolated is the reason the agent does not evaluate this set: the export
 	// shows it damaged, and which of its elements belong to it cannot be told,
-	// or its target, or for a set of simplified policies one of their
-	// conditions, is blank or holds a MATCH pattern or a [RefusedSubject]
-	// operand the agent refuses. Empty for a set
-	// the agent evaluates. Like a set with AlwaysFails, an isolated set has a
+	// or one of its own fields is blank, or its target holds a MATCH pattern or a
+	// [RefusedSubject] operand the agent refuses. Empty for a set the agent
+	// evaluates. Like a set with AlwaysFails, an isolated set has a
 	// decision that is an unknown value under its target, holds no policies,
 	// no sets, and no iterate, and fails no other set of the tenant.
 	Isolated string
@@ -162,25 +180,10 @@ type PolicySet struct {
 	Sets     []*PolicySet
 	// Nested holds, for a set with AlwaysFails or Isolated other than a
 	// top-level set isolated for its policySetId or its tenant, the sets the
-	// export nests in it, read as any nested set is and never evaluated, so
-	// that [Tree.Unsupported] counts their depth and their iterates as it does
-	// under a set the agent evaluates. A set in Nested holds no policies.
-	// Empty for any other set.
+	// export nests in it, so that [Tree.Unsupported] counts their depth. A set
+	// in Nested has no field set but its ID and its Sets, which hold the sets
+	// nested in it the same way. Empty for any other set.
 	Nested []*PolicySet
-	// IsolatedIterate is, for an isolated set whose export gives it an
-	// iterate the agent would evaluate, the var that iterate binds, so that
-	// [Tree.Unsupported] reads the set and the sets in Nested as iterating
-	// (see [PolicySet.iterates]). Empty for any other set.
-	IsolatedIterate string
-}
-
-// iterates returns the var of the iterate of s, or of the iterate an
-// isolated s would evaluate, with ok true; ok is false for a set without one.
-func (s *PolicySet) iterates() (v string, ok bool) {
-	if s.Iterate != nil {
-		return s.Iterate.Var, true
-	}
-	return s.IsolatedIterate, s.IsolatedIterate != ""
 }
 
 // Iterate is the iterate of a set: the set is evaluated once per assignment of
@@ -229,8 +232,8 @@ type Rule struct {
 // PIPType is the pipType of a PIP declaration.
 type PIPType string
 
-// The PIP types the PAP accepts. A frontend reads an absent pipType as
-// GENERAL.
+// The PIP types the PAP accepts. [FromRegular] reads an absent, empty, or null
+// pipType as GENERAL.
 const (
 	PIPGeneral         PIPType = "GENERAL"
 	PIPFiltered        PIPType = "FILTERED"
@@ -263,8 +266,10 @@ type PIP struct {
 	JSONPath   string
 	// ReturnType is the type field: UUID, REGULAR, JSON, or empty.
 	ReturnType string
-	// Headers names the request headers the call forwards, as the
-	// comma-separated text the export writes.
+	// Headers names the request headers the call forwards, as written when the
+	// export carries a string, joined with commas when it carries a string
+	// array, or empty when absent or null (a headers object sets
+	// [PIP.Unsupported]).
 	Headers string
 	// ResourceType is the resource type of a FILTERED PIP.
 	ResourceType string
@@ -293,9 +298,19 @@ type PIP struct {
 	// Isolated is the reason the tenant has no usable declaration of Name,
 	// such as two declarations of it in the export, of which the agent cannot
 	// tell the tenant's own; empty for a usable declaration. An isolated
-	// declaration has no other field set, Type included, and a condition that
-	// reads it reads a failed PIP.
+	// declaration has no field set but Name and IsolatedTypes, and a condition
+	// that reads it reads a failed PIP.
 	Isolated string
+	// IsolatedTypes lists the type of each declaration behind an isolated
+	// one, each type once; nil for a usable declaration.
+	IsolatedTypes []PIPType
+}
+
+// MayBe reports whether p is of type t or, for an isolated declaration,
+// whether one of the declarations behind it is. A reader that finds its PIPs
+// by their type must find an isolated one too, and fail.
+func (p *PIP) MayBe(t PIPType) bool {
+	return p.Type == t || slices.Contains(p.IsolatedTypes, t)
 }
 
 // PIP returns the declaration named name, and false when the tree declares
@@ -327,7 +342,8 @@ func (t *Tree) PIP(name string) (*PIP, bool) {
 //     [PolicySet.Nested], whose sets are non-nil and checked for nothing else;
 //   - a policy with [Policy.Isolated] has no rules;
 //   - PIP names start with "subject." and are unique, and a declaration with
-//     [PIP.Isolated] has no other field set;
+//     [PIP.Isolated] has [PIP.IsolatedTypes] and no other field set but its
+//     name;
 //   - every field that holds JSON as written holds one compacted JSON value.
 func NewTree(simplified []*SimplifiedGroup, sets []*PolicySet, pips []*PIP) (*Tree, error) {
 	t := &Tree{Simplified: simplified, Sets: sets, PIPs: pips}
@@ -396,10 +412,16 @@ func (t *Tree) validate() error {
 		}
 		names[p.Name] = true
 		if p.Isolated != "" {
-			if !reflect.DeepEqual(*p, PIP{Name: p.Name, Isolated: p.Isolated}) {
+			if !reflect.DeepEqual(*p, PIP{Name: p.Name, Isolated: p.Isolated, IsolatedTypes: p.IsolatedTypes}) {
 				return fmt.Errorf("pip %s: an isolated declaration has other fields", Quote(p.Name))
 			}
+			if len(p.IsolatedTypes) == 0 {
+				return fmt.Errorf("pip %s: an isolated declaration names no type", Quote(p.Name))
+			}
 			continue
+		}
+		if p.IsolatedTypes != nil {
+			return fmt.Errorf("pip %s: a usable declaration has isolated types", Quote(p.Name))
 		}
 		if !slices.Contains(pipTypes, p.Type) {
 			return fmt.Errorf("pip %s: pipType %s unknown", Quote(p.Name), Quote(string(p.Type)))
@@ -456,8 +478,8 @@ func (c *checker) sets(parent *node, sets []*PolicySet) error {
 	return nil
 }
 
-// nonNilSets returns an error that names the first nil set in sets, in their
-// [PolicySet.Sets], or in their [PolicySet.Nested], under here.
+// nonNilSets returns an error that names the first nil set in sets, or in
+// their [PolicySet.Sets], under here.
 func nonNilSets(here *node, sets []*PolicySet) error {
 	for i, l := range labels(sets, func(s *PolicySet) string {
 		if s == nil {
@@ -469,9 +491,6 @@ func nonNilSets(here *node, sets []*PolicySet) error {
 			return fmt.Errorf("%s: set %d: nil", here.child("nested"), i)
 		}
 		if err := nonNilSets(here.at(l), sets[i].Sets); err != nil {
-			return err
-		}
-		if err := nonNilSets(here.at(l), sets[i].Nested); err != nil {
 			return err
 		}
 	}
@@ -487,9 +506,6 @@ func (c *checker) set(here *node, s *PolicySet) error {
 	}
 	if s.Isolated != "" && (s.AlwaysFails != "" || s.Iterate != nil || len(s.Policies) > 0 || len(s.Sets) > 0) {
 		return fmt.Errorf("%s: an isolated set always fails, has children, or has an iterate", here)
-	}
-	if s.IsolatedIterate != "" && s.Isolated == "" {
-		return fmt.Errorf("%s: a set the agent evaluates has the iterate of an isolated set", here)
 	}
 	if len(s.Nested) > 0 && s.AlwaysFails == "" && s.Isolated == "" {
 		return fmt.Errorf("%s: a set the agent evaluates has nested sets it does not read", here)

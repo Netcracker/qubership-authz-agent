@@ -41,6 +41,7 @@ const (
 
 // Logger receives the diagnostics.
 type Logger interface {
+	Infof(format string, args ...any)
 	Warnf(format string, args ...any)
 }
 
@@ -70,7 +71,8 @@ type Allowlist struct {
 	reading sync.Mutex
 	// fault is the cause of the last warning, kept until a read finds
 	// another cause or none, so that a cause is logged when it appears
-	// rather than on every read.
+	// rather than on every read, and so that a later read with no cause
+	// logs recovery once.
 	fault string
 }
 
@@ -178,8 +180,10 @@ var errNoNamespace = errors.New("composite names no origin or peer namespace")
 // parsed, or its composite names no origin or peer namespace, the file
 // names none and load logs the cause as a warning; a cause with the same
 // error text is logged again only after a read that finds another cause or
-// none. A file without a composite names none and logs nothing: it
-// describes an installation outside a composite.
+// none. When a read finds no cause after a logged warning, load logs one
+// informational record naming the topology file and the number of allowed
+// namespaces. A file without a composite names none and logs nothing when no
+// warning precedes it: it describes an installation outside a composite.
 func (a *Allowlist) load() map[string]bool {
 	allowed, err := a.read()
 	if a.opts.Namespace != "" {
@@ -189,12 +193,15 @@ func (a *Allowlist) load() map[string]bool {
 	if err != nil {
 		cause = err.Error()
 	}
-	if cause != "" && cause != a.fault {
+	switch {
+	case cause != "" && cause != a.fault:
 		if a.opts.Namespace == "" {
 			a.opts.Log.Warnf("topology file %s: %v; allowing no namespace", a.opts.TopologyFile, err)
 		} else {
 			a.opts.Log.Warnf("topology file %s: %v; allowing namespace %q alone", a.opts.TopologyFile, err, a.opts.Namespace)
 		}
+	case cause == "" && a.fault != "":
+		a.opts.Log.Infof("topology file %s: loaded; allowed namespaces: %d", a.opts.TopologyFile, len(allowed))
 	}
 	a.fault = cause
 	return allowed
@@ -242,6 +249,10 @@ func (t topology) namespaces() map[string]bool {
 }
 
 type discard struct{}
+
+func (discard) Infof(string, ...any) {
+	// The message is dropped: Options.Log is nil.
+}
 
 func (discard) Warnf(string, ...any) {
 	// The message is dropped: Options.Log is nil.

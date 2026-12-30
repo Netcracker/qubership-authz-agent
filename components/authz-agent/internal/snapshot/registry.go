@@ -100,8 +100,9 @@ type Snapshot struct {
 
 // failingParts returns the parts that [unknownReason] names where the request
 // narrows none of them ([regogen.Module.ApplicableParts]): the static
-// failures of s.Module ([regogen.Failure.Static]), sorted and without
-// duplicates. The slice is shared and must not be changed.
+// failures of s.Module ([regogen.Failure.Static]) and the operations whose
+// decision the agent leaves unevaluated, sorted and without duplicates. The
+// slice is shared and must not be changed.
 func (s *Snapshot) failingParts() []string {
 	s.failingOnce.Do(func() {
 		for _, f := range s.Module.Failures {
@@ -109,6 +110,7 @@ func (s *Snapshot) failingParts() []string {
 				s.failing = append(s.failing, f.Part())
 			}
 		}
+		s.failing = append(s.failing, s.Module.UnevaluatedOperations()...)
 		slices.Sort(s.failing)
 		s.failing = slices.Compact(s.failing)
 	})
@@ -365,7 +367,7 @@ func (r *Registry) Load(ctx context.Context, policySets, pips []byte) (LoadSumma
 			th.Dropped = append(th.Dropped, d.String())
 		}
 		if tree, ok := exp.Trees[t]; ok {
-			next.warnings[t] = tree.Warnings()
+			next.warnings[t] = append(tree.Warnings(), regogen.EmptyListWarnings(tree, r.tab)...)
 			for _, w := range next.warnings[t] {
 				th.Warnings = append(th.Warnings, w.String())
 			}

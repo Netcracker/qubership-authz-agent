@@ -51,7 +51,7 @@ func TestMembershipKeysPreserveTheListTheyIndex(t *testing.T) {
 	}
 }
 
-// A simplified policy uses folded roles for membership. A module that
+// A simplified policy tests membership by the keys of the roles. A module that
 // ignores roles needs no keys. The size check still counts each role.
 func TestOnlyDistinctRolesReachAMembershipTest(t *testing.T) {
 	tree, err := policyir.NewTree([]*policyir.SimplifiedGroup{{
@@ -68,27 +68,27 @@ func TestOnlyDistinctRolesReachAMembershipTest(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		req := Request{Body: Body{Operation: "read", ResourceType: "doc"}, Roles: []string{"user", "other", "USER", "user"}}
+		req := Request{Body: Body{Operation: "read", ResourceType: "doc"}, Roles: []jsonvalue.Value{"user", "other", "USER", "user"}}
 		in, err := Project(m, req)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !slices.Equal(in.FoldedRoles, []string{"user", "other"}) {
-			t.Errorf("groups %t: folded roles = %q, want user and other once each", groups, in.FoldedRoles)
+		if !slices.Equal(in.RoleKeys, []string{"user", "other"}) {
+			t.Errorf("groups %t: role keys = %q, want user and other once each", groups, in.RoleKeys)
 		}
-		got := in.Value().(ast.Object).Get(strTerm(memberFoldedRoles)).Value
+		got := in.Value().(ast.Object).Get(strTerm(memberRoleKeys)).Value
 		if _, ok := got.(ast.Set); !ok {
-			t.Errorf("groups %t: folded roles in Rego = %T, want set", groups, got)
+			t.Errorf("groups %t: role keys in Rego = %T, want set", groups, got)
 		}
 		if got := evalInput(t, m, in, "allow"); got != true {
 			t.Errorf("groups %t: allow = %v, want true", groups, got)
 		}
-		req.Roles = slices.Repeat([]string{"user"}, maxValueElements+1)
+		req.Roles = slices.Repeat([]jsonvalue.Value{"user"}, maxValueElements+1)
 		if _, err = Project(m, req); !errors.Is(err, errTooManyElements) {
 			t.Errorf("groups %t: repeated roles error = %v, want too many elements", groups, err)
 		}
 		in, err = Project(&Module{}, req)
-		if err != nil || len(in.FoldedRoles) != 0 {
+		if err != nil || len(in.RoleKeys) != 0 {
 			t.Errorf("unused roles: projected keys or failed with %v", err)
 		}
 	}
