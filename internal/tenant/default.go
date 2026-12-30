@@ -21,6 +21,7 @@
 package tenant
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -120,6 +121,11 @@ type Config struct {
 	// around it is ignored. When it is empty or blank, the key is Name as given
 	// (ADR-0093 R14).
 	ManagerURL string
+	// NameSetting and ManagerURLSetting are what the operator sets Name and
+	// ManagerURL with, such as the names of two environment variables. The
+	// records and the errors name a setting by this text; when it is empty,
+	// they describe it in words.
+	NameSetting, ManagerURLSetting string
 	// Tokens supplies the token of each request to tenant-manager. A request
 	// that follows a redirect carries it too, and goes only to the scheme, the
 	// host, and the port of ManagerURL. Nil sends no token.
@@ -139,6 +145,8 @@ type Default struct {
 	client   *httpclient.Client
 	tokens   Tokens
 	log      Logger
+	// nameSetting and managerSetting are never empty.
+	nameSetting, managerSetting string
 	// key holds the key once it is known, and ready is closed when key is
 	// stored.
 	key   atomic.Pointer[string]
@@ -153,19 +161,22 @@ func NewDefault(cfg Config) (*Default, error) {
 	if name == "" {
 		name = DefaultName
 	}
-	d := &Default{name: name, log: cfg.Log, tokens: cfg.Tokens, ready: make(chan struct{})}
+	d := &Default{name: name, log: cfg.Log, tokens: cfg.Tokens, ready: make(chan struct{}),
+		nameSetting:    cmp.Or(cfg.NameSetting, "the name of the default tenant"),
+		managerSetting: cmp.Or(cfg.ManagerURLSetting, "the tenant-manager URL"),
+	}
 	if d.log == nil {
 		d.log = discard{}
 	}
 	address := strings.TrimSpace(cfg.ManagerURL)
 	if address == "" {
 		d.store(name)
-		d.log.Infof("default tenant: %q, used as given, because no tenant-manager URL is set", name)
+		d.log.Infof("default tenant: %q, used as given, because %s is not set", name, d.managerSetting)
 		return d, nil
 	}
 	base, err := managerBase(address)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%s %w", d.managerSetting, err)
 	}
 	d.endpoint = base + lookupPath + "?dns=" + url.QueryEscape(name)
 	d.client = httpclient.New(requestTimeout, cfg.Transport, nil)
@@ -173,13 +184,14 @@ func NewDefault(cfg Config) (*Default, error) {
 }
 
 // managerBase returns raw without a trailing slash, and an error when raw
-// breaks the rule of [Config.ManagerURL]. The error does not quote raw,
-// because a URL that names a user can hold a password.
+// breaks the rule of [Config.ManagerURL]. The text of the error continues the
+// name of the setting. It does not quote raw, because a URL that names a user
+// can hold a password.
 func managerBase(raw string) (string, error) {
 	u, err := url.Parse(raw)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" ||
 		u.User != nil || strings.ContainsAny(raw, "?#") {
-		return "", errors.New("tenant-manager URL has to be an absolute http or https URL with a host and without a user, a query, or a fragment")
+		return "", errors.New("has to be an absolute http or https URL with a host and without a user, a query, or a fragment")
 	}
 	return strings.TrimRight(raw, "/"), nil
 }
@@ -221,14 +233,15 @@ func (d *Default) Run(ctx context.Context) {
 		key, err := d.translate(ctx)
 		if err == nil {
 			if d.store(key) {
-				d.log.Infof("default tenant: tenant-manager translates %q to %q", d.name, key)
+				d.log.Infof("default tenant: %s %q resolved to %q via tenant-manager", d.nameSetting, d.name, key)
 			}
 			return
 		}
 		if ctx.Err() != nil {
 			return
 		}
-		d.log.Warnf("default tenant: %v; the service is not ready, retrying in %s", err, delay)
+		d.log.Warnf("default tenant: %s %q is not resolved via tenant-manager at %s: %v; the service is not ready, retrying in %s",
+			d.nameSetting, d.name, d.managerSetting, err, delay)
 		select {
 		case <-ctx.Done():
 			return
@@ -262,7 +275,7 @@ func (d *Default) translate(ctx context.Context) (string, error) {
 	defer cancel()
 	token, err := d.bearer(ctx)
 	if err != nil {
-		return "", fmt.Errorf("tenant-manager: no token to present: %w", err)
+		return "", fmt.Errorf("no token to present: %w", err)
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, d.endpoint, nil)
 	if err != nil {
@@ -274,33 +287,33 @@ func (d *Default) translate(ctx context.Context) (string, error) {
 	}
 	resp, at, err := httpclient.Do(d.client, req)
 	if refused, ok := errors.AsType[*httpclient.RedirectError](err); ok {
-		return "", fmt.Errorf("tenant-manager: %s; set the tenant-manager URL to a base URL whose routes answer without a redirect", refused.Text(sent))
+		return "", fmt.Errorf("%s; set %s to a base URL whose routes answer without a redirect", refused.Text(sent), d.managerSetting)
 	}
 	shown := at.RequestText(sent)
 	if err != nil {
 		if ue, ok := errors.AsType[*url.Error](err); ok {
 			err = ue.Err
 		}
-		return "", fmt.Errorf("tenant-manager: GET %s: %w", shown, httpclient.Cause(err, at, sent))
+		return "", fmt.Errorf("GET %s: %w", shown, httpclient.Cause(err, at, sent))
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode == http.StatusNotFound {
-		return "", fmt.Errorf("tenant-manager: GET %s: HTTP 404: tenant-manager knows no tenant of this name, or the URL does not lead to tenant-manager, so check the name of the default tenant and the tenant-manager URL", shown)
+		return "", fmt.Errorf("GET %s: HTTP 404: tenant-manager knows no tenant of this name, or the URL does not lead to tenant-manager, so check %s and %s", shown, d.nameSetting, d.managerSetting)
 	}
 	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("tenant-manager: GET %s: HTTP %d", shown, resp.StatusCode)
+		return "", fmt.Errorf("GET %s: HTTP %d", shown, resp.StatusCode)
 	}
 	// one byte past the limit tells a longer body from one of that length
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
 	if err != nil {
-		return "", fmt.Errorf("tenant-manager: GET %s: read the response body: %w", shown, httpclient.Cause(err, at, sent))
+		return "", fmt.Errorf("GET %s: read the response body: %w", shown, httpclient.Cause(err, at, sent))
 	}
 	if len(body) > maxResponseBytes {
-		return "", fmt.Errorf("tenant-manager: GET %s: the response body is longer than %d bytes", shown, maxResponseBytes)
+		return "", fmt.Errorf("GET %s: the response body is longer than %d bytes", shown, maxResponseBytes)
 	}
 	id := strings.TrimSpace(string(body))
 	if !validID(id) {
-		return "", fmt.Errorf("tenant-manager: GET %s: the response body %s is not 1 to %d ASCII letters, digits, '.', '_', and '-', not dots alone", shown, short(id), maxIDBytes)
+		return "", fmt.Errorf("GET %s: the response body %s is not 1 to %d ASCII letters, digits, '.', '_', and '-', not dots alone", shown, short(id), maxIDBytes)
 	}
 	return id, nil
 }

@@ -149,7 +149,7 @@ func TestDefault_SendsNothingWithoutAValidToken(t *testing.T) {
 				if len(sent.lines) != 0 || isReady(d) {
 					t.Errorf("requests = %q, ready = %t, want none, false", sent.lines, isReady(d))
 				}
-				want := "default tenant: tenant-manager: no token to present: m2m token: expired; the service is not ready, retrying in 1s"
+				want := `default tenant: the name of the default tenant "default" is not resolved via tenant-manager at the tenant-manager URL: no token to present: m2m token: expired; the service is not ready, retrying in 1s`
 				if len(log.warns) == 0 || log.warns[0] != want {
 					t.Errorf("warnings = %q, want the first to be %q", log.warns, want)
 				}

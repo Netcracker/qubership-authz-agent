@@ -21,6 +21,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -83,9 +84,31 @@ func TestDefaultTenant_LogsToTheLoggerOfTheAgent(t *testing.T) {
 	log := &tenantLog{}
 	acmeTenantLogging(t, "", log)
 
-	want := []string{`info: default tenant: "acme", used as given, because no tenant-manager URL is set`}
+	want := []string{`info: default tenant: "acme", used as given, because AUTHZ_TENANT_MANAGER_URL is not set`}
 	if !slices.Equal(log.lines, want) {
 		t.Errorf("lines = %q, want %q", log.lines, want)
+	}
+}
+
+func TestDefaultTenant_WarnsWithTheSettingsOfTheAgent(t *testing.T) {
+	srv := httptest.NewServer(http.NotFoundHandler())
+	defer srv.Close()
+	log := &tenantLog{}
+	ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
+	defer cancel()
+
+	acmeTenantLogging(t, srv.URL, log).Run(ctx)
+
+	if len(log.lines) != 1 {
+		t.Fatalf("lines = %q, want one warning", log.lines)
+	}
+	for _, want := range []string{
+		`warn: default tenant: AUTHZ_DEFAULT_TENANT "acme" is not resolved via tenant-manager at AUTHZ_TENANT_MANAGER_URL: `,
+		"check AUTHZ_DEFAULT_TENANT and AUTHZ_TENANT_MANAGER_URL",
+	} {
+		if !strings.Contains(log.lines[0], want) {
+			t.Errorf("line = %q, want one that holds %q", log.lines[0], want)
+		}
 	}
 }
 

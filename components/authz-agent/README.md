@@ -35,7 +35,7 @@ The chart assembles the agent Pod as this one container.
 | `AUTHZ_PUBLIC_ADDR` | `0.0.0.0:8080` | No | Listen address of the public surface. The chart sets it to this address and refuses a values key of this name |
 | `AUTHZ_HTTP_ADDR` | `0.0.0.0:8181` | No | Listen address of the internal surface: the probes, the metrics, and `/api-version`. The chart sets it to this address and refuses a values key of this name |
 | `POD_NAMESPACE` | empty | While a provider file holds the provider `kubernetes` | Kubernetes namespace that the agent runs in, whose service account tokens it accepts from that provider ([The tokens the agent accepts](#the-tokens-the-agent-accepts)). Empty fits a run outside Kubernetes, without that provider; with it, an empty value stops the start |
-| `AUTHZ_TENANT_MANAGER_URL` | empty | No | Base URL of tenant-manager, which translates `AUTHZ_DEFAULT_TENANT` to the ID of that tenant. The lookup carries the token that `M2M_AUTH_MODE` chooses, and `/ready` answers 503 until it succeeds. Empty disables the lookup, and the agent then uses the display name as the ID. The chart sets it from its `AUTHZ_TENANT_MANAGER_URL` value, `http://tenant-manager:8080` by default |
+| `AUTHZ_TENANT_MANAGER_URL` | empty | No | Base URL of tenant-manager, which resolves `AUTHZ_DEFAULT_TENANT` to the ID of that tenant. The lookup carries the token that `M2M_AUTH_MODE` chooses, and `/ready` answers 503 until it succeeds. Empty disables the lookup, and the agent then uses the display name as the ID. The chart sets it from its `AUTHZ_TENANT_MANAGER_URL` value, `http://tenant-manager:8080` by default |
 | `AUTHZ_PAP_CLIENT_SOURCE_URL` | empty | No | Base URL of the policy source; empty disables the pull |
 | `AUTHZ_PAP_CLIENT_PULL_INTERVAL` | `30` | No | Seconds between pulls; `0` disables the pull |
 | `AUTHZ_DEFAULT_TENANT` | `default` | No | Display name of the tenant a check request is decided in when it names none in the `tenant_id` parameter or the `Tenant` header ([The tenant of a request](#the-tenant-of-a-request)); resolved to the tenant ID through `AUTHZ_TENANT_MANAGER_URL`. Any name is accepted, such as `North West`. White space around it is ignored, and an empty name stops the start |
@@ -189,11 +189,11 @@ Once ready, the agent stays ready: a pull or a load of keys that fails later, or
 keeps what is published.
 
 The `debug` line of a check request refused for want of the ID of the default tenant names that state by the reason code
-`DEFAULT_TENANT_NOT_TRANSLATED`. The
-agent sends the lookup with its own token, so it is not ready while it has no valid token either. It retries the lookup
-after 1, 2, 4, 8, and then every 10 seconds, and logs a warning with the cause for each failed attempt, such as a
-refused connection, an HTTP 404, or `m2m token: no token yet`. Once the name resolves, it logs `default tenant:
-tenant-manager translates "<name>" to "<ID>"` at info.
+`DEFAULT_TENANT_NOT_TRANSLATED`. The agent sends the lookup with its own token, so it is not ready while it has no valid
+token either. It retries the lookup after 1, 2, 4, 8, and then every 10 seconds, and logs a warning for each failed
+attempt. The warning names `AUTHZ_DEFAULT_TENANT`, `AUTHZ_TENANT_MANAGER_URL`, and the cause, such as a refused
+connection, an HTTP 404, or `m2m token: no token yet`. Once the name resolves, the agent logs `default tenant:
+AUTHZ_DEFAULT_TENANT "<name>" resolved to "<ID>" via tenant-manager` at info.
 Until tenant-manager resolves the name, every check route answers 503 with an empty body and `Retry-After: 60` to a
 request that needs the ID of the default tenant: one that names no tenant, and one whose token in `Authorization` is not
 an M2M token and has no non-empty `tenant-id` claim, whichever tenant the request names. The policy data held under the
@@ -339,8 +339,7 @@ that resolving the `Location` drops. The error reads as in:
 fetch pips: http://policy-admin:8080/access/v3/config/pips answered 302 with a redirect to https://policy-admin:8443, which is not followed: another scheme; set AUTHZ_PAP_CLIENT_SOURCE_URL to a base url whose routes answer without a redirect
 ```
 
-The warning about the default tenant ends in `set the tenant-manager URL to a base URL whose routes answer without a
-redirect`, which is the same setting.
+The warning about the default tenant names `AUTHZ_TENANT_MANAGER_URL` in the same way.
 
 A fetch or a lookup that fails otherwise names the url that failed, shown by the same rule. Where that url is hidden,
 the error names only the kind of failure, such as `connection refused` or `the host name did not resolve`, since the
@@ -915,8 +914,8 @@ body of a response bounds one answer, and the memory of one request bounds how m
 | Body of one response of the policy source, `policySets` or `pips` | 32 MiB | The pull fails, and every tenant keeps its snapshot: [The size of a policy source response](#the-size-of-a-policy-source-response) | `components/authz-agent/internal/pull.maxSourceBody` |
 | Wait for one response of the policy source | 30 s | The pull fails, and every tenant keeps its snapshot | `components/authz-agent/internal/pull.DefaultHTTPTimeout` |
 | Time a stopping agent waits for the requests in flight, on both ports together | 10 s | The connection of a request still running is closed without an answer: [How long a request waits for a PIP](#how-long-a-request-waits-for-a-pip) | `components/authz-agent.shutdownTimeout` |
-| Wait for one attempt to translate `AUTHZ_DEFAULT_TENANT` in tenant-manager, the wait for the agent's first token included | 5 s | The attempt fails and is retried, and `/ready` answers 503 until one succeeds | `internal/tenant.requestTimeout` |
-| Pause between two attempts to translate `AUTHZ_DEFAULT_TENANT` | 10 s | The pause starts at 1 s and doubles after each failed attempt up to this value | `internal/tenant.maxRetryDelay` |
+| Wait for one attempt to resolve `AUTHZ_DEFAULT_TENANT` in tenant-manager, the wait for the agent's first token included | 5 s | The attempt fails and is retried, and `/ready` answers 503 until one succeeds | `internal/tenant.requestTimeout` |
+| Pause between two attempts to resolve `AUTHZ_DEFAULT_TENANT` | 10 s | The pause starts at 1 s and doubles after each failed attempt up to this value | `internal/tenant.maxRetryDelay` |
 | 200 answer of tenant-manager to the lookup of `AUTHZ_DEFAULT_TENANT` | 1024 bytes | A longer answer is not a tenant ID, and `/ready` answers 503 until an attempt succeeds | `internal/tenant.maxResponseBytes` |
 | Tenant ID that tenant-manager answers for `AUTHZ_DEFAULT_TENANT` | 128 bytes | A longer ID fails the attempt, and `/ready` answers 503 until one succeeds | `internal/tenant.maxIDBytes` |
 

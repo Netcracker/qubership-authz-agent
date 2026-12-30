@@ -51,7 +51,7 @@ type tokenVerifier interface {
 type admission struct {
 	verifier tokenVerifier
 	// defaultTenant returns the key of the policy data of the default
-	// tenant, and "" until tenant-manager translated its name.
+	// tenant, and "" until tenant-manager resolved its name.
 	defaultTenant func() string
 	log           Logger
 }
@@ -106,7 +106,7 @@ func (a admitted) subject(c *fiber.Ctx) (snapshot.Subject, error) {
 // usable subject or tenant (ADR-0095 R18); reason is for the log. Any other
 // refusal it answers itself, with an empty body: 503 for an Incoming-Token
 // whose keys are not available, 403 for a caller outside its tenant, and 503
-// where the request needs the default tenant before its name is translated.
+// where the request needs the default tenant before its name is resolved.
 // Neither function is called then.
 //
 // malformed is why the parameters or the body of c are refused, and nil where
@@ -139,7 +139,7 @@ func (a *admission) admit(c *fiber.Ctx, caller *verify.Token, malformed *badrequ
 		}
 	}
 
-	// One value serves the whole request: the name may be translated between
+	// One value serves the whole request: the name may be resolved between
 	// two reads.
 	defaultTenant := tenantKey{name: a.defaultTenant(), text: true}
 	tenant, needsDefault := a.tenant(c, user), false

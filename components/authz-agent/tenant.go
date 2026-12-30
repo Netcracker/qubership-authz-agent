@@ -23,9 +23,11 @@ import (
 // tokens (ADR-0096 R10).
 func newDefaultTenant(cfg config, tokens tenant.Tokens, log tenant.Logger) (*tenant.Default, error) {
 	return tenant.NewDefault(tenant.Config{
-		Name:       cfg.DefaultTenant,
-		ManagerURL: cfg.TenantManagerURL,
-		Tokens:     tokens,
-		Log:        log,
+		Name:              cfg.DefaultTenant,
+		ManagerURL:        cfg.TenantManagerURL,
+		NameSetting:       "AUTHZ_DEFAULT_TENANT",
+		ManagerURLSetting: "AUTHZ_TENANT_MANAGER_URL",
+		Tokens:            tokens,
+		Log:               log,
 	})
 }

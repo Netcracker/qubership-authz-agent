@@ -284,7 +284,7 @@ func TestAdmit_ARefusedIncomingTokenDeniesWith200(t *testing.T) {
 	t.Run("a caller of another tenant", func(t *testing.T) {
 		b.ask(t, "?tenant_id=a", "403", header{"Authorization", b.ofTenant(t, "c", `"b"`)}, expired)
 	})
-	t.Run("the default tenant before its translation", func(t *testing.T) {
+	t.Run("the default tenant before its name is resolved", func(t *testing.T) {
 		b.defaultTenant = ""
 		b.ask(t, "", tryLater, caller, expired)
 	})
@@ -621,7 +621,7 @@ func TestAdmit_ComparesTheCallerWithTheTenantOfTheRequest(t *testing.T) {
 	})
 }
 
-func TestAdmit_RefusesARequestThatNeedsTheDefaultTenantBeforeItsTranslation(t *testing.T) {
+func TestAdmit_RefusesARequestThatNeedsTheDefaultTenantBeforeItsNameIsResolved(t *testing.T) {
 	b := newAdmissionBench(t)
 	b.defaultTenant = ""
 	for _, c := range []struct{ name, caller, query, want string }{
@@ -636,7 +636,7 @@ func TestAdmit_RefusesARequestThatNeedsTheDefaultTenantBeforeItsTranslation(t *t
 	}
 }
 
-// The name of the default tenant may be translated while a request is
+// The name of the default tenant may be resolved while a request is
 // checked, and a caller of the default tenant asks for it twice.
 func TestAdmit_ReadsTheDefaultTenantOnce(t *testing.T) {
 	b := newAdmissionBench(t)

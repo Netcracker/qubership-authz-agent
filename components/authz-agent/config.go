@@ -60,7 +60,7 @@ type config struct {
 	Mode string
 	// DefaultTenant is the name of the tenant a check request is decided in
 	// when it names none. The tenant-manager at TenantManagerURL
-	// translates it to the tenant's ID; with an empty URL it is the ID.
+	// resolves it to the tenant's ID; with an empty URL it is the ID.
 	DefaultTenant    string
 	TenantManagerURL string
 	// PIPTimeout bounds one call of a PIP the generated policies make.

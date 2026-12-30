@@ -445,7 +445,7 @@ func checkRetriesAfter(t *testing.T, answer reply) {
 		if len(log.warns) != 1 {
 			t.Fatalf("warnings after one attempt = %q, want one", log.warns)
 		}
-		if got := log.warns[0]; !strings.HasPrefix(got, "default tenant: tenant-manager") {
+		if got := log.warns[0]; !strings.HasPrefix(got, `default tenant: the name of the default tenant "default" is not resolved via tenant-manager`) {
 			t.Errorf("warning %q does not start with the source of the failure", got)
 		}
 		if got := manager.requests(); len(got) != 1 || got[0] != lookupURL {
@@ -549,11 +549,12 @@ func TestDefault_RunStopsWhenItsContextEnds(t *testing.T) {
 // every warning has to name what failed, both causes of a 404, and that the
 // service waits, and the record of success has to name the identifier, so a
 // substituted one can be checked against tenant-manager.
-func TestDefault_RunWarnsOnEachFailedAttemptAndRecordsTheTranslation(t *testing.T) {
+func TestDefault_RunWarnsOnEachFailedAttemptAndRecordsTheIdentifier(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		manager := &fakeManager{next: reply{status: http.StatusNotFound}}
 		log := &recorder{}
-		d := newDefault(t, Config{ManagerURL: managerURL, Transport: manager, Log: log})
+		d := newDefault(t, Config{ManagerURL: managerURL, Transport: manager, Log: log,
+			NameSetting: "TENANT_NAME", ManagerURLSetting: "TENANT_URL"})
 		go d.Run(t.Context())
 		time.Sleep(time.Second)
 		synctest.Wait()
@@ -564,12 +565,13 @@ func TestDefault_RunWarnsOnEachFailedAttemptAndRecordsTheTranslation(t *testing.
 			t.Fatalf("warnings = %q, want two", log.warns)
 		}
 		for i, pause := range []string{"retrying in 1s", "retrying in 2s"} {
-			checkNames(t, log.warns[i], lookupURL, "HTTP 404", "no tenant of this name", "the tenant-manager URL", "not ready", pause)
+			checkNames(t, log.warns[i], `TENANT_NAME "default" is not resolved`, "at TENANT_URL: ", lookupURL, "HTTP 404",
+				"no tenant of this name", "check TENANT_NAME and TENANT_URL", "not ready", pause)
 		}
 		if len(log.infos) != 1 {
 			t.Fatalf("records = %q, want one", log.infos)
 		}
-		checkNames(t, log.infos[0], `"default"`, uuid)
+		checkNames(t, log.infos[0], `TENANT_NAME "default"`, uuid)
 	})
 }
 
@@ -748,7 +750,7 @@ func firstWarning(t *testing.T, manager *fakeManager) string {
 func TestNewDefault_RecordsThatTheNameIsUsedAsGiven(t *testing.T) {
 	log := &recorder{}
 	newDefault(t, Config{Name: "acme", Log: log})
-	if len(log.infos) != 1 || !strings.Contains(log.infos[0], `"acme"`) || !strings.Contains(log.infos[0], "no tenant-manager URL") {
+	if len(log.infos) != 1 || !strings.Contains(log.infos[0], `"acme"`) || !strings.Contains(log.infos[0], "the tenant-manager URL is not set") {
 		t.Errorf("records = %q, want one that names the tenant and the missing URL", log.infos)
 	}
 }
