@@ -272,7 +272,11 @@ it, answer 200, and read each value from its source at most once per request and
       the PIP fails on the `null` that it gets in place of the attribute of the resource, such as with a 404, or where
       legacy fails at a comparison over the answer of the PIP, such as `IS EMPTY` over `null`;
   11. a request that legacy answers with 400, or a `check/filter` that it answers with `DENY`, because the
-      `requestAttributes` of a PIP hold `${subject.isM2M}`, gets the decision of the policies (R20).
+      `requestAttributes` of a PIP hold `${subject.isM2M}`, gets the decision of the policies (R20);
+  12. a GENERAL or FILTERED PIP whose `requestAttributes` take the `defaultValue` of a TOKEN PIP, where the `claim` of
+      the TOKEN PIP, such as `$..x`, gives an empty list because it selects nothing, can answer otherwise than for the
+      `[]` that legacy probably sends. An ALLOW rule over that answer can then apply, or a DENY rule not apply, where
+      legacy denies (R20).
 
 #### Telemetry
 
@@ -450,9 +454,11 @@ it, answer 200, and read each value from its source at most once per request and
   `defaultValue` goes in where it declares one, and `null` where it declares none. Legacy does so for a TOKEN PIP
   (`r29pipfield-ra-token-default-list`, `r35gaps-request-attribute-empty-token`), and probably for a HEADER PIP. The
   exception is a TOKEN PIP in the decision for a user that a `userId` names, where R29 applies no `defaultValue`. Where
-  a `claim` such as `$..x` gives an empty list because it selects nothing, the `defaultValue` goes in too, as legacy
-  probably does, and `[]` where the PIP declares none (`r36gaps-ra-descendant-claim-selects-nothing`). An object that a
-  placeholder of the resource reads as the whole value goes in as `null` too, such as `${resource.obj}`, as in legacy
+  a `claim` such as `$..x` gives an empty list because it selects nothing, `[]` goes in where the PIP declares no
+  `defaultValue`, as in legacy (`r36gaps-ra-descendant-claim-selects-nothing`). Where it declares one, the
+  `defaultValue` goes in, which is the value that a condition over the same TOKEN PIP reads. Legacy probably sends `[]`
+  there too, so the called PIP can answer otherwise. R12 item 12 names the departure. An object that a placeholder of
+  the resource reads as the whole value goes in as `null` too, such as `${resource.obj}`, as in legacy
   (`ra-resource-object`), or `${resource}`, where legacy probably does the same. The exception is a placeholder of the
   resource during `check/filter`, which R31 decides. A PIP also has a source failure, without a call, where the whole
   value of one of its `requestAttributes` is a placeholder that starts with `${subject.` and names neither one of the
