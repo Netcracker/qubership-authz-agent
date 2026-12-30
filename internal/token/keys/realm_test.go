@@ -709,6 +709,15 @@ func TestReady_WaitsForTheRequiredRealmAndNotForAnyOther(t *testing.T) {
 				if got := set.Ready(); got != tt.want {
 					t.Errorf("Ready() = %t, want %t", got, tt.want)
 				}
+				readyClosed := false
+				select {
+				case <-set.readyCh:
+					readyClosed = true
+				default:
+				}
+				if readyClosed != tt.want {
+					t.Errorf("readyCh closed = %t, want %t", readyClosed, tt.want)
+				}
 			})
 		})
 	}
