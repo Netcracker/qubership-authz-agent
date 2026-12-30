@@ -1698,6 +1698,104 @@ func TestRun_KeepsTheKeysThatAReloadFetchesForARealm(t *testing.T) {
 	})
 }
 
+// A non-required realm whose on-demand load stores usable keys keeps its place
+// even when the load finishes while dropFailedRealms inspects that realm
+// (ADR-0091 R36). A slow on-demand load that ends without usable keys still
+// lets the realm be dropped once idle (ADR-0091 R35).
+func TestLookupOrReload_KeepsARealmWhoseOnDemandLoadStoresKeysDuringEviction(t *testing.T) {
+	t.Run("keeps a realm whose on-demand load stores keys while dropFailedRealms checks it", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			kc := newKeycloakTransport(t)
+			kc.publishRealm("slow", ecJWK(t, "k1", nil))
+			hold := make(chan struct{})
+			releaseHold := sync.OnceFunc(func() { close(hold) })
+			defer releaseHold()
+			kc.setHold(hold)
+			opts := Options{HTTPTimeout: 2 * time.Minute, ReloadWait: time.Second, maxRealms: 2}
+			set := keycloakSet(t, kc, opts)
+
+			// slow starts at t=0 and its load outlasts its 1-minute drop window.
+			_, _ = lookupRealm(t, set, "slow")
+			kc.setHold(nil)
+			// young fails at t=30s and becomes due for eviction at t=90s.
+			time.Sleep(29 * time.Second)
+			_, _ = lookupRealm(t, set, "young")
+			time.Sleep(31 * time.Second)
+
+			slow, ok := set.knownRealm(realmKey{set.templates[0], "slow"})
+			if !ok {
+				t.Fatal("the Set does not hold realm slow")
+			}
+			// Hold slow.onDemand.mu so dropFailedRealms pauses inside idle(now)
+			// while slow finishes storing k1 and sets loaded = true.
+			slow.onDemand.mu.Lock()
+			releaseMu := sync.OnceFunc(slow.onDemand.mu.Unlock)
+			defer releaseMu()
+			probeErr := make(chan error, 1)
+			go func() {
+				_, err := lookupRealm(t, set, "probe")
+				probeErr <- err
+			}()
+			spinUntil(t, "dropFailedRealms acquired realmsMu", func() bool {
+				if set.realmsMu.TryRLock() {
+					set.realmsMu.RUnlock()
+					return false
+				}
+				return true
+			})
+			releaseHold()
+			spinUntil(t, "slow stored k1 and marked loaded", func() bool {
+				return slow.loaded.Load()
+			})
+			releaseMu()
+
+			if err := <-probeErr; !unavailable(err, "the agent holds 2 realms, the most it keeps") {
+				t.Errorf("LookupOrReload(probe) error = %v, want the reason %q", err, "the agent holds 2 realms, the most it keeps")
+			}
+			synctest.Wait()
+			if _, err := set.Lookup(Query{Issuer: iss("slow"), KID: "k1"}); err != nil {
+				t.Errorf("Lookup(slow, k1) after on-demand load finished during dropFailedRealms: error = %v, want key found", err)
+			}
+			// Because dropFailedRealms observed slow.loaded after idle, nextDrop
+			// moved to young's 90 s deadline rather than scheduling a 1 s re-scan
+			// for slow. At t=63s, a new realm is refused without searching.
+			time.Sleep(2 * time.Second)
+			if err := lookupRealmWhileHolding(t, set, "young", "other"); !unavailable(err, "the agent holds 2 realms, the most it keeps") {
+				t.Errorf("LookupOrReload(other) at 63 s error = %v, want the reason %q", err, "the agent holds 2 realms, the most it keeps")
+			}
+		})
+	})
+
+	t.Run("drops a realm whose slow on-demand load ends without keys once idle", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			kc := newKeycloakTransport(t)
+			kc.publishRealm("slow", ecJWK(t, "", map[string]any{"kid": nil}))
+			kc.publishRealm("replacement", ecJWK(t, "k1", nil))
+			hold := make(chan struct{})
+			releaseHold := sync.OnceFunc(func() { close(hold) })
+			defer releaseHold()
+			kc.setHold(hold)
+			opts := Options{HTTPTimeout: 2 * time.Minute, ReloadWait: time.Second, maxRealms: 1}
+			set := keycloakSet(t, kc, opts)
+
+			_, _ = lookupRealm(t, set, "slow")
+			kc.setHold(nil)
+			time.Sleep(60 * time.Second)
+			// At t=61s, slow's load is still running, so replacement is refused.
+			if _, err := lookupRealm(t, set, "replacement"); !unavailable(err, "the agent holds 1 realms, the most it keeps") {
+				t.Fatalf("LookupOrReload(replacement) while slow load runs: error = %v, want the reason %q", err, "the agent holds 1 realms, the most it keeps")
+			}
+			releaseHold()
+			synctest.Wait()
+			// 1 s later, slow finished without usable keys and must be dropped (ADR-0091 R35).
+			time.Sleep(time.Second)
+			if _, err := lookupRealm(t, set, "replacement"); err != nil {
+				t.Errorf("LookupOrReload(replacement) after slow failed load ended: error = %v, want slow dropped", err)
+			}
+		})
+	})
+}
+
 // A source that already holds keys returns ErrKeysUnavailable on LookupOrReload
 // (and ErrKeyUnknown on Lookup) after a failed 503 load, and ErrKeyUnknown on
 // LookupOrReload after a JWKS answer without a usable key.
@@ -1942,8 +2040,8 @@ func TestLookupOrReload_KeepsAThousandRealmsByDefault(t *testing.T) {
 
 // lookupRealmWhileHolding looks up realm while the test holds the mutex of the
 // onDemand of realm held. A search of dropFailedRealms takes that mutex for each
-// realm it meets that is not required and never loaded a usable key, so a lookup
-// that runs the search waits for it, and the test fails.
+// non-required realm it meets, so a lookup that runs the search waits for it,
+// and the test fails.
 func lookupRealmWhileHolding(t *testing.T, set *Set, held, realm string) error {
 	t.Helper()
 	src, ok := set.knownRealm(realmKey{set.templates[0], held})
