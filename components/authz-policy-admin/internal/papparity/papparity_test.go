@@ -4435,3 +4435,208 @@ func TestGeneratedIDTracker_RejectsSubstitutedUUIDsAcrossRequests(t *testing.T) 
 		}
 	})
 }
+
+func TestAllowlistHelpersAndNumberCanonicalization(t *testing.T) {
+	t.Run("policySetHasStructuralFormatCause_all_branches", func(t *testing.T) {
+		const validUUID = "11111111-1111-4111-8111-111111111111"
+		cases := []struct {
+			name string
+			obj  map[string]any
+			want bool
+		}{
+			{"valid_nested", map[string]any{
+				"policySetId": validUUID,
+				"policies":    []any{map[string]any{"policyId": validUUID, "rules": []any{map[string]any{"ruleId": validUUID}}}},
+				"policySets":  []any{map[string]any{"policySetId": validUUID}},
+			}, false},
+			{"malformed_policySetId", map[string]any{"policySetId": "bad-id"}, true},
+			{"non_array_policies", map[string]any{"policies": "not-array"}, true},
+			{"non_object_policy", map[string]any{"policies": []any{"bad"}}, true},
+			{"malformed_policyId", map[string]any{"policies": []any{map[string]any{"policyId": "bad-id"}}}, true},
+			{"non_array_rules", map[string]any{"policies": []any{map[string]any{"rules": 42}}}, true},
+			{"non_object_rule", map[string]any{"policies": []any{map[string]any{"rules": []any{true}}}}, true},
+			{"malformed_ruleId", map[string]any{"policies": []any{map[string]any{"rules": []any{map[string]any{"ruleId": "bad-id"}}}}}, true},
+			{"non_array_policySets", map[string]any{"policySets": map[string]any{}}, true},
+			{"non_object_nested_policySet", map[string]any{"policySets": []any{123}}, true},
+			{"malformed_nested_policySet", map[string]any{"policySets": []any{map[string]any{"policySetId": "bad-id"}}}, true},
+		}
+		for _, tc := range cases {
+			if got := policySetHasStructuralFormatCause(tc.obj); got != tc.want {
+				t.Errorf("policySetHasStructuralFormatCause(%s) = %v, want %v", tc.name, got, tc.want)
+			}
+		}
+	})
+
+	t.Run("transitionStatus_and_simulateCommittedTenantPolicySets", func(t *testing.T) {
+		for _, tc := range []struct {
+			in   string
+			want string
+			ok   bool
+		}{
+			{"activate", "ACTIVE", true},
+			{"DEACTIVATE", "INACTIVE", true},
+			{" draft ", "DRAFT", true},
+			{"archive", "ARCHIVED", true},
+			{"unknown", "", false},
+		} {
+			got, ok := transitionStatus(tc.in)
+			if got != tc.want || ok != tc.ok {
+				t.Errorf("transitionStatus(%q) = (%q, %v), want (%q, %v)", tc.in, got, ok, tc.want, tc.ok)
+			}
+		}
+
+		const setID = "11111111-1111-4111-8111-111111111111"
+		lf := LoadedFile{
+			Rel: "sim.json",
+			Cases: []SelectedCase{{
+				Spec: CaseSpec{ID: "c1"},
+				Steps: []ResolvedStep{
+					{
+						Spec:            StepSpec{Name: "w-dom", Op: "write-domain-policies", Args: map[string]any{"domain": "D1"}},
+						EffectiveTenant: "t1",
+						PrimaryCall:     &Call{Body: json.RawMessage(`[{"name":"p1","resourceType":"ORDER","component":"c1","operation":"READ","roles":["R1"],"effect":"ALLOW"}]`)},
+						Observations:    []ResolvedObservation{{Kind: "status", GoldenKey: "w-dom::status"}},
+					},
+					{
+						Spec:            StepSpec{Name: "w-dom2", Op: "write-domain-policies", Args: map[string]any{"domain": "D1"}},
+						EffectiveTenant: "t1",
+						PrimaryCall:     &Call{Body: json.RawMessage(`[]`)},
+						Observations:    []ResolvedObservation{{Kind: "status", GoldenKey: "w-dom2::status"}},
+					},
+					{
+						Spec:            StepSpec{Name: "w-imp", Op: "import-sets"},
+						EffectiveTenant: "t1",
+						PrimaryCall:     &Call{Body: json.RawMessage(`[{"policySetId":"` + setID + `","name":"s1","combiningAlgorithm":"DENY_UNLESS_PERMIT","target":"true","status":"ACTIVE","policySets":[],"policies":[]}]`)},
+						Observations:    []ResolvedObservation{{Kind: "status", GoldenKey: "w-imp::status"}},
+					},
+					{
+						Spec:            StepSpec{Name: "w-deact", Op: "change-set-status", Args: map[string]any{"id": setID, "transition": "deactivate"}},
+						EffectiveTenant: "t1",
+						PrimaryCall:     &Call{},
+						Observations:    []ResolvedObservation{{Kind: "status", GoldenKey: "w-deact::status"}},
+					},
+					{
+						Spec:            StepSpec{Name: "w-del", Op: "delete-set", Args: map[string]any{"id": setID}},
+						EffectiveTenant: "t1",
+						PrimaryCall:     &Call{},
+						Observations:    []ResolvedObservation{{Kind: "status", GoldenKey: "w-del::status"}},
+					},
+				},
+			}},
+			Golden: GoldenBundle{"c1": {
+				"w-dom::status":  json.RawMessage(`{"status":201}`),
+				"w-dom2::status": json.RawMessage(`{"status":201}`),
+				"w-imp::status":   json.RawMessage(`{"status":200}`),
+				"w-deact::status": json.RawMessage(`{"status":200}`),
+				"w-del::status":   json.RawMessage(`{"status":200}`),
+			}},
+		}
+		afterDeact := simulateCommittedTenantPolicySets(lf, 0, 4, "t1", nil)
+		if st, ok := afterDeact[setID]; !ok || st.status != "INACTIVE" {
+			t.Errorf("simulateCommittedTenantPolicySets(after deactivate) = %+v, want INACTIVE set %s", afterDeact, setID)
+		}
+		afterDel := simulateCommittedTenantPolicySets(lf, 0, 5, "t1", nil)
+		if len(afterDel) != 0 {
+			t.Errorf("simulateCommittedTenantPolicySets(after delete) = %+v, want empty", afterDel)
+		}
+	})
+
+	t.Run("canonicalizeJSONNumber_and_read_context_helpers", func(t *testing.T) {
+		for _, tc := range []struct {
+			in, want string
+		}{
+			{"", ""},
+			{"-0.0", "0"},
+			{"+1.500e2", "150"},
+			{"1.250", "1.25"},
+			{"5e-3", "0.005"},
+			{"-1e200", "-1e200"},
+			{"1.23e200", "1.23e200"},
+			{"1e99999999999999999999", "1e99999999999999999999"},
+		} {
+			if got := string(canonicalizeJSONNumber(json.Number(tc.in))); got != tc.want {
+				t.Errorf("canonicalizeJSONNumber(%q) = %q, want %q", tc.in, got, tc.want)
+			}
+		}
+
+		if got := readOpArrayElementContext("read-domain-sets"); got != canonPolicySet {
+			t.Errorf("readOpArrayElementContext(read-domain-sets) = %v, want canonPolicySet", got)
+		}
+		if got := readOpArrayElementContext("read-domain-obligations"); got != canonObligation {
+			t.Errorf("readOpArrayElementContext(read-domain-obligations) = %v, want canonObligation", got)
+		}
+		if got := readOpRootContext("read-set"); got != canonPolicySet {
+			t.Errorf("readOpRootContext(read-set) = %v, want canonPolicySet", got)
+		}
+		if got := readOpRootContext("read-domain-sets"); got != canonPolicySetList {
+			t.Errorf("readOpRootContext(read-domain-sets) = %v, want canonPolicySetList", got)
+		}
+		if got := readOpRootContext("read-domain-obligations"); got != canonObligationList {
+			t.Errorf("readOpRootContext(read-domain-obligations) = %v, want canonObligationList", got)
+		}
+
+		if out := NarrowStepRead(500, []byte(`{"error":"x"}`), nil); out.Status != 500 || out.Body != nil {
+			t.Errorf("NarrowStepRead(500) = %+v, want status=500 nil body", out)
+		}
+		if out := NarrowStepRead(200, []byte(`not-json`), nil); out.Body != "not-json" {
+			t.Errorf("NarrowStepRead(not-json) = %+v, want raw string", out)
+		}
+		if out := NarrowStepRead(200, []byte(`[{"name":"subject.a","tenantId":"t1"}]`), []string{"subject.a"}); len(out.KeptTenants) != 1 || out.KeptTenants[0] != "t1" {
+			t.Errorf("NarrowStepRead(array) KeptTenants = %v, want [t1]", out.KeptTenants)
+		}
+	})
+
+	t.Run("ValidateExpectedErrorCodes_and_loaders_reject_invalid_inputs", func(t *testing.T) {
+		byKey := map[string]ExpectedObservation{
+			"k400": {Key: "k400", GoldenRaw: json.RawMessage(`{"status":400}`)},
+			"k200": {Key: "k200", GoldenRaw: json.RawMessage(`{"status":200}`)},
+			"kbad": {Key: "kbad", GoldenRaw: json.RawMessage(`not-json`)},
+		}
+		badManifests := []ExpectedErrorCodesManifest{
+			{Observations: []ExpectedErrorCodeEntry{{}}},
+			{Observations: []ExpectedErrorCodeEntry{{Observation: "k400", Status: 400, GotErrorCodes: ExplicitCodes()}, {Observation: "k400", Status: 400, GotErrorCodes: ExplicitCodes()}}},
+			{Observations: []ExpectedErrorCodeEntry{{Observation: "missing", Status: 400, GotErrorCodes: ExplicitCodes()}}},
+			{Observations: []ExpectedErrorCodeEntry{{Observation: "k400", Status: 400}}},
+			{Observations: []ExpectedErrorCodeEntry{{Observation: "k400", Status: 200, GotErrorCodes: ExplicitCodes()}}},
+			{Observations: []ExpectedErrorCodeEntry{{Observation: "kbad", Status: 400, GotErrorCodes: ExplicitCodes()}}},
+			{Observations: []ExpectedErrorCodeEntry{{Observation: "k200", Status: 400, GotErrorCodes: ExplicitCodes()}}},
+			{Observations: []ExpectedErrorCodeEntry{{Observation: "k400", Status: 404, GotErrorCodes: ExplicitCodes()}}},
+			{Observations: []ExpectedErrorCodeEntry{{Observation: "k400", Status: 400, GotErrorCodes: ExplicitCodes("UNKNOWN_CODE")}}},
+			{Observations: []ExpectedErrorCodeEntry{{Observation: "k400", Status: 400, GotErrorCodes: ExplicitCodes("FORMAT_INVALID", "DUPLICATE_ELEMENT")}}},
+		}
+		for i, m := range badManifests {
+			if _, err := ValidateExpectedErrorCodes(m, byKey); err == nil {
+				t.Errorf("ValidateExpectedErrorCodes(invalid case %d) = nil, want error", i)
+			}
+		}
+		if got, err := ValidateExpectedErrorCodes(ExpectedErrorCodesManifest{
+			Observations: []ExpectedErrorCodeEntry{{Observation: "k400", Status: 400, GotErrorCodes: ExplicitCodes()}},
+		}, byKey); err != nil || len(got) != 1 || got["k400"] != nil {
+			t.Errorf("ValidateExpectedErrorCodes(empty codes) = (%v, %v), want map[k400:nil]", got, err)
+		}
+
+		tmpDir := t.TempDir()
+		badJSON := filepath.Join(tmpDir, "bad.json")
+		if err := os.WriteFile(badJSON, []byte(`{bad`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := LoadOperations(filepath.Join(tmpDir, "missing.json")); err == nil {
+			t.Errorf("LoadOperations(missing) = nil, want error")
+		}
+		if _, err := LoadOperations(badJSON); err == nil {
+			t.Errorf("LoadOperations(bad JSON) = nil, want error")
+		}
+		if _, err := LoadCaseFile(filepath.Join(tmpDir, "missing.json")); err == nil {
+			t.Errorf("LoadCaseFile(missing) = nil, want error")
+		}
+		if _, err := LoadCaseFile(badJSON); err == nil {
+			t.Errorf("LoadCaseFile(bad JSON) = nil, want error")
+		}
+		if _, err := LoadGoldenBundle(filepath.Join(tmpDir, "missing.json")); err == nil {
+			t.Errorf("LoadGoldenBundle(missing) = nil, want error")
+		}
+		if _, err := LoadGoldenBundle(badJSON); err == nil {
+			t.Errorf("LoadGoldenBundle(bad JSON) = nil, want error")
+		}
+	})
+}
