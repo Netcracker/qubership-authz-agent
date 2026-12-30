@@ -455,7 +455,7 @@ func TestRequestAttributes_CarryTheValueOfALocalPIP(t *testing.T) {
 	if !ok {
 		t.Fatal("the claims are not an object")
 	}
-	req := &Request{Claims: claims, Headers: map[string]string{"x-sent": "v,w"}}
+	req := &Request{Claims: claims, Headers: map[string]string{"x-sent": "v,w", "x-empty": ""}}
 	token := func(claim string) policyir.PIP {
 		return policyir.PIP{Type: policyir.PIPToken, Name: "subject.p", Claim: claim}
 	}
@@ -485,7 +485,9 @@ func TestRequestAttributes_CarryTheValueOfALocalPIP(t *testing.T) {
 		{"a claim of one value, a default", token("one"), `"d"`, `"v"`},
 		{"a claim of a list, a default", token("several"), `"d"`, `["v","w"]`},
 		{"an absent header, no default", header("X-Absent"), none, `null`},
+		{"an absent header, an empty default", header("X-Absent"), `""`, `null`},
 		{"an absent header, a default", header("X-Absent"), `"d"`, `"d"`},
+		{"an empty header, an empty default", header("X-Empty"), `""`, `null`},
 		{"a header, a default", header("X-Sent"), `"d"`, `"v,w"`},
 	}
 	for _, tt := range tests {

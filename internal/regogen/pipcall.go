@@ -901,7 +901,8 @@ func placeholderValue(expr string, req *Request, ph bodyFit) (jsonvalue.Value, r
 			return noHeader, readRefusal{}
 		}
 		d, err := jsonvalue.Decode([]byte(p.DefaultValue))
-		if err != nil {
+		if err != nil || d == "" {
+			// an empty text is no default, as for a TOKEN PIP (ADR-0098 R20)
 			return noHeader, readRefusal{}
 		}
 		// ph.local holds the default split into items, each of which may be
