@@ -288,12 +288,12 @@ var notListed = map[string]string{
 	"internal/regogen.maxPlainClauses":               "a choice of how the generated module evaluates a factor; nothing fails",
 	"internal/regogen.maxPlainGroups":                "a choice of how Go finds the groups an input satisfies; nothing fails",
 	"internal/regogen/spectables.maxProblems":        "the problems one load of the embedded specification table reports",
-	"components/authz-agent/internal/m2m.maxBackoff": "the M2M token; token limits wait for the pull requests on tokens",
+	"components/authz-agent/internal/m2m.maxBackoff": "the pause between fetches of the M2M token; nothing fails",
 	"internal/token/verify.maxIssuerBytes":           "the iss that a debug line quotes; the rest is left out",
-	"internal/token/outbound.DefaultHTTPTimeout":     "token limits wait for the pull requests on tokens",
-	"internal/token/outbound.maxBackoff":             "token limits wait for the pull requests on tokens",
-	"internal/token/outbound.maxExpiresIn":           "token limits wait for the pull requests on tokens",
-	"internal/token/outbound.maxExp":                 "token limits wait for the pull requests on tokens",
+	"internal/token/outbound.DefaultHTTPTimeout":     "a package no binary imports",
+	"internal/token/outbound.maxBackoff":             "a package no binary imports",
+	"internal/token/outbound.maxExpiresIn":           "a package no binary imports",
+	"internal/token/outbound.maxExp":                 "a package no binary imports",
 	"internal/token/verify.maxNumericDate":           "the times in a token, far past any date an identity provider writes",
 }
 

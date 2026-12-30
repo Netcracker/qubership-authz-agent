@@ -351,13 +351,6 @@ An `AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL` with an `@` in its path is shown as `<hi
 lines the agent logs at the start and in the warning of a failed token fetch. That warning then names only the kind of a
 connection failure, and gives the status of an answer without its body, since a server can repeat the URL there.
 
-A request for the client credentials token follows no redirect, on the same host either, because it carries the client
-secret. A 3xx answer fails the fetch, and the warning gives the status without the `Location`:
-
-```text
-m2m token: fetch failed: HTTP 307, and a token request follows no redirect; set AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL to the URL that answers with the token itself; retrying in 2s
-```
-
 `authz_agent_pip_calls_total` on `/prometheus` counts the calls of a PIP, the entitlements service, and the permission
 scope by `tenant`, `pip`, and `outcome`. Equal calls of one decision request count once, and a call whose decision
 request ended first, cancelled or past its deadline, is not counted. The outcomes are `ok` (status 200 with an empty
