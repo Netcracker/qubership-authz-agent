@@ -74,10 +74,10 @@ a rollback, as R1 to R11, R13, and R14 state.
 
 #### Runs
 
-- **R1** (`policy-admin`, `chart`). The binary of authz-policy-admin has the subcommand `migrate`, which writes into the
-  database of authz-policy-admin through its storage code, not through a route; the same image runs it without
-  Kubernetes. The chart renders a Job that runs it with the arguments that a chart value lists, and renders no Job while
-  that list is empty, as it is by default.
+- **R1** (`policy-admin`, `policy-admin-chart`). The binary of authz-policy-admin has the subcommand `migrate`, which
+  writes into the database of authz-policy-admin through its storage code, not through a route; the same image runs it
+  without Kubernetes. The chart renders a Job that runs it with the arguments that a chart value lists, and renders no
+  Job while that list is empty, as it is by default.
 - **R2** (`policy-admin`). A migration without `--mode`, or with a value other than the four of the term, stops with an
   error before it reads anything.
 - **R3** (`policy-admin`). A migration in the mode `copy` or `reverse` stops with an error that names the encoding,
