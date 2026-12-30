@@ -249,6 +249,20 @@
         "http://keycloak:8080/realms/cloud-common/protocol/openid-connect/token"
       ]
     },
+    "AUTHZ_CLIENT_CREDENTIALS_RENEW_BEFORE_SECONDS": {
+      "$id": "#/properties/AUTHZ_CLIENT_CREDENTIALS_RENEW_BEFORE_SECONDS",
+      "type": "integer",
+      "title": "The AUTHZ_CLIENT_CREDENTIALS_RENEW_BEFORE_SECONDS schema",
+      "description": "Seconds before its expiry at which the agent renews its client credentials token, passed while M2M_AUTH_MODE is legacy (authz-agent-ADR-0096 R20). At least 0; the renewal comes no earlier than half the token's lifetime",
+      "default": 60,
+      "examples": [
+        60,
+        300,
+        0
+      ],
+      "minimum": 0,
+      "maximum": 9223372036
+    },
     "MESH_ROUTES_ENABLED": {
       "$id": "#/properties/MESH_ROUTES_ENABLED",
       "type": "boolean",
@@ -802,6 +816,8 @@
   "propertyNames": {
     "not": {
       "enum": [
+        "AUTHZ_CLIENT_CREDENTIALS_CLIENT_ID_FILE",
+        "AUTHZ_CLIENT_CREDENTIALS_CLIENT_SECRET_FILE",
         "AUTHZ_HTTP_ADDR",
         "AUTHZ_PUBLIC_ADDR"
       ]
