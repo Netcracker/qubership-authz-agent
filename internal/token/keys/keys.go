@@ -364,6 +364,9 @@ func New(cfg Config, opts Options) (*Set, error) {
 		s.templates = append(s.templates, t)
 		for _, name := range p.ReadinessRealms {
 			key := realmKey{t, name}
+			if _, held := s.realms[key]; held {
+				continue
+			}
 			src := s.newSource(t, Source{Provider: t.provider, Realm: name}, t.jwks.with(name), key, true)
 			s.realms[key] = src
 			s.required = append(s.required, src)
@@ -517,24 +520,30 @@ func (s *Set) LookupOrReload(ctx context.Context, q Query) ([]Key, error) {
 	if err != nil {
 		return nil, err
 	}
+	var from *loadResult
+	var waitErr error
 	if src == nil {
-		if known, ok := s.knownRealm(realmKey{t, realm}); ok {
-			if keys, ok := known.find(q.KID); ok {
-				return keys, nil
-			}
-		}
-		src, err = s.realmSource(ctx, t, realm)
+		var keys []Key
+		var plan onDemandPlan
+		var hit bool
+		keys, src, plan, hit, err = s.lookupRealmOrStart(ctx, t, realm, q.KID)
 		if err != nil {
 			return nil, err
 		}
-		defer s.unpinRealm(src)
+		if hit {
+			return keys, nil
+		}
+		waitCtx, cancel := context.WithTimeout(ctx, s.opts.ReloadWait)
+		defer cancel()
+		from, waitErr = src.onDemand.await(waitCtx, plan)
+	} else {
+		if keys, ok := src.find(q.KID); ok {
+			return keys, nil
+		}
+		waitCtx, cancel := context.WithTimeout(ctx, s.opts.ReloadWait)
+		defer cancel()
+		from, waitErr = src.onDemand.wait(waitCtx)
 	}
-	if keys, ok := src.find(q.KID); ok {
-		return keys, nil
-	}
-	waitCtx, cancel := context.WithTimeout(ctx, s.opts.ReloadWait)
-	defer cancel()
-	from, waitErr := src.onDemand.wait(waitCtx)
 	// last is read once, so the keys and the result come from the same load.
 	last := src.current.Load()
 	if keys, ok := last.find(q.KID); ok {
@@ -611,11 +620,11 @@ func (s *Set) refresh(ctx context.Context, spread time.Duration) error {
 			slots <- struct{}{}
 			defer func() { <-slots }()
 			if !src.required {
-				if !s.pinRealm(src) {
+				if !s.beginRealmRefresh(src) {
 					return
 				}
 				errs[i] = src.reload(ctx)
-				s.unpinRealm(src)
+				s.endRealmRefresh(src)
 				return
 			}
 			errs[i] = src.reload(ctx)

@@ -44,9 +44,15 @@ const maxResponseBytes = 1 << 20
 // any number of entries, and a required source logs the error of every retry.
 const maxListedSkippedKeys = 5
 
-// maxQuotedRunes bounds each provider-supplied string or error text quoted into
-// a fetch error or a skipped-key diagnostic.
+// maxQuotedRunes bounds each provider-supplied string quoted into a fetch
+// error or a skipped-key diagnostic.
 const maxQuotedRunes = 200
+
+// maxParserErrorRunes bounds a [jwk.ParseKey] error quoted into a skipped-key
+// diagnostic. jwk.ParseKey prefixes roughly 150 runes of wrapper text before
+// naming the cause, so this limit leaves ordinary malformed-key causes intact
+// while still bounding keys with oversized fields.
+const maxParserErrorRunes = 400
 
 // The weakest RSA public key a provider may sign with: a modulus of
 // minRSAModulusBits and a public exponent of minRSAPublicExponent.
@@ -402,7 +408,7 @@ const encryptionKey = "an encryption key"
 func signingKey(raw json.RawMessage) (Key, string) {
 	key, err := jwk.ParseKey(raw)
 	if err != nil {
-		return Key{}, fmt.Sprintf("cannot be parsed: %s", quoted(err.Error(), maxQuotedRunes))
+		return Key{}, fmt.Sprintf("cannot be parsed: %s", quoted(err.Error(), maxParserErrorRunes))
 	}
 	kid, _ := key.KeyID()
 	if kid == "" {

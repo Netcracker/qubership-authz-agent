@@ -731,23 +731,51 @@ func TestRefresh_QuotesTheParserErrorOfASkippedKey(t *testing.T) {
 	}
 }
 
+// Ordinary malformed keys keep the cause of jwk.ParseKey intact in the
+// skipped-key warning, rather than losing it to the single-field rune limit.
+func TestRefresh_KeepsTheCauseOfTheParserErrorOfAnOrdinaryKey(t *testing.T) {
+	tests := []struct {
+		name, key, want string
+	}{
+		{"unknown curve", `{"kty":"EC","kid":"k2","crv":"P-999","x":"AAAA","y":"AAAA"}`, `P-999`},
+		{"kid is a number", `{"kty":"EC","kid":7,"crv":"P-256","x":"AAAA","y":"AAAA"}`, `json: cannot unmarshal number into Go value of type string`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			idp := newIdP(t, ecJWK(t, "k1", nil), json.RawMessage(tt.key))
+			log := &warnRecorder{}
+			opts := testOptions()
+			opts.Log = log
+			set := mustNew(t, Config{Providers: []Provider{singleOf(IdentityProviderID, idp)}}, opts)
+			if err := set.Refresh(t.Context()); err != nil {
+				t.Fatalf("Refresh() error = %v", err)
+			}
+			if len(log.warnings) != 1 || !strings.Contains(log.warnings[0], tt.want) {
+				t.Errorf("warnings = %q, want one that contains %q", log.warnings, tt.want)
+			}
+		})
+	}
+}
+
 // Each field a skipped-key warning quotes from the JWKS is cut to
-// maxQuotedRunes, so a huge value never produces a huge log line and the skip
-// reason remains intact after the cut.
+// maxQuotedRunes (and jwk.ParseKey errors to maxParserErrorRunes), so a huge
+// value never produces a huge log line and the skip reason remains intact
+// after the cut.
 func TestRefresh_BoundsTheWarningAboutASkippedKey(t *testing.T) {
 	big := strings.Repeat("a", 50_000)
 	tests := []struct {
-		name       string
-		key        json.RawMessage
-		wantReason string
+		name          string
+		key           json.RawMessage
+		wantReason    string
+		wantTruncated bool
 	}{
-		{"long kid with unknown use", ecJWK(t, big, map[string]any{"use": "x"}), "not sig"},
-		{"long use", ecJWK(t, "k2", map[string]any{"use": big}), "not sig"},
-		{"long kid with HMAC alg", ecJWK(t, big, map[string]any{"alg": "HS256"}), "not an accepted algorithm"},
-		{"long unknown alg in parser error", ecJWK(t, "k2", map[string]any{"alg": big}), "cannot be parsed:"},
-		{"long kid on symmetric key", json.RawMessage(`{"kty":"oct","kid":"` + big + `","k":"c2VjcmV0"}`), `has key type "oct", which no accepted algorithm uses`},
-		{"long kid on unsupported curve", x25519JWK(t, big), "which no accepted algorithm uses"},
-		{"long parser error", json.RawMessage(`{"kty":"` + big + `","kid":"k2"}`), "cannot be parsed:"},
+		{"long kid with unknown use", ecJWK(t, big, map[string]any{"use": "x"}), "not sig", true},
+		{"long use", ecJWK(t, "k2", map[string]any{"use": big}), "not sig", true},
+		{"long kid with HMAC alg", ecJWK(t, big, map[string]any{"alg": "HS256"}), "not an accepted algorithm", true},
+		{"long unknown alg in parser error", ecJWK(t, "k2", map[string]any{"alg": big}), "invalid key algorithm", false},
+		{"long kid on symmetric key", json.RawMessage(`{"kty":"oct","kid":"` + big + `","k":"c2VjcmV0"}`), `has key type "oct", which no accepted algorithm uses`, true},
+		{"long kid on unsupported curve", x25519JWK(t, big), "which no accepted algorithm uses", true},
+		{"long parser error", json.RawMessage(`{"kty":"` + big + `","kid":"k2"}`), "cannot be parsed:", true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -766,8 +794,11 @@ func TestRefresh_BoundsTheWarningAboutASkippedKey(t *testing.T) {
 			if len(w) > 1000 {
 				t.Errorf("warning length = %d bytes, want <= 1000", len(w))
 			}
-			if !strings.Contains(w, tt.wantReason) || !strings.Contains(w, `"...`) {
-				t.Errorf("warning = %q, want it to contain %q and a truncated quoted value", w, tt.wantReason)
+			if !strings.Contains(w, tt.wantReason) {
+				t.Errorf("warning = %q, want it to contain %q", w, tt.wantReason)
+			}
+			if tt.wantTruncated && !strings.Contains(w, `"...`) {
+				t.Errorf("warning = %q, want a truncated quoted value", w)
 			}
 		})
 	}

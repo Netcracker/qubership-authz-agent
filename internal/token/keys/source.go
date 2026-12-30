@@ -43,10 +43,10 @@ type source struct {
 	// onDemand runs the on-demand loads of [Set.LookupOrReload].
 	onDemand onDemand
 
-	// pinned counts in-flight [Set.Refresh] and [Set.LookupOrReload]
-	// operations on this realm so [Set.dropFailedRealms] does not drop it.
+	// refreshing counts in-flight [Set.Refresh] operations on this realm so
+	// [Set.dropFailedRealms] does not drop it during a scheduled reload.
 	// Guarded by [Set.realmsMu].
-	pinned int
+	refreshing int
 
 	// reloading serializes the fetches of this source.
 	reloading sync.Mutex

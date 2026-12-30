@@ -913,6 +913,8 @@ func TestLookupOrReload_ReturnsAKeyStoredByAReloadWhileTheOnDemandLoadOutlastsTh
 
 		kc.publishRealm("tenant-1", ecJWK(t, "k1", nil), ecJWK(t, "rotated", nil))
 		firstHold := make(chan struct{})
+		releaseFirstHold := sync.OnceFunc(func() { close(firstHold) })
+		defer releaseFirstHold()
 		kc.setHold(firstHold)
 		refreshDone := make(chan error, 1)
 		go func() { refreshDone <- set.Refresh(t.Context()) }()
@@ -944,8 +946,9 @@ func TestLookupOrReload_ReturnsAKeyStoredByAReloadWhileTheOnDemandLoadOutlastsTh
 		// Swap hold so the queued on-demand fetch blocks past ReloadWait, then
 		// release Refresh so it stores "rotated".
 		secondHold := make(chan struct{})
+		defer close(secondHold)
 		kc.setHold(secondHold)
-		close(firstHold)
+		releaseFirstHold()
 		if err := <-refreshDone; err != nil {
 			t.Fatalf("Refresh() error = %v", err)
 		}
@@ -957,7 +960,6 @@ func TestLookupOrReload_ReturnsAKeyStoredByAReloadWhileTheOnDemandLoadOutlastsTh
 		if got := onlyKey(t, res.keys).ID; got != "rotated" {
 			t.Errorf("LookupOrReload() kid = %q, want %q", got, "rotated")
 		}
-		close(secondHold)
 		synctest.Wait()
 	})
 }
@@ -1170,10 +1172,181 @@ func TestLoadRequired_ResetsBackoffAfterHoldingAKey(t *testing.T) {
 	})
 }
 
-// LookupOrReload serves cached realm hits without taking realmsMu for writing,
-// and pins an idle failed realm across its on-demand wait so dropFailedRealms
-// cannot detach it before the wait begins.
-func TestLookupOrReload_PinsAnIdleRealmAcrossItsOnDemandWait(t *testing.T) {
+// Ready counts a realm named more than once in ReadinessRealms once, so
+// repeating a required realm name does not leave Ready false forever.
+func TestReady_CountsARealmNamedTwiceOnce(t *testing.T) {
+	for _, readiness := range [][]string{{"a", "a"}, {"a", "b", "a"}} {
+		t.Run("Run "+strings.Join(readiness, ", "), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				kc := newKeycloakTransport(t)
+				kc.publishRealm("a", ecJWK(t, "k1", nil))
+				kc.publishRealm("b", ecJWK(t, "k1", nil))
+				cfg := Config{Providers: []Provider{keycloakProvider(readiness...)}}
+				set := bubbleSetOf(t, cfg, Options{}, kc)
+				defer runSet(t, set)()
+				time.Sleep(3 * time.Hour)
+				synctest.Wait()
+				if _, err := set.Lookup(Query{Issuer: iss("a"), KID: "k1"}); err != nil {
+					t.Fatalf("Lookup() error = %v", err)
+				}
+				if !set.Ready() {
+					t.Errorf("after 3 h and %d loads of realm a, Ready() = false, want true", kc.loadsOf("a"))
+				}
+			})
+		})
+	}
+	t.Run("Refresh a, b, a, a", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			kc := newKeycloakTransport(t)
+			kc.publishRealm("a", ecJWK(t, "k1", nil))
+			kc.publishRealm("b", ecJWK(t, "k1", nil))
+			cfg := Config{Providers: []Provider{keycloakProvider("a", "b", "a", "a")}}
+			set := bubbleSetOf(t, cfg, Options{}, kc)
+			if err := set.Refresh(t.Context()); err != nil {
+				t.Fatalf("Refresh() error = %v", err)
+			}
+			if !set.Ready() {
+				t.Errorf("after Refresh with repeated readinessRealms, Ready() = false, want true")
+			}
+		})
+	})
+	t.Run("duplicate before another required realm still requires the later realm", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			kc := newKeycloakTransport(t)
+			kc.publishRealm("a", ecJWK(t, "k1", nil))
+			cfg := Config{Providers: []Provider{keycloakProvider("a", "a", "b")}}
+			set := bubbleSetOf(t, cfg, Options{}, kc)
+			_ = set.Refresh(t.Context())
+			if set.Ready() {
+				t.Fatal("Ready() = true while later required realm b has no key, want false")
+			}
+			kc.publishRealm("b", ecJWK(t, "k1", nil))
+			if err := set.Refresh(t.Context()); err != nil {
+				t.Fatalf("Refresh() error = %v", err)
+			}
+			if !set.Ready() {
+				t.Errorf("Ready() = false after both a and b loaded, want true")
+			}
+		})
+	})
+}
+
+// blockingDeadlineContext blocks inside Deadline until release is closed,
+// modeling a caller delayed while LookupOrReload derives its wait context.
+type blockingDeadlineContext struct {
+	context.Context
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (c *blockingDeadlineContext) Deadline() (time.Time, bool) {
+	close(c.entered)
+	<-c.release
+	return c.Context.Deadline()
+}
+
+// A lookup of a failed realm that starts no load (because the load limit
+// refuses it or a caller blocks while deriving its wait context) keeps no
+// realm in the Set across dropFailedRealms (ADR-0091 R35).
+func TestLookupOrReload_ALookupThatStartsNoLoadKeepsNoRealm(t *testing.T) {
+	t.Run("slow refusal warning", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			kc := newKeycloakTransport(t)
+			required := make([]string, 10)
+			for i := range required {
+				required[i] = fmt.Sprintf("tenant-%d", i)
+				kc.publishRealm(required[i], ecJWK(t, "k1", nil))
+			}
+			kc.publishRealm("new-tenant", ecJWK(t, "k1", nil))
+			log := &hookedLog{onWarn: func(string) {}}
+			opts := testOptions()
+			opts.Log = log
+			opts.maxRealms = 11
+			set := bubbleSetOf(t, Config{Providers: []Provider{keycloakProvider(required...)}}, opts, kc)
+			if err := set.Refresh(t.Context()); err != nil {
+				t.Fatalf("Refresh() error = %v", err)
+			}
+			_, _ = lookupRealm(t, set, "ghost")
+			time.Sleep(61 * time.Second)
+			for _, realm := range required {
+				_, _ = set.LookupOrReload(t.Context(), Query{Issuer: iss(realm), KID: "rotated"})
+			}
+			writing, written := make(chan struct{}), make(chan struct{})
+			releaseWrite := sync.OnceFunc(func() { close(written) })
+			defer releaseWrite()
+			log.onWarn = func(warning string) {
+				if strings.Contains(warning, `realm "ghost" of provider "identity-provider" is not reloaded`) {
+					close(writing)
+					<-written
+				}
+			}
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				_, _ = lookupRealm(t, set, "ghost")
+			}()
+			<-writing
+			_ = set.Refresh(t.Context())
+			if held := len(set.realmSources()); held != 10 {
+				t.Errorf("after Refresh the Set holds %d realms, want 10: ghost started no load for 61 s", held)
+			}
+			time.Sleep(61 * time.Second)
+			if _, err := lookupRealm(t, set, "new-tenant"); err != nil {
+				t.Errorf("LookupOrReload(new-tenant) error = %v, want its key", err)
+			}
+			releaseWrite()
+			<-done
+		})
+	})
+
+	t.Run("blocking context Deadline", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			kc := newKeycloakTransport(t)
+			required := make([]string, 10)
+			for i := range required {
+				required[i] = fmt.Sprintf("tenant-%d", i)
+				kc.publishRealm(required[i], ecJWK(t, "k1", nil))
+			}
+			kc.publishRealm("new-tenant", ecJWK(t, "k1", nil))
+			opts := testOptions()
+			opts.maxRealms = 11
+			set := bubbleSetOf(t, Config{Providers: []Provider{keycloakProvider(required...)}}, opts, kc)
+			if err := set.Refresh(t.Context()); err != nil {
+				t.Fatalf("Refresh() error = %v", err)
+			}
+			_, _ = lookupRealm(t, set, "ghost")
+			time.Sleep(61 * time.Second)
+			for _, realm := range required {
+				_, _ = set.LookupOrReload(t.Context(), Query{Issuer: iss(realm), KID: "rotated"})
+			}
+			entered, release := make(chan struct{}), make(chan struct{})
+			releaseDeadline := sync.OnceFunc(func() { close(release) })
+			defer releaseDeadline()
+			bctx := &blockingDeadlineContext{Context: t.Context(), entered: entered, release: release}
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				_, _ = set.LookupOrReload(bctx, Query{Issuer: iss("ghost"), KID: "k1"})
+			}()
+			<-entered
+			_ = set.Refresh(t.Context())
+			if held := len(set.realmSources()); held != 10 {
+				t.Errorf("after Refresh the Set holds %d realms, want 10: ghost started no load for 61 s", held)
+			}
+			time.Sleep(61 * time.Second)
+			if _, err := lookupRealm(t, set, "new-tenant"); err != nil {
+				t.Errorf("LookupOrReload(new-tenant) error = %v, want its key", err)
+			}
+			releaseDeadline()
+			<-done
+		})
+	})
+}
+
+// LookupOrReload serves cached realm hits and known-realm misses without
+// taking realmsMu for writing, and keeps an idle failed realm across
+// dropFailedRealms while the on-demand load it started is running.
+func TestLookupOrReload_KeepsAnIdleRealmOnlyWhileALoadRuns(t *testing.T) {
 	t.Run("fast path takes no write lock", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			kc := newKeycloakTransport(t)
@@ -1211,61 +1384,186 @@ func TestLookupOrReload_PinsAnIdleRealmAcrossItsOnDemandWait(t *testing.T) {
 		})
 	})
 
-	t.Run("LookupOrReload keeps realm pinned until onDemand.wait returns", func(t *testing.T) {
+	t.Run("miss on known realm starts load without write lock", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			kc := newKeycloakTransport(t)
-			kc.publishRealm("slow", ecJWK(t, "k1", nil))
-			hold := make(chan struct{})
-			kc.setHold(hold)
-			set := keycloakSet(t, kc, Options{HTTPTimeout: 2 * time.Minute, ReloadWait: time.Minute})
-			done := make(chan error, 1)
+			kc.publishRealm("cached", ecJWK(t, "k1", nil))
+			set := keycloakSet(t, kc, testOptions())
+			if _, err := lookupRealm(t, set, "cached"); err != nil {
+				t.Fatalf("initial LookupOrReload(cached) error = %v", err)
+			}
+			time.Sleep(time.Minute)
+			kc.publishRealm("cached", ecJWK(t, "k1", nil), ecJWK(t, "k2", nil))
+			set.realmsMu.RLock()
+			defer set.realmsMu.RUnlock()
+			type lookupResult struct {
+				keys []Key
+				err  error
+			}
+			done := make(chan lookupResult, 1)
 			go func() {
-				_, err := lookupRealm(t, set, "slow")
-				done <- err
+				keys, err := set.LookupOrReload(t.Context(), Query{Issuer: iss("cached"), KID: "k2"})
+				done <- lookupResult{keys, err}
 			}()
-			synctest.Wait()
-			src, ok := set.knownRealm(realmKey{set.templates[0], "slow"})
-			if !ok {
-				t.Fatal("knownRealm(slow) = false while LookupOrReload is waiting, want true")
+			var res lookupResult
+			spinUntil(t, "known-realm miss reloads without write lock", func() bool {
+				select {
+				case res = <-done:
+					return true
+				default:
+					return false
+				}
+			})
+			if res.err != nil {
+				t.Errorf("LookupOrReload(cached, k2) under realmsMu.RLock error = %v", res.err)
 			}
-			set.realmsMu.RLock()
-			pinnedDuringWait := src.pinned
-			set.realmsMu.RUnlock()
-			if pinnedDuringWait != 1 {
-				t.Errorf("src.pinned during LookupOrReload wait = %d, want 1", pinnedDuringWait)
-			}
-			close(hold)
-			if err := <-done; err != nil {
-				t.Fatalf("LookupOrReload(slow) error = %v", err)
-			}
-			set.realmsMu.RLock()
-			pinnedAfter := src.pinned
-			set.realmsMu.RUnlock()
-			if pinnedAfter != 0 {
-				t.Errorf("src.pinned after LookupOrReload returned = %d, want 0", pinnedAfter)
+			if len(res.keys) != 1 || res.keys[0].ID != "k2" {
+				t.Errorf("LookupOrReload(cached, k2) keys = %v, want [k2]", res.keys)
 			}
 		})
 	})
 
-	t.Run("pinned idle realm stays held across dropFailedRealms", func(t *testing.T) {
+	t.Run("idle failed realm stays held while on-demand load runs across dropFailedRealms", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			kc := newKeycloakTransport(t)
-			set := keycloakSet(t, kc, testOptions())
-			_, _ = lookupRealm(t, set, "ghost")
+			kc.publishRealm("other", ecJWK(t, "k1", nil))
+			set := keycloakSet(t, kc, Options{HTTPTimeout: 2 * time.Minute, ReloadWait: time.Minute})
+			// First lookup fails (404), then realm becomes idle past 1 minute.
+			_, _ = lookupRealm(t, set, "recovering")
 			time.Sleep(61 * time.Second)
-			src, err := set.realmSource(t.Context(), set.templates[0], "ghost")
+			kc.publishRealm("recovering", ecJWK(t, "k1", nil))
+
+			hold := make(chan struct{})
+			releaseHold := sync.OnceFunc(func() { close(hold) })
+			defer releaseHold()
+			kc.setHold(hold)
+
+			done := make(chan error, 1)
+			go func() {
+				_, err := lookupRealm(t, set, "recovering")
+				done <- err
+			}()
+			synctest.Wait()
+
+			// While the on-demand load is in flight, a lookup for a new realm
+			// triggers dropFailedRealms. recovering must not be detached.
+			kc.setHold(nil)
+			if _, err := lookupRealm(t, set, "other"); err != nil {
+				t.Fatalf("LookupOrReload(other) error = %v", err)
+			}
+			releaseHold()
+			if err := <-done; err != nil {
+				t.Fatalf("LookupOrReload(recovering) error = %v", err)
+			}
+			if _, err := set.Lookup(Query{Issuer: iss("recovering"), KID: "k1"}); err != nil {
+				t.Errorf("Lookup(recovering, k1) error = %v, want fetched key kept in Set", err)
+			}
+		})
+	})
+
+	t.Run("cached realm hit past reload interval starts no load", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			kc := newKeycloakTransport(t)
+			kc.publishRealm("cached", ecJWK(t, "k1", nil))
+			set := keycloakSet(t, kc, testOptions())
+			if _, err := lookupRealm(t, set, "cached"); err != nil {
+				t.Fatalf("initial LookupOrReload(cached) error = %v", err)
+			}
+			time.Sleep(61 * time.Second)
+			if _, err := lookupRealm(t, set, "cached"); err != nil {
+				t.Fatalf("cached LookupOrReload(cached) error = %v", err)
+			}
+			if loads := kc.loadsOf("cached"); loads != 1 {
+				t.Errorf("loads of cached realm = %d, want 1", loads)
+			}
+		})
+	})
+
+	t.Run("canceled context on first load of new realm reports caller stopped", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			kc := newKeycloakTransport(t)
+			kc.publishRealm("slow-new", ecJWK(t, "k1", nil))
+			hold := make(chan struct{})
+			defer close(hold)
+			kc.setHold(hold)
+			set := keycloakSet(t, kc, Options{HTTPTimeout: 2 * time.Minute, ReloadWait: time.Minute})
+			ctx, cancel := context.WithCancel(t.Context())
+			done := make(chan error, 1)
+			go func() {
+				_, err := set.LookupOrReload(ctx, Query{Issuer: iss("slow-new"), KID: "k1"})
+				done <- err
+			}()
+			synctest.Wait()
+			cancel()
+			err := <-done
+			var unavail *UnavailableError
+			if !errors.As(err, &unavail) || unavail.Reason != reasonCallerStopped {
+				t.Errorf("LookupOrReload(canceled) error = %v, want UnavailableError(%q)", err, reasonCallerStopped)
+			}
+		})
+	})
+
+	t.Run("load-limit refusal warning re-emits after one minute", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			kc := newKeycloakTransport(t)
+			required := make([]string, 10)
+			for i := range required {
+				required[i] = fmt.Sprintf("tenant-%d", i)
+				kc.publishRealm(required[i], ecJWK(t, "k1", nil))
+			}
+			log := &warnRecorder{}
+			opts := testOptions()
+			opts.Log = log
+			set := bubbleSetOf(t, Config{Providers: []Provider{keycloakProvider(required...)}}, opts, kc)
+			if err := set.Refresh(t.Context()); err != nil {
+				t.Fatalf("Refresh() error = %v", err)
+			}
+			_, _ = lookupRealm(t, set, "ghost")
+			for round := range 2 {
+				time.Sleep(61 * time.Second)
+				for _, realm := range required {
+					_, _ = set.LookupOrReload(t.Context(), Query{Issuer: iss(realm), KID: "rotated"})
+				}
+				_, _ = lookupRealm(t, set, "ghost")
+				refusals := 0
+				for _, w := range log.warnings {
+					if strings.Contains(w, `realm "ghost" of provider "identity-provider" is not reloaded`) {
+						refusals++
+					}
+				}
+				if refusals != round+1 {
+					t.Errorf("round %d: refusal warnings = %d, want %d", round+1, refusals, round+1)
+				}
+			}
+		})
+	})
+
+	t.Run("realmSource joins existing realm added concurrently", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			kc := newKeycloakTransport(t)
+			kc.publishRealm("raced", ecJWK(t, "k1", nil))
+			set := keycloakSet(t, kc, testOptions())
+			if _, err := lookupRealm(t, set, "raced"); err != nil {
+				t.Fatalf("initial LookupOrReload(raced) error = %v", err)
+			}
+			existing, ok := set.knownRealm(realmKey{set.templates[0], "raced"})
+			if !ok {
+				t.Fatal("knownRealm(raced) = false, want true")
+			}
+			time.Sleep(61 * time.Second)
+			kc.publishRealm("raced", ecJWK(t, "k1", nil), ecJWK(t, "k2", nil))
+			src, plan, err := set.realmSource(t.Context(), set.templates[0], "raced")
 			if err != nil {
-				t.Fatalf("realmSource(ghost) error = %v", err)
+				t.Fatalf("realmSource(raced) error = %v", err)
 			}
-			_ = set.Refresh(t.Context())
-			if held, ok := set.knownRealm(realmKey{set.templates[0], "ghost"}); !ok || held != src {
-				t.Fatalf("knownRealm(ghost) = (%p, %v) while pinned, want (%p, true)", held, ok, src)
+			if src != existing {
+				t.Fatalf("realmSource(raced) = %p, want existing source %p", src, existing)
 			}
-			set.unpinRealm(src)
-			time.Sleep(time.Second)
-			_ = set.Refresh(t.Context())
-			if _, ok := set.knownRealm(realmKey{set.templates[0], "ghost"}); ok {
-				t.Error("knownRealm(ghost) = true after unpin and Refresh, want dropped")
+			if _, waitErr := src.onDemand.await(t.Context(), plan); waitErr != nil {
+				t.Fatalf("await() error = %v", waitErr)
+			}
+			if _, ok := src.find("k2"); !ok {
+				t.Error("src.find(k2) = false after realmSource joined and awaited reload, want true")
 			}
 		})
 	})

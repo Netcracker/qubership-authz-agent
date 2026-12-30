@@ -52,51 +52,75 @@ type onDemand struct {
 	from *loadResult
 }
 
-// wait starts a load unless one runs already, the last one started less than
-// interval ago, or loads refuses another, and then waits until the running load
-// ends or ctx ends. With no load running and none allowed to start, it returns
-// at once. The load runs with the values of ctx but not with its deadline or
-// cancellation, so it goes on for the other callers after ctx ends.
+// onDemandPlan is the outcome of [onDemand.startOrJoin] or [onDemand.begin],
+// passed to [onDemand.await] once any outer lock is released.
+type onDemandPlan struct {
+	running   <-chan struct{}
+	from      *loadResult
+	refusedAt time.Time
+	refused   bool
+}
+
+// startOrJoin starts a load unless one runs already, the last one started less
+// than interval ago, or loads refuses another. It neither blocks nor logs, so
+// callers may hold [Set.realmsMu] across it and call [onDemand.await] after
+// releasing that lock.
+func (o *onDemand) startOrJoin(ctx context.Context) onDemandPlan {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.running == nil {
+		now := time.Now()
+		if !o.spaced(now) {
+			return onDemandPlan{}
+		}
+		if !o.loads.take(now) {
+			return onDemandPlan{refused: true, refusedAt: now}
+		}
+		o.start(ctx, now)
+	}
+	// A later load may replace both fields once this one ends, so the plan
+	// keeps those of the load it waits for.
+	return onDemandPlan{running: o.running, from: o.from}
+}
+
+// await logs a load-limit refusal or waits until the load in plan ends or ctx
+// ends. With no load running and none refused, it returns at once.
 //
 // The error is nil when the load it waited for ended, and when no load was due,
 // so that the last result stands. It is errLoadRefused when loads refused a
 // load that was due, with a nil from. It is the error of ctx when ctx ended
 // first, which it may also be when the load ended at the same moment; in that
-// case wait also returns from, what current held when the load it waited for
+// case await also returns from, what current held when the load it waited for
 // started. A value in current other than from was stored after that point, as
 // every load that ends stores one. With no error, from is nil.
-func (o *onDemand) wait(ctx context.Context) (from *loadResult, err error) {
-	o.mu.Lock()
-	if o.running == nil {
-		now := time.Now()
-		if !o.spaced(now) {
-			o.mu.Unlock()
-			return nil, nil
-		}
-		if !o.loads.take(now) {
-			o.mu.Unlock()
-			o.refused(now)
-			return nil, errLoadRefused
-		}
-		o.start(ctx, now)
+func (o *onDemand) await(ctx context.Context, plan onDemandPlan) (from *loadResult, err error) {
+	if plan.refused {
+		o.refused(plan.refusedAt)
+		return nil, errLoadRefused
 	}
-	// A later load may replace both fields once this one ends, so the wait
-	// keeps those of the load it waits for.
-	running, from := o.running, o.from
-	o.mu.Unlock()
+	if plan.running == nil {
+		return nil, nil
+	}
 	select {
-	case <-running:
+	case <-plan.running:
 		return nil, nil
 	case <-ctx.Done():
-		return from, ctx.Err()
+		return plan.from, ctx.Err()
 	}
 }
 
-// begin starts a load that the caller has taken from loads.
-func (o *onDemand) begin(ctx context.Context, now time.Time) {
+// wait starts or joins an on-demand load and waits for it or ctx to end.
+func (o *onDemand) wait(ctx context.Context) (from *loadResult, err error) {
+	return o.await(ctx, o.startOrJoin(ctx))
+}
+
+// begin starts a load that the caller has taken from loads and returns its
+// wait plan.
+func (o *onDemand) begin(ctx context.Context, now time.Time) onDemandPlan {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	o.start(ctx, now)
+	return onDemandPlan{running: o.running, from: o.from}
 }
 
 // start runs load in a new goroutine. The caller holds mu.
