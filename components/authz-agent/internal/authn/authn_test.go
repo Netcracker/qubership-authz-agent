@@ -16,8 +16,17 @@ package authn
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"math/big"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -92,6 +101,25 @@ type quiet struct{}
 
 func (quiet) Infof(string, ...any) {}
 func (quiet) Warnf(string, ...any) {}
+
+type recordingLogger struct {
+	mu    sync.Mutex
+	warns []string
+}
+
+func (l *recordingLogger) Infof(string, ...any) {}
+
+func (l *recordingLogger) Warnf(format string, args ...any) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.warns = append(l.warns, fmt.Sprintf(format, args...))
+}
+
+func (l *recordingLogger) warnings() []string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return append([]string(nil), l.warns...)
+}
 
 // idp serves OIDC discovery and a JWKS for the realms it knows: realm a
 // with its signing key k1, and realm b with k2. Realm a also lists a key
@@ -489,14 +517,14 @@ func TestBootstrap_NamesTheEmptyTenantManagerURLInTheDiscoveryFailure(t *testing
 		name, issuer, address, want string
 	}{
 		{"no address", srv.URL + "/realms/default", "",
-			"unable to fetch OIDC discovery document for provider 'p' from " + srv.URL + "/realms/default/.well-known/openid-configuration" +
-				"; if 'default' is a tenant display name, set AUTHZ_TENANT_MANAGER_URL to the address of tenant-manager so that the agent can look up its realm name"},
+			`unable to fetch OIDC discovery document for provider 'p' from ` + srv.URL + `/realms/default/.well-known/openid-configuration: "HTTP 404"` +
+				`; if 'default' is a tenant display name, set AUTHZ_TENANT_MANAGER_URL to the address of tenant-manager so that the agent can look up its realm name`},
 		{"an address", srv.URL + "/realms/default", tenantManager.URL,
-			"unable to fetch OIDC discovery document for provider 'p' from " + srv.URL + "/realms/default/.well-known/openid-configuration"},
+			`unable to fetch OIDC discovery document for provider 'p' from ` + srv.URL + `/realms/default/.well-known/openid-configuration: "HTTP 404"`},
 		{"no address and a last segment that is no realm name", srv.URL + "/realms/de fault", "",
-			"unable to fetch OIDC discovery document for provider 'p' from " + srv.URL + "/realms/de fault/.well-known/openid-configuration"},
+			`unable to fetch OIDC discovery document for provider 'p' from ` + srv.URL + `/realms/de fault/.well-known/openid-configuration: "HTTP 404"`},
 		{"no address and an issuer with no slash", "idp", "",
-			"unable to fetch OIDC discovery document for provider 'p' from idp/.well-known/openid-configuration"},
+			`unable to fetch OIDC discovery document for provider 'p' from idp/.well-known/openid-configuration: "unsupported protocol scheme \"\""`},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			m, _ := newManager(t, providersFile(t, fmt.Sprintf(`{"providers":[{"id":"p","issuer":%q}]}`, tt.issuer)), false, tt.address)
@@ -508,6 +536,394 @@ func TestBootstrap_NamesTheEmptyTenantManagerURLInTheDiscoveryFailure(t *testing
 				t.Errorf("failureReason for the issuer %q and the address %q = %q, want %q", tt.issuer, tt.address, got, tt.want)
 			}
 		})
+	}
+}
+
+// TestBootstrap_LogsTheFetchErrorWithoutTheResponseBody: failed discovery and
+// JWKS fetches include the provider, fetch address, and quoted cause of the
+// last attempt (HTTP status, connection error, TLS verification error, or file
+// read error) in both the warning log and FailureReason. A non-2xx response
+// read without error reports "HTTP <code>" alone without response body text.
+func TestBootstrap_LogsTheFetchErrorWithoutTheResponseBody(t *testing.T) {
+	const secretBody = "RESPONSE-BODY-SENTINEL"
+	notFound := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = w.Write([]byte(secretBody))
+	}))
+	defer notFound.Close()
+
+	untrustedTLS := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"keys":[]}`))
+	}))
+	defer untrustedTLS.Close()
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	closedAddr := ln.Addr().String()
+	_ = ln.Close()
+
+	missingJWKSFile := filepath.Join(t.TempDir(), "missing-jwks.json")
+
+	file := providersFile(t, fmt.Sprintf(`{"providers":[
+		{"id":"not-found","jwksUri":"%s/certs"},
+		{"id":"down","jwksUri":"http://%s/certs"},
+		{"id":"private-ca","jwksUri":"%s/certs"},
+		{"id":"private-ca-issuer","issuer":"%s/realms/a"},
+		{"id":"not-found-issuer","issuer":"%s/realms/a"},
+		{"id":"missing-file","jwksUri":"file://%s"}
+	]}`, notFound.URL, closedAddr, untrustedTLS.URL, untrustedTLS.URL, notFound.URL, missingJWKSFile))
+
+	log := &recordingLogger{}
+	m := New(Config{File: file, Required: false, HTTPTimeout: 2 * time.Second, HTTPRetries: 1}, &store{}, log)
+	status := m.Bootstrap(context.Background())
+
+	if status.FailureCount != 6 || len(status.Providers) != 6 {
+		t.Fatalf("Bootstrap() = %+v, want 6 failures", status)
+	}
+	warns := log.warnings()
+	if len(warns) != 6 {
+		t.Fatalf("warnings = %q (len %d), want 6", warns, len(warns))
+	}
+
+	wantSubstrings := []struct {
+		id   string
+		want []string
+	}{
+		{"not-found", []string{"unable to fetch JWKS", "provider 'not-found'", notFound.URL + "/certs", "HTTP 404"}},
+		{"down", []string{"unable to fetch JWKS", "provider 'down'", "http://" + closedAddr + "/certs", "connection refused"}},
+		{"private-ca", []string{"unable to fetch JWKS", "provider 'private-ca'", untrustedTLS.URL + "/certs", "certificate signed by unknown authority"}},
+		{"private-ca-issuer", []string{"unable to fetch OIDC discovery document", "provider 'private-ca-issuer'", untrustedTLS.URL + "/realms/a/.well-known/openid-configuration", "certificate signed by unknown authority", "AUTHZ_TENANT_MANAGER_URL"}},
+		{"not-found-issuer", []string{"unable to fetch OIDC discovery document", "provider 'not-found-issuer'", notFound.URL + "/realms/a/.well-known/openid-configuration", "HTTP 404", "AUTHZ_TENANT_MANAGER_URL"}},
+		{"missing-file", []string{"unable to fetch JWKS", "provider 'missing-file'", "file://" + missingJWKSFile, "no such file or directory"}},
+	}
+	for i, tc := range wantSubstrings {
+		reason := status.Providers[i].FailureReason
+		warn := warns[i]
+		for _, sub := range tc.want {
+			if !strings.Contains(reason, sub) {
+				t.Errorf("provider %s FailureReason = %q, want it to contain %q", tc.id, reason, sub)
+			}
+			if !strings.Contains(warn, sub) {
+				t.Errorf("provider %s warning = %q, want it to contain %q", tc.id, warn, sub)
+			}
+		}
+		if strings.Contains(reason, secretBody) || strings.Contains(warn, secretBody) {
+			t.Errorf("provider %s leaked response body %q into reason=%q or warn=%q", tc.id, secretBody, reason, warn)
+		}
+	}
+
+	t.Run("logs error of last retry attempt", func(t *testing.T) {
+		var attempts int
+		flaky := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			attempts++
+			if attempts == 1 {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(secretBody))
+		}))
+		defer flaky.Close()
+
+		retryFile := providersFile(t, fmt.Sprintf(`{"providers":[{"id":"retry-jwks","jwksUri":"%s/certs"}]}`, flaky.URL))
+		retryLog := &recordingLogger{}
+		rm := New(Config{File: retryFile, Required: false, HTTPTimeout: 2 * time.Second, HTTPRetries: 2}, &store{}, retryLog)
+		rs := rm.Bootstrap(context.Background())
+
+		if attempts != 2 || len(rs.Providers) != 1 || len(retryLog.warnings()) != 1 {
+			t.Fatalf("attempts=%d status=%+v warnings=%q, want 2 attempts and 1 failure", attempts, rs, retryLog.warnings())
+		}
+		reason := rs.Providers[0].FailureReason
+		warn := retryLog.warnings()[0]
+		for _, got := range []string{reason, warn} {
+			if !strings.Contains(got, flaky.URL+"/certs") || !strings.Contains(got, "HTTP 404") {
+				t.Errorf("got %q, want address %q and last attempt error %q", got, flaky.URL+"/certs", "HTTP 404")
+			}
+			if strings.Contains(got, "HTTP 503") || strings.Contains(got, secretBody) {
+				t.Errorf("got %q, must not include first attempt error or response body", got)
+			}
+		}
+	})
+
+	t.Run("logs resolved discovery URL and retry error after tenant-manager resolution", func(t *testing.T) {
+		idpSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if strings.Contains(r.URL.Path, "/realms/resolved-realm/") {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				_, _ = w.Write([]byte(secretBody))
+				return
+			}
+			http.NotFound(w, r)
+		}))
+		defer idpSrv.Close()
+		tm := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == tenantmanager.LookupPath && r.URL.Query().Get("dns") == "display-name" {
+				_, _ = w.Write([]byte("resolved-realm\n"))
+				return
+			}
+			http.NotFound(w, r)
+		}))
+		defer tm.Close()
+
+		tmFile := providersFile(t, fmt.Sprintf(`{"providers":[{"id":"tenant-p","issuer":"%s/realms/display-name"}]}`, idpSrv.URL))
+		tmLog := &recordingLogger{}
+		tmMgr := New(Config{File: tmFile, Required: false, HTTPTimeout: 2 * time.Second, HTTPRetries: 1, TenantManagerURL: tm.URL}, &store{}, tmLog)
+		ts := tmMgr.Bootstrap(context.Background())
+
+		if len(ts.Providers) != 1 || len(tmLog.warnings()) != 1 {
+			t.Fatalf("status=%+v warnings=%q, want 1 failure", ts, tmLog.warnings())
+		}
+		resolvedDiscovery := idpSrv.URL + "/realms/resolved-realm/.well-known/openid-configuration"
+		for _, got := range []string{ts.Providers[0].FailureReason, tmLog.warnings()[0]} {
+			if !strings.Contains(got, resolvedDiscovery) || !strings.Contains(got, `"HTTP 503"`) {
+				t.Errorf("got %q, want resolved discovery URL %q and retry error %q", got, resolvedDiscovery, `"HTTP 503"`)
+			}
+			if strings.Contains(got, "HTTP 404") || strings.Contains(got, secretBody) {
+				t.Errorf("got %q, must not report stale display-name 404 or response body", got)
+			}
+		}
+	})
+}
+
+// TestBootstrap_BoundsAndQuotesFetchErrors: peer-controlled transport errors
+// (such as an oversized non-HTTP status line or a TLS certificate DNS name
+// containing a line break) are quoted and cut to maxCauseRunes runes in both
+// the warning log and FailureReason, so peer output cannot inflate or split
+// log records.
+func TestBootstrap_BoundsAndQuotesFetchErrors(t *testing.T) {
+	t.Run("cuts oversized non-HTTP response line to the same bounded length", func(t *testing.T) {
+		runPeer := func(payloadLen int) (string, string) {
+			ln, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = ln.Close() }()
+			go func() {
+				for {
+					c, acceptErr := ln.Accept()
+					if acceptErr != nil {
+						return
+					}
+					_, _ = c.Read(make([]byte, 4096))
+					_, _ = c.Write([]byte("SECRET-BANNER-" + strings.Repeat("A", payloadLen) + "\r\n\r\n"))
+					_ = c.Close()
+				}
+			}()
+			addr := fmt.Sprintf("http://%s/certs", ln.Addr())
+			file := providersFile(t, fmt.Sprintf(`{"providers":[{"id":"p","jwksUri":"%s"}]}`, addr))
+			log := &recordingLogger{}
+			status := New(Config{File: file, HTTPTimeout: 2 * time.Second, HTTPRetries: 1}, &store{}, log).Bootstrap(context.Background())
+			if len(status.Providers) != 1 || len(log.warnings()) != 1 {
+				t.Fatalf("status=%+v warnings=%q, want 1 failure", status, log.warnings())
+			}
+			prefix := fmt.Sprintf("unable to fetch JWKS for provider 'p' from %s: ", addr)
+			reasonTail, ok := strings.CutPrefix(status.Providers[0].FailureReason, prefix)
+			if !ok {
+				t.Fatalf("FailureReason = %q, want prefix %q", status.Providers[0].FailureReason, prefix)
+			}
+			warnTail, ok := strings.CutPrefix(log.warnings()[0], "trusted providers: "+prefix)
+			if !ok {
+				t.Fatalf("warning = %q, want prefix %q", log.warnings()[0], "trusted providers: "+prefix)
+			}
+			return warnTail, reasonTail
+		}
+
+		shortWarn, shortReason := runPeer(1_000)
+		longWarn, longReason := runPeer(100_000)
+		if len(longWarn) > len(shortWarn) || len(longReason) > len(shortReason) {
+			t.Errorf("100000-byte peer error tail (warn=%d, reason=%d) grew past 1000-byte tail (warn=%d, reason=%d)",
+				len(longWarn), len(longReason), len(shortWarn), len(shortReason))
+		}
+		for _, tail := range []string{shortWarn, shortReason, longWarn, longReason} {
+			if strings.ContainsAny(tail, "\r\n") {
+				t.Errorf("error tail %q contains a line break", tail)
+			}
+			if !strings.HasSuffix(tail, `"...`) {
+				t.Errorf("error tail %q does not end with truncated quote suffix", tail)
+			}
+		}
+	})
+
+	t.Run("quotes newline in TLS certificate DNS name onto one line", func(t *testing.T) {
+		key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tmpl := &x509.Certificate{
+			SerialNumber:          big.NewInt(1),
+			Subject:               pkix.Name{CommonName: "bad-dns"},
+			NotBefore:             time.Now().Add(-time.Hour),
+			NotAfter:              time.Now().Add(time.Hour),
+			KeyUsage:              x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign,
+			ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+			BasicConstraintsValid: true,
+			IsCA:                  true,
+			DNSNames:              []string{"wrong.example\n[INFO] forged"},
+		}
+		der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cert, err := x509.ParseCertificate(der)
+		if err != nil {
+			t.Fatal(err)
+		}
+		srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte(`{"keys":[]}`))
+		}))
+		srv.TLS = &tls.Config{
+			MinVersion: tls.VersionTLS12,
+			Certificates: []tls.Certificate{{
+				Certificate: [][]byte{der},
+				PrivateKey:  key,
+			}},
+		}
+		srv.StartTLS()
+		defer srv.Close()
+
+		_, port, err := net.SplitHostPort(srv.Listener.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		pool := x509.NewCertPool()
+		pool.AddCert(cert)
+
+		file := providersFile(t, fmt.Sprintf(`{"providers":[{"id":"p","jwksUri":"https://localhost:%s/certs"}]}`, port))
+		log := &recordingLogger{}
+		m := New(Config{File: file, HTTPTimeout: 2 * time.Second, HTTPRetries: 1}, &store{}, log)
+		m.client = &http.Client{
+			Timeout: 2 * time.Second,
+			Transport: &http.Transport{
+				TLSClientConfig: &tls.Config{
+					MinVersion: tls.VersionTLS12,
+					RootCAs:    pool,
+				},
+			},
+		}
+		status := m.Bootstrap(context.Background())
+		if len(status.Providers) != 1 || len(log.warnings()) != 1 {
+			t.Fatalf("status=%+v warnings=%q, want 1 failure", status, log.warnings())
+		}
+		for _, got := range []string{status.Providers[0].FailureReason, log.warnings()[0]} {
+			if strings.ContainsAny(got, "\r\n") {
+				t.Errorf("got %q, want a single line with escaped certificate DNS name", got)
+			}
+			if !strings.Contains(got, `wrong.example\n[INFO] forged`) {
+				t.Errorf("got %q, want escaped DNS name mismatch cause", got)
+			}
+		}
+	})
+
+	t.Run("Bootstrap keeps exact 200-rune cause whole and cuts 201-rune multi-byte cause", func(t *testing.T) {
+		exact := strings.Repeat("a", 200)
+		kept := "\u00e9" + strings.Repeat("a", 199)
+		cases := []struct {
+			name      string
+			cause     string
+			wantQuote string
+		}{
+			{"200 runes uncut", exact, `"` + exact + `"`},
+			{"201 runes cut at 200", kept + "z", `"` + kept + `"...`},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				const addr = "http://idp.example/certs"
+				file := providersFile(t, fmt.Sprintf(`{"providers":[{"id":"p","jwksUri":"%s"}]}`, addr))
+				log := &recordingLogger{}
+				m := New(Config{File: file, HTTPTimeout: 2 * time.Second, HTTPRetries: 1}, &store{}, log)
+				m.client = &http.Client{
+					Timeout: 2 * time.Second,
+					Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+						return nil, errors.New(tc.cause)
+					}),
+				}
+				status := m.Bootstrap(context.Background())
+				if len(status.Providers) != 1 || len(log.warnings()) != 1 {
+					t.Fatalf("status=%+v warnings=%q, want 1 failure", status, log.warnings())
+				}
+				want := fmt.Sprintf("unable to fetch JWKS for provider 'p' from %s: %s", addr, tc.wantQuote)
+				if got := status.Providers[0].FailureReason; got != want {
+					t.Errorf("FailureReason = %q, want %q", got, want)
+				}
+				if got := log.warnings()[0]; got != "trusted providers: "+want {
+					t.Errorf("warning = %q, want %q", got, "trusted providers: "+want)
+				}
+			})
+		}
+	})
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// TestBootstrap_LogsParseErrorWithAddress: non-JSON 200 answers for OIDC
+// discovery (including after tenant-manager realm resolution) and JWKS report
+// the fetched URL and quoted parse error in both the warning log and
+// FailureReason.
+func TestBootstrap_LogsParseErrorWithAddress(t *testing.T) {
+	html := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("<html>login</html>"))
+	}))
+	defer html.Close()
+
+	disc := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, "/realms/resolved-realm/") {
+			_, _ = w.Write([]byte("<html>login</html>"))
+			return
+		}
+		if strings.Contains(r.URL.Path, "/realms/a/") {
+			_, _ = fmt.Fprintf(w, `{"jwks_uri":"%s/elsewhere/certs"}`, html.URL)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer disc.Close()
+
+	tm := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == tenantmanager.LookupPath && r.URL.Query().Get("dns") == "display-name" {
+			_, _ = w.Write([]byte("resolved-realm\n"))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer tm.Close()
+
+	file := providersFile(t, fmt.Sprintf(`{"providers":[
+		{"id":"jwks-html","issuer":"%s/realms/a"},
+		{"id":"disc-html","issuer":"%s/realms/display-name"}
+	]}`, disc.URL, disc.URL))
+	log := &recordingLogger{}
+	status := New(Config{
+		File:             file,
+		HTTPTimeout:      2 * time.Second,
+		HTTPRetries:      1,
+		TenantManagerURL: tm.URL,
+	}, &store{}, log).Bootstrap(context.Background())
+
+	if len(status.Providers) != 2 || len(log.warnings()) != 2 {
+		t.Fatalf("status=%+v warnings=%q, want 2 failures", status, log.warnings())
+	}
+	wantJWKS := fmt.Sprintf(
+		`unable to validate JWKS document for provider 'jwks-html' from %s/elsewhere/certs: "invalid character '<' looking for beginning of value"`,
+		html.URL,
+	)
+	if got := status.Providers[0].FailureReason; got != wantJWKS {
+		t.Errorf("jwks-html FailureReason = %q, want %q", got, wantJWKS)
+	}
+	if got := log.warnings()[0]; got != "trusted providers: "+wantJWKS {
+		t.Errorf("jwks-html warning = %q, want %q", got, "trusted providers: "+wantJWKS)
+	}
+	wantDisc := fmt.Sprintf(
+		`OIDC discovery document for provider 'disc-html' from %s/realms/resolved-realm/.well-known/openid-configuration is not valid JSON: "invalid character '<' looking for beginning of value"`,
+		disc.URL,
+	)
+	if got := status.Providers[1].FailureReason; got != wantDisc {
+		t.Errorf("disc-html FailureReason = %q, want %q", got, wantDisc)
+	}
+	if got := log.warnings()[1]; got != "trusted providers: "+wantDisc {
+		t.Errorf("disc-html warning = %q, want %q", got, "trusted providers: "+wantDisc)
 	}
 }
 

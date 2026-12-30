@@ -872,6 +872,7 @@ how often the agent warns. Nothing fails over them.
 | Body of a policy source answer other than 2xx that the error of the pull quotes | 256 bytes | The rest is left out, and `and more` follows the quote | `components/authz-agent/internal/pull.maxErrorBody` |
 | A url in a warning of a PIP, or the origin of a redirect in a warning or an error | 256 bytes | The rest is left out, and `...` follows the url | `internal/httpclient.MaxURLText` |
 | Characters of the `Location` of a redirect from the token endpoint of the client credentials, in the warning that refuses the redirect | 200 | The rest is left out, and `...` follows the quoted `Location` | `components/authz-agent/internal/m2m.maxLocationRunes` |
+| Characters of the error in the warning and in the status of a trusted provider whose discovery document or JWKS the agent cannot fetch or parse | 200 | The rest is left out, and `...` follows the quoted error | `components/authz-agent/internal/authn.maxCauseRunes` |
 | Spellings of equal elements that the 400 of a lookup names | 4 | The others are counted, as in `and 12 more` | `internal/regogen.maxNamedElements` |
 | Bytes of each spelling that the 400 of a lookup quotes | 40 bytes | The start and end remain, with `…` between them | `internal/regogen.maxElementText` |
 | PIPs whose failures the agent warns of, and the warnings it writes once, counted together: of followed redirects, refused urls, and refused `requestAttributes` | 1024 each | A new PIP or a new warning writes no line; the counters still count | `internal/regobuiltins.maxWarned` |

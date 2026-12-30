@@ -26,11 +26,14 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -408,13 +411,17 @@ func (m *Manager) fetchProvider(p Provider, idx int) (ProviderResult, []indexedK
 			// resolver is asked only once discovery under the written name
 			// failed, so a working configuration is never second-guessed.
 			if resolved, ok := m.resolver.resolveIssuer(p.Issuer); ok {
-				if retried, retryErr := fetchWithRetry(m.client, strings.TrimRight(resolved, "/")+"/.well-known/openid-configuration", m.cfg.HTTPRetries); retryErr == nil {
-					body, err = retried, nil
+				resolvedURL := strings.TrimRight(resolved, "/") + "/.well-known/openid-configuration"
+				retried, retryErr := fetchWithRetry(m.client, resolvedURL, m.cfg.HTTPRetries)
+				if retryErr == nil {
+					discoveryURL, body, err = resolvedURL, retried, nil
+				} else {
+					discoveryURL, err = resolvedURL, retryErr
 				}
 			}
 		}
 		if err != nil {
-			reason := fmt.Sprintf("unable to fetch OIDC discovery document for provider '%s' from %s", p.ID, discoveryURL)
+			reason := fmt.Sprintf("unable to fetch OIDC discovery document for provider '%s' from %s: %s", p.ID, discoveryURL, formatErrorCause(err))
 			if _, segment, ok := issuerRealm(p.Issuer); ok && m.resolver == nil {
 				reason += fmt.Sprintf("; if '%s' is a tenant display name, set AUTHZ_TENANT_MANAGER_URL to the address of tenant-manager so that the agent can look up its realm name", segment)
 			}
@@ -424,7 +431,7 @@ func (m *Manager) fetchProvider(p Provider, idx int) (ProviderResult, []indexedK
 			JWKSURI string `json:"jwks_uri"`
 		}
 		if err := json.Unmarshal(body, &discovery); err != nil {
-			return fail(fmt.Sprintf("OIDC discovery document for provider '%s' is not valid JSON", p.ID))
+			return fail(fmt.Sprintf("OIDC discovery document for provider '%s' from %s is not valid JSON: %s", p.ID, discoveryURL, formatErrorCause(err)))
 		}
 		if discovery.JWKSURI == "" {
 			return fail(fmt.Sprintf("OIDC discovery document for provider '%s' is missing jwks_uri", p.ID))
@@ -433,13 +440,13 @@ func (m *Manager) fetchProvider(p Provider, idx int) (ProviderResult, []indexedK
 	}
 	body, err := fetchWithRetry(m.client, jwksURI, m.cfg.HTTPRetries)
 	if err != nil {
-		return fail(fmt.Sprintf("unable to fetch JWKS for provider '%s' from %s", p.ID, jwksURI))
+		return fail(fmt.Sprintf("unable to fetch JWKS for provider '%s' from %s: %s", p.ID, jwksURI, formatErrorCause(err)))
 	}
 	var jwks struct {
 		Keys []map[string]any `json:"keys"`
 	}
 	if err := json.Unmarshal(body, &jwks); err != nil {
-		return fail(fmt.Sprintf("unable to validate JWKS document for provider '%s'", p.ID))
+		return fail(fmt.Sprintf("unable to validate JWKS document for provider '%s' from %s: %s", p.ID, jwksURI, formatErrorCause(err)))
 	}
 	if jwks.Keys == nil {
 		return fail(fmt.Sprintf("invalid JWKS structure for provider '%s'", p.ID))
@@ -450,6 +457,36 @@ func (m *Manager) fetchProvider(p Provider, idx int) (ProviderResult, []indexedK
 	}
 	m.log.Infof("trusted providers: provider '%s' contributed %d signing key(s)", p.ID, len(keys))
 	return ProviderResult{ID: p.ID, Result: "success", Required: p.Required}, keys
+}
+
+// maxCauseRunes bounds the error text quoted into a provider fetch or parse
+// failure warning.
+// The Limits section of components/authz-agent/README.md lists this limit.
+const maxCauseRunes = 200
+
+// formatErrorCause unwraps a *url.Error when present and quotes the underlying
+// error text, cut to maxCauseRunes runes so peer-controlled status lines,
+// headers, or certificate DNS names cannot inflate or split log records.
+func formatErrorCause(err error) string {
+	var uerr *url.Error
+	if errors.As(err, &uerr) {
+		err = uerr.Err
+	}
+	return quoted(err.Error(), maxCauseRunes)
+}
+
+// quoted quotes s, cut to its first limit runes with "..." after the cut.
+func quoted(s string, limit int) string {
+	// s can run to tens of megabytes, and []rune(s) would take four bytes
+	// for each of them.
+	n := 0
+	for i := range s {
+		if n == limit {
+			return strconv.Quote(s[:i]) + "..."
+		}
+		n++
+	}
+	return strconv.Quote(s)
 }
 
 // indexKeys turns a JWKS into one candidate per signing key that has a
