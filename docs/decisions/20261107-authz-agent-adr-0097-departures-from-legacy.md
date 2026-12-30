@@ -286,16 +286,9 @@ Negative:
 
 Follow-ups:
 
-- Three records depart from legacy without a numbered rule that names the departure, so their parity entries have no
+- Two records depart from legacy without a numbered rule that names the departure, so their parity entries have no
   rule to cite under R8. Each needs a rule that names it, as ADR-0083 R12 does for a number or a boolean that a PIP
   gives:
   1. ADR-0082, whose first Negative table lists the bugs of Jayway 2.9.0 that the agent does not repeat, some of which
      allow more, such as `=~` over a missing member in the condition of a DENY rule.
   2. ADR-0093, whose first Negative bullet turns `tenant-claim/tc7-claim-in-the-end-user-token` from `false` to `true`.
-  3. ADR-0083 (#266), whose rules numbered below 11, which PR #205 adds, define how two values compare and name none of
-     these departures, each of which can allow more: a number equals a number of the same value
-     (`vm-in-numbers-alone/decimal-integral`, `sp44-literals-ln-elem-leading-zero-or/a-n`) and a string that holds it;
-     `IS SUBSET` ignores case (`vm-is-subset-strings-alone/upper-case-string`); an element that is not a string matches
-     on the right of `IS SUBSET` (`v16-is-subset-119/p13-a-n`, `v16-is-subset-119/p09-a-n`); a list compares with its
-     text in document order; and an order comparison with the whole `resource`, such as
-     `resource > 5 OR resource.a == 'y'`, is false, where legacy ends the rule (`ok-whole-resource-greater-than-or`).

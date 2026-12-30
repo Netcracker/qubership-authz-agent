@@ -478,6 +478,26 @@ R2 to R10 decide a comparison only where R11, R14, R15, R16, R17, R18, and R19 d
   can allow that resource. A rule, a policy, or a policy set whose target holds can apply in the same way
   (`ax77-75-v17-in-000`). These departures allow more under ADR-0097 R5.
 
+#### Departures of the rules for scalars, lists, and order
+
+- **R20** (`translate`). These departures of R2 to R9 from legacy allow more under ADR-0097 R5. Where the agent finds a
+  match that legacy does not, an ALLOW rule with the operator can apply, and a DENY rule with its negation can stop
+  applying. Where legacy finds a match and the agent does not, an ALLOW rule with the negation can apply, and a DENY
+  rule with the operator can stop applying.
+  1. A number equals a number of the same value (R2), also inside two lists or two objects (R6), and a number outside
+     them equals a numeric string that holds its value (R3), as in `vm-in-numbers-alone/decimal-integral`,
+     `on67-list-int-double-eq`, and `sp44-literals-ln-elem-leading-zero-or/a-n`.
+  2. A number beyond the range of a `Double` does not equal the string `'Infinity'` or `'-Infinity'` (R3), where legacy
+     finds them equal (`r28reach-num-infinity-text`, `r28reach-num-negative-infinity-text`).
+  3. `IS SUBSET` ignores case (R4, R5), as in `vm-is-subset-strings-alone/upper-case-string`, and matches an element
+     that is not a string on its right (R7), as in `v16-is-subset-119/p13-a-n`.
+  4. A list compares with its text in the order and with the repeats of the document (R8), where legacy prints it in
+     hash order and without repeats, as in `ol69-text-order-ne` and `ol69-text-repeats-ne`.
+  5. An order comparison of the whole `resource` with a number is false (R9), where legacy ends the rule, as in
+     `ok-whole-resource-greater-than-or`, whose condition is `resource > 5 OR resource.a == 'y'`.
+  6. An empty list of the resource or the subject equals another empty list (R6) and the string `'[]'` (R8), where
+     legacy is inferred to find no match; no golden compares two empty lists.
+
 ### Justification
 
 - One rule for two scalars lets a reader decide whether two scalars that R5 compares are equal without knowing the
@@ -641,8 +661,7 @@ Negative:
   `sp46` HEADER and GENERAL string cases. `r28reach-num-infinity-text` and `r28reach-num-negative-infinity-text` account
   for the last 2.
 - R4, R5, and R7 change the answer to 43 more goldens; the departures of R11 to R19 are not in this count. 24 of the 43
-  allow what legacy denies. ADR-0097 R5 requires a rule that names each departure that allows more, and no rule does so
-  for these yet, as the follow-ups of ADR-0097 record:
+  allow what legacy denies (R20):
   - R4 and R5 in `IS SUBSET`, 7 goldens: `vm-is-subset-strings-alone/upper-case-string`,
     `vm-is-not-subset-strings-alone/upper-case-string`, `h17-is-subset-004/p01`, `h17-is-not-subset-006/p01`,
     `v17-is-subset-038/p01`, `v17-is-not-subset-041/p01`, and `v16-is-subset-119/p01`. The `IS SUBSET` cases allow
