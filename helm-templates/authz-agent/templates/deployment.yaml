@@ -38,26 +38,11 @@ spec:
       {{- else if eq (default "" .Values.DEPLOYMENT_STRATEGY_TYPE) "custom_rollout" }}
     type: RollingUpdate
     rollingUpdate:
-      {{- /*
-      Both keys are typed as strings in values.schema.json (matching the
-      platform common properties schema), so numeric counts arrive as strings
-      such as "2" and cannot use toJson (which would keep them quoted strings
-      that Kubernetes IntOrString rejects). Match canonical decimal integers
-      without leading zeros so Sprig's base-0 int never turns "010" into 8 or
-      "08" into 0.
-      */}}
-      {{- $maxSurge := .Values.DEPLOYMENT_STRATEGY_MAXSURGE | default "25%" | toString }}
-      {{- if regexMatch "^(0|[1-9][0-9]*)$" $maxSurge }}
-      maxSurge: {{ $maxSurge | int }}
-      {{- else }}
-      maxSurge: {{ $maxSurge | quote }}
-      {{- end }}
-      {{- $maxUnavailable := .Values.DEPLOYMENT_STRATEGY_MAXUNAVAILABLE | default "25%" | toString }}
-      {{- if regexMatch "^(0|[1-9][0-9]*)$" $maxUnavailable }}
-      maxUnavailable: {{ $maxUnavailable | int }}
-      {{- else }}
-      maxUnavailable: {{ $maxUnavailable | quote }}
-      {{- end }}
+      {{- /* authz-agent.validateValues limits both values under custom_rollout to
+             canonical non-negative decimal digits with an optional trailing %, so
+             bare rendering decodes counts as integers and percentages as strings. */}}
+      maxSurge: {{ .Values.DEPLOYMENT_STRATEGY_MAXSURGE | default "25%" }}
+      maxUnavailable: {{ .Values.DEPLOYMENT_STRATEGY_MAXUNAVAILABLE | default "25%" }}
       {{- else }}
     type: RollingUpdate
     rollingUpdate:
@@ -97,7 +82,7 @@ spec:
       {{- if .Values.CLOUD_TOPOLOGIES }}
       {{- range $v := .Values.CLOUD_TOPOLOGIES }}
         - topologyKey: {{ $v.topologyKey | quote }}
-          maxSkew: {{ $v.maxSkew | default 1 | int }}
+          maxSkew: {{ $v.maxSkew | default 1 | toJson }}
           whenUnsatisfiable: {{ $v.whenUnsatisfiable | default "ScheduleAnyway" | quote }}
           labelSelector:
             matchLabels:

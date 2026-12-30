@@ -776,8 +776,8 @@ expect_strategy "ramped_slow_rollout gives one surge Pod and none unavailable" "
       maxSurge: 1
       maxUnavailable: 0" --set DEPLOYMENT_STRATEGY_TYPE=ramped_slow_rollout
 expect_strategy "custom_rollout without its two values gives the 25% rolling update" "${rolling}
-      maxSurge: \"25%\"
-      maxUnavailable: \"25%\"" --set DEPLOYMENT_STRATEGY_TYPE=custom_rollout
+      maxSurge: 25%
+      maxUnavailable: 25%" --set DEPLOYMENT_STRATEGY_TYPE=custom_rollout
 # The two values are strings in the schema, so a bare number has to be passed
 # as one.
 expect_strategy "custom_rollout takes DEPLOYMENT_STRATEGY_MAXSURGE and DEPLOYMENT_STRATEGY_MAXUNAVAILABLE" "${rolling}
@@ -786,7 +786,7 @@ expect_strategy "custom_rollout takes DEPLOYMENT_STRATEGY_MAXSURGE and DEPLOYMEN
   --set-string DEPLOYMENT_STRATEGY_MAXSURGE=2 --set-string DEPLOYMENT_STRATEGY_MAXUNAVAILABLE=1
 expect_strategy "custom_rollout defaults each size on its own" "${rolling}
       maxSurge: 2
-      maxUnavailable: \"25%\"" --set DEPLOYMENT_STRATEGY_TYPE=custom_rollout --set-string DEPLOYMENT_STRATEGY_MAXSURGE=2
+      maxUnavailable: 25%" --set DEPLOYMENT_STRATEGY_TYPE=custom_rollout --set-string DEPLOYMENT_STRATEGY_MAXSURGE=2
 expect_strategy "the sizes are read under custom_rollout only" "${rolling}
       maxSurge: 25%
       maxUnavailable: 25%" --set-string DEPLOYMENT_STRATEGY_MAXSURGE=2 --set-string DEPLOYMENT_STRATEGY_MAXUNAVAILABLE=1
@@ -1444,18 +1444,77 @@ else
   fi
 fi
 
-if ! strategy_special="$(decoded_deployment "${CHART_DIR}" \
-  --set DEPLOYMENT_STRATEGY_TYPE=custom_rollout \
-  --set-json 'DEPLOYMENT_STRATEGY_MAXSURGE="08"' \
-  --set-json 'DEPLOYMENT_STRATEGY_MAXUNAVAILABLE="25'\''%: #x"' 2>&1)"; then
-  fail "custom_rollout with leading-zero and YAML-special values failed render: $(head -3 <<<"${strategy_special}" | paste -sd ' ' -)"
-else
-  got_ss="$(jq -c '.spec.strategy.rollingUpdate | {maxSurge, maxSurgeType: (.maxSurge | type), maxUnavailable, maxUnavailableType: (.maxUnavailable | type)}' <<<"${strategy_special}")"
-  want_ss='{"maxSurge":"08","maxSurgeType":"string","maxUnavailable":"25'\''%: #x","maxUnavailableType":"string"}'
-  if [[ "${got_ss}" == "${want_ss}" ]]; then
-    pass "custom_rollout keeps leading-zero and YAML-special values as strings without octal or zero corruption"
+# Under custom_rollout, invalid sizes such as leading-zero numbers, signed
+# numbers, words, YAML-special text, or newlines must fail fast naming the key,
+# while a count >= 2^63 renders verbatim without int64 overflow to 0.
+for bad_pair in \
+  'DEPLOYMENT_STRATEGY_MAXSURGE="08"' \
+  'DEPLOYMENT_STRATEGY_MAXSURGE="010"' \
+  'DEPLOYMENT_STRATEGY_MAXSURGE="+2"' \
+  'DEPLOYMENT_STRATEGY_MAXSURGE="-1"' \
+  'DEPLOYMENT_STRATEGY_MAXSURGE=" 2"' \
+  'DEPLOYMENT_STRATEGY_MAXSURGE="0x10"' \
+  'DEPLOYMENT_STRATEGY_MAXSURGE="abc"' \
+  'DEPLOYMENT_STRATEGY_MAXUNAVAILABLE="25'\''%: #x"' \
+  'DEPLOYMENT_STRATEGY_MAXUNAVAILABLE="1\n2"'; do
+  key="${bad_pair%%=*}"
+  if err="$(helm template t "${CHART_DIR}" -f "${SIZING}" \
+    --set DEPLOYMENT_STRATEGY_TYPE=custom_rollout \
+    --set-json "${bad_pair}" 2>&1)"; then
+    fail "custom_rollout accepted invalid ${bad_pair}"
+  elif [[ "${err}" == *"${key}"* ]]; then
+    pass "custom_rollout refuses invalid ${bad_pair} naming ${key}"
   else
-    fail "custom_rollout with 08 and YAML-special rendered ${got_ss}, expected ${want_ss}"
+    fail "custom_rollout refused ${bad_pair} without naming ${key}: $(head -3 <<<"${err}" | paste -sd ' ' -)"
+  fi
+done
+
+if ! large_surge="$(helm template t "${CHART_DIR}" -f "${SIZING}" \
+  --set DEPLOYMENT_STRATEGY_TYPE=custom_rollout \
+  --set-string DEPLOYMENT_STRATEGY_MAXSURGE=9223372036854775808 \
+  --set-string DEPLOYMENT_STRATEGY_MAXUNAVAILABLE=99999999999999999999 \
+  --show-only templates/deployment.yaml 2>&1)"; then
+  fail "custom_rollout with large counts failed render: $(head -3 <<<"${large_surge}" | paste -sd ' ' -)"
+elif [[ "${large_surge}" == *"maxSurge: 9223372036854775808"* && "${large_surge}" == *"maxUnavailable: 99999999999999999999"* ]]; then
+  pass "custom_rollout renders counts >= 2^63 verbatim without int64 overflow to 0"
+else
+  fail "custom_rollout large counts rendered $(grep -E 'maxSurge|maxUnavailable' <<<"${large_surge}" | paste -sd ';' -)"
+fi
+
+if ! ignored_surge="$(decoded_deployment "${CHART_DIR}" --set-string DEPLOYMENT_STRATEGY_MAXSURGE=abc 2>&1)"; then
+  fail "default rollout strategy rejected DEPLOYMENT_STRATEGY_MAXSURGE=abc: $(head -3 <<<"${ignored_surge}" | paste -sd ' ' -)"
+elif [[ "$(jq -r '.spec.strategy.rollingUpdate.maxSurge' <<<"${ignored_surge}")" == "25%" ]]; then
+  pass "without custom_rollout, DEPLOYMENT_STRATEGY_MAXSURGE=abc is ignored and maxSurge stays 25%"
+else
+  fail "without custom_rollout, DEPLOYMENT_STRATEGY_MAXSURGE=abc rendered $(jq -c '.spec.strategy.rollingUpdate' <<<"${ignored_surge}")"
+fi
+
+# CLOUD_TOPOLOGIES[*].maxSkew renders via toJson: 1000000 prints in decimal
+# digits, while non-integer inputs (true, 2.5, "abc") stay as written for the
+# API server to reject instead of being coerced by int into 1, 2, or 0.
+max_skew_values="$(mktemp)"
+cat > "${max_skew_values}" <<'EOF'
+CLOUD_TOPOLOGIES:
+  - topologyKey: topology.kubernetes.io/zone
+    maxSkew: 1000000
+  - topologyKey: kubernetes.io/hostname
+    maxSkew: true
+  - topologyKey: rack
+    maxSkew: 2.5
+  - topologyKey: region
+    maxSkew: "abc"
+EOF
+if ! skew_dep="$(decoded_deployment "${CHART_DIR}" -f "${max_skew_values}" 2>&1)"; then
+  rm -f "${max_skew_values}"
+  fail "CLOUD_TOPOLOGIES maxSkew test failed render: $(head -3 <<<"${skew_dep}" | paste -sd ' ' -)"
+else
+  skew_raw="$(helm template t "${CHART_DIR}" -f "${SIZING}" -f "${max_skew_values}" --show-only templates/deployment.yaml)"
+  rm -f "${max_skew_values}"
+  skew_json="$(jq -c '[.spec.template.spec.topologySpreadConstraints[].maxSkew]' <<<"${skew_dep}")"
+  if [[ "${skew_raw}" == *"maxSkew: 1000000"* && "${skew_json}" == '[1000000,true,2.5,"abc"]' ]]; then
+    pass "CLOUD_TOPOLOGIES maxSkew renders 1000000 in decimal digits and preserves non-integers without int coercion"
+  else
+    fail "CLOUD_TOPOLOGIES maxSkew rendered ${skew_json} (raw: $(grep maxSkew <<<"${skew_raw}" | paste -sd ';' -))"
   fi
 fi
 
@@ -1532,6 +1591,28 @@ for required_key in \
     fail "authz-policy-admin refused ${required_key}=null without naming it: $(head -3 <<<"${err}" | paste -sd ' ' -)"
   fi
 done
+
+for empty_key in \
+  AUTHZ_POLICY_ADMIN_DATA_DIR \
+  AUTHZ_POLICY_ADMIN_STORAGE_SIZE \
+  AUTHZ_POLICY_ADMIN_EPHEMERAL_STORAGE_REQUEST \
+  AUTHZ_POLICY_ADMIN_EPHEMERAL_STORAGE_LIMIT; do
+  if err="$(helm template t "${STUB_CHART_DIR}" -f "${SIZING}" --set-string "${empty_key}=" 2>&1)"; then
+    fail "authz-policy-admin accepted empty ${empty_key} instead of refusing it"
+  elif [[ "${err}" == *"${empty_key}"* ]]; then
+    pass "authz-policy-admin refuses empty ${empty_key} and names it"
+  else
+    fail "authz-policy-admin refused empty ${empty_key} without naming it: $(head -3 <<<"${err}" | paste -sd ' ' -)"
+  fi
+done
+
+if ! int_ephem="$(decoded_all "${STUB_CHART_DIR}" \
+  --set-json 'AUTHZ_POLICY_ADMIN_EPHEMERAL_STORAGE_REQUEST=1024' \
+  --set-json 'AUTHZ_POLICY_ADMIN_EPHEMERAL_STORAGE_LIMIT=2048' 2>&1)"; then
+  fail "authz-policy-admin rejected integer ephemeral storage values: $(head -3 <<<"${int_ephem}" | paste -sd ' ' -)"
+else
+  pass "authz-policy-admin still accepts integer ephemeral storage values under minLength schema"
+fi
 
 for bad_type_pair in \
   'AUTHZ_POLICY_ADMIN_DATA_DIR=123' \

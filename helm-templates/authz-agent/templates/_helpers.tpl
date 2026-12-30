@@ -150,6 +150,23 @@ autoscaler enabled or not, since the policies render either way.
 {{- end -}}
 {{- end -}}
 {{/*
+Under custom_rollout, DEPLOYMENT_STRATEGY_MAXSURGE and
+DEPLOYMENT_STRATEGY_MAXUNAVAILABLE are typed as strings in values.schema.json
+(matching the platform common properties schema), so deployment.yaml renders
+them bare as YAML integers or percent strings. Refuse any value that is not a
+canonical non-negative decimal integer or percentage so invalid sizes such as
+"08", "+2", or "abc" fail fast with the setting name instead of reaching the
+API server or breaking YAML syntax.
+*/}}
+{{- if eq (.Values.DEPLOYMENT_STRATEGY_TYPE | default "") "custom_rollout" -}}
+{{- range list "DEPLOYMENT_STRATEGY_MAXSURGE" "DEPLOYMENT_STRATEGY_MAXUNAVAILABLE" -}}
+{{- $size := index $.Values . | default "25%" | toString -}}
+{{- if not (regexMatch "^(0|[1-9][0-9]*)%?$" $size) -}}
+{{- fail (printf "%v is %q. Set it to a count of Pods such as 2 or a percentage such as 25%%." . $size) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{/*
 The chart builds two values from IDENTITY_PROVIDER_URL. With M2M_AUTH_MODE
 legacy and AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL empty, the Deployment sets
 AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL to it followed by the token path of the

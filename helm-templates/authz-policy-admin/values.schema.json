@@ -202,6 +202,7 @@
       "examples": [
         "1Gi"
       ],
+      "minLength": 1,
       "envSpecific": true
     },
     "AUTHZ_POLICY_ADMIN_STORAGE_CLASS": {
@@ -274,7 +275,14 @@
     },
     "AUTHZ_POLICY_ADMIN_EPHEMERAL_STORAGE_REQUEST": {
       "$id": "#/properties/AUTHZ_POLICY_ADMIN_EPHEMERAL_STORAGE_REQUEST",
-      "$ref": "#/definitions/integerOrString",
+      "allOf": [
+        {
+          "$ref": "#/definitions/integerOrString"
+        },
+        {
+          "minLength": 1
+        }
+      ],
       "title": "The AUTHZ_POLICY_ADMIN_EPHEMERAL_STORAGE_REQUEST schema",
       "description": "Defines minimum amount of ephemeral storage the stub container will use to start",
       "examples": [
@@ -286,7 +294,14 @@
     },
     "AUTHZ_POLICY_ADMIN_EPHEMERAL_STORAGE_LIMIT": {
       "$id": "#/properties/AUTHZ_POLICY_ADMIN_EPHEMERAL_STORAGE_LIMIT",
-      "$ref": "#/definitions/integerOrString",
+      "allOf": [
+        {
+          "$ref": "#/definitions/integerOrString"
+        },
+        {
+          "minLength": 1
+        }
+      ],
       "title": "The AUTHZ_POLICY_ADMIN_EPHEMERAL_STORAGE_LIMIT schema",
       "description": "Defines maximum amount of ephemeral storage the stub container is allowed to use",
       "examples": [
