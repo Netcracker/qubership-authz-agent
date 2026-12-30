@@ -420,8 +420,8 @@ func TestModule_PlaceholdersAreThoseOfTheDecodedRequestAttributes(t *testing.T) 
 
 // TestPIPFunction_ReadsATokenPlaceholderFromTheClaims: a TOKEN PIP that only
 // a placeholder reads takes its value from the subject's claims: the claim,
-// the default value split at commas, and [] for a claim path that selects no
-// element. A null claim sends what an absent one sends. A default that is
+// the default value split at commas, which a claim path that selects no
+// element sends too, and [] for such a path without a default. A null claim sends what an absent one sends. A default that is
 // false, 0, "", [], or {} applies to no claim, so an absent claim with it sends
 // null and a claim path that selects no element sends [].
 func TestPIPFunction_ReadsATokenPlaceholderFromTheClaims(t *testing.T) {
