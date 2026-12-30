@@ -709,14 +709,12 @@ func TestReady_WaitsForTheRequiredRealmAndNotForAnyOther(t *testing.T) {
 				if got := set.Ready(); got != tt.want {
 					t.Errorf("Ready() = %t, want %t", got, tt.want)
 				}
-				readyClosed := false
-				select {
-				case <-set.readyCh:
-					readyClosed = true
-				default:
+				missing := set.MissingRequired()
+				if tt.want && len(missing) != 0 {
+					t.Errorf("MissingRequired() = %q, want empty", sourceIDs(missing))
 				}
-				if readyClosed != tt.want {
-					t.Errorf("readyCh closed = %t, want %t", readyClosed, tt.want)
+				if !tt.want && (len(missing) != 1 || missing[0].ID() != "realm/cloud-common") {
+					t.Errorf("MissingRequired() = %q, want [%q]", sourceIDs(missing), "realm/cloud-common")
 				}
 			})
 		})

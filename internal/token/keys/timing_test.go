@@ -966,10 +966,12 @@ func TestLookupOrReload_ReturnsAKeyStoredByAReloadWhileTheOnDemandLoadOutlastsTh
 	})
 }
 
-// Ready turns true only when every required source holds a usable key at the
-// same moment (ADR-0091 R14). Before readiness is reached, a required source
-// that loses its keys is retried with pauses of at most 10 s (R19). Once Ready
-// has turned true, a later reload that removes keys leaves it true (R20).
+// Set.Ready turns true once every required source holds at least one usable key
+// at the same moment (ADR-0091 R14). Before MarkAgentReady is called, a
+// required source that loses its keys returns Ready to false and is retried
+// with pauses of at most 10 s (ADR-0091 R19). Once MarkAgentReady is called, a
+// later reload that removes keys leaves Ready true and starts no startup
+// retries (ADR-0091 R20).
 func TestReady_WaitsUntilEveryRequiredSourceHoldsAKey(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		kc := newKeycloakTransport(t)
@@ -997,19 +999,107 @@ func TestReady_WaitsUntilEveryRequiredSourceHoldsAKey(t *testing.T) {
 		if !set.Ready() {
 			t.Error("Ready() = false after both realms hold a key, want true")
 		}
+		set.MarkAgentReady()
 		kc.publishRealm("a", ecJWK(t, "", map[string]any{"kid": nil}))
 		time.Sleep(time.Hour)
 		synctest.Wait()
 		if !set.Ready() {
-			t.Error("Ready() = false after a reload removed keys once ready, want true")
+			t.Error("Ready() = false after a reload removed keys once agent became ready, want true")
 		}
-		// Once Ready has turned true, loadRequired has exited and does not
-		// resume startup retries when a loses its keys.
+		if missing := set.MissingRequired(); missing != nil {
+			t.Errorf("MissingRequired() after MarkAgentReady = %q (nil=%t), want nil", sourceIDs(missing), missing == nil)
+		}
+		// Once MarkAgentReady has been called, loadRequired has exited and does
+		// not resume startup retries when a loses its keys.
 		loadsAfterReadyLoss := kc.loadsOf("a")
 		time.Sleep(15 * time.Second)
 		synctest.Wait()
 		if got := kc.loadsOf("a"); got != loadsAfterReadyLoss {
-			t.Errorf("loadsOf(a) 15 s after losing keys post-readiness = %d, want %d (no startup retry after ready)", got, loadsAfterReadyLoss)
+			t.Errorf("loadsOf(a) 15 s after losing keys post-readiness = %d, want %d (no startup retry after MarkAgentReady)", got, loadsAfterReadyLoss)
+		}
+	})
+}
+
+// Before MarkAgentReady is called, a required source that loaded its keys and
+// later loses them (for example while the default tenant or a policy snapshot
+// is still pending under ADR-0091 R14) returns Ready to false, appears in
+// MissingRequired, and is retried by Run with pauses of at most 10 s
+// (ADR-0091 R19).
+func TestRun_RetriesARequiredSourceThatLosesItsKeysBeforeTheAgentIsReady(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		kc := newKeycloakTransport(t)
+		key := ecJWK(t, "k1", nil)
+		kc.publishRealm("a", key)
+		kc.publishRealm("b", key)
+		log := &warnRecorder{}
+		cfg := Config{Providers: []Provider{keycloakProvider("a", "b")}}
+		set := bubbleSetOf(t, cfg, Options{Log: log, jitter: func(time.Duration) time.Duration { return 0 }}, kc)
+		defer runSet(t, set)()
+		synctest.Wait()
+		if !set.Ready() {
+			t.Fatal("Ready() = false after both required realms loaded, want true")
+		}
+		if missing := set.MissingRequired(); len(missing) != 0 {
+			t.Fatalf("MissingRequired() after initial load = %q, want empty", sourceIDs(missing))
+		}
+
+		// The agent is not ready yet (MarkAgentReady has not been called). An
+		// on-demand load removes realm a's keys.
+		kc.publishRealm("a", ecJWK(t, "", map[string]any{"kid": nil}))
+		time.Sleep(2 * time.Minute)
+		_, _ = set.LookupOrReload(t.Context(), Query{Issuer: iss("a"), KID: "rotated"})
+		synctest.Wait()
+		if set.Ready() {
+			t.Error("Ready() = true after realm a lost its keys before MarkAgentReady, want false")
+		}
+		missing := set.MissingRequired()
+		if len(missing) != 1 || missing[0].ID() != "realm/a" {
+			t.Errorf("MissingRequired() after realm a lost keys = %q, want [%q]", sourceIDs(missing), "realm/a")
+		}
+		if got := log.count("retrying in"); got == 0 {
+			t.Errorf("retry warnings after realm a lost keys = 0, want at least 1; warnings: %q", log.warnings)
+		}
+		loads := kc.loadsOf("a")
+
+		kc.publishRealm("a", key)
+		time.Sleep(10 * time.Second)
+		synctest.Wait()
+		if sent := kc.loadsOf("a") - loads; sent == 0 {
+			t.Errorf("10 s after realm a published k1 again, the Set sent %d requests for realm a; Ready() = %v", sent, set.Ready())
+		}
+		if _, err := set.Lookup(Query{Issuer: iss("a"), KID: "k1"}); err != nil {
+			t.Errorf("Lookup(a, k1) error = %v, want the key", err)
+		}
+		if !set.Ready() {
+			t.Error("Ready() = false after realm a recovered before MarkAgentReady, want true")
+		}
+		if missing := set.MissingRequired(); len(missing) != 0 {
+			t.Errorf("MissingRequired() after realm a recovered = %q, want empty", sourceIDs(missing))
+		}
+	})
+}
+
+func TestMissingRequired_OrdersSourcesAndClearsOnMarkAgentReady(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		kc := newKeycloakTransport(t)
+		cfg := Config{Providers: []Provider{keycloakProvider("z-realm", "a-realm"), providerOf(KubernetesID)}}
+		set := bubbleSetOf(t, cfg, Options{}, kc)
+
+		gotIDs := sourceIDs(set.MissingRequired())
+		wantIDs := []string{KubernetesID, "realm/a-realm", "realm/z-realm"}
+		if !slices.Equal(gotIDs, wantIDs) {
+			t.Errorf("MissingRequired() IDs = %q, want %q", gotIDs, wantIDs)
+		}
+
+		// Calling MarkAgentReady more than once is idempotent and latches
+		// Ready to true and MissingRequired to nil.
+		set.MarkAgentReady()
+		set.MarkAgentReady()
+		if !set.Ready() {
+			t.Error("Ready() after MarkAgentReady = false, want true")
+		}
+		if missing := set.MissingRequired(); missing != nil {
+			t.Errorf("MissingRequired() after MarkAgentReady = %q (nil=%t), want nil", sourceIDs(missing), missing == nil)
 		}
 	})
 }
@@ -1046,10 +1136,9 @@ func TestReady_RequiresAllThreeRequiredSourcesAtOnce(t *testing.T) {
 	})
 }
 
-// Once every required source holds a key and Set.Ready turns true, a
-// loadRequired goroutine that was waiting on another required source exits
-// without waiting for ctx to end.
-func TestLoadRequired_ReturnsWhenSetBecomesReady(t *testing.T) {
+// loadRequired stays parked after every required source holds a key and exits
+// once MarkAgentReady is called, without waiting for ctx to end.
+func TestLoadRequired_ReturnsWhenAgentBecomesReady(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		kc := newKeycloakTransport(t)
 		key := ecJWK(t, "k1", nil)
@@ -1067,11 +1156,6 @@ func TestLoadRequired_ReturnsWhenSetBecomesReady(t *testing.T) {
 			<-done
 		}()
 		synctest.Wait()
-		select {
-		case <-done:
-			t.Fatal("loadRequired exited before Set became ready")
-		default:
-		}
 		kc.publishRealm("b", key)
 		if err := set.Refresh(t.Context()); err != nil {
 			t.Fatalf("Refresh() error = %v", err)
@@ -1082,16 +1166,23 @@ func TestLoadRequired_ReturnsWhenSetBecomesReady(t *testing.T) {
 		synctest.Wait()
 		select {
 		case <-done:
+			t.Fatal("loadRequired exited before MarkAgentReady was called")
 		default:
-			t.Error("loadRequired stayed parked after Set became ready")
+		}
+		set.MarkAgentReady()
+		synctest.Wait()
+		select {
+		case <-done:
+		default:
+			t.Error("loadRequired stayed parked after MarkAgentReady was called")
 		}
 	})
 }
 
-// When Set.Ready turns true while loadRequired is sleeping in a retry pause,
-// loadRequired exits immediately and does not resume retrying even if the
-// source loses its keys before the pause would have elapsed.
-func TestLoadRequired_StopsRetryingWhenSetBecomesReadyDuringAPause(t *testing.T) {
+// When MarkAgentReady is called while loadRequired is sleeping in a retry
+// pause, loadRequired exits immediately and does not resume retrying even if
+// the source loses its keys before the pause would have elapsed.
+func TestLoadRequired_StopsRetryingWhenAgentBecomesReadyDuringAPause(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		kc := newKeycloakTransport(t)
 		key := ecJWK(t, "k1", nil)
@@ -1115,11 +1206,12 @@ func TestLoadRequired_StopsRetryingWhenSetBecomesReadyDuringAPause(t *testing.T)
 		if !set.Ready() {
 			t.Fatal("Ready() = false after required realm loaded, want true")
 		}
+		set.MarkAgentReady()
 		synctest.Wait()
 		select {
 		case <-done:
 		default:
-			t.Fatal("loadRequired stayed in retry pause after Set became ready")
+			t.Fatal("loadRequired stayed in retry pause after MarkAgentReady was called")
 		}
 		kc.publishRealm("a", ecJWK(t, "", map[string]any{"kid": nil}))
 		_ = set.Refresh(t.Context())
