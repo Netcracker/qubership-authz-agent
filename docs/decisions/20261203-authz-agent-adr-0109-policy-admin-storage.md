@@ -64,10 +64,10 @@ so an interrupted rollout recovers safely, as R1 to R15 and R19 state.
   the DBaaS Go client. No setting, file, or flag of authz-policy-admin other than a connection secret carries a
   database address, a database user, or a database password. With a connection secret for that database mounted, a
   replica starts while neither DBaaS nor any token issuer answers.
-- **R3** (`chart`). The chart mounts a connection secret for the database of authz-policy-admin, either one that DBaaS
-  provides or, where a value of the chart names an existing Secret, that Secret; in the second case the chart creates
-  no DBaaS object. No value of the chart holds a database address, a database user, or a database password, and the
-  chart creates no PersistentVolumeClaim.
+- **R3** (`policy-admin-chart`). The chart mounts a connection secret for the database of authz-policy-admin, either one
+  that DBaaS provides or, where a value of the chart names an existing Secret, that Secret; in the second case the chart
+  creates no DBaaS object. No value of the chart holds a database address, a database user, or a database password, and
+  the chart creates no PersistentVolumeClaim.
 - **R19** (`policy-admin`). A replica whose database of authz-policy-admin has an encoding other than `UTF8` stops the
   start with an error that names the encoding.
 
@@ -85,9 +85,9 @@ so an interrupted rollout recovers safely, as R1 to R15 and R19 state.
   identify one top-level policy set. Every statement that reads or writes such a table selects its rows by tenant,
   except reads for a route of ADR-0108 R3 that returns every tenant, installation-wide limit checks, schema migrations,
   and configuration migrations that a later record decides.
-- **R7** (`policy-admin`). All the changes of one write request commit together or not at all. Each read request
-  observes one committed database snapshot (such as a PostgreSQL `REPEATABLE READ` transaction), seeing either all the
-  changes of another request or none across every table and metadata row it reads.
+- **R7** (`policy-admin`). All the changes of one write request commit together or not at all. The response to a read
+  request is built from one committed snapshot of the database, so it shows either all the changes of a write request
+  or none of them.
 - **R8** (`policy-admin`). Two requests that change one tenant configuration take effect one after the other, the
   second on what the first committed, so neither loses a change of the other.
 
@@ -95,38 +95,45 @@ so an interrupted rollout recovers safely, as R1 to R15 and R19 state.
 
 - **R9** (`policy-admin`). Only schema migrations change the application schema of the database. authz-policy-admin
   checks and applies pending schema migrations itself at start, before it serves a route of ADR-0108 R2 or ADR-0108 R3.
-  Replicas of the same release and of adjacent releases share one migration history table, one set of migration
-  identities, and one order of application.
-- **R10** (`policy-admin`). Replicas of the same release and of adjacent releases apply schema migrations one at a time
-  under a shared session-scoped PostgreSQL lock that PostgreSQL releases automatically when the holding session ends,
-  such as a session-level advisory lock on a fixed key kept across releases. The wait for that lock is bounded so it
-  outlasts a release's schema migrations while staying shorter than the installation's rollout timeout; a replica that
-  does not obtain the lock before the bound expires stops the start with an error that names the lock.
+  Processes of the same release and of adjacent releases that apply schema migrations share one migration history table,
+  one set of migration identities, and one order of application.
+- **R10** (`policy-admin`). Every process that applies schema migrations holds one PostgreSQL lock while it does, so
+  that one process applies them at a time. The lock is the same in every release, and PostgreSQL releases it when the
+  session that holds it ends. One bound covers the wait for that lock together with the schema migrations, and a
+  shorter bound covers each wait of a schema migration for a table lock. A process past a bound ends its statement and
+  its session in PostgreSQL and stops, a replica by stopping the start, with an error that names the lock or the schema
+  migration.
 - **R11** (`policy-admin`). Each schema migration executes all its schema and data changes in one PostgreSQL
   transaction. Either the migration records itself as applied inside that same transaction, or every migration is
-  idempotent under R12 and is recorded only after the transaction commits. No replica observes a migration as applied
+  idempotent under R12 and is recorded only after the transaction commits. No process observes a migration as applied
   without its changes or skips it after a failed transaction.
 - **R12** (`policy-admin`). A restart after an interruption, including loss of a commit acknowledgement, completes
   pending migrations without repeating the effect of a committed migration. Where R11 records a migration after its
   transaction commits, that migration is idempotent: run again after its transaction committed, it changes nothing that
   its first run changed.
-- **R13** (`policy-admin`). A replica whose schema migration fails runs no down migration and stops the start with an
-  error that names the migration.
-- **R14** (`policy-admin`). A replica answers its readiness probe as not ready until the database holds every schema
-  migration up to its schema version, and answers its liveness probe as alive while it waits for the lock of R10 or
-  applies schema migrations.
-- **R15** (`chart`). Neither the liveness probe nor any startup probe of the chart checks readiness; only the readiness
-  probe checks readiness, and liveness checks the answer that R14 keeps alive.
+- **R13** (`policy-admin`). A process whose schema migration fails runs no down migration and stops, a replica by
+  stopping the start, with an error that names the migration. For a replica, a lost database session during a schema
+  migration (other than stopping past a bound of R10) is not such a failure: R14 applies.
+- **R14** (`policy-admin`). A replica answers its liveness probe as alive whatever the database answers. Until a
+  replica has confirmed at start that the database encoding is `UTF8` (R19) and that the database holds every schema
+  migration up to its schema version (R9 and R10), the replica is not ready. While it has not confirmed both, a
+  replica that cannot open a session with the database or that loses its session keeps running. After a bounded pause,
+  it opens a session again and starts those startup checks over, and the bounds of R10 start again. After the replica
+  has confirmed both, a database that does not answer does not make it not ready.
+- **R15** (`policy-admin-chart`). Neither the liveness probe nor any startup probe of the chart checks readiness; only
+  the readiness probe checks readiness, and liveness checks the answer that R14 keeps alive.
 
 ### Implementation notes
 
 Adds no requirement. On Kubernetes the chart asks DBaaS for the database through its custom resources and mounts the
-Secret that DBaaS writes; the kind clusters of CI name a Secret of their own. Running `github.com/uptrace/bun/migrate`
-under the lock of R10 (rather than the DBaaS client's own migration support, which takes no lock) with idempotent
-migrations is one option; recording success inside the same transaction as the schema change also closes the gap
-between commit and recording (R10, R11, and R12). The operational lock wait bound of R10 is kept in code and documented
-under `## Limits` in `components/authz-policy-admin/README.md`. The chart moves from the `Recreate` strategy to a
-rolling update.
+Secret that DBaaS writes; the kind clusters of CI name a Secret of their own. One statement, or a `REPEATABLE READ`
+transaction around several statements, gives a response one snapshot (R7). Running `github.com/uptrace/bun/migrate`
+under a session-level advisory lock on a fixed key kept across releases (rather than the DBaaS client's own migration
+support, which takes no lock) with idempotent migrations is one option; recording success inside the same transaction as
+the schema change also closes the gap between commit and recording (R10, R11, and R12). The combined lock-wait and
+migration bound and the table-lock wait bound of R10, and the retry pause of R14, are kept in code and documented under
+`## Limits` in `components/authz-policy-admin/README.md`. The chart moves from the `Recreate` strategy to a rolling
+update.
 
 ### Justification
 
@@ -136,9 +143,9 @@ R3). Every route reads and writes whole top-level policy sets, so each set is on
 keeps pre-existing identifiers valid without tying storage to one UUID version (R4). The type `jsonb` keeps one form of
 each value whatever whitespace and order of members a write sent (R4, R5). In a database of another
 encoding, `jsonb` also refuses a `\u` escape of a character that the encoding lacks, which no check of a body can
-foresee (R19). Migrations applied by the service work the same on both targets (R9); the bounded wait turns a stuck
-lock into an error before rollout times out (R10). A down migration run automatically can drop data that the next
-release wrote (R13).
+foresee (R19). Migrations applied by the service work the same on both targets (R9); the bounded migration and
+table-lock waits turn a stuck lock or migration into an error instead of queueing serving replicas behind a table lock
+(R10). A down migration run automatically can drop data that the next release wrote (R13).
 
 ### Alternatives considered
 
@@ -182,6 +189,9 @@ Negative:
   and ADR-0112 R21).
 - A schema migration cannot use a statement that PostgreSQL refuses inside a transaction, such as
   `CREATE INDEX CONCURRENTLY` (R11).
+- The connection from the connection secret cannot pass through a connection pooler in transaction mode, because R10
+  relies on a session-scoped PostgreSQL lock that stays held for the session and releases only when that session ends
+  (R10).
 - Cross-release schema compatibility and unknown-key preservation during rolling updates or rollbacks are not governed
   by this record and remain to be decided before a later release changes the schema or stored document shape (#500).
 
