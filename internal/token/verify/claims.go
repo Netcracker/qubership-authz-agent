@@ -119,6 +119,37 @@ func checkSubject(claims map[string]json.RawMessage, from keys.Source) *Error {
 	return nil
 }
 
+// checkRoles refuses a token whose realm_access or realm_access.roles claim
+// has a shape ADR-0095 R19 forbids: a non-null realm_access that is not a JSON
+// object, a non-null realm_access.roles that is not a JSON array, or an array
+// element that is null, an array, or an object.
+func checkRoles(claims map[string]json.RawMessage) *Error {
+	accessVal := decode(claims["realm_access"])
+	if accessVal == nil {
+		return nil
+	}
+	accessObj, ok := accessVal.(map[string]any)
+	if !ok {
+		return fail(CodeRolesInvalid, "claim realm_access is not a JSON object")
+	}
+	rolesVal := accessObj["roles"]
+	if rolesVal == nil {
+		return nil
+	}
+	roles, ok := rolesVal.([]any)
+	if !ok {
+		return fail(CodeRolesInvalid, "claim realm_access.roles is not a JSON array")
+	}
+	for _, elem := range roles {
+		switch elem.(type) {
+		case string, json.Number, bool:
+		default:
+			return fail(CodeRolesInvalid, "claim realm_access.roles holds an element that is null, an array, or an object")
+		}
+	}
+	return nil
+}
+
 // kindOf returns the kind of a token that a key of the source from verified.
 func kindOf(from keys.Source) Kind {
 	if from.Kubernetes() {

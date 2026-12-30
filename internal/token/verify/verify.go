@@ -19,7 +19,8 @@
 // a token that names another source than the one that signed it finds no key
 // there or fails on its signature. The header names the algorithm and the kid,
 // and only a token whose signature one of the keys of that kid verifies has
-// its aud, exp, nbf, and iat checked, and, for a Kubernetes token, its sub. A refused token yields an
+// its aud, exp, nbf, iat, realm_access and realm_access.roles, and, for a
+// Kubernetes token, its sub checked. A refused token yields an
 // [*Error] whose [Code] names the reason; a verified one is a [*Token], which
 // keeps the payload as its issuer signed it.
 //
@@ -108,6 +109,11 @@ const (
 	// that is not a string, or with a sub that does not start with
 	// system:serviceaccount:.
 	CodeSubjectInvalid Code = "TOKEN_SUBJECT_INVALID"
+	// CodeRolesInvalid marks a token whose realm_access claim is present, not
+	// null, and not a JSON object, or whose realm_access.roles member is a
+	// non-null non-array or an array containing null, an array, or an object
+	// (ADR-0095 R19).
+	CodeRolesInvalid Code = "TOKEN_ROLES_INVALID"
 	// CodeNamespaceNotAllowed marks a Kubernetes token from a namespace the
 	// service does not accept, one that names no namespace, and every
 	// Kubernetes token of a [Verifier] without [Options.Admit].
@@ -193,14 +199,17 @@ type Token struct {
 // Standard holds the claims a policy input is usually built from. Each field
 // is the JSON text of its claim exactly as the payload carries it, or nil
 // when the payload has no such claim. Verify checks neither the presence
-// nor the type of any of them, except the sub of a Kubernetes token.
+// nor the type of any of them, except the sub of a Kubernetes token and, when
+// present and non-null, the shape of realm_access and realm_access.roles
+// (ADR-0095 R19).
 type Standard struct {
 	// Subject is the sub claim.
 	Subject json.RawMessage
 	// PreferredUsername is the preferred_username claim.
 	PreferredUsername json.RawMessage
 	// Roles is the roles member of the realm_access claim. It is nil when
-	// realm_access is not a JSON object or has no roles member.
+	// realm_access is absent, null, or has no roles member; otherwise it is
+	// null or a JSON array whose elements are strings, numbers, or booleans.
 	Roles json.RawMessage
 	// Scope is the scope claim.
 	Scope json.RawMessage
@@ -350,8 +359,9 @@ func New(source KeyFinder, opts Options) *Verifier {
 // prefix, and returns the verified token. The checks run in this order, and
 // the first that fails is returned as an [*Error]: the format of the token and
 // of its header, the alg, the kid, the format of the payload, the keys that
-// the iss and the kid select, the signature, aud, exp, nbf, iat, and, for a
-// Kubernetes token, sub. A token without a kid is refused before any key is
+// the iss and the kid select, the signature, aud, exp, nbf, iat, sub for a
+// Kubernetes token, and realm_access and realm_access.roles (ADR-0095 R19). A
+// token without a kid is refused before any key is
 // looked up, so it starts no load. The payload is parsed before the signature
 // verifies, but of its claims only iss is used, so a forged token whose key is
 // found is refused with [CodeSignatureInvalid] whatever its other claims say.
@@ -452,6 +462,9 @@ func (v *Verifier) checkClaims(payload []byte, query keys.Query, claims map[stri
 		return nil, refused
 	}
 	if err := checkSubject(claims, key.Source); err != nil {
+		return nil, err
+	}
+	if err := checkRoles(claims); err != nil {
 		return nil, err
 	}
 	standard := standardOf(claims)
