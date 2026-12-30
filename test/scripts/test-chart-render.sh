@@ -1427,8 +1427,8 @@ else
   fi
 fi
 
-# custom_rollout renders canonical decimal digits (0, 2) as YAML integers,
-# non-digit strings (50%, YAML-special) and leading-zero strings (08) as strings.
+# custom_rollout renders canonical non-negative decimal counts (0, 2) as YAML
+# integers and percentages (50%) as strings, refusing any other format below.
 if ! strategy_zero="$(decoded_deployment "${CHART_DIR}" \
   --set DEPLOYMENT_STRATEGY_TYPE=custom_rollout \
   --set-string DEPLOYMENT_STRATEGY_MAXSURGE=0 \
@@ -1611,7 +1611,12 @@ if ! int_ephem="$(decoded_all "${STUB_CHART_DIR}" \
   --set-json 'AUTHZ_POLICY_ADMIN_EPHEMERAL_STORAGE_LIMIT=2048' 2>&1)"; then
   fail "authz-policy-admin rejected integer ephemeral storage values: $(head -3 <<<"${int_ephem}" | paste -sd ' ' -)"
 else
-  pass "authz-policy-admin still accepts integer ephemeral storage values under minLength schema"
+  got_ephem="$(jq -c '([.docs[] | select(.kind == "Deployment")][0].spec.template.spec.containers[0].resources) | {req: .requests["ephemeral-storage"], lim: .limits["ephemeral-storage"]}' <<<"${int_ephem}")"
+  if [[ "${got_ephem}" == '{"req":"1024","lim":"2048"}' ]]; then
+    pass "authz-policy-admin accepts integer ephemeral storage values under minLength schema and renders them as strings"
+  else
+    fail "authz-policy-admin integer ephemeral storage rendered ${got_ephem}, expected {\"req\":\"1024\",\"lim\":\"2048\"}"
+  fi
 fi
 
 for bad_type_pair in \
