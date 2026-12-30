@@ -784,6 +784,10 @@ expect_strategy "custom_rollout takes DEPLOYMENT_STRATEGY_MAXSURGE and DEPLOYMEN
       maxSurge: 2
       maxUnavailable: 1" --set DEPLOYMENT_STRATEGY_TYPE=custom_rollout \
   --set-string DEPLOYMENT_STRATEGY_MAXSURGE=2 --set-string DEPLOYMENT_STRATEGY_MAXUNAVAILABLE=1
+expect_strategy "custom_rollout takes 0%" "${rolling}
+      maxSurge: 2
+      maxUnavailable: 0%" --set DEPLOYMENT_STRATEGY_TYPE=custom_rollout \
+  --set-string DEPLOYMENT_STRATEGY_MAXSURGE=2 --set-string DEPLOYMENT_STRATEGY_MAXUNAVAILABLE=0%
 expect_strategy "custom_rollout defaults each size on its own" "${rolling}
       maxSurge: 2
       maxUnavailable: 25%" --set DEPLOYMENT_STRATEGY_TYPE=custom_rollout --set-string DEPLOYMENT_STRATEGY_MAXSURGE=2
@@ -1469,6 +1473,9 @@ for bad_pair in \
   'DEPLOYMENT_STRATEGY_MAXSURGE="-1"' \
   'DEPLOYMENT_STRATEGY_MAXSURGE=" 2"' \
   'DEPLOYMENT_STRATEGY_MAXSURGE="0x10"' \
+  'DEPLOYMENT_STRATEGY_MAXSURGE="%"' \
+  'DEPLOYMENT_STRATEGY_MAXSURGE="25%%"' \
+  'DEPLOYMENT_STRATEGY_MAXUNAVAILABLE="025%"' \
   'DEPLOYMENT_STRATEGY_MAXSURGE="abc"' \
   'DEPLOYMENT_STRATEGY_MAXUNAVAILABLE="25'\''%: #x"' \
   'DEPLOYMENT_STRATEGY_MAXUNAVAILABLE="1\n2"'; do
