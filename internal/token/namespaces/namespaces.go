@@ -181,9 +181,9 @@ var errNoNamespace = errors.New("composite names no origin or peer namespace")
 // names none and load logs the cause as a warning; a cause with the same
 // error text is logged again only after a read that finds another cause or
 // none. When a read finds no cause after a logged warning, load logs one
-// informational record naming the topology file. A file without a composite
-// names none and logs nothing when no warning precedes it: it describes an
-// installation outside a composite.
+// informational record naming the topology file and the number of allowed
+// namespaces. A file without a composite names none and logs nothing when no
+// warning precedes it: it describes an installation outside a composite.
 func (a *Allowlist) load() map[string]bool {
 	allowed, err := a.read()
 	if a.opts.Namespace != "" {
@@ -201,7 +201,7 @@ func (a *Allowlist) load() map[string]bool {
 			a.opts.Log.Warnf("topology file %s: %v; allowing namespace %q alone", a.opts.TopologyFile, err, a.opts.Namespace)
 		}
 	case cause == "" && a.fault != "":
-		a.opts.Log.Infof("topology file %s: loaded", a.opts.TopologyFile)
+		a.opts.Log.Infof("topology file %s: loaded; allowed namespaces: %d", a.opts.TopologyFile, len(allowed))
 	}
 	a.fault = cause
 	return allowed

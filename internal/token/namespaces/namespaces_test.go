@@ -27,7 +27,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -356,14 +355,17 @@ func TestAllowlist_WarnsAgainWhenTheCauseChanges(t *testing.T) {
 
 func TestAllowlist_LogsOnceWhenTheTopologyRecoversAfterAWarning(t *testing.T) {
 	tests := []struct {
-		name      string
-		initial   string // empty means the file is missing initially
-		recovered string
+		name        string
+		namespace   string
+		initial     string // empty means the file is missing initially
+		recovered   string
+		wantAllowed int
 	}{
-		{"missing file to composite", "", composite},
-		{"invalid JSON to composite", "composite: yes", composite},
-		{"empty composite to composite", emptyComposite, composite},
-		{"missing file to file without a composite", "", withoutComposite},
+		{"missing file to composite", "own", "", composite, 6},
+		{"invalid JSON to composite", "own", "composite: yes", composite, 6},
+		{"empty composite to composite", "own", emptyComposite, composite, 6},
+		{"missing file to file without a composite", "own", "", withoutComposite, 1},
+		{"missing file to empty object with no own namespace", "", "", "{}", 0},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -374,7 +376,7 @@ func TestAllowlist_LogsOnceWhenTheTopologyRecoversAfterAWarning(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			a := New(Options{TopologyFile: path, Namespace: "own", Log: log})
+			a := New(Options{TopologyFile: path, Namespace: tt.namespace, Log: log})
 			if got := log.infoMessages(); len(got) != 0 {
 				t.Fatalf("info records before recovery = %q, want none", got)
 			}
@@ -390,8 +392,9 @@ func TestAllowlist_LogsOnceWhenTheTopologyRecoversAfterAWarning(t *testing.T) {
 			}
 			a.reload()
 			infos := log.infoMessages()
-			if len(infos) != 1 || !strings.Contains(infos[0], path) {
-				t.Fatalf("info records after recovery = %q, want 1 naming %q", infos, path)
+			want := fmt.Sprintf("topology file %s: loaded; allowed namespaces: %d", path, tt.wantAllowed)
+			if len(infos) != 1 || infos[0] != want {
+				t.Fatalf("info records after recovery = %q, want [%q]", infos, want)
 			}
 
 			// A second read of the same valid file emits nothing.
