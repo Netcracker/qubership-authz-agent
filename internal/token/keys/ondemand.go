@@ -65,6 +65,9 @@ type onDemandPlan struct {
 // than interval ago, or loads refuses another. It neither blocks nor logs, so
 // callers may hold [Set.realmsMu] across it and call [onDemand.await] after
 // releasing that lock.
+//
+// The load runs with the values of ctx but not with its deadline or
+// cancellation, so it goes on for the other callers after ctx ends.
 func (o *onDemand) startOrJoin(ctx context.Context) onDemandPlan {
 	o.mu.Lock()
 	defer o.mu.Unlock()
@@ -109,13 +112,16 @@ func (o *onDemand) await(ctx context.Context, plan onDemandPlan) (from *loadResu
 	}
 }
 
-// wait starts or joins an on-demand load and waits for it or ctx to end.
+// wait starts or joins an on-demand load and waits for it or ctx to end. The
+// load runs with the values of ctx but not with its deadline or cancellation,
+// so it goes on for the other callers after ctx ends.
 func (o *onDemand) wait(ctx context.Context) (from *loadResult, err error) {
 	return o.await(ctx, o.startOrJoin(ctx))
 }
 
 // begin starts a load that the caller has taken from loads and returns its
-// wait plan.
+// wait plan. The load runs with the values of ctx but not with its deadline or
+// cancellation, so it goes on for the other callers after ctx ends.
 func (o *onDemand) begin(ctx context.Context, now time.Time) onDemandPlan {
 	o.mu.Lock()
 	defer o.mu.Unlock()
