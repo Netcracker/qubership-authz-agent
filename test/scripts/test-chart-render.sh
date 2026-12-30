@@ -534,36 +534,43 @@ fi
 
 # ADR-0096 R4, R17, R19, R20, R24: additional M2M render assertions (#450).
 # hybrid and k8s mount projected-tokens with expirationSeconds 1200, mount no
-# client-credentials Secret, and pass no AUTHZ_CLIENT_CREDENTIALS_* env var
-# even when AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL is set.
-for non_legacy_mode in k8s hybrid; do
-  if ! m2m_doc="$(decoded_deployment "${CHART_DIR}" \
-    --set "M2M_AUTH_MODE=${non_legacy_mode}" \
-    --set AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL=https://idp.example/realms/a/protocol/openid-connect/token 2>&1)"; then
-    fail "M2M_AUTH_MODE=${non_legacy_mode} with AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL failed render: $(head -3 <<<"${m2m_doc}" | paste -sd ' ' -)"
-  elif jq -e --arg mode "${non_legacy_mode}" '
-      .spec.template.spec as $pod
-      | ([$pod.containers[] | select(.name == "authz-agent")] | first) as $c
-      | (($c.env // []) | map({key: .name, value: .value}) | from_entries) as $env
-      | ($env.M2M_AUTH_MODE == $mode)
-      and (($env | keys | map(select(startswith("AUTHZ_CLIENT_CREDENTIALS_"))) | length) == 0)
-      and ((($pod.volumes // []) | map(select(.name == "client-credentials")) | length) == 0)
-      and ((($c.volumeMounts // []) | map(select(.name == "client-credentials")) | length) == 0)
-      and ((($pod.volumes // []) | map(select(.name == "projected-tokens") | .projected.sources[]?.serviceAccountToken | select(.path == "netcracker/token" and .audience == "netcracker" and .expirationSeconds == 1200)) | length) == 1)
-      and ((($c.volumeMounts // []) | map(select(.name == "projected-tokens" and .mountPath == "/var/run/secrets/tokens" and .readOnly == true)) | length) == 1)
-    ' >/dev/null <<<"${m2m_doc}"; then
-    pass "M2M_AUTH_MODE=${non_legacy_mode} mounts projected-tokens (1200s) and omits client-credentials volume and env even when AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL is set"
+# client-credentials Secret, and pass no AUTHZ_CLIENT_CREDENTIALS_* env var,
+# whether AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL is empty or set.
+for m2m_token_url in "" "https://idp.example/realms/a/protocol/openid-connect/token"; do
+  if [[ -z "${m2m_token_url}" ]]; then
+    m2m_token_label="AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL empty"
   else
-    got_m2m="$(jq -c '
-      .spec.template.spec as $pod
-      | ([$pod.containers[] | select(.name == "authz-agent")] | first) as $c
-      | {mode: (($c.env // []) | map(select(.name == "M2M_AUTH_MODE")) | first | .value),
-         cc_env: (($c.env // []) | map(select(.name | startswith("AUTHZ_CLIENT_CREDENTIALS_")) | .name)),
-         volumes: (($pod.volumes // []) | map(select(.name == "client-credentials" or .name == "projected-tokens"))),
-         mounts: (($c.volumeMounts // []) | map(select(.name == "client-credentials" or .name == "projected-tokens")))}
-    ' <<<"${m2m_doc}")"
-    fail "M2M_AUTH_MODE=${non_legacy_mode} with AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL rendered ${got_m2m}, expected mode ${non_legacy_mode}, no client-credentials env/volume/mount, and projected-tokens (1200s) mounted read-only at /var/run/secrets/tokens"
+    m2m_token_label="AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL set"
   fi
+  for non_legacy_mode in k8s hybrid; do
+    if ! m2m_doc="$(decoded_deployment "${CHART_DIR}" \
+      --set "M2M_AUTH_MODE=${non_legacy_mode}" \
+      --set "AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL=${m2m_token_url}" 2>&1)"; then
+      fail "M2M_AUTH_MODE=${non_legacy_mode} (${m2m_token_label}) failed render: $(head -3 <<<"${m2m_doc}" | paste -sd ' ' -)"
+    elif jq -e --arg mode "${non_legacy_mode}" '
+        .spec.template.spec as $pod
+        | ([$pod.containers[] | select(.name == "authz-agent")] | first) as $c
+        | (($c.env // []) | map({key: .name, value: .value}) | from_entries) as $env
+        | ($env.M2M_AUTH_MODE == $mode)
+        and (($env | keys | map(select(startswith("AUTHZ_CLIENT_CREDENTIALS_"))) | length) == 0)
+        and ((($pod.volumes // []) | map(select(.name == "client-credentials")) | length) == 0)
+        and ((($c.volumeMounts // []) | map(select(.name == "client-credentials")) | length) == 0)
+        and ((($pod.volumes // []) | map(select(.name == "projected-tokens") | .projected.sources[]?.serviceAccountToken | select(.path == "netcracker/token" and .audience == "netcracker" and .expirationSeconds == 1200)) | length) == 1)
+        and ((($c.volumeMounts // []) | map(select(.name == "projected-tokens" and .mountPath == "/var/run/secrets/tokens" and .readOnly == true)) | length) == 1)
+      ' >/dev/null <<<"${m2m_doc}"; then
+      pass "M2M_AUTH_MODE=${non_legacy_mode} (${m2m_token_label}) mounts projected-tokens (1200s) and omits client-credentials volume and env"
+    else
+      got_m2m="$(jq -c '
+        .spec.template.spec as $pod
+        | ([$pod.containers[] | select(.name == "authz-agent")] | first) as $c
+        | {mode: (($c.env // []) | map(select(.name == "M2M_AUTH_MODE")) | first | .value),
+           cc_env: (($c.env // []) | map(select(.name | startswith("AUTHZ_CLIENT_CREDENTIALS_")) | .name)),
+           volumes: (($pod.volumes // []) | map(select(.name == "client-credentials" or .name == "projected-tokens"))),
+           mounts: (($c.volumeMounts // []) | map(select(.name == "client-credentials" or .name == "projected-tokens")))}
+      ' <<<"${m2m_doc}")"
+      fail "M2M_AUTH_MODE=${non_legacy_mode} (${m2m_token_label}) rendered ${got_m2m}, expected mode ${non_legacy_mode}, no client-credentials env/volume/mount, and projected-tokens (1200s) mounted read-only at /var/run/secrets/tokens"
+    fi
+  done
 done
 
 # legacy builds AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL from IDENTITY_PROVIDER_URL
