@@ -361,7 +361,7 @@ type domainFile struct {
 // from the name. Files whose recovered domain is not a legal domain are ignored
 // and logged: they cannot have been written by this stub.
 func globDomainFiles(dir, prefix string) []domainFile {
-	matches, err := filepath.Glob(filepath.Join(dir, prefix+"*.json"))
+	matches, err := filepath.Glob(filepath.Join(dir, prefix+"*.json")) //nolint:forbidigo // the store's own data directory, not a configuration directory
 	if err != nil {
 		return nil
 	}
@@ -431,7 +431,7 @@ func probeWritable(dir string) error {
 }
 
 func sweepTempFiles(dir string) {
-	matches, err := filepath.Glob(filepath.Join(dir, tempFilePattern))
+	matches, err := filepath.Glob(filepath.Join(dir, tempFilePattern)) //nolint:forbidigo // the store's own data directory, not a configuration directory
 	if err != nil {
 		return
 	}
