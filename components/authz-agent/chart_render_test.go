@@ -32,7 +32,7 @@ import (
 	"strings"
 	"testing"
 
-	"go.yaml.in/yaml/v3"
+	"go.yaml.in/yaml/v4"
 )
 
 // oneProvider is an explicit list of trusted providers. With it the chart
