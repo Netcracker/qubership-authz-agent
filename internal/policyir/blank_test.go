@@ -63,8 +63,8 @@ func jsonObject(t *testing.T, text string) map[string]any {
 // Every text field of a set, a policy, or a rule that is empty or holds only
 // characters up to U+0020 isolates the node it stands in: the set, or the
 // policy for a field of the policy or of a rule, which the reason names. The
-// node with the field left out, and with the field valid, loads with nothing
-// dropped. The fields are the ones the node types tag text, so a field added
+// node with the field left out or null, and with the field valid, loads with
+// nothing dropped. The fields are the ones the node types tag text, so a field added
 // to them is covered here too.
 func TestFromRegularIsolatesANodeForEachBlankTextField(t *testing.T) {
 	t.Parallel()
@@ -154,14 +154,21 @@ func TestFromRegularIsolatesANodeForEachBlankTextField(t *testing.T) {
 					}
 				})
 			}
-			t.Run(k.name+" "+key+" absent", func(t *testing.T) {
+			t.Run(k.name+" "+key+" left out or null", func(t *testing.T) {
 				t.Parallel()
 				set, node := k.doc()
 				delete(node, key)
-				e := load(t, set)
-				tree(t, e, "t")
-				if got := droppedOf(e, "t"); len(got) != 0 {
-					t.Errorf("Dropped[t] = %q, want none", got)
+				leftOut := load(t, set)
+				node[key] = nil
+				null := load(t, set)
+				if got := droppedOf(leftOut, "t"); len(got) != 0 {
+					t.Errorf("Dropped[t] without the field = %q, want none", got)
+				}
+				if got := droppedOf(null, "t"); len(got) != 0 {
+					t.Errorf("Dropped[t] with the field null = %q, want none", got)
+				}
+				if got, want := tree(t, null, "t").Dump(), tree(t, leftOut, "t").Dump(); got != want {
+					t.Errorf("the tree with the field null:\n%s\nwant the one without the field:\n%s", got, want)
 				}
 			})
 		}
