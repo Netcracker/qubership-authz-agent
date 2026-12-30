@@ -75,9 +75,6 @@ func TestReadBodyRefusesABodyThatIsNotAnObject(t *testing.T) {
 	}
 }
 
-// A resource that is null differs from a body without the member resource
-// for the whole resource, which is then VALUE null, and for a path that ends
-// in a dot, which is then ERROR.
 func TestResolveReadsTheResourceOperandsOfTheBody(t *testing.T) {
 	m, err := Generate(tenantWithSet(t, "DENY_UNLESS_PERMIT", "ALLOW",
 		"resource == 'x' OR resource.a == 'x' OR resource.a.b == 'x' OR resource.a. == 'x' OR null == 'x' "+
@@ -93,7 +90,7 @@ func TestResolveReadsTheResourceOperandsOfTheBody(t *testing.T) {
 	}{
 		{"no resource", `{}`, a, spectables.StateAbsent, ""},
 		{"no resource, the whole resource", `{}`, whole, spectables.StateAbsent, ""},
-		{"a null resource, the whole resource", `{"resource": null}`, whole, spectables.StateValue, "null"},
+		{"a null resource, the whole resource", `{"resource": null}`, whole, spectables.StateAbsent, ""},
 		{"a null resource", `{"resource": null}`, a, spectables.StateAbsent, ""},
 		{"a list resource", `{"resource": [1, 2]}`, a, spectables.StateAbsent, ""},
 		{"no member", `{"resource": {"b": "x"}}`, a, spectables.StateAbsent, ""},
@@ -107,7 +104,7 @@ func TestResolveReadsTheResourceOperandsOfTheBody(t *testing.T) {
 		{"a string parent", `{"resource": {"a": "s"}}`, ab, spectables.StateAbsent, ""},
 		{"a dot at the end", `{"resource": {"a": "x"}}`, dot, spectables.StateError, ""},
 		{"a dot at the end, no resource", `{}`, dot, spectables.StateAbsent, ""},
-		{"a dot at the end, a null resource", `{"resource": null}`, dot, spectables.StateError, ""},
+		{"a dot at the end, a null resource", `{"resource": null}`, dot, spectables.StateAbsent, ""},
 		{"null, a member null", `{"resource": {"null": "x"}}`, null, spectables.StateValue, `"x"`},
 		{"null, a null member null", `{"resource": {"null": null}}`, null, spectables.StateNull, ""},
 		{"null, no member null", `{"resource": {"a": "x"}}`, null, spectables.StateAbsent, ""},

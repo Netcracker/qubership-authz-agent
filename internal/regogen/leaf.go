@@ -1326,10 +1326,10 @@ var rightListOp = map[spectables.Operator]bool{spectables.OpContains: true, spec
 // rowSide builds the side of a resource operand of check/filter, named name
 // among the sides of its comparison: the points the path can be at on a row,
 // over a reference the request does not carry. Every row is a resource, so the
-// whole resource is never ABSENT, and a path that ends in a dot is on every
-// row in the state the knob trailing_dot_path gives it. A path the package
-// stops as too large is left out: that ERROR is a failure of the row, not of
-// the comparison.
+// whole resource is never ABSENT or null, and a path that ends in a dot is on
+// every row in the state the knob trailing_dot_path gives it. A path the
+// package stops as too large is left out: that ERROR is a failure of the row,
+// not of the comparison.
 func (g *gen) rowSide(o policyir.Resource, name string) (*side, error) {
 	var dotState spectables.State
 	if o.TrailingDot {
@@ -1358,6 +1358,7 @@ func (g *gen) rowSide(o policyir.Resource, name string) (*side, error) {
 	}
 	if kind == spectables.KindResource {
 		dom.States = without(dom.States, spectables.StateAbsent)
+		dom.Classes = without(dom.Classes, spectables.ClassNull)
 	}
 	return rowOver(kind, name, dom), nil
 }
@@ -1370,9 +1371,9 @@ func rowOver(kind spectables.Kind, name string, dom spectables.Domain) *side {
 	return &side{kind: kind, row: true, ref: &Ref{ID: "\x00" + name, Var: "row_" + name, Kind: kind, domain: dom}}
 }
 
-// without is a copy of states without st.
-func without(states []spectables.State, st spectables.State) []spectables.State {
-	return slices.DeleteFunc(slices.Clone(states), func(s spectables.State) bool { return s == st })
+// without is a copy of points without p.
+func without[T comparable](points []T, p T) []T {
+	return slices.DeleteFunc(slices.Clone(points), func(q T) bool { return q == p })
 }
 
 // readsResource reports whether operand o reads the resource of the request.

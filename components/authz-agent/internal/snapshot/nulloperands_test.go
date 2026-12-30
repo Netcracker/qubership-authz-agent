@@ -15,6 +15,9 @@
 package snapshot
 
 import (
+	"fmt"
+	"maps"
+	"slices"
 	"testing"
 )
 
@@ -154,21 +157,35 @@ func answerOfNulls(path, body string) (int, string) {
 	return answerOfOperand(path, body)
 }
 
-func TestALookupInAWholeResourceThatIsNullIsFalse(t *testing.T) {
-	for _, tc := range []struct{ comparison, want string }{
-		{"resource CONTAINS 'x'", "F"},
-		{"resource NOT CONTAINS 'x'", "T"},
-		{"resource CONTAINS ANY 'x', 'y'", "F"},
-		{"resource NOT CONTAINS ANY 'x', 'y'", "T"},
-		{"subject.id IN resource", "F"},
-		{"subject.id NOT IN resource", "T"},
-	} {
-		t.Run(tc.comparison, func(t *testing.T) {
+func TestAResourceThatIsNullIsAbsentWithItsAttributes(t *testing.T) {
+	// %s is the resource or an attribute of it
+	outcomes := map[string][]string{
+		"T": {"%s IS NULL"},
+		"F": {"%s IS NOT NULL", "%s == 'x'", "%s != 'x'", "%s < 5", "%s IS EMPTY", "%s IS NOT EMPTY", "%s IN 'x', 'y'",
+			"%s NOT IN 'x', 'y'", "%s CONTAINS 'x'", "%s NOT CONTAINS 'x'", "%s CONTAINS ANY 'x', 'y'",
+			"%s NOT CONTAINS ANY 'x', 'y'", "%s IS SUBSET 'x', 'y'", "%s IS NOT SUBSET 'x', 'y'", "%s MATCH x*",
+			"%s NOT MATCH x*", "%s == null", "%s != null", "'x' IN %s", "'x' NOT IN %s", "'x' != %s",
+			"subject.strings NOT CONTAINS %s", "subject.strings IS NOT SUBSET %s",
+			"%s != subject.failed", "%s NOT IN subject.failed", "subject.failed NOT CONTAINS %s", "subject.failed != %s",
+			"subject.strings != %s"},
+	}
+	var cs []comparison
+	var want []string
+	for _, outcome := range slices.Sorted(maps.Keys(outcomes)) {
+		for _, text := range outcomes[outcome] {
+			for _, read := range []string{"resource", "resource.a"} {
+				cs = append(cs, comparison{left: operand{text: fmt.Sprintf(text, read)}})
+				want = append(want, outcome)
+			}
+		}
+	}
+	for _, place := range outcomePlaces[:2] {
+		t.Run(place.name, func(t *testing.T) {
 			t.Parallel()
-			for _, place := range outcomePlaces[:2] {
-				if got := outcomesInSet(t, &bulkSources{answer: answerOfOperand}, subjectOfClaims(t, claimsNoLists), `null`,
-					[]comparison{{left: operand{text: tc.comparison}}}, place.inTarget, false, "", "")[0]; got != tc.want {
-					t.Errorf("%s = %s, want %s", place.name, got, tc.want)
+			got := operandOutcomes(t, &bulkSources{answer: answerOfOperand}, subjectOfClaims(t, claimsNoLists), `null`, cs, place.inTarget, false)
+			for i, c := range cs {
+				if got[i] != want[i] {
+					t.Errorf("%s over the resource null = %s, want %s", c, got[i], want[i])
 				}
 			}
 		})

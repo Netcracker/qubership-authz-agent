@@ -700,8 +700,12 @@ resource.owners` fails, also for `tags: []`.
 A subject is without roles where its token has no `realm_access.roles` claim or `null` in it. A claim of `[]` is an
 empty list of roles instead, and `CONTAINS ANY` with it on the right is false. A subject is without scopes where the
 `scope` claim of its token is absent, `null`, or empty: `subject.scopes IS EMPTY` and `subject.scopes IS NOT EMPTY` then
-fail, as they do over the roles of a subject without roles. A lookup in a `resource` that is `null` as a whole, such as
-`resource CONTAINS 'v'`, is false.
+fail, as they do over the roles of a subject without roles.
+
+Where the `resource` of a request is `null` as a whole, the resource itself and every attribute of it are absent, as an
+attribute that a resource does not have is. A comparison over them is false under every operator other than `IS NULL`,
+the negated ones included: `resource CONTAINS 'v'`, `resource NOT CONTAINS 'v'`, and `resource IS NOT NULL` are all
+false, also beside a source that failed.
 
 The word `null` in a comparison reads the attribute of the resource named `null`. Where the resource has no such
 attribute, or it is `null` or `[]`, `resource.x == null` and `resource.x != null` are both false. To test for a missing

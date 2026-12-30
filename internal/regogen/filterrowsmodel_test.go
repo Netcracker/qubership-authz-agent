@@ -480,15 +480,19 @@ func (m *rowModel) conditionOn(text string, value func(atom string) valueSet) va
 
 // witnessRows are rows whose attributes hold the values that a comparison of
 // the trees tells apart, beside those of [diffRows]: every class of a value and
-// the states without one, in the attributes and as the resource itself.
+// the states without one, in the attributes and, but for null, as the resource
+// itself.
 var witnessRows = func() []diffRow {
 	out := []diffRow{{name: "no attribute", resource: `{}`}}
 	for _, v := range []string{`null`, `""`, `"a"`, `"x"`, `"y"`, `"q"`, `"zz"`, `"3"`, `2`, `3`, `4`, `true`, `[]`, `"[]"`, `"[y, z]"`,
 		`"[null, y]"`, `{}`, `[null]`, `["y"]`,
 		`["y","z"]`, `["w"]`, `[3]`, `[true]`, `["y",null]`} {
 		out = append(out, diffRow{name: "every attribute " + v,
-			resource: fmt.Sprintf(`{"a": %[1]s, "b": %[1]s, "c": %[1]s, "d": %[1]s}`, v)},
-			diffRow{name: "the resource " + v, resource: v})
+			resource: fmt.Sprintf(`{"a": %[1]s, "b": %[1]s, "c": %[1]s, "d": %[1]s}`, v)})
+		if v != "null" {
+			// a row is a resource, and a null one is no resource
+			out = append(out, diffRow{name: "the resource " + v, resource: v})
+		}
 	}
 	return out
 }()
