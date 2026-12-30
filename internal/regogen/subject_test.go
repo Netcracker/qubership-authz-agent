@@ -87,8 +87,8 @@ func valueText(r Resolved) string {
 	return jsonvalue.Encode(r.Value)
 }
 
-// The type, the id, and isM2M of the subject are those the legacy service
-// reads from the same token (TokenSubjectExtractor).
+// The type, the id, and isM2M of the subject depend on the kind of the token
+// (ADR-0092 R10, ADR-0098 R30).
 func TestSubjectOfReadsTheTypeAndTheIDByTheKindOfTheToken(t *testing.T) {
 	const ids = `"sub": "s1", "client_id": "c1"`
 	for _, tc := range []struct {
