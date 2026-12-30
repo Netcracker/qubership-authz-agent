@@ -464,6 +464,7 @@ func TestFetchToken_RefusesRedirects(t *testing.T) {
 		http.StatusSeeOther,
 		http.StatusTemporaryRedirect,
 		http.StatusPermanentRedirect,
+		399,
 	}
 	for _, code := range codes {
 		t.Run(fmt.Sprintf("cross-host HTTP %d", code), func(t *testing.T) {
@@ -479,7 +480,7 @@ func TestFetchToken_RefusesRedirects(t *testing.T) {
 			wantErr := fmt.Sprintf("POST %s: HTTP %d to %q: redirects are not followed, so set AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL to the address that answers", idp.URL, code, other.URL)
 			callerClient := &http.Client{}
 			if _, _, err := fetchToken(context.Background(), callerClient, idp.URL, "id", "example-secret"); err == nil || err.Error() != wantErr {
-				t.Errorf("fetchToken() error = %q, want %q", err, wantErr)
+				t.Errorf("fetchToken() error = %v, want %q", err, wantErr)
 			}
 			if callerClient.CheckRedirect != nil {
 				t.Errorf("fetchToken() mutated caller's http.Client.CheckRedirect, want nil")
@@ -491,7 +492,7 @@ func TestFetchToken_RefusesRedirects(t *testing.T) {
 				ClientSecretFile: writeFile(t, "secret", "example-secret"),
 			}, st, quiet{})
 			if _, err := src.fetchAndPublish(context.Background()); err == nil || err.Error() != wantErr {
-				t.Errorf("Source.fetchAndPublish() error = %q, want %q", err, wantErr)
+				t.Errorf("Source.fetchAndPublish() error = %v, want %q", err, wantErr)
 			}
 			if got := src.Token(); got != "" {
 				t.Errorf("Source.Token() = %q, want empty", got)
@@ -524,7 +525,7 @@ func TestFetchToken_RefusesRedirects(t *testing.T) {
 		wantErr := fmt.Sprintf("POST %s: HTTP 302 to %q: redirects are not followed, so set AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL to the address that answers", tokenURL, idp.URL+"/next")
 		callerClient := &http.Client{}
 		if _, _, err := fetchToken(context.Background(), callerClient, tokenURL, "id", "example-secret"); err == nil || err.Error() != wantErr {
-			t.Errorf("fetchToken() error = %q, want %q", err, wantErr)
+			t.Errorf("fetchToken() error = %v, want %q", err, wantErr)
 		}
 		if callerClient.CheckRedirect != nil {
 			t.Errorf("fetchToken() mutated caller's http.Client.CheckRedirect, want nil")
@@ -536,7 +537,7 @@ func TestFetchToken_RefusesRedirects(t *testing.T) {
 			ClientSecretFile: writeFile(t, "secret", "example-secret"),
 		}, st, quiet{})
 		if _, err := src.fetchAndPublish(context.Background()); err == nil || err.Error() != wantErr {
-			t.Errorf("Source.fetchAndPublish() error = %q, want %q", err, wantErr)
+			t.Errorf("Source.fetchAndPublish() error = %v, want %q", err, wantErr)
 		}
 		if got := src.Token(); got != "" {
 			t.Errorf("Source.Token() = %q, want empty", got)
@@ -558,22 +559,40 @@ func TestFetchToken_RefusesRedirects(t *testing.T) {
 
 		wantErr := fmt.Sprintf("POST %s: HTTP 308 without a Location: redirects are not followed, so set AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL to the address that answers", idp.URL)
 		if _, _, err := fetchToken(context.Background(), &http.Client{}, idp.URL, "id", "example-secret"); err == nil || err.Error() != wantErr {
-			t.Errorf("fetchToken() error = %q, want %q", err, wantErr)
+			t.Errorf("fetchToken() error = %v, want %q", err, wantErr)
 		}
 	})
 
-	t.Run("long Location is cut to 200 runes", func(t *testing.T) {
-		longLoc := "https://idp.example/" + strings.Repeat("a", 250)
+	t.Run("Location at exact 200-rune limit is kept whole", func(t *testing.T) {
+		prefix := "https://idp.example/"
+		exactLoc := prefix + strings.Repeat("a", 200-len(prefix))
+		idp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Location", exactLoc)
+			w.WriteHeader(http.StatusTemporaryRedirect)
+		}))
+		defer idp.Close()
+
+		wantErr := fmt.Sprintf("POST %s: HTTP 307 to %q: redirects are not followed, so set AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL to the address that answers", idp.URL, exactLoc)
+		if _, _, err := fetchToken(context.Background(), &http.Client{}, idp.URL, "id", "example-secret"); err == nil || err.Error() != wantErr {
+			t.Errorf("fetchToken() error = %v, want %q", err, wantErr)
+		}
+	})
+
+	t.Run("Location of 201 runes with multi-byte rune is cut to 200 runes", func(t *testing.T) {
+		prefix := "https://idp.example/\u00e9"
+		prefixRunes := len([]rune(prefix))
+		kept := prefix + strings.Repeat("a", 200-prefixRunes)
+		longLoc := kept + "z"
 		idp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Location", longLoc)
 			w.WriteHeader(http.StatusTemporaryRedirect)
 		}))
 		defer idp.Close()
 
-		wantLoc := fmt.Sprintf("%q...", longLoc[:maxLocationRunes])
+		wantLoc := fmt.Sprintf("%q...", kept)
 		wantErr := fmt.Sprintf("POST %s: HTTP 307 to %s: redirects are not followed, so set AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL to the address that answers", idp.URL, wantLoc)
 		if _, _, err := fetchToken(context.Background(), &http.Client{}, idp.URL, "id", "example-secret"); err == nil || err.Error() != wantErr {
-			t.Errorf("fetchToken() error = %q, want %q", err, wantErr)
+			t.Errorf("fetchToken() error = %v, want %q", err, wantErr)
 		}
 	})
 
@@ -582,7 +601,7 @@ func TestFetchToken_RefusesRedirects(t *testing.T) {
 			idp := tokenEndpoint(t, status, `{"error":"invalid_client"}`)
 			wantErr := fmt.Sprintf(`HTTP %d: {"error":"invalid_client"}`, status)
 			if _, _, err := fetchToken(context.Background(), idp.Client(), idp.URL, "id", "example-secret"); err == nil || err.Error() != wantErr {
-				t.Errorf("fetchToken() error = %q, want %q", err, wantErr)
+				t.Errorf("fetchToken() error = %v, want %q", err, wantErr)
 			}
 		})
 	}

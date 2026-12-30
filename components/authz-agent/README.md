@@ -159,6 +159,12 @@ requests in flight. Where nothing has to stop routing requests to the agent firs
 `SIGTERM_EXIT_DELAY` to `0` in the container's environment. The chart does not set `SIGTERM_EXIT_DELAY`, so a Pod waits
 the default 10 seconds.
 
+## Limits
+
+| Limit | Value | What |
+| --- | --- | --- |
+| Refused redirect `Location` in M2M token warnings | 200 runes | Truncated with `"..."` when the token endpoint returns a 3xx response with a longer `Location` header |
+
 ## Running it
 
 Without Kubernetes, the agent runs under Docker: [`deploy/docker`](../../deploy/docker/README.md) holds a Compose
