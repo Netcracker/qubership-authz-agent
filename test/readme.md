@@ -218,9 +218,11 @@ The minimum CI gate for compatibility-sensitive changes should run:
 2. `test/scripts/test-chart-render.sh` and `go test -count=1 -tags charttest -run TestChart ./components/authz-agent/`
 3. `test/scripts/test-image-ca.sh` (the agent image trusts a CA under `/tmp/cert`; needs the image `make e2e-images`
    builds)
-4. `make e2e` (the Testify suite on kind)
-5. `make parity` (the parity replay on kind)
-6. `make docker-e2e` (the Testify suite under Docker)
+4. `test/scripts/test-image-m2m-token.sh` (`M2M_AUTH_MODE=k8s` and `hybrid` send the mounted token file on the first
+   policy pull; needs the image `make e2e-images` builds)
+5. `make e2e` (the Testify suite on kind)
+6. `make parity` (the parity replay on kind)
+7. `make docker-e2e` (the Testify suite under Docker)
 
 For running the runtime suite locally on a clean machine — prerequisites, the
 images the stack needs, ports, target platform, and troubleshooting — see

@@ -233,6 +233,16 @@ image's public roots. Needs Docker, `openssl`, `python3`, and the image `make e2
 bash test/scripts/test-image-ca.sh local/authz-agent:ci
 ```
 
+### M2M token file in the agent image
+
+Runs the agent image with a projected token file mounted at `/var/run/secrets/tokens/netcracker/token` and checks that
+`M2M_AUTH_MODE=k8s` and `M2M_AUTH_MODE=hybrid` send that token on the first policy pull. Needs Docker and the image
+`make e2e-images` builds.
+
+```sh
+bash test/scripts/test-image-m2m-token.sh local/authz-agent:ci
+```
+
 ### Integration test suite
 
 Runs the Testify suite as a Job inside a kind cluster, against the Helm chart.

@@ -244,11 +244,11 @@ func TestStart_StopsAndNamesTheVariable(t *testing.T) {
 
 // The agent runs as a child process, as in TestStart_StopsAndNamesTheVariable,
 // with a token endpoint that issues the token client-credentials-token. A test
-// on the host cannot write the agent's token file without root, so the modes
-// that send its content run end to end elsewhere or nowhere: k8s only in the
-// SVT stand, whose workflow runs when someone starts it by hand, and hybrid
-// with the file present nowhere. The tests of loadConfig cover the choice of
-// the file, and those of package m2m its reads.
+// on the host cannot write the agent's token file without root, so
+// M2M_AUTH_MODE=k8s and M2M_AUTH_MODE=hybrid with the token file mounted run
+// end to end in test/scripts/test-image-m2m-token.sh (executed in CI by the
+// kind-e2e job). The tests of loadConfig cover the choice of the file, and
+// those of package m2m its reads.
 func TestStart_SendsTheClientCredentialsTokenOnThePolicyPull(t *testing.T) {
 	if os.Getenv("TEST_RUN_AGENT_MAIN") == "1" {
 		main()

@@ -13,10 +13,12 @@
 #                        queries, and the calls Jayway's own tests make
 #                        (Makefile jayway-suite-calls, test-jayway)
 #   kind-e2e             the agent image run with a CA under /tmp/cert
-#                        (test/scripts/test-image-ca.sh), then the test stand
-#                        and the two charts installed on a kind cluster with
-#                        Helm 4, and the runtime suite run against them
-#                        (Makefile e2e-* targets, see test/k8s/README.md)
+#                        (test/scripts/test-image-ca.sh) and with mounted M2M
+#                        token files (test/scripts/test-image-m2m-token.sh),
+#                        then the test stand and the two charts installed on a
+#                        kind cluster with Helm 4, and the runtime suite run
+#                        against them (Makefile e2e-* targets, see
+#                        test/k8s/README.md)
 #   kind-parity          the test stand and the two charts on kind with Helm 3,
 #                        in its own namespace, with the parity replay suite
 #                        (Makefile parity-* targets); not part of ci-gate
@@ -301,6 +303,9 @@ jobs:
 
       - name: Check that the agent image trusts a CA under /tmp/cert
         run: bash test/scripts/test-image-ca.sh local/authz-agent:ci
+
+      - name: Check that M2M_AUTH_MODE=k8s and hybrid send the mounted token file
+        run: bash test/scripts/test-image-m2m-token.sh local/authz-agent:ci
 
       - name: Deploy the harness
         run: make e2e-harness
