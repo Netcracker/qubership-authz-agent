@@ -518,7 +518,7 @@ claim, are answered 503, as described under `/ready` above.
 A subject token whose `realm_access.roles` claim is a string, a number, a boolean, an object, or a list with a `null`, a
 list, or an object among its elements denies every item, whatever the policies of the tenant allow, and the agent calls
 no PIP for it (R18 and R19 of
-[ADR-0095](../../docs/decisions/20261029-authz-agent-adr-0095-refuse-before-policy-evaluation.md), as #226 amends it):
+[ADR-0095](../../docs/decisions/20261029-authz-agent-adr-0095-refuse-before-policy-evaluation.md)):
 `check/resource` answers `false`, a bulk route allows no id, and `check/filter` answers `DENY`.
 Each item, and the filter, gets the reason `realm_access.roles of the subject token is a string, a number, a boolean, an object, or a
 list with a null, a list, or an object element`, also in a tenant without published policies. A missing claim, or one
@@ -848,7 +848,7 @@ body of a response bounds one answer, and the memory of one request bounds how m
 | --- | --- | --- | --- |
 | Levels of nested lists and objects in a JSON value: the entire body of a check request, the answer of a source, or the groups of the `rsqlPredicate` or `mongodbPredicate` of a rule | 10000 | 400 with the message that lists the rules of a readable body, for a request; the source fails, with the outcome `body`, for an answer; a predicate is refused as one that does not parse | `internal/jsonvalue.MaxDepth` |
 | Levels of the decisions that `subject allowed` and `subject denied` ask for, the decision a request asks for being at level 0 and a decision that such a condition asks for being one level deeper than the decision that reads it <!-- ADR-0098 R32 --> | 5 | The operator gives an unknown value, so a resource whose answer depends on it is denied: [Parts the agent cannot evaluate](#parts-the-agent-cannot-evaluate) | `internal/regogen.maxAccessLevel` |
-| Levels of nested policy sets, a top-level set being at level 1 | 8 | The tenant is rejected whole: [The depth of policy sets](#the-depth-of-policy-sets) | `internal/policyir.MaxSetDepth` |
+| Levels of nested policy sets, a top-level set being at level 1 <!-- ADR-0100 R14 --> | 8 | The tenant is rejected whole: [The depth of policy sets](#the-depth-of-policy-sets) | `internal/policyir.MaxSetDepth` |
 
 **The pull, the default tenant, and the stop.** These limits bound the work outside a decision request.
 
