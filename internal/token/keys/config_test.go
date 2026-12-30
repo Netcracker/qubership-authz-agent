@@ -181,6 +181,18 @@ func TestReadDir_ReadsTheProvidersOfOneFileInTheOrderOfTheirKeys(t *testing.T) {
 	}
 }
 
+func TestReadDir_AcceptsTheProviderFilesOfTheComposeExample(t *testing.T) {
+	const dir = "../../../deploy/docker/authz/providers"
+
+	cfg, err := ReadDir(dir)
+	if err != nil {
+		t.Fatalf("ReadDir(%q) error = %v", dir, err)
+	}
+	if len(cfg.Providers) == 0 {
+		t.Errorf("ReadDir(%q) = no providers, want those of the example", dir)
+	}
+}
+
 // Each skipped entry holds text that is not a provider file, so reading it
 // would fail the call.
 func TestReadDir_SkipsEveryEntryWhoseNameStartsWithADot(t *testing.T) {
