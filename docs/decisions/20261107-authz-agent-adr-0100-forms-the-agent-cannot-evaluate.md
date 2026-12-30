@@ -146,12 +146,14 @@ the one node that holds a blank field, a `MATCH` pattern that does not compile i
 - **R14** (`translate`, `snapshot`). A candidate snapshot whose policy data holds a policy set nested deeper than level
   8, where a top-level set is at level 1, is rejected whole, as R1 rejects one, and is reported under R2, naming the
   first such set, with the reason `nested-sets` and the text `a set at depth 9, deeper than 8`. A top-level set whose
-  `status` is present and is neither ACTIVE nor blank is dropped before any check. Where that `status` is not INACTIVE,
-  DRAFT, or ARCHIVED either, legacy probably leaves the set out too, and the log of the agent names the set and the
-  `status`. A set without a `status` is not dropped (`r29structure-status-absent-top-deny-unless-permit`). Every set
-  that is not dropped counts, whatever its target, its `status`, or its `iterate`, except a set inside a top-level set
-  that ADR-0090 R2 isolates. Legacy probably evaluates a set at any depth. The list of R5 names this bound with the
-  forms the agent cannot evaluate.
+  `status` is a string that is neither ACTIVE nor blank is dropped before any check. Where that `status` is not
+  INACTIVE, DRAFT, or ARCHIVED either, legacy probably leaves the set out too, and the log of the agent names the set
+  and the `status`. A set without a `status`, or with the `status` `null`, is not dropped
+  (`r29structure-status-absent-top-deny-unless-permit`). A `status` of another JSON type, such as `5`, drops nothing: it
+  rejects the candidate snapshot as a value of another JSON type than its field has (R15). Every set that is not dropped
+  counts, whatever its target, its `status`, or its `iterate`, except a set inside a top-level set that ADR-0090 R2
+  isolates. Legacy probably evaluates a set at any depth. The list of R5 names this bound with the forms the agent
+  cannot evaluate.
 - **R15** (`translate`, `snapshot`). These nodes keep nothing but their target: a policy set that legacy never
   evaluates, and a node isolated under ADR-0100 R10, ADR-0100 R13, ADR-0100 R16, or ADR-0090 R2. The decision of such a
   node is an unknown value of ADR-0098, item 5 or 7, in `check/resource` and in `check/filter` alike, and the other

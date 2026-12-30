@@ -460,32 +460,35 @@ it, answer 200, and read each value from its source at most once per request and
   (`r36gaps-ra-descendant-claim-selects-nothing`), and probably for a claim that is `[]`. Where the PIP declares a
   `defaultValue`, the `defaultValue` goes in for the claim `[]` and for such a path. For the path, that is the value
   that a condition over the same TOKEN PIP reads. Legacy probably sends `[]` in both cases, so the called PIP can answer
-  otherwise. R12 item 12 names the departure. An object that a placeholder of the resource reads as the whole value goes
-  in as `null` too, such as `${resource.obj}`, as in legacy (`ra-resource-object`), or `${resource}`, where legacy
-  probably does the same. The exception is a placeholder of the resource during `check/filter`, which R31 decides. A PIP
-  also has a source failure, without a call, where the whole value of one of its `requestAttributes` is a placeholder
-  that starts with `${subject.` and names neither one of the attributes `subject.id`, `subject.name`, `subject.type`,
-  `subject.roles`, `subject.scopes`, `subject.serviceAccount`, and `subject.isM2M` nor a HEADER or TOKEN PIP that the
-  tenant declares, such as `{"a": "${subject.inner}"}` over a GENERAL PIP `subject.inner`. It does not matter whether
-  the agent could read the value. A placeholder with the name of one of these attributes means the attribute also where
-  the tenant declares a PIP of that name, so such a PIP does not prevent the call. The tenant still loads, and the
-  internal `/health` names the PIP and the reason among the failures of the load. The PAP of legacy refuses
-  the upload of such a PIP with 400, whether the placeholder names a remote PIP (`r29pipfield-ra-general`,
-  `r30open-ra-filtered`), a MAPPING PIP (`r29pipfield-ra-mapping`), the permissions (`r36gaps-ra-empty-permissions`),
-  the entitlements (`r37open-ra-entitled-resources`), the permission scope (`r37open-ra-permission-scope`), or a PIP
-  that the tenant does not declare (`r35gaps-request-attribute-undeclared`). Legacy does not substitute
-  `${subject.isM2M}`, and it accepts the upload of a PIP whose attribute has that whole value. Where a condition in a
-  top-level set of the status ACTIVE reads the PIP, legacy answers 400 to every check of the tenant
-  (`r37open-ra-is-m2m`, `r39open-m2m-simplified-other-operation`, `r40open-m2m-held-simplified-frontend`). A set of the
-  status INACTIVE, DRAFT, or ARCHIVED does not cause the 400 (`r40open-m2m-held-inactive`, `r40open-m2m-held-draft`,
+  otherwise. R12 item 12 names the departure. A member whose whole value is `${subject.roles}` goes in as `null` where
+  the claim `realm_access.roles` is absent or `null`, as in legacy (`r36gaps-ra-no-roles`), and as `[]` where the claim
+  is `[]`. A member whose whole value is `${subject.isM2M}` goes in as the JSON boolean `true` or `false`. An object
+  that a placeholder of the resource reads as the whole value goes in as `null` too, such as `${resource.obj}`, as in
+  legacy (`ra-resource-object`), or `${resource}`, where legacy probably does the same. The exception is a placeholder
+  of the resource during `check/filter`, which R31 decides. A PIP also has a source failure, without a call, where the
+  whole value of one of its `requestAttributes` is a placeholder that starts with `${subject.` and names neither one of
+  the attributes `subject.id`, `subject.name`, `subject.type`, `subject.roles`, `subject.scopes`,
+  `subject.serviceAccount`, and `subject.isM2M` nor a HEADER or TOKEN PIP that the tenant declares, such as `{"a":
+  "${subject.inner}"}` over a GENERAL PIP `subject.inner`. It does not matter whether the agent could read the value. A
+  placeholder with the name of one of these attributes means the attribute also where the tenant declares a PIP of that
+  name, so such a PIP does not prevent the call. The tenant still loads, and the internal `/health` names the PIP and
+  the reason among the failures of the load. The PAP of legacy refuses the upload of such a PIP with 400, whether the
+  placeholder names a remote PIP (`r29pipfield-ra-general`, `r30open-ra-filtered`), a MAPPING PIP
+  (`r29pipfield-ra-mapping`), the permissions (`r36gaps-ra-empty-permissions`), the entitlements
+  (`r37open-ra-entitled-resources`), the permission scope (`r37open-ra-permission-scope`), or a PIP that the tenant does
+  not declare (`r35gaps-request-attribute-undeclared`). Legacy does not substitute `${subject.isM2M}`, and it accepts
+  the upload of a PIP whose attribute has that whole value. Where a condition in a top-level set of the status ACTIVE
+  reads the PIP, legacy answers 400 to every check of the tenant (`r37open-ra-is-m2m`,
+  `r39open-m2m-simplified-other-operation`, `r40open-m2m-held-simplified-frontend`). A set of the status INACTIVE,
+  DRAFT, or ARCHIVED does not cause the 400 (`r40open-m2m-held-inactive`, `r40open-m2m-held-draft`,
   `r40open-m2m-held-archived`). Where only a predicate reads the PIP, legacy answers `DENY` to `check/filter`
-  (`r38open-m2m-filter`). R12 item 11 names the departure. A placeholder of
-  the subject or of the resource inside a longer text, such as `id-${resource.id}`, is not such a value and reads none,
-  in `check/filter` too: the agent sends the text as written. Legacy does so for the subject (`r37open-ra-id-in-text`,
-  `r37open-ra-permissions-in-text`, `r36gaps-ra-undeclared-inside-a-text`), and for the resource it is an inference from
-  these goldens. The agent reads a string at any depth of nested objects in `requestAttributes` as it reads a string at
-  the top level, and that legacy does so is an inference. A list goes as written, with the placeholders in it
-  (`r35gaps-request-attribute-list`, `r36gaps-ra-list-resource-placeholder`).
+  (`r38open-m2m-filter`). R12 item 11 names the departure. A placeholder of the subject or of the resource inside a
+  longer text, such as `id-${resource.id}`, is not such a value and reads none, in `check/filter` too: the agent sends
+  the text as written. Legacy does so for the subject (`r37open-ra-id-in-text`, `r37open-ra-permissions-in-text`,
+  `r36gaps-ra-undeclared-inside-a-text`), and for the resource it is an inference from these goldens. The agent reads a
+  string at any depth of nested objects in `requestAttributes` as it reads a string at the top level, and that legacy
+  does so is an inference. A list goes as written, with the placeholders in it (`r35gaps-request-attribute-list`,
+  `r36gaps-ra-list-resource-placeholder`).
 
   Both causes of a source failure through `requestAttributes` cover only a call that sends them, which a call with the
   `httpMethod` `GET` does not, and not a PIP that R27 or R28 leaves uncalled for the subject.

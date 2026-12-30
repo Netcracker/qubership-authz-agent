@@ -172,7 +172,8 @@ predicate of each rule as its condition on the row, and narrow that set where a 
   the root allows no rows. If no rule that counts declares a predicate in any dialect, it names all five dialects. For
   each dialect that it names, it also names the cause. The cause is a set of rules that have no predicate in the
   dialect, none of them a DENY rule to which R3 gives all rows: if each of them declared one, the root would allow rows
-  in the dialect, and if any of them still had none, it would not. The denial reason names one ALLOW rule and one DENY
+  in the dialect, and if any of them still had none, it would not. Inside an `iterate`, a rule counts once per pass, so
+  the reason can name a rule that another pass makes unnecessary. The denial reason names one ALLOW rule and one DENY
   rule of such a set, each where the set holds one. Where no such set exists, such as where the target of a policy that
   can deny reads the resource (R9), it names the dialect alone. An answer of `ALLOW` or `DENY` holds `null` in every
   dialect.
