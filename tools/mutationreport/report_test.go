@@ -86,7 +86,7 @@ func TestRender_TheFileAddsEachMutantsDiff(t *testing.T) {
 	want := `Mutation testing of changed lines against origin/main (5de690df), packages .
   1 mutant: 0 killed, 1 survived, 0 errored
   ordered by listed mutants per file, then by line
-  mutago prints each diff from the syntax node it mutated: a diff can span more lines than the change, and its added lines can lose the file's indentation (quality-gates/mutago#354)
+  mutago prints each diff from the syntax node it mutated, so a diff can span more lines than the change
 
   a.go
     1: if err != nil {
@@ -211,42 +211,151 @@ mutago's output: out/mutago.log
 	}
 }
 
-func TestRender_ANoMutantRunWithDiffExternalSaysHowToRerun(t *testing.T) {
-	r := newResult(summary{}, "a/a.go")
-	r.diffExternal = "global\tdifft"
-	want := `Mutation testing of changed lines against origin/main (5de690df), packages ./a
-  no mutant: mutago generated none on the changed lines
-
-  These changed files got no mutant:
-    a/a.go
-
-The global git config sets diff.external to "difft", and mutago cannot read the diff an external tool prints, so it found no changed line. To mutate these lines, rerun it as GIT_CONFIG_GLOBAL=/dev/null make mutation-diff. Until then, report the run as not completed.
-
-mutago's output: out/mutago.log
-`
-	if got := r.render(consoleLimits, sources{}); got != want {
-		t.Errorf("render(consoleLimits) =\n%s\nwant\n%s", got, want)
+func TestRender_NamesChangedFilesNotReadByMutagoAndGitDiffTruncation(t *testing.T) {
+	t.Chdir(t.TempDir())
+	if err := os.Mkdir("pkg", 0o700); err != nil {
+		t.Fatal(err)
 	}
+	if err := os.Mkdir("test", 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for name, content := range map[string]string{
+		"pkg/seen.go":   "package pkg\n",
+		"pkg/missed.go": "package pkg\n",
+		"pkg/tagged.go": "//go:build paritytest\n\npackage pkg\n",
+		"test/skip.go":  "//go:build paritytest\n\npackage test\n",
+		"test/plain.go": "package test\n",
+	} {
+		if err := os.WriteFile(name, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r := newResult(summary{Total: 1, Killed: 1}, "test/skip.go", "pkg/tagged.go", "pkg/seen.go", "pkg/missed.go")
+	r.excludeDirs = []string{"test/"}
+	r.readFiles = map[string]bool{"pkg/seen.go": true}
+	r.expectedDiffFiles = 499
+	r.gitDiffFiles = 53
+	r.hasGitDiffFiles = true
+
+	t.Run("unread built file and truncated diff", func(t *testing.T) {
+		got := r.render(consoleLimits, sources{})
+		for _, want := range []string{
+			"Not mutated: the default build leaves out these changed files, so mutago never saw their lines:\n  pkg/tagged.go (//go:build paritytest)\n",
+			"Not mutated: mutago did not read these changed files:\n  pkg/missed.go\n",
+			"Not mutated: mutago's git diff filter saw 53 of 499 changed files in the diff; changed files past the cutoff may have been skipped.\n",
+			"Report the run as not completed, not as one without survivors.",
+		} {
+			if !strings.Contains(got, want) {
+				t.Errorf("render() =\n%s\nwant it to contain:\n%s", got, want)
+			}
+		}
+		if strings.Contains(got, "test/skip.go") {
+			t.Errorf("render() =\n%s\nwant excluded test/skip.go omitted", got)
+		}
+		if r.exitStatus() != 3 {
+			t.Errorf("exitStatus() = %d, want 3 when a file was unread or diff truncated", r.exitStatus())
+		}
+	})
+
+	t.Run("missing git-diff filter line alone exits 3", func(t *testing.T) {
+		rMissingLine := newResult(summary{Total: 1, Killed: 1}, "pkg/seen.go")
+		rMissingLine.readFiles = map[string]bool{"pkg/seen.go": true}
+		rMissingLine.expectedDiffFiles = 5
+		outMissing := rMissingLine.render(consoleLimits, sources{})
+		if !strings.Contains(outMissing, "did not report its git diff filter file count (git diff has 5 changed files)") {
+			t.Errorf("render(missing filter line) =\n%s\nwant missing count notice", outMissing)
+		}
+		if strings.Contains(outMissing, "did not read these changed files") {
+			t.Errorf("render(missing filter line) =\n%s\nwant no unread-files heading when all built files were read", outMissing)
+		}
+		if rMissingLine.exitStatus() != 3 {
+			t.Errorf("exitStatus(missing filter line) = %d, want 3", rMissingLine.exitStatus())
+		}
+	})
+
+	t.Run("incomplete and noSourceFiles runs suppress unread notices", func(t *testing.T) {
+		rInc := newResult(summary{}, "pkg/seen.go")
+		rInc.summary, rInc.status, rInc.readFiles, rInc.expectedDiffFiles = nil, 3, map[string]bool{}, 5
+		rInc.log = []string{"Baseline test failed for pkg"}
+		if outInc := rInc.render(consoleLimits, sources{}); strings.Contains(outInc, "did not read") || strings.Contains(outInc, "git diff filter") {
+			t.Errorf("render(incomplete) =\n%s\nwant no unread or git-diff notices", outInc)
+		}
+		rNoSrc := newResult(summary{}, "pkg/tagged.go")
+		rNoSrc.summary, rNoSrc.status, rNoSrc.noSourceFiles, rNoSrc.readFiles, rNoSrc.expectedDiffFiles = nil, 3, true, map[string]bool{}, 1
+		if rNoSrc.exitStatus() != 0 {
+			t.Errorf("exitStatus(noSourceFiles with only tagged file) = %d, want 0", rNoSrc.exitStatus())
+		}
+	})
+
+	t.Run("noMutant excludes exclude_dirs without readFiles", func(t *testing.T) {
+		rNoMutExcl := newResult(summary{}, "test/plain.go", "pkg/seen.go")
+		rNoMutExcl.excludeDirs = []string{"test/"}
+		outNoMutExcl := rNoMutExcl.render(consoleLimits, sources{})
+		if strings.Contains(outNoMutExcl, "test/plain.go") || !strings.Contains(outNoMutExcl, "    pkg/seen.go\n") {
+			t.Errorf("render(noMutant exclude_dirs) =\n%s\nwant pkg/seen.go listed and test/plain.go excluded", outNoMutExcl)
+		}
+	})
+
+	t.Run("noMutant truncated lists only read files and omits reassurance", func(t *testing.T) {
+		rNoMut := newResult(summary{}, "test/skip.go", "pkg/missed.go", "pkg/seen.go")
+		rNoMut.excludeDirs = []string{"test/"}
+		rNoMut.readFiles = map[string]bool{"pkg/seen.go": true}
+		rNoMut.expectedDiffFiles = 10
+		rNoMut.gitDiffFiles = 2
+		rNoMut.hasGitDiffFiles = true
+		outNoMut := rNoMut.render(consoleLimits, sources{})
+		if !strings.Contains(outNoMut, "These changed files got no mutant:\n    pkg/seen.go\n") {
+			t.Errorf("render(noMutant) =\n%s\nwant only read file pkg/seen.go under no-mutant list", outNoMut)
+		}
+		if strings.Contains(outNoMut, "That is expected when no enabled mutator") {
+			t.Errorf("render(noMutant truncated) =\n%s\nwant no 'expected' reassurance when diff was truncated", outNoMut)
+		}
+	})
 }
 
-func TestDiffExternalAdvice_GivesTheStepForEachScope(t *testing.T) {
-	tests := []struct {
-		scope, step string
-	}{
-		{"global", "rerun it as GIT_CONFIG_GLOBAL=/dev/null make mutation-diff"},
-		{"system", "rerun it as GIT_CONFIG_NOSYSTEM=1 make mutation-diff"},
-		{"local", "run git config --local --unset diff.external, or rerun it from a clone without it"},
-		{"worktree", "run git config --worktree --unset diff.external, or rerun it from a clone without it"},
-		{"command", "rerun it without the setting"},
-	}
-	for _, tt := range tests {
-		t.Run(tt.scope, func(t *testing.T) {
-			got := diffExternalAdvice(tt.scope + "\tdifft")
-			if !strings.Contains(got, "To mutate these lines, "+tt.step+".") {
-				t.Errorf("diffExternalAdvice(%q) = %q, want the step %q", tt.scope, got, tt.step)
+func TestRender_MarksSurvivorsCoveredByComplexityTests(t *testing.T) {
+	t.Run("covered survivors grouped and explained", func(t *testing.T) {
+		r := newResult(summary{Total: 4, Escaped: 3, Errored: 1}, "pkg/filter.go")
+		r.mutants = []mutant{
+			{File: "pkg/filter.go", Line: 10, Mutator: "expression/comparison", Description: "a", Diff: lineDiff("i < n", "i <= n")},
+			{File: "pkg/filter.go", Line: 10, Mutator: "expression/comparison", Description: "b", Diff: lineDiff("j < n", "j <= n")},
+			{File: "pkg/filter.go", Line: 20, Mutator: "branch/if", Description: "Removes an if-block body"},
+			{File: "pkg/filter.go", Line: 10, Mutator: "statement/return", KillHint: "should not appear for errored", errored: true},
+		}
+		r.complexityCovered = coverSet{"pkg/filter.go": {10: true}}
+		r.complexityWarnings = []string{"Complexity test coverage for ./other failed: exit status 1"}
+
+		got := r.render(consoleLimits, sourceOf("pkg/filter.go",
+			"1", "2", "3", "4", "5", "6", "7", "8", "9", "for i < n && j < n {",
+			"11", "12", "13", "14", "15", "16", "17", "18", "19", "if ok {"))
+		for _, want := range []string{
+			"        2 survived (covered by complexity tests): `<` → `<=` (expression/comparison), in f\n",
+			"        errored: statement/return, in f\n",
+			"        survived: Removes an if-block body (branch/if), in f\n",
+			"Survivors marked as covered by complexity tests were tested without -tags complexity; check them with go test -tags complexity <package>.\n",
+			"Complexity test coverage for ./other failed: exit status 1\n",
+		} {
+			if !strings.Contains(got, want) {
+				t.Errorf("render() =\n%s\nwant it to contain:\n%s", got, want)
 			}
-		})
-	}
+		}
+		if strings.Contains(got, "should not appear for errored") {
+			t.Errorf("render() =\n%s\nwant errored mutant's KillHint omitted", got)
+		}
+	})
+
+	t.Run("errored mutant on covered line stays plain errored", func(t *testing.T) {
+		rErr := newResult(summary{Total: 2, Escaped: 1, Errored: 1}, "pkg/filter.go")
+		rErr.mutants = []mutant{
+			{File: "pkg/filter.go", Line: 10, Mutator: "statement/return", errored: true},
+			{File: "pkg/filter.go", Line: 20, Mutator: "branch/if", Description: "Removes an if-block body"},
+		}
+		rErr.complexityCovered = coverSet{"pkg/filter.go": {10: true}}
+		outErr := rErr.render(consoleLimits, sources{})
+		if strings.Contains(outErr, "covered by complexity tests") {
+			t.Errorf("render(errored on covered line) =\n%s\nwant no complexity coverage marker for errored mutant", outErr)
+		}
+	})
 }
 
 func TestRender_NamesAChangedFileTheDefaultBuildLeavesOut(t *testing.T) {
@@ -328,7 +437,7 @@ func TestRender_AnIncompleteRunShowsTheFirstAndTheLast20LinesOfMutagosOutput(t *
 		r.log = append(r.log, fmt.Sprintf("line %d", i))
 	}
 	out := r.render(consoleLimits, sources{})
-	for _, part := range []string{"\n  Cannot load git diff: exit status 128\n  ...\n  line 11\n", "\n  line 30\n", "The first line of mutago's output gives the reason."} {
+	for _, part := range []string{"\n  Cannot load git diff: exit status 128\n  ...\n  line 11\n", "\n  line 30\n", "The first diagnostic line of mutago's output gives the reason."} {
 		if !strings.Contains(out, part) {
 			t.Errorf("render(consoleLimits) =\n%s\nwant %q", out, part)
 		}
@@ -336,6 +445,92 @@ func TestRender_AnIncompleteRunShowsTheFirstAndTheLast20LinesOfMutagosOutput(t *
 	if strings.Contains(out, "line 10\n") {
 		t.Errorf("render(consoleLimits) =\n%s\nwant line 10 left out", out)
 	}
+}
+
+func TestRender_AnIncompleteRunSkipsVerbosePreambleToFindTheReason(t *testing.T) {
+	preamble := []string{
+		`Git diff filter active against "abc" (1 changed files)`,
+		"Running with 10 parallel worker(s)",
+		`Save mutations into "/tmp/mutago-1"`,
+		`Enable mutator "branch/if"`,
+	}
+
+	t.Run("baseline failure past verbose preamble and warning keeps MUTATION_TIMEOUT advice", func(t *testing.T) {
+		r := newResult(summary{}, "a/a.go")
+		r.summary, r.status = nil, 3
+		r.log = append(append([]string{}, preamble...),
+			"Warning: unused flag",
+			`Baseline test failed for "authz-agent/a" — fix the build/tests:`)
+		for i := 1; i <= 25; i++ {
+			r.log = append(r.log, fmt.Sprintf("test line %d", i))
+		}
+		out := r.render(consoleLimits, sources{})
+		for _, want := range []string{
+			"\n  Baseline test failed for \"authz-agent/a\" — fix the build/tests:\n  ...\n  test line 6\n",
+			"set MUTATION_TIMEOUT to a larger number of seconds",
+		} {
+			if !strings.Contains(out, want) {
+				t.Errorf("render() =\n%s\nwant %q", out, want)
+			}
+		}
+		if strings.Contains(out, "Warning: unused flag") || strings.Contains(out, "Running with") {
+			t.Errorf("render() =\n%s\nwant lines before Baseline test failed omitted", out)
+		}
+	})
+
+	t.Run("short baseline failure past verbose preamble omits preamble from tail", func(t *testing.T) {
+		r := newResult(summary{}, "a/a.go")
+		r.summary, r.status = nil, 3
+		r.log = append(append([]string{}, preamble...),
+			`Baseline test failed for "authz-agent/a" — fix the build/tests:`,
+			"--- FAIL: TestA",
+			"FAIL")
+		out := r.render(consoleLimits, sources{})
+		if !strings.Contains(out, "\n  Baseline test failed for \"authz-agent/a\" — fix the build/tests:\n  --- FAIL: TestA\n  FAIL\n") {
+			t.Errorf("render() =\n%s\nwant baseline failure followed directly by short tail", out)
+		}
+		if strings.Contains(out, "Running with") || strings.Contains(out, "Enable mutator") {
+			t.Errorf("render() =\n%s\nwant verbose preamble omitted after baseline failure line", out)
+		}
+	})
+
+	t.Run("load error past verbose preamble shown as diagnostic line", func(t *testing.T) {
+		r := newResult(summary{}, "a/a.go")
+		r.summary, r.status = nil, 3
+		r.log = append(append([]string{}, preamble...), "Cannot load target packages: broken import")
+		out := r.render(consoleLimits, sources{})
+		if !strings.Contains(out, "\n  Cannot load target packages: broken import\n") {
+			t.Errorf("render() =\n%s\nwant diagnostic line past verbose preamble", out)
+		}
+		if strings.Contains(out, "Git diff filter active") {
+			t.Errorf("render() =\n%s\nwant verbose preamble skipped", out)
+		}
+	})
+
+	t.Run("skipped-mutant verbose line before error is skipped", func(t *testing.T) {
+		r := newResult(summary{}, "a/a.go")
+		r.summary, r.status = nil, 3
+		r.log = append(append([]string{}, preamble...),
+			"Mutation did not compile",
+			"mutago: 1 mutant(s) could not be tested")
+		out := r.render(consoleLimits, sources{})
+		if !strings.Contains(out, "\n  mutago: 1 mutant(s) could not be tested\n") {
+			t.Errorf("render() =\n%s\nwant error line past Mutation did not compile", out)
+		}
+		if strings.Contains(out, "Mutation did not compile") {
+			t.Errorf("render() =\n%s\nwant Mutation did not compile skipped", out)
+		}
+	})
+
+	t.Run("verbose-only log falls back to first line", func(t *testing.T) {
+		r := newResult(summary{}, "a/a.go")
+		r.summary, r.status = nil, 3
+		r.log = preamble
+		out := r.render(consoleLimits, sources{})
+		if !strings.Contains(out, "\n  Git diff filter active against") {
+			t.Errorf("render() =\n%s\nwant fallback to first line when only verbose lines exist", out)
+		}
+	})
 }
 
 func TestExitStatus_IsZeroForACompletedRunAndMutagosStatusOtherwise(t *testing.T) {
@@ -382,12 +577,17 @@ func writeRun(t *testing.T, summaryJSON, agenticJSON, log string) string {
 	return dir
 }
 
-func TestLoad_ReadsTheSummaryTheSurvivorsAndTheErroredMutantsOfTheLog(t *testing.T) {
+func TestLoad_ReadsTheSummaryTheSurvivorsTheErroredMutantsAndVerboseMetadata(t *testing.T) {
 	dir := writeRun(t,
 		`{"totalMutantsCount":3,"killedCount":1,"escapedCount":1,"errorCount":1}`,
 		`{"mutants":[{"file":"a.go","line":4,"mutator":"branch/if","description":"d","kill_hint":"h","diff":"x","test_files":["a_test.go"]}]}`,
-		"\x1b[37;41mESCAPED\x1b[0m a.go:4 (branch/if)\nUNKNOWN exit code for b.go:7 (statement/return)\nINTERNAL ERROR cannot build\n")
-	r, err := load(dir, "origin/main", "abc", 4, "global\tdifft\n", []string{"a.go", "b.go"})
+		"Git diff filter active against \"abc\" (2 changed files)\n"+
+			"Mutate \"./a.go\"\n"+
+			"Mutate \"b.go\"\n"+
+			"\x1b[37;41mESCAPED\x1b[0m a.go:4 (branch/if) [checksum: 0123456789abcdef0123456789abcdef]\n"+
+			"UNKNOWN exit code for b.go:7 (statement/return) [checksum: 0123456789abcdef0123456789abcdef]\n"+
+			"INTERNAL ERROR cannot build\n")
+	r, err := load(dir, "origin/main", "abc", 4, []string{"test/"}, 2, []string{"a.go", "b.go"})
 	if err != nil {
 		t.Fatalf("load() error = %v", err)
 	}
@@ -404,11 +604,17 @@ func TestLoad_ReadsTheSummaryTheSurvivorsAndTheErroredMutantsOfTheLog(t *testing
 	if fmt.Sprint(r.internalErrors) != "[cannot build]" {
 		t.Errorf("internalErrors = %q, want [cannot build]", r.internalErrors)
 	}
-	if r.log[0] != "ESCAPED a.go:4 (branch/if)" {
-		t.Errorf("log[0] = %q, want it without color codes", r.log[0])
+	if !r.readFiles["a.go"] || !r.readFiles["b.go"] {
+		t.Errorf("readFiles = %v, want a.go and b.go", r.readFiles)
 	}
-	if r.diffExternal != "global\tdifft" || r.noSourceFiles {
-		t.Errorf("diffExternal = %q, noSourceFiles = %v, want %q and false", r.diffExternal, r.noSourceFiles, "global\tdifft")
+	if !r.hasGitDiffFiles || r.gitDiffFiles != 2 {
+		t.Errorf("gitDiffFiles = %d (has=%v), want 2 (has=true)", r.gitDiffFiles, r.hasGitDiffFiles)
+	}
+	if r.log[3] != "ESCAPED a.go:4 (branch/if) [checksum: 0123456789abcdef0123456789abcdef]" {
+		t.Errorf("log[3] = %q, want it without color codes", r.log[3])
+	}
+	if r.noSourceFiles {
+		t.Errorf("noSourceFiles = true, want false")
 	}
 	if r.dir != dir || r.base != "origin/main" || r.mergeBase != "abc" || r.status != 4 || fmt.Sprint(r.changed) != "[a.go b.go]" {
 		t.Errorf("run = dir %q, base %q, merge base %q, status %d, changed %v; want the arguments of load", r.dir, r.base, r.mergeBase, r.status, r.changed)
@@ -416,7 +622,7 @@ func TestLoad_ReadsTheSummaryTheSurvivorsAndTheErroredMutantsOfTheLog(t *testing
 }
 
 func TestLoad_ARunThatStoppedEarlyHasNoSummary(t *testing.T) {
-	r, err := load(writeRun(t, "", "", noSourceFiles+"\n"), "origin/main", "", 3, "", nil)
+	r, err := load(writeRun(t, "", "", noSourceFiles+"\n"), "origin/main", "", 3, nil, 0, nil)
 	if err != nil {
 		t.Fatalf("load() error = %v", err)
 	}
@@ -435,7 +641,7 @@ func TestLoad_RefusesMissingOrMalformedFiles(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			_, err := load(writeRun(t, tt.summaryJSON, tt.agenticJSON, tt.log), "origin/main", "", 4, "", nil)
+			_, err := load(writeRun(t, tt.summaryJSON, tt.agenticJSON, tt.log), "origin/main", "", 4, nil, 0, nil)
 			if err == nil || !strings.Contains(err.Error(), tt.want) {
 				t.Errorf("load() error = %v, want one that names %s", err, tt.want)
 			}
@@ -791,14 +997,13 @@ Report each errored mutant as unresolved`
 	}
 }
 
-// mutago v2.10.40 asks for a side effect, while the mutator replaces an
-// operand of && or ||.
-func TestRender_ReplacesTheHintOfExpressionRemove(t *testing.T) {
+// mutago v2.10.46 fixed the kill hint for expression/remove upstream
+// (quality-gates/mutago#369), so renderHints prints mutago's hint verbatim.
+func TestRender_PrintsExpressionRemoveHintVerbatim(t *testing.T) {
+	hint := "Write a test where the replaced operand alone decides the result — the other operand is true for && or false for || — and assert the exact outcome"
 	r := newResult(summary{Total: 1, Escaped: 1}, "a.go")
-	r.mutants = []mutant{{File: "a.go", Line: 1, Mutator: "expression/remove",
-		KillHint: "Write a test that asserts the side effect or state change this expression produces"}}
-	want := "\n  expression/remove: Write a test in which this operand alone decides the condition: " +
-		"it is false and the other operands of && are true, or it is true and the other operands of || are false\n"
+	r.mutants = []mutant{{File: "a.go", Line: 1, Mutator: "expression/remove", KillHint: hint}}
+	want := "\n  expression/remove: " + hint + "\n"
 	if got := r.render(consoleLimits, sources{}); !strings.Contains(got, want) {
 		t.Errorf("render(consoleLimits) =\n%s\nwant it to contain %q", got, want)
 	}

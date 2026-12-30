@@ -18,10 +18,12 @@
 // mutago.log from the directory -dir names, writes the whole report there as
 // report.txt, and prints a shorter one.
 //
-// It exits 0 when mutago completed its run, with or without survivors, or
-// found no built file to mutate; with mutago's own exit status when the run
-// did not complete, or 3 when mutago exited 0 without its summary; and 2 on a
-// usage error or a file it cannot read or write.
+// It exits 0 when mutago completed its run over every changed built file, with
+// or without survivors, or found no built file to mutate; with mutago's own
+// exit status when the run did not complete, or 3 when mutago exited 0 without
+// its summary, skipped a changed built file outside exclude_dirs, or read fewer
+// diff files than git reports; and 2 on a usage error or a file it cannot read
+// or write.
 package main
 
 import (
@@ -45,7 +47,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 	base := flags.String("base", "", "the ref the diff starts from, as MUTATION_BASE names it")
 	mergeBase := flags.String("merge-base", "", "the commit the diff starts from")
 	status := flags.Int("status", -1, "mutago's exit status")
-	diffExternal := flags.String("diff-external", "", "the output of git config --show-scope --get diff.external")
+	configPath := flags.String("config", "", "path to .mutago.yml for exclude_dirs")
+	diffFiles := flags.Int("diff-files", 0, "number of files with added or modified lines in git diff")
+	checkComplexity := flags.Bool("check-complexity", false, "check surviving mutants against complexity-tagged test coverage")
 	if err := flags.Parse(args); err != nil {
 		return 2
 	}
@@ -53,10 +57,22 @@ func run(args []string, stdout, stderr io.Writer) int {
 		_, _ = fmt.Fprintln(stderr, "mutation-report: -dir, -base, and -status are required; the changed files follow the flags")
 		return 2
 	}
-	r, err := load(*dir, *base, *mergeBase, *status, *diffExternal, flags.Args())
+	var excludeDirs []string
+	if *configPath != "" {
+		var err error
+		excludeDirs, err = readExcludeDirs(*configPath)
+		if err != nil {
+			_, _ = fmt.Fprintf(stderr, "mutation-report: %v\n", err)
+			return 2
+		}
+	}
+	r, err := load(*dir, *base, *mergeBase, *status, excludeDirs, *diffFiles, flags.Args())
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "mutation-report: %v\n", err)
 		return 2
+	}
+	if *checkComplexity && r.outcome() == mutated {
+		r.complexityCovered, r.complexityWarnings = collectComplexityCoverage(r.mutants)
 	}
 	sources := newSources()
 	if err := os.WriteFile(filepath.Join(*dir, "report.txt"), []byte(r.render(noLimits, sources)), 0o644); err != nil {

@@ -81,41 +81,31 @@ jayway-suite-calls:
 # files, and print a report of every mutant on those lines that no test kills,
 # grouped by file and line, with what to do about each. The whole report, with
 # each mutant's diff, and mutago's own files go to test/artifacts/mutation/.
-# The target exits 0 when mutago completed its run, whether or not a mutant
-# survived, or found no built file to mutate; with mutago's exit status, or 3,
-# when the run did not complete; and with 2 for its own errors. The report says
-# which. File and mutator settings are in .mutago.yml, and mutago's
-# version is in tools/mutago/go.mod. See "Mutation testing of a change" in
-# README.md.
+# The target exits 0 when mutago completed its run over every changed built
+# file, whether or not a mutant survived, or found no built file to mutate;
+# with mutago's exit status when the run did not complete, or 3 when mutago
+# exited 0 without its summary, skipped a changed built file outside
+# exclude_dirs, or read fewer diff files than git diff reports; and with 2 for
+# its own errors. The report says which. File and mutator settings are in
+# .mutago.yml, and mutago's version is in tools/mutago/go.mod. See "Mutation
+# testing of a change" in README.md.
 MUTATION_BASE ?= origin/main
 # Unset, a mutant's tests may run 5 times as long as the slowest clean test run
 # of the changed packages. Set, MUTATION_TIMEOUT seconds bound the clean runs
 # and every mutant.
 MUTATION_TIMEOUT ?=
-# mutago parses the output of a plain git diff (quality-gates/mutago#353), so
-# the settings that change its colors, its prefixes, or the quoting of its paths
-# are overridden for the run, after any GIT_CONFIG_* entries the caller
-# exported. GIT_CONFIG_PARAMETERS, which git -c exports and git reads after
-# those entries, is unset. diff.external cannot be overridden this way, so the
-# report names its scope when the run finds no changed line.
-MUTATION_GIT_CONFIG := color.diff=false diff.mnemonicPrefix=false diff.noprefix=false \
-	diff.srcPrefix=a/ diff.dstPrefix=b/ core.quotePath=false
 
 # mutago writes its reports into the root only when the run completes, so those
 # of an earlier run go first. A baseline file that does not exist keeps a
 # mutago-baseline.json in the checkout from accepting a survivor. mutago runs
 # from the root with go.work in effect; its own module stays out of go.work.
+# --verbose logs each file mutago reads and the git-diff file count so
+# mutation-report can flag unread files or a truncated diff; --output-statuses
+# still limits mutant lines in mutago.log to escaped and errored.
 mutation-diff:
 	@rm -f mutago-agentic.json mutago-summary.json test/artifacts/mutation/mutago-agentic.json \
 	  test/artifacts/mutation/mutago-summary.json test/artifacts/mutation/mutago.log test/artifacts/mutation/report.txt; \
 	mkdir -p test/artifacts/mutation; \
-	n=$${GIT_CONFIG_COUNT:-0}; \
-	for setting in $(MUTATION_GIT_CONFIG); do \
-	  export "GIT_CONFIG_KEY_$$n=$${setting%%=*}" "GIT_CONFIG_VALUE_$$n=$${setting#*=}"; \
-	  n=$$((n + 1)); \
-	done; \
-	export GIT_CONFIG_COUNT=$$n; \
-	unset GIT_EXTERNAL_DIFF GIT_CONFIG_PARAMETERS; \
 	if ! git rev-parse --verify --quiet "$(MUTATION_BASE)^{commit}" >/dev/null; then \
 	  echo "mutation-diff: MUTATION_BASE=$(MUTATION_BASE) is not a commit in this clone. Fetch the remote it names, or set MUTATION_BASE to the base branch of the pull request on a remote you have fetched." >&2; \
 	  exit 2; \
@@ -124,26 +114,27 @@ mutation-diff:
 	  base="$(MUTATION_BASE)"; \
 	  echo "mutation-diff: HEAD and $(MUTATION_BASE) have no merge base in this clone, so the diff starts at the tip of $(MUTATION_BASE) and takes in lines this branch did not change; in a shallow clone, run git fetch --unshallow first." >&2; \
 	fi; \
-	files=$$(git diff --name-only --no-color --diff-filter=d "$$base" -- '*.go' ':!:*_test.go' ':!:test/') || exit 2; \
+	files=$$(git -c core.quotepath=false diff --name-only --no-color --no-relative --diff-filter=d "$$base" -- '*.go' ':!:*_test.go' ':!:test/' ':(exclude,glob)**/testdata/**' ':!:testdata/') || exit 2; \
 	if [ -z "$$files" ]; then \
-	  echo "mutation-diff: no Go file outside test/ changed since $$base; nothing to mutate."; \
+	  echo "mutation-diff: no Go file outside test/ and testdata/ changed since $$base; nothing to mutate."; \
 	  exit 0; \
 	fi; \
+	diff_files=$$(git -c core.quotepath=false diff --numstat --no-color --no-ext-diff --no-textconv --no-relative "$$base" | awk '$$1 ~ /^[1-9][0-9]*$$/ {c++} END {print c+0}') || exit 2; \
 	dirs=$$(for f in $$files; do d=$${f%/*}; [ "$$d" = "$$f" ] && d=.; echo "./$$d"; done | sort -u); \
 	mutago=$$(cd tools/mutago && GOWORK=off go tool -n mutago) || exit 2; \
 	go build -o test/artifacts/mutation/mutation-report ./tools/mutationreport || exit 2; \
-	external=$$(git config --show-scope --get diff.external); \
 	echo "mutation-diff: mutating the lines changed since $$base in" $$dirs; \
 	"$$mutago" --config=.mutago.yml --baseline="$$(mktemp -u)" --git-diff-lines --git-diff-base="$$base" \
 	  $(if $(MUTATION_TIMEOUT),--exec-timeout=$(MUTATION_TIMEOUT),--timeout-coefficient=5) \
-	  --fail-on-escaped --quiet --no-diffs --output-statuses=ex --logger-agentic-json --logger-summary-json \
+	  --fail-on-escaped --verbose --no-diffs --output-statuses=ex --logger-agentic-json --logger-summary-json \
 	  $$dirs >test/artifacts/mutation/mutago.log 2>&1; \
 	status=$$?; \
 	for report in mutago-agentic.json mutago-summary.json; do \
 	  if [ -f "$$report" ]; then mv -f "$$report" test/artifacts/mutation/; fi; \
 	done; \
 	test/artifacts/mutation/mutation-report -dir test/artifacts/mutation -base "$(MUTATION_BASE)" \
-	  -merge-base "$$base" -status "$$status" -diff-external "$$external" $$files
+	  -merge-base "$$base" -status "$$status" -config .mutago.yml -diff-files "$$diff_files" \
+	  -check-complexity $$files
 
 # ── kind end-to-end ──────────────────────────────────────────────────────────
 # Install the chart on a kind cluster and run the runtime suite against it.
