@@ -63,6 +63,7 @@ func TestMigrations_RunAgainChangeNothing(t *testing.T) {
 		`SELECT set_config('authz.obligations_aware', '1', true)`,
 		`SELECT set_config('authz.v4_policysets_aware', '1', true)`,
 		`SELECT set_config('authz.parity_sizes_aware', '1', true)`,
+		`SELECT set_config('authz.bare_mapping_pips_aware', '1', true)`,
 		`UPDATE stub_state SET revision = 7`,
 		`INSERT INTO stub_domain_documents (kind, domain, body) VALUES ('policies', 'billing', '[]'), ('pips', 'orders', '[]')`,
 		`INSERT INTO policy_sets (tenant, id, status, type, domain, document)
@@ -636,11 +637,11 @@ func TestMigrations_ReconcileV3PIPsIdentity(t *testing.T) {
 		}
 	})
 
-	t.Run("empty MAPPING with stale tenant_collection_sizes clears row and adjusts collection_sizes", func(t *testing.T) {
+	t.Run("malformed MAPPING with stale tenant_collection_sizes clears row and adjusts collection_sizes", func(t *testing.T) {
 		cfg, conn := openPreReconcileDB(t)
 		if _, err := conn.Exec(context.Background(),
-			`INSERT INTO pips (tenant, name, domain, document) VALUES ('t1', 'subject.empty_sql', 'dE', '{"domain":"dE","name":"subject.empty_old","pipType":"MAPPING"}'::jsonb)`); err != nil {
-			t.Fatalf("seed empty-mapping pip: %v", err)
+			`INSERT INTO pips (tenant, name, domain, document) VALUES ('t1', 'subject.empty_sql', 'dE', '{"domain":"dE","name":"subject.empty_old","pipType":"MAPPING","productMapping":"bad"}'::jsonb)`); err != nil {
+			t.Fatalf("seed malformed-mapping pip: %v", err)
 		}
 		if _, err := conn.Exec(context.Background(),
 			`INSERT INTO tenant_collection_sizes (tenant, form, item_bytes, item_count) VALUES ('t1', 'v3_pips', 50, 1)`); err != nil {
@@ -664,6 +665,35 @@ func TestMigrations_ReconcileV3PIPsIdentity(t *testing.T) {
 		if err := conn.QueryRow(context.Background(),
 			`SELECT item_bytes, item_count FROM collection_sizes WHERE form = 'v3_pips'`).Scan(&colBytes, &colCount); err != nil || colBytes != 0 || colCount != 0 {
 			t.Errorf("collection_sizes(v3_pips) = (%d, %d) (%v), want (0, 0)", colBytes, colCount, err)
+		}
+		var rev int64
+		if err := conn.QueryRow(context.Background(),
+			`SELECT revision FROM collection_state WHERE collection = 'pips'`).Scan(&rev); err != nil || rev != 12 {
+			t.Errorf("collection_state(pips) revision = %d (%v), want 12 (v3 size changed)", rev, err)
+		}
+	})
+
+	t.Run("bare suffixed MAPPING reconciles tenant_collection_sizes and collection_sizes to emitted merged size", func(t *testing.T) {
+		cfg, conn := openPreReconcileDB(t)
+		if _, err := conn.Exec(context.Background(),
+			`INSERT INTO pips (tenant, name, domain, document) VALUES ('t1', 'subject.permissions.empty', 'dE', '{"domain":"dE","name":"subject.permissions.empty","pipType":"MAPPING"}'::jsonb)`); err != nil {
+			t.Fatalf("seed bare-mapping pip: %v", err)
+		}
+		if _, err := conn.Exec(context.Background(),
+			`UPDATE collection_state SET revision = 11, last_modified = '2026-01-01T00:00:00Z'`); err != nil {
+			t.Fatalf("seed collection_state: %v", err)
+		}
+		runReconcileMigrations(t, cfg)
+		wantBytes := int64(len(`{"name":"subject.permissions","pipType":"MAPPING","type":"UUID","productMapping":{},"cacheable":true,"tenantId":"t1"}`))
+		var tcsBytes, tcsCount int64
+		if err := conn.QueryRow(context.Background(),
+			`SELECT item_bytes, item_count FROM tenant_collection_sizes WHERE tenant = 't1' AND form = 'v3_pips'`).Scan(&tcsBytes, &tcsCount); err != nil || tcsBytes != wantBytes || tcsCount != 1 {
+			t.Errorf("tenant_collection_sizes(t1, v3_pips) = (%d, %d) (%v), want (%d, 1)", tcsBytes, tcsCount, err, wantBytes)
+		}
+		var colBytes, colCount int64
+		if err := conn.QueryRow(context.Background(),
+			`SELECT item_bytes, item_count FROM collection_sizes WHERE form = 'v3_pips'`).Scan(&colBytes, &colCount); err != nil || colBytes != wantBytes || colCount != 1 {
+			t.Errorf("collection_sizes(v3_pips) = (%d, %d) (%v), want (%d, 1)", colBytes, colCount, err, wantBytes)
 		}
 		var rev int64
 		if err := conn.QueryRow(context.Background(),
@@ -968,7 +998,7 @@ func state(t *testing.T, conn *pgx.Conn) string {
 		`SELECT tenant, id::text, status, type, domain, document::text FROM policy_sets ORDER BY 1, 2`,
 		`SELECT tenant, name, domain, document::text FROM pips ORDER BY 1, 2`,
 		`SELECT tenant, domain, accounted_bytes, document::text FROM obligations ORDER BY tenant COLLATE "C", domain COLLATE "C"`,
-		`SELECT id, snapshot_revision, source_bytes, source_elements, obligations_count, obligations_bytes FROM admin_state ORDER BY 1`,
+		`SELECT to_jsonb(admin_state)::text FROM admin_state ORDER BY id`,
 		`SELECT collection, revision, last_modified::text FROM collection_state ORDER BY 1`,
 		`SELECT form, item_bytes, item_count FROM collection_sizes ORDER BY 1`,
 		`SELECT tenant, form, item_bytes, item_count FROM tenant_collection_sizes ORDER BY 1, 2`,

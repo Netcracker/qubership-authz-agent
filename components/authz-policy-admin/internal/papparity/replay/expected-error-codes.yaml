@@ -1,0 +1,2860 @@
+---
+# Exact ADR-0112 R15 error codes pinned for every equal-status non-2xx PAP
+# observation whose frozen access-control 6.1.6 golden carries no error code.
+observations:
+  - observation: "round45/tenant-domain.json::p45-own-domain-before::domain-pips::read"
+    status: 404
+    got_error_codes: []
+  - observation: "round45/tenant-domain.json::p45-own-domain::empty-the-domain::read"
+    status: 404
+    got_error_codes: []
+  - observation: "round45/tenant-domain.json::p45-own-domain-refused-write::write-two-policies::status"
+    status: 400
+    got_error_codes: ["FORM_NOT_EXECUTABLE"]
+  - observation: "round45/tenant-domain.json::p45-own-domain-refused-write::write-two-policies::error-class"
+    status: 400
+    got_error_codes: ["FORM_NOT_EXECUTABLE"]
+  - observation: "round45/tenant-fresh.json::p45-control-first::empty-the-domain::read"
+    status: 404
+    got_error_codes: []
+  - observation: "round45/tenant-fresh.json::p45-fresh-domain::empty-the-domain::read"
+    status: 404
+    got_error_codes: []
+  - observation: "round45/tenant-fresh.json::p45-default-domain::empty-the-domain::read"
+    status: 404
+    got_error_codes: []
+  - observation: "round45/tenant-fresh.json::p45-control-last::empty-the-domain::read"
+    status: 404
+    got_error_codes: []
+  - observation: "round47/paporacle-must.json::p47-o001::write-3::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round47/paporacle-must.json::p47-o001::write-3::error-class"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round47/paporacle-must.json::p47-o002::write-2::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round47/paporacle-must.json::p47-o002::write-2::error-class"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round47/paporacle-must.json::p47-o002::write-2::read"
+    status: 404
+    got_error_codes: []
+  - observation: "round47/paporacle-must.json::p47-o002::write-3::status"
+    status: 400
+    got_error_codes: ["PIP_NOT_DECLARED"]
+  - observation: "round47/paporacle-must.json::p47-o004::write-2::status"
+    status: 400
+    got_error_codes: ["PIP_NOT_DECLARED"]
+  - observation: "round47/paporacle-must.json::p47-o004::write-2::error-class"
+    status: 400
+    got_error_codes: ["PIP_NOT_DECLARED"]
+  - observation: "round47/paporacle-must.json::p47-o004::write-2::read"
+    status: 404
+    got_error_codes: []
+  - observation: "round47/paporacle-must.json::p47-o004::write-3::status"
+    status: 400
+    got_error_codes: ["PIP_NOT_DECLARED"]
+  - observation: "round47/paporacle-must.json::p47-o005::write-3::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round47/paporacle-must.json::p47-o005::write-3::error-class"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round47/paporacle-must.json::p47-o009::write-2::read"
+    status: 404
+    got_error_codes: []
+  - observation: "round47/paporacle-must.json::p47-o010::write-2::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round47/paporacle-must.json::p47-o010::write-2::error-class"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round47/paporacle-must.json::p47-o010::write-2::read"
+    status: 404
+    got_error_codes: []
+  - observation: "round47/paporacle-must.json::p47-o011::write-2::status"
+    status: 400
+    got_error_codes: ["PIP_NOT_DECLARED"]
+  - observation: "round47/paporacle-must.json::p47-o011::write-2::error-class"
+    status: 400
+    got_error_codes: ["PIP_NOT_DECLARED"]
+  - observation: "round47/paporacle-must.json::p47-o011::write-2::read"
+    status: 404
+    got_error_codes: []
+  - observation: "round47/paporacle-must.json::p47-o012::write-2::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round47/paporacle-must.json::p47-o012::write-2::error-class"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round47/paporacle-must.json::p47-o012::write-2::read"
+    status: 404
+    got_error_codes: []
+  - observation: "round47/paporacle-must.json::p47-o013::write-2::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round47/paporacle-must.json::p47-o013::write-2::error-class"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round47/paporacle-must.json::p47-o013::write-2::read"
+    status: 404
+    got_error_codes: []
+  - observation: "round47/paporacle-must.json::p47-o014::write-3::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round47/paporacle-must.json::p47-o014::write-3::error-class"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round47/paporacle-must.json::p47-o015::write-2::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round47/paporacle-must.json::p47-o015::write-2::error-class"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round47/paporacle-must.json::p47-o015::write-2::read"
+    status: 404
+    got_error_codes: []
+  - observation: "round47/paporacle-must.json::p47-o015::write-3::status"
+    status: 400
+    got_error_codes: ["PIP_NOT_DECLARED"]
+  - observation: "round47/paporacle-must.json::p47-o016::write-2::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round47/paporacle-must.json::p47-o016::write-2::error-class"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round47/paporacle-must.json::p47-o016::write-2::read"
+    status: 404
+    got_error_codes: []
+  - observation: "round47/paporacle-must.json::p47-o017::write-3::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round47/paporacle-must.json::p47-o017::write-3::error-class"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round47/paporacle-must.json::p47-o018::write-2::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round47/paporacle-must.json::p47-o018::write-2::error-class"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round47/paporacle-must.json::p47-o018::write-2::read"
+    status: 404
+    got_error_codes: []
+  - observation: "round47/paporacle-must.json::p47-o018::write-3::status"
+    status: 400
+    got_error_codes: ["PIP_NOT_DECLARED"]
+  - observation: "round47/paporacle-must.json::p47-o019::write-3::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round47/paporacle-must.json::p47-o019::write-3::error-class"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round47/paporacle-must.json::p47-o020::write-2::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round47/paporacle-must.json::p47-o020::write-2::error-class"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round47/paporacle-must.json::p47-o020::write-2::read"
+    status: 404
+    got_error_codes: []
+  - observation: "round47/paporacle-must.json::p47-o021::write-2::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round47/paporacle-must.json::p47-o021::write-2::error-class"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round47/paporacle-must.json::p47-o021::write-2::read"
+    status: 404
+    got_error_codes: []
+  - observation: "round47/paporacle-must.json::p47-o021::write-3::status"
+    status: 400
+    got_error_codes: ["PIP_NOT_DECLARED"]
+  - observation: "round47/paporacle-must.json::p47-o022::write-2::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round47/paporacle-must.json::p47-o022::write-2::error-class"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round47/paporacle-must.json::p47-o022::write-2::read"
+    status: 404
+    got_error_codes: []
+  - observation: "round47/paporacle-must.json::p47-o022::write-3::status"
+    status: 400
+    got_error_codes: ["PIP_NOT_DECLARED"]
+  - observation: "round47/paporacle-must.json::p47-o023::write-2::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round47/paporacle-must.json::p47-o023::write-2::error-class"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round47/paporacle-must.json::p47-o023::write-2::read"
+    status: 404
+    got_error_codes: []
+  - observation: "round47/paporacle-must.json::p47-o024::write-2::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round47/paporacle-must.json::p47-o024::write-2::error-class"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round47/paporacle-must.json::p47-o024::write-2::read"
+    status: 404
+    got_error_codes: []
+  - observation: "round47/paporacle-must.json::p47-o024::write-3::status"
+    status: 400
+    got_error_codes: ["PIP_NOT_DECLARED"]
+  - observation: "round47/paporacle-must.json::p47-o025::write-2::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round47/paporacle-must.json::p47-o025::write-2::error-class"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round47/paporacle-must.json::p47-o025::write-2::read"
+    status: 404
+    got_error_codes: []
+  - observation: "round47/paporacle-must.json::p47-o025::write-3::status"
+    status: 400
+    got_error_codes: ["PIP_NOT_DECLARED"]
+  - observation: "round47/paporacle-must.json::p47-o026::write-2::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round47/paporacle-must.json::p47-o026::write-2::error-class"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round47/paporacle-must.json::p47-o026::write-2::read"
+    status: 404
+    got_error_codes: []
+  - observation: "round47/paporacle-must.json::p47-o027::write-2::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round47/paporacle-must.json::p47-o027::write-2::error-class"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round47/paporacle-must.json::p47-o027::write-2::read"
+    status: 404
+    got_error_codes: []
+  - observation: "round47/paporacle-must.json::p47-o028::write-3::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round47/paporacle-must.json::p47-o028::write-3::error-class"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round47/paporacle-must.json::p47-o029::write-3::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round47/paporacle-must.json::p47-o029::write-3::error-class"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round47/paporacle-must.json::p47-o030::write-3::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round47/paporacle-must.json::p47-o030::write-3::error-class"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round47/paporacle-must.json::p47-o031::write-2::status"
+    status: 400
+    got_error_codes: ["ELEMENT_UNREADABLE"]
+  - observation: "round47/paporacle-must.json::p47-o031::write-2::error-class"
+    status: 400
+    got_error_codes: ["ELEMENT_UNREADABLE"]
+  - observation: "round47/paporacle-must.json::p47-o031::write-2::read"
+    status: 404
+    got_error_codes: []
+  - observation: "round47/paporacle-must.json::p47-o032::write-2::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round47/paporacle-must.json::p47-o032::write-2::error-class"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round47/paporacle-must.json::p47-o032::write-2::read"
+    status: 404
+    got_error_codes: []
+  - observation: "round47/paporacle-must.json::p47-o033::write-2::read"
+    status: 404
+    got_error_codes: []
+  - observation: "round47/paporacle-must.json::p47-o034::write-2::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round47/paporacle-must.json::p47-o034::write-2::error-class"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round47/paporacle-must.json::p47-o034::write-2::read"
+    status: 404
+    got_error_codes: []
+  - observation: "round47/paporacle-must.json::p47-o035::write-2::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round47/paporacle-must.json::p47-o035::write-2::error-class"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round47/paporacle-must.json::p47-o035::write-2::read"
+    status: 404
+    got_error_codes: []
+  - observation: "round47/paporacle-must.json::p47-o036::write-2::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round47/paporacle-must.json::p47-o036::write-2::error-class"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round47/paporacle-must.json::p47-o036::write-2::read"
+    status: 404
+    got_error_codes: []
+  - observation: "round47/paporacle-must.json::p47-o037::write-2::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round47/paporacle-must.json::p47-o037::write-2::error-class"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round47/paporacle-must.json::p47-o037::write-2::read"
+    status: 404
+    got_error_codes: []
+  - observation: "round47/paporacle-must.json::p47-o050::write-3::status"
+    status: 400
+    got_error_codes: ["FORM_NOT_EXECUTABLE"]
+  - observation: "round47/paporacle-must.json::p47-o050::write-3::error-class"
+    status: 400
+    got_error_codes: ["FORM_NOT_EXECUTABLE"]
+  - observation: "round47/paporacle-must.json::p47-o051::write-3::status"
+    status: 400
+    got_error_codes: ["FORM_NOT_EXECUTABLE"]
+  - observation: "round47/paporacle-must.json::p47-o051::write-3::error-class"
+    status: 400
+    got_error_codes: ["FORM_NOT_EXECUTABLE"]
+  - observation: "round47/paporacle-must.json::p47-o052::write-3::status"
+    status: 400
+    got_error_codes: ["PIP_NOT_DECLARED"]
+  - observation: "round47/paporacle-must.json::p47-o052::write-3::error-class"
+    status: 400
+    got_error_codes: ["PIP_NOT_DECLARED"]
+  - observation: "round47/paporacle-must.json::p47-o053::write-3::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round47/paporacle-must.json::p47-o053::write-3::error-class"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round47/paporacle-must.json::p47-o054::write-3::status"
+    status: 400
+    got_error_codes: ["FORM_NOT_EXECUTABLE"]
+  - observation: "round47/paporacle-must.json::p47-o054::write-3::error-class"
+    status: 400
+    got_error_codes: ["FORM_NOT_EXECUTABLE"]
+  - observation: "round47/paporacle-must.json::p47-o055::write-3::status"
+    status: 400
+    got_error_codes: ["FORM_NOT_EXECUTABLE"]
+  - observation: "round47/paporacle-must.json::p47-o055::write-3::error-class"
+    status: 400
+    got_error_codes: ["FORM_NOT_EXECUTABLE"]
+  - observation: "round47/paporacle-must.json::p47-o056::write-3::status"
+    status: 400
+    got_error_codes: ["FORM_NOT_EXECUTABLE"]
+  - observation: "round47/paporacle-must.json::p47-o056::write-3::error-class"
+    status: 400
+    got_error_codes: ["FORM_NOT_EXECUTABLE"]
+  - observation: "round47/paporacle-must.json::p47-o057::write-3::status"
+    status: 400
+    got_error_codes: ["PIP_NOT_DECLARED"]
+  - observation: "round47/paporacle-must.json::p47-o057::write-3::error-class"
+    status: 400
+    got_error_codes: ["PIP_NOT_DECLARED"]
+  - observation: "round47/paporacle-must.json::p47-o058::write-3::status"
+    status: 400
+    got_error_codes: ["FORM_NOT_EXECUTABLE"]
+  - observation: "round47/paporacle-must.json::p47-o058::write-3::error-class"
+    status: 400
+    got_error_codes: ["FORM_NOT_EXECUTABLE"]
+  - observation: "round47/paporacle-must.json::p47-o059::write-3::status"
+    status: 400
+    got_error_codes: ["FORM_NOT_EXECUTABLE"]
+  - observation: "round47/paporacle-must.json::p47-o059::write-3::error-class"
+    status: 400
+    got_error_codes: ["FORM_NOT_EXECUTABLE"]
+  - observation: "round47/paporacle-must.json::p47-o060::write-3::status"
+    status: 400
+    got_error_codes: ["FORM_NOT_EXECUTABLE"]
+  - observation: "round47/paporacle-must.json::p47-o060::write-3::error-class"
+    status: 400
+    got_error_codes: ["FORM_NOT_EXECUTABLE"]
+  - observation: "round47/paporacle-must.json::p47-o061::write-3::status"
+    status: 400
+    got_error_codes: ["PIP_NOT_DECLARED"]
+  - observation: "round47/paporacle-must.json::p47-o061::write-3::error-class"
+    status: 400
+    got_error_codes: ["PIP_NOT_DECLARED"]
+  - observation: "round47/paporacle-must.json::p47-o062::write-3::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round47/paporacle-must.json::p47-o062::write-3::error-class"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round47/paporacle-must.json::p47-o063::write-3::status"
+    status: 400
+    got_error_codes: ["FORM_NOT_EXECUTABLE"]
+  - observation: "round47/paporacle-must.json::p47-o063::write-3::error-class"
+    status: 400
+    got_error_codes: ["FORM_NOT_EXECUTABLE"]
+  - observation: "round47/paporacle-must.json::p47-o064::write-3::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round47/paporacle-must.json::p47-o064::write-3::error-class"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round47/paporacle-must.json::p47-o065::write-2::status"
+    status: 400
+    got_error_codes: ["FORM_NOT_EXECUTABLE"]
+  - observation: "round47/paporacle-must.json::p47-o065::write-2::error-class"
+    status: 400
+    got_error_codes: ["FORM_NOT_EXECUTABLE"]
+  - observation: "round47/paporacle-should.json::p47-o007::write-3::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round47/paporacle-should.json::p47-o007::write-3::error-class"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round47/paporacle-should.json::p47-o069::write-2::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round47/paporacle-should.json::p47-o069::write-2::error-class"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round47/paporacle-should.json::p47-o069::write-2::read"
+    status: 404
+    got_error_codes: []
+  - observation: "round47/paporacle-should.json::p47-o069::write-3::status"
+    status: 400
+    got_error_codes: ["PIP_NOT_DECLARED"]
+  - observation: "round47/paporacle-should.json::p47-o075::write-2::status"
+    status: 400
+    got_error_codes: ["PIP_NOT_DECLARED"]
+  - observation: "round47/paporacle-should.json::p47-o075::write-2::error-class"
+    status: 400
+    got_error_codes: ["PIP_NOT_DECLARED"]
+  - observation: "round47/paporacle-should.json::p47-o075::write-2::read"
+    status: 404
+    got_error_codes: []
+  - observation: "round47/paporacle-should.json::p47-o075::write-3::status"
+    status: 400
+    got_error_codes: ["PIP_NOT_DECLARED"]
+  - observation: "round47/paporacle-should.json::p47-o087::write-3::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round47/paporacle-should.json::p47-o087::write-3::error-class"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round47/paporacle-should.json::p47-o088::write-2::status"
+    status: 400
+    got_error_codes: ["PIP_NOT_DECLARED"]
+  - observation: "round47/paporacle-should.json::p47-o088::write-2::error-class"
+    status: 400
+    got_error_codes: ["PIP_NOT_DECLARED"]
+  - observation: "round47/paporacle-should.json::p47-o088::write-2::read"
+    status: 404
+    got_error_codes: []
+  - observation: "round47/paporacle-should.json::p47-o089::write-3::status"
+    status: 400
+    got_error_codes: ["FORM_NOT_EXECUTABLE"]
+  - observation: "round47/paporacle-should.json::p47-o089::write-3::error-class"
+    status: 400
+    got_error_codes: ["FORM_NOT_EXECUTABLE"]
+  - observation: "round47/paporacle-should.json::p47-o090::write-3::status"
+    status: 400
+    got_error_codes: ["FORM_NOT_EXECUTABLE"]
+  - observation: "round47/paporacle-should.json::p47-o090::write-3::error-class"
+    status: 400
+    got_error_codes: ["FORM_NOT_EXECUTABLE"]
+  - observation: "round47/paporacle-should.json::p47-o091::write-3::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round47/paporacle-should.json::p47-o091::write-3::error-class"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round47/paporacle-should.json::p47-o092::write-2::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round47/paporacle-should.json::p47-o092::write-2::error-class"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round47/paporacle-should.json::p47-o092::write-2::read"
+    status: 404
+    got_error_codes: []
+  - observation: "round47/paporacle-should.json::p47-o093::write-2::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round47/paporacle-should.json::p47-o093::write-2::error-class"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round47/paporacle-should.json::p47-o093::write-2::read"
+    status: 404
+    got_error_codes: []
+  - observation: "round47/paporacle-should.json::p47-o094::write-3::status"
+    status: 400
+    got_error_codes: ["FORM_NOT_EXECUTABLE"]
+  - observation: "round47/paporacle-should.json::p47-o094::write-3::error-class"
+    status: 400
+    got_error_codes: ["FORM_NOT_EXECUTABLE"]
+  - observation: "round47/paporacle-should.json::p47-o095::write-3::status"
+    status: 400
+    got_error_codes: ["FORM_NOT_EXECUTABLE"]
+  - observation: "round47/paporacle-should.json::p47-o095::write-3::error-class"
+    status: 400
+    got_error_codes: ["FORM_NOT_EXECUTABLE"]
+  - observation: "round47/paporacle-should.json::p47-o096::write-3::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round47/paporacle-should.json::p47-o096::write-3::error-class"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round47/paporacle-should.json::p47-o097::write-2::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round47/paporacle-should.json::p47-o097::write-2::error-class"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round47/paporacle-should.json::p47-o097::write-2::read"
+    status: 404
+    got_error_codes: []
+  - observation: "round47/paporacle-should.json::p47-o097::write-3::status"
+    status: 400
+    got_error_codes: ["PIP_NOT_DECLARED"]
+  - observation: "round47/paporacle-should.json::p47-o098::write-3::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round47/paporacle-should.json::p47-o098::write-3::error-class"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round47/paporacle-should.json::p47-o099::write-2::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round47/paporacle-should.json::p47-o099::write-2::error-class"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round47/paporacle-should.json::p47-o099::write-2::read"
+    status: 404
+    got_error_codes: []
+  - observation: "round47/paporacle-should.json::p47-o100::write-2::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round47/paporacle-should.json::p47-o100::write-2::error-class"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round47/paporacle-should.json::p47-o100::write-2::read"
+    status: 404
+    got_error_codes: []
+  - observation: "round47/paporacle-should.json::p47-o100::write-3::status"
+    status: 400
+    got_error_codes: ["PIP_NOT_DECLARED"]
+  - observation: "round47/paporacle-should.json::p47-o101::write-2::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round47/paporacle-should.json::p47-o101::write-2::error-class"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round47/paporacle-should.json::p47-o101::write-2::read"
+    status: 404
+    got_error_codes: []
+  - observation: "round47/paporacle-should.json::p47-o101::write-3::status"
+    status: 400
+    got_error_codes: ["PIP_NOT_DECLARED"]
+  - observation: "round47/paporacle-should.json::p47-o102::write-2::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round47/paporacle-should.json::p47-o102::write-2::error-class"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round47/paporacle-should.json::p47-o102::write-2::read"
+    status: 404
+    got_error_codes: []
+  - observation: "round47/paporacle-should.json::p47-o102::write-3::status"
+    status: 400
+    got_error_codes: ["PIP_NOT_DECLARED"]
+  - observation: "round47/paporacle-should.json::p47-o103::write-2::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round47/paporacle-should.json::p47-o103::write-2::error-class"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round47/paporacle-should.json::p47-o103::write-2::read"
+    status: 404
+    got_error_codes: []
+  - observation: "round47/paporacle-should.json::p47-o104::write-3::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round47/paporacle-should.json::p47-o104::write-3::error-class"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round47/paporacle-should.json::p47-o105::write-2::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round47/paporacle-should.json::p47-o105::write-2::error-class"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round47/paporacle-should.json::p47-o105::write-2::read"
+    status: 404
+    got_error_codes: []
+  - observation: "round47/paporacle-should.json::p47-o106::write-2::status"
+    status: 400
+    got_error_codes: ["ELEMENT_UNREADABLE"]
+  - observation: "round47/paporacle-should.json::p47-o106::write-2::error-class"
+    status: 400
+    got_error_codes: ["ELEMENT_UNREADABLE"]
+  - observation: "round47/paporacle-should.json::p47-o106::write-2::read"
+    status: 404
+    got_error_codes: []
+  - observation: "round47/paporacle-should.json::p47-o107::write-2::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round47/paporacle-should.json::p47-o107::write-2::error-class"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round47/paporacle-should.json::p47-o107::write-2::read"
+    status: 404
+    got_error_codes: []
+  - observation: "round47/paporacle-should.json::p47-o108::write-2::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round47/paporacle-should.json::p47-o108::write-2::error-class"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round47/paporacle-should.json::p47-o108::write-2::read"
+    status: 404
+    got_error_codes: []
+  - observation: "round47/paporacle-should.json::p47-o109::write-2::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round47/paporacle-should.json::p47-o109::write-2::error-class"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round47/paporacle-should.json::p47-o109::write-2::read"
+    status: 404
+    got_error_codes: []
+  - observation: "round47/paporacle-should.json::p47-o110::write-2::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round47/paporacle-should.json::p47-o110::write-2::error-class"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round47/paporacle-should.json::p47-o110::write-2::read"
+    status: 404
+    got_error_codes: []
+  - observation: "round47/paporacle-should.json::p47-o111::write-2::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round47/paporacle-should.json::p47-o111::write-2::error-class"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round47/paporacle-should.json::p47-o111::write-2::read"
+    status: 404
+    got_error_codes: []
+  - observation: "round47/paporacle-should.json::p47-o111::write-3::status"
+    status: 400
+    got_error_codes: ["PIP_NOT_DECLARED"]
+  - observation: "round47/paporacle-should.json::p47-o112::write-3::status"
+    status: 400
+    got_error_codes: ["PIP_NOT_DECLARED"]
+  - observation: "round47/paporacle-should.json::p47-o112::write-3::error-class"
+    status: 400
+    got_error_codes: ["PIP_NOT_DECLARED"]
+  - observation: "round47/paporacle-should.json::p47-o113::write-2::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round47/paporacle-should.json::p47-o113::write-2::error-class"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round47/paporacle-should.json::p47-o113::write-2::read"
+    status: 404
+    got_error_codes: []
+  - observation: "round47/paporacle-should.json::p47-o114::write-3::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round47/paporacle-should.json::p47-o114::write-3::error-class"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round47/paporacle-should.json::p47-o115::write-3::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round47/paporacle-should.json::p47-o115::write-3::error-class"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round47/paporacle-should.json::p47-o116::write-2::status"
+    status: 400
+    got_error_codes: ["PIP_NOT_DECLARED"]
+  - observation: "round47/paporacle-should.json::p47-o116::write-2::error-class"
+    status: 400
+    got_error_codes: ["PIP_NOT_DECLARED"]
+  - observation: "round47/paporacle-should.json::p47-o117::write-2::status"
+    status: 400
+    got_error_codes: ["FORM_NOT_EXECUTABLE"]
+  - observation: "round47/paporacle-should.json::p47-o117::write-2::error-class"
+    status: 400
+    got_error_codes: ["FORM_NOT_EXECUTABLE"]
+  - observation: "round47/paporacle-should.json::p47-o118::write-2::status"
+    status: 400
+    got_error_codes: ["FORM_NOT_EXECUTABLE"]
+  - observation: "round47/paporacle-should.json::p47-o118::write-2::error-class"
+    status: 400
+    got_error_codes: ["FORM_NOT_EXECUTABLE"]
+  - observation: "round47/paporacle-should.json::p47-o137::write-2::status"
+    status: 400
+    got_error_codes: ["PIP_NOT_DECLARED"]
+  - observation: "round47/paporacle-should.json::p47-o137::write-2::error-class"
+    status: 400
+    got_error_codes: ["PIP_NOT_DECLARED"]
+  - observation: "round47/paporacle-should.json::p47-o137::write-2::read"
+    status: 404
+    got_error_codes: []
+  - observation: "round47/paporacle-should.json::p47-o137::write-3::status"
+    status: 400
+    got_error_codes: ["PIP_NOT_DECLARED"]
+  - observation: "round48/papstate-must.json::p48-state-control-must-first::before::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round48/papstate-must.json::p48-state-import-pips::before::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round48/papstate-must.json::p48-state-import-pips::w4::status"
+    status: 400
+    got_error_codes: ["ELEMENT_UNREADABLE"]
+  - observation: "round48/papstate-must.json::p48-state-policies-ids::w2::status"
+    status: 400
+    got_error_codes: ["DUPLICATE_ELEMENT"]
+  - observation: "round48/papstate-must.json::p48c-state-import-pips-empty-custom-mapping::before::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round48/papstate-must.json::p48c-state-post-pips-409::before::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round48/papstate-must.json::p48c-state-post-pips-409::w2::status"
+    status: 409
+    got_error_codes: []
+  - observation: "round48/papstate-must.json::p48-state-pips-fields::before::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round48/papstate-must.json::p48-state-pips-refusal::before::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round48/papstate-must.json::p48-state-pips-refusal::w1::status"
+    status: 400
+    got_error_codes: ["ELEMENT_UNREADABLE"]
+  - observation: "round48/papstate-must.json::p48-state-pips-refusal::after::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round48/papstate-must.json::p48-state-assign::w2::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round48/papstate-must.json::p48-state-control-must-last::before::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round48/papstate-should.json::p48-state-control-should-first::before::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round48/papstate-should.json::p48-state-post::before::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round48/papstate-should.json::p48-state-post::w2::status"
+    status: 409
+    got_error_codes: []
+  - observation: "round48/papstate-should.json::p48-state-post::w3::status"
+    status: 409
+    got_error_codes: []
+  - observation: "round48/papstate-should.json::p48-state-post-invalid::before::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round48/papstate-should.json::p48-state-post-invalid::w1::status"
+    status: 400
+    got_error_codes: ["ELEMENT_UNREADABLE"]
+  - observation: "round48/papstate-should.json::p48-state-post-invalid::after::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round48/papstate-should.json::p48-state-control-should-last::before::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round49/papmeta-may.json::p49-meta-idem-write-domain-pips-rec2::before-r1::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round49/papmeta-may.json::p49-meta-irr-import-sets-tenant::t-cleanup-0-s::status"
+    status: 404
+    got_error_codes: []
+  - observation: "round49/papmeta-may.json::p49-meta-irr-import-sets-tenant::t-cleanup-0-u::status"
+    status: 404
+    got_error_codes: []
+  - observation: "round49/papmeta-may.json::p49-meta-irr-import-sets-tenant::cleanup-0-s::status"
+    status: 404
+    got_error_codes: []
+  - observation: "round49/papmeta-may.json::p49-meta-irr-import-sets-tenant::cleanup-0-u::status"
+    status: 404
+    got_error_codes: []
+  - observation: "round49/papmeta-may.json::p49-meta-rt-write-domain-pips-rec2::p0-r1::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round49/papmeta-may.json::p49-meta-rt-write-domain-pips-rec2::p2-r1::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round49/papmeta-may.json::p49-meta-var-write-domain-pips-patch-a::p0-r1::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round49/papmeta-must.json::p49-meta-exp-import-sets::cleanup-d0::status"
+    status: 404
+    got_error_codes: []
+  - observation: "round49/papmeta-must.json::p49-meta-exp-import-sets::cleanup-0-s::status"
+    status: 404
+    got_error_codes: []
+  - observation: "round49/papmeta-must.json::p49-meta-exp-import-sets::cleanup-0-u::status"
+    status: 404
+    got_error_codes: []
+  - observation: "round49/papmeta-must.json::p49-meta-idem-import-sets::cleanup-0-s::status"
+    status: 404
+    got_error_codes: []
+  - observation: "round49/papmeta-must.json::p49-meta-idem-import-sets::cleanup-0-u::status"
+    status: 404
+    got_error_codes: []
+  - observation: "round49/papmeta-must.json::p49-meta-idem-write-domain-pips-rec1::before-r1::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round49/papmeta-must.json::p49-meta-irr-import-sets-domain::cleanup-0-s::status"
+    status: 404
+    got_error_codes: []
+  - observation: "round49/papmeta-must.json::p49-meta-irr-import-sets-domain::cleanup-0-u::status"
+    status: 404
+    got_error_codes: []
+  - observation: "round49/papmeta-must.json::p49-meta-irr-import-sets-domain::cleanup-1-s::status"
+    status: 404
+    got_error_codes: []
+  - observation: "round49/papmeta-must.json::p49-meta-irr-import-sets-domain::cleanup-1-u::status"
+    status: 404
+    got_error_codes: []
+  - observation: "round49/papmeta-must.json::p49-meta-rt-import-sets::cleanup-d0::status"
+    status: 404
+    got_error_codes: []
+  - observation: "round49/papmeta-must.json::p49-meta-rt-import-sets::cleanup-0-s::status"
+    status: 404
+    got_error_codes: []
+  - observation: "round49/papmeta-must.json::p49-meta-rt-import-sets::cleanup-0-u::status"
+    status: 404
+    got_error_codes: []
+  - observation: "round49/papmeta-must.json::p49-meta-rt-write-domain-pips-rec1::p0-r1::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round49/papmeta-must.json::p49-meta-rt-write-domain-pips-rec1::p2-r1::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round49/papmeta-must.json::p49-meta-wr-import-sets::cleanup-0-s::status"
+    status: 404
+    got_error_codes: []
+  - observation: "round49/papmeta-must.json::p49-meta-wr-import-sets::cleanup-0-u::status"
+    status: 404
+    got_error_codes: []
+  - observation: "round49/papmeta-must.json::p49-meta-perm-import-sets-a::cleanup-0-s::status"
+    status: 404
+    got_error_codes: []
+  - observation: "round49/papmeta-must.json::p49-meta-perm-import-sets-a::cleanup-0-u::status"
+    status: 404
+    got_error_codes: []
+  - observation: "round49/papmeta-must.json::p49-meta-perm-import-sets-a::cleanup-1-s::status"
+    status: 404
+    got_error_codes: []
+  - observation: "round49/papmeta-must.json::p49-meta-perm-import-sets-a::cleanup-1-u::status"
+    status: 404
+    got_error_codes: []
+  - observation: "round49/papmeta-must.json::p49-meta-perm-import-sets-b::cleanup-0-s::status"
+    status: 404
+    got_error_codes: []
+  - observation: "round49/papmeta-must.json::p49-meta-perm-import-sets-b::cleanup-0-u::status"
+    status: 404
+    got_error_codes: []
+  - observation: "round49/papmeta-must.json::p49-meta-perm-import-sets-b::cleanup-1-s::status"
+    status: 404
+    got_error_codes: []
+  - observation: "round49/papmeta-must.json::p49-meta-perm-import-sets-b::cleanup-1-u::status"
+    status: 404
+    got_error_codes: []
+  - observation: "round49/papmeta-must.json::p49-meta-split-import-sets-a::cleanup-0-s::status"
+    status: 404
+    got_error_codes: []
+  - observation: "round49/papmeta-must.json::p49-meta-split-import-sets-a::cleanup-0-u::status"
+    status: 404
+    got_error_codes: []
+  - observation: "round49/papmeta-must.json::p49-meta-split-import-sets-a::cleanup-1-s::status"
+    status: 404
+    got_error_codes: []
+  - observation: "round49/papmeta-must.json::p49-meta-split-import-sets-a::cleanup-1-u::status"
+    status: 404
+    got_error_codes: []
+  - observation: "round49/papmeta-must.json::p49-meta-split-import-sets-b::cleanup-0-s::status"
+    status: 404
+    got_error_codes: []
+  - observation: "round49/papmeta-must.json::p49-meta-split-import-sets-b::cleanup-0-u::status"
+    status: 404
+    got_error_codes: []
+  - observation: "round49/papmeta-must.json::p49-meta-split-import-sets-b::cleanup-1-s::status"
+    status: 404
+    got_error_codes: []
+  - observation: "round49/papmeta-must.json::p49-meta-split-import-sets-b::cleanup-1-u::status"
+    status: 404
+    got_error_codes: []
+  - observation: "round49/papmeta-should.json::p49-meta-var-write-domain-pips-patch-invalid-a::p0-r1::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round49/papmeta-should.json::p49-meta-var-write-domain-pips-patch-invalid-a::w::status"
+    status: 400
+    got_error_codes: ["ELEMENT_UNREADABLE"]
+  - observation: "round49/papmeta-should.json::p49-meta-var-write-domain-pips-patch-invalid-a::p-r1::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round49/papmeta-should.json::p49-meta-var-write-domain-pips-post-invalid-a::p0-r1::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round49/papmeta-should.json::p49-meta-var-write-domain-pips-post-invalid-a::w::status"
+    status: 400
+    got_error_codes: ["ELEMENT_UNREADABLE"]
+  - observation: "round49/papmeta-should.json::p49-meta-var-write-domain-pips-post-invalid-a::p-r1::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round49/papmeta-should.json::p49-meta-var-write-domain-pips-post-invalid-b::p0-r1::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round49/papmeta-should.json::p49-meta-var-write-domain-pips-post-invalid-b::w::status"
+    status: 400
+    got_error_codes: ["ELEMENT_UNREADABLE"]
+  - observation: "round49/papmeta-should.json::p49-meta-var-write-domain-pips-post-invalid-b::p-r1::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round49/papmeta-should.json::p49-meta-var-write-domain-pips-post-a::p0-r1::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round49/papmeta-should.json::p49-meta-var-write-domain-pips-post-b::p0-r1::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round50/papfields-must.json::p50i-control-fields-must-first::before::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round50/papfields-must.json::p50f-pip-description-one-element-list::w-one-element-list::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round50/papfields-must.json::p50f-pip-description-one-element-list::r-one-element-list::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round50/papfields-must.json::p50f-pip-beanname-one-element-list::w-one-element-list::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round50/papfields-must.json::p50f-pip-beanname-one-element-list::r-one-element-list::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round50/papfields-must.json::p50f-pip-deprecated-one-element-list::w-one-element-list::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round50/papfields-must.json::p50f-pip-deprecated-one-element-list::r-one-element-list::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round50/papfields-must.json::p50f-pip-type-empty-string::w-empty-string::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round50/papfields-must.json::p50f-pip-type-empty-string::r-empty-string::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round50/papfields-must.json::p50f-pip-type-other-type::w-other-type::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round50/papfields-must.json::p50f-pip-type-other-type::r-other-type::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round50/papfields-must.json::p50f-pip-type-blank-space::w-blank-space::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round50/papfields-must.json::p50f-pip-type-blank-space::r-blank-space::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round50/papfields-must.json::p50f-pip-type-edge-nbsp::w-edge-nbsp::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round50/papfields-must.json::p50f-pip-type-edge-nbsp::r-edge-nbsp::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round50/papfields-must.json::p50f-pip-url-absent::w-absent::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round50/papfields-must.json::p50f-pip-url-absent::r-absent::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round50/papfields-must.json::p50f-pip-url-empty-string::w-empty-string::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round50/papfields-must.json::p50f-pip-url-empty-string::r-empty-string::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round50/papfields-must.json::p50f-pip-url-null::w-null::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round50/papfields-must.json::p50f-pip-url-null::r-null::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round50/papfields-must.json::p50f-pip-jsonpath-absent::w-absent::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round50/papfields-must.json::p50f-pip-jsonpath-absent::r-absent::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round50/papfields-must.json::p50f-pip-jsonpath-empty-string::w-empty-string::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round50/papfields-must.json::p50f-pip-jsonpath-empty-string::r-empty-string::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round50/papfields-must.json::p50f-pip-jsonpath-null::w-null::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round50/papfields-must.json::p50f-pip-jsonpath-null::r-null::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round50/papfields-must.json::p50f-pip-jsonpath-blank-space::w-blank-space::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round50/papfields-must.json::p50f-pip-jsonpath-blank-space::r-blank-space::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round50/papfields-must.json::p50f-pip-httpmethod-edge-space::w-edge-space::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round50/papfields-must.json::p50f-pip-httpmethod-edge-space::r-edge-space::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round50/papfields-must.json::p50f-pip-httpmethod-empty-string::w-empty-string::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round50/papfields-must.json::p50f-pip-httpmethod-empty-string::r-empty-string::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round50/papfields-must.json::p50f-pip-httpmethod-other-type::w-other-type::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round50/papfields-must.json::p50f-pip-httpmethod-other-type::r-other-type::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round50/papfields-must.json::p50f-pip-httpmethod-blank-space::w-blank-space::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round50/papfields-must.json::p50f-pip-httpmethod-blank-space::r-blank-space::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round50/papfields-must.json::p50f-pip-httpmethod-edge-nbsp::w-edge-nbsp::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round50/papfields-must.json::p50f-pip-httpmethod-edge-nbsp::r-edge-nbsp::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round50/papfields-must.json::p50f-pip-httpmethod-edge-tab::w-edge-tab::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round50/papfields-must.json::p50f-pip-httpmethod-edge-tab::r-edge-tab::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round50/papfields-must.json::p50f-pip-resourcetype-absent::w-absent::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round50/papfields-must.json::p50f-pip-resourcetype-absent::r-absent::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round50/papfields-must.json::p50f-pip-resourcetype-empty-string::w-empty-string::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round50/papfields-must.json::p50f-pip-resourcetype-empty-string::r-empty-string::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round50/papfields-must.json::p50f-pip-resourcetype-null::w-null::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round50/papfields-must.json::p50f-pip-resourcetype-null::r-null::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round50/papfields-must.json::p50f-simplifiedpolicy-resourcetype-absent::w-absent::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round50/papfields-must.json::p50f-simplifiedpolicy-resourcetype-null::w-null::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round50/papfields-must.json::p50f-simplifiedpolicy-operation-absent::w-absent::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round50/papfields-must.json::p50f-simplifiedpolicy-operation-null::w-null::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round50/papfields-must.json::p50f-simplifiedpolicy-id-edge-space::w-edge-space::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round50/papfields-must.json::p50f-simplifiedpolicy-id-empty-string::w-empty-string::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round50/papfields-must.json::p50f-simplifiedpolicy-id-other-type::w-other-type::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round50/papfields-must.json::p50f-simplifiedpolicy-id-blank-space::w-blank-space::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round50/papfields-must.json::p50f-simplifiedpolicy-id-edge-nbsp::w-edge-nbsp::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round50/papfields-must.json::p50f-simplifiedpolicy-id-edge-tab::w-edge-tab::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round50/papfields-must.json::p50f-pip-cacheable-one-element-list::w-one-element-list::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round50/papfields-must.json::p50f-pip-cacheable-one-element-list::r-one-element-list::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round50/papfields-must.json::p50f-pip-headers-blank-space::w-blank-space::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round50/papfields-must.json::p50f-pip-headers-blank-space::r-blank-space::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round50/papfields-must.json::p50f-pip-headers-one-element-list::w-one-element-list::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round50/papfields-must.json::p50f-pip-headers-one-element-list::r-one-element-list::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round50/papfields-must.json::p50f-pip-cacheperiod-one-element-list::w-one-element-list::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round50/papfields-must.json::p50f-pip-cacheperiod-one-element-list::r-one-element-list::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round50/papfields-must.json::p50f-pip-header-absent::w-absent::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round50/papfields-must.json::p50f-pip-header-absent::r-absent::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round50/papfields-must.json::p50f-pip-header-null::w-null::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round50/papfields-must.json::p50f-pip-header-null::r-null::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round50/papfields-must.json::p50f-pip-header-blank-space::w-blank-space::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round50/papfields-must.json::p50f-pip-header-blank-space::r-blank-space::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round50/papfields-must.json::p50f-pip-header-one-element-list::w-one-element-list::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round50/papfields-must.json::p50f-pip-header-one-element-list::r-one-element-list::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round50/papfields-must.json::p50f-pip-defaultvalue-one-element-list::w-one-element-list::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round50/papfields-must.json::p50f-pip-defaultvalue-one-element-list::r-one-element-list::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round50/papfields-must.json::p50f-pip-claim-absent::w-absent::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round50/papfields-must.json::p50f-pip-claim-absent::r-absent::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round50/papfields-must.json::p50f-pip-claim-null::w-null::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round50/papfields-must.json::p50f-pip-claim-null::r-null::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round50/papfields-must.json::p50f-pip-claim-one-element-list::w-one-element-list::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round50/papfields-must.json::p50f-pip-claim-one-element-list::r-one-element-list::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round50/papfields-must.json::p50f-simplifiedpolicy-applicableforfrontend-one-element-list::w-one-element-list::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round50/papfields-must.json::p50f-simplifiedpolicy-condition-other-type::w-other-type::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round50/papfields-must.json::p50f-simplifiedpolicy-condition-edge-nbsp::w-edge-nbsp::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round50/papfields-must.json::p50i-control-fields-must-last::before::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round50/papfields-should.json::p50i-control-fields-should-first::before::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round50/papfields-should.json::p50f-pip-piptype-absent::w-absent::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round50/papfields-should.json::p50f-pip-piptype-absent::r-absent::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round50/papfields-should.json::p50f-pip-piptype-default-explicit::w-default-explicit::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round50/papfields-should.json::p50f-pip-piptype-default-explicit::r-default-explicit::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round50/papfields-should.json::p50f-pip-piptype-edge-space::w-edge-space::status"
+    status: 400
+    got_error_codes: ["ELEMENT_UNREADABLE"]
+  - observation: "round50/papfields-should.json::p50f-pip-piptype-edge-space::r-edge-space::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round50/papfields-should.json::p50f-pip-piptype-empty-string::w-empty-string::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round50/papfields-should.json::p50f-pip-piptype-empty-string::r-empty-string::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round50/papfields-should.json::p50f-pip-piptype-null::w-null::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round50/papfields-should.json::p50f-pip-piptype-null::r-null::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round50/papfields-should.json::p50f-pip-piptype-other-type::w-other-type::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round50/papfields-should.json::p50f-pip-piptype-other-type::r-other-type::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round50/papfields-should.json::p50f-pip-piptype-blank-space::w-blank-space::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round50/papfields-should.json::p50f-pip-piptype-blank-space::r-blank-space::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round50/papfields-should.json::p50f-pip-piptype-edge-nbsp::w-edge-nbsp::status"
+    status: 400
+    got_error_codes: ["ELEMENT_UNREADABLE"]
+  - observation: "round50/papfields-should.json::p50f-pip-piptype-edge-nbsp::r-edge-nbsp::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round50/papfields-should.json::p50f-pip-name-absent::w-absent::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round50/papfields-should.json::p50f-pip-name-absent::r-absent::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round50/papfields-should.json::p50f-pip-name-edge-space::w-edge-space::status"
+    status: 400
+    got_error_codes: ["ELEMENT_UNREADABLE"]
+  - observation: "round50/papfields-should.json::p50f-pip-name-edge-space::r-edge-space::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round50/papfields-should.json::p50f-pip-name-null::w-null::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round50/papfields-should.json::p50f-pip-name-null::r-null::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round50/papfields-should.json::p50f-pip-name-other-type::w-other-type::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round50/papfields-should.json::p50f-pip-name-other-type::r-other-type::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round50/papfields-should.json::p50f-pip-name-blank-space::w-blank-space::status"
+    status: 400
+    got_error_codes: ["ELEMENT_UNREADABLE"]
+  - observation: "round50/papfields-should.json::p50f-pip-name-blank-space::r-blank-space::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round50/papfields-should.json::p50f-pip-name-edge-nbsp::w-edge-nbsp::status"
+    status: 400
+    got_error_codes: ["ELEMENT_UNREADABLE"]
+  - observation: "round50/papfields-should.json::p50f-pip-name-edge-nbsp::r-edge-nbsp::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round50/papfields-should.json::p50f-pip-name-edge-tab::w-edge-tab::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round50/papfields-should.json::p50f-pip-name-edge-tab::r-edge-tab::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round50/papfields-should.json::p50f-pip-name-one-element-list::w-one-element-list::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round50/papfields-should.json::p50f-pip-name-one-element-list::r-one-element-list::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round50/papfields-should.json::p50i-control-fields-should-last::before::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round50/papident-may.json::p50i-control-may-first::before::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round50/papident-may.json::p50i-policies-empty-ids-empty::w1::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round50/papident-may.json::p50i-domain-pips-spelled-trail-nbsp::before::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round50/papident-may.json::p50i-domain-pips-spelled-trail-nbsp::before-spelled::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round50/papident-may.json::p50i-domain-pips-spelled-trail-nbsp::mid-spelled::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round50/papident-may.json::p50i-domain-pips-spelled-cyrillic::before::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round50/papident-may.json::p50i-domain-pips-spelled-cyrillic::before-spelled::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round50/papident-may.json::p50i-domain-pips-spelled-cyrillic::mid-spelled::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round50/papident-may.json::p50i-control-may-last::before::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round50/papident-must.json::p50i-control-must-first::before::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round50/papident-must.json::p50i-policies-body-twin-x::w1::status"
+    status: 400
+    got_error_codes: ["DUPLICATE_ELEMENT"]
+  - observation: "round50/papident-must.json::p50i-policies-body-twin-s::w1::status"
+    status: 400
+    got_error_codes: ["DUPLICATE_ELEMENT"]
+  - observation: "round50/papident-must.json::p50i-control-must-last::before::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round50/papident-should.json::p50i-control-should-first::before::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round50/papident-should.json::p50i-domain-pips-spelled-lower::before::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round50/papident-should.json::p50i-domain-pips-spelled-lower::before-spelled::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round50/papident-should.json::p50i-domain-pips-spelled-lower::mid-spelled::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round50/papident-should.json::p50i-domain-pips-spelled-trail-space::before::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round50/papident-should.json::p50i-domain-pips-spelled-trail-space::before-spelled::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round50/papident-should.json::p50i-domain-pips-spelled-trail-space::mid-spelled::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round50/papident-should.json::p50i-pip-name-spelled-first-upper::before::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round50/papident-should.json::p50i-pip-name-spelled-first-upper::before-other::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round50/papident-should.json::p50i-pip-name-spelled-d::before::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round50/papident-should.json::p50i-pip-name-spelled-d::before-other::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round50/papident-should.json::p50i-role-spelled-lower::before::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round50/papident-should.json::p50i-role-spelled-d::before::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round50/papident-should.json::p50i-domain-pips-spelled-lead-space::before::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round50/papident-should.json::p50i-domain-pips-spelled-lead-space::before-spelled::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round50/papident-should.json::p50i-domain-pips-spelled-lead-space::mid-spelled::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round50/papident-should.json::p50i-domain-pips-spelled-trail-tab::before::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round50/papident-should.json::p50i-control-should-last::before::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round51/papident-must.json::p51i-control-must-first::before::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round51/papident-must.json::p51i-control-must-last::before::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round52/papident-must.json::p52i-control-must-first::before::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round52/papident-must.json::p52i-control-must-last::before::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round52/papident-should.json::p52i-control-should-first::before::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round52/papident-should.json::p52i-pip-name-twice-with-request-attribute-x::before::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round52/papident-should.json::p52i-pip-name-twice-with-request-attribute-d::before::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round52/papident-should.json::p52i-control-should-last::before::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round53/papseq-may.json::p53s-control-may-first::empty-the-domain::read"
+    status: 404
+    got_error_codes: []
+  - observation: "round53/papseq-may.json::p53s-1796::write-domain-policies::status"
+    status: 400
+    got_error_codes: ["FORM_NOT_EXECUTABLE"]
+  - observation: "round53/papseq-may.json::p53s-1796::target::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round53/papseq-may.json::p53s-1796::target-read::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round53/papseq-may.json::p53s-2002::write-domain-policies::status"
+    status: 400
+    got_error_codes: ["FORM_NOT_EXECUTABLE"]
+  - observation: "round53/papseq-may.json::p53s-2002::target::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round53/papseq-may.json::p53s-2002::target::error-class"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round53/papseq-may.json::p53s-1589::write-domain-pips::status"
+    status: 400
+    got_error_codes: ["ELEMENT_UNREADABLE"]
+  - observation: "round53/papseq-may.json::p53s-0003::target::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round53/papseq-may.json::p53s-0889::target::status"
+    status: 400
+    got_error_codes: ["ELEMENT_UNREADABLE"]
+  - observation: "round53/papseq-may.json::p53s-0889::target::error-class"
+    status: 400
+    got_error_codes: ["ELEMENT_UNREADABLE"]
+  - observation: "round53/papseq-may.json::p53s-1097::assign-permissions::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round53/papseq-may.json::p53s-0013::write-domain-pips::status"
+    status: 400
+    got_error_codes: ["ELEMENT_UNREADABLE"]
+  - observation: "round53/papseq-may.json::p53s-control-may-last::empty-the-domain::read"
+    status: 404
+    got_error_codes: []
+  - observation: "round53/papseq-must.json::p53s-control-must-first::empty-the-domain::read"
+    status: 404
+    got_error_codes: []
+  - observation: "round53/papseq-must.json::p53s-0635::target::status"
+    status: 404
+    got_error_codes: []
+  - observation: "round53/papseq-must.json::p53s-0635::target::error-class"
+    status: 404
+    got_error_codes: []
+  - observation: "round53/papseq-must.json::p53s-control-must-last::empty-the-domain::read"
+    status: 404
+    got_error_codes: []
+  - observation: "round53/papseq-should.json::p53s-control-should-first::empty-the-domain::read"
+    status: 404
+    got_error_codes: []
+  - observation: "round53/papseq-should.json::p53s-0183::assign-permissions::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round53/papseq-should.json::p53s-1453::target::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round53/papseq-should.json::p53s-0168::write-domain-pips::status"
+    status: 400
+    got_error_codes: ["ELEMENT_UNREADABLE"]
+  - observation: "round53/papseq-should.json::p53s-0168::target::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round53/papseq-should.json::p53s-0168::target::error-class"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round53/papseq-should.json::p53s-1092::assign-permissions::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round53/papseq-should.json::p53s-0914::target::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round53/papseq-should.json::p53s-0914::target::error-class"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round53/papseq-should.json::p53s-0780::target::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round53/papseq-should.json::p53s-0780::target::error-class"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round53/papseq-should.json::p53s-1262::read-domain-pips::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round53/papseq-should.json::p53s-1064::target::read"
+    status: 404
+    got_error_codes: []
+  - observation: "round53/papseq-should.json::p53s-0898::write-domain-pips::status"
+    status: 400
+    got_error_codes: ["ELEMENT_UNREADABLE"]
+  - observation: "round53/papseq-should.json::p53s-0898::target::status"
+    status: 400
+    got_error_codes: ["ELEMENT_UNREADABLE"]
+  - observation: "round53/papseq-should.json::p53s-0898::target::error-class"
+    status: 400
+    got_error_codes: ["ELEMENT_UNREADABLE"]
+  - observation: "round53/papseq-should.json::p53s-1183::write-domain-pips::status"
+    status: 400
+    got_error_codes: ["ELEMENT_UNREADABLE"]
+  - observation: "round53/papseq-should.json::p53s-1904::write-domain-pips::status"
+    status: 400
+    got_error_codes: ["ELEMENT_UNREADABLE"]
+  - observation: "round53/papseq-should.json::p53s-1904::target::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round53/papseq-should.json::p53s-0170::write-domain-policies::status"
+    status: 400
+    got_error_codes: ["FORM_NOT_EXECUTABLE"]
+  - observation: "round53/papseq-should.json::p53s-0170::target::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round53/papseq-should.json::p53s-0170::target::error-class"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round53/papseq-should.json::p53s-0228::read-domain-pips::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round53/papseq-should.json::p53s-1055::target::read"
+    status: 404
+    got_error_codes: []
+  - observation: "round53/papseq-should.json::p53s-1079::assign-permissions::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round53/papseq-should.json::p53s-control-should-last::empty-the-domain::read"
+    status: 404
+    got_error_codes: []
+  - observation: "round54/papfields-may.json::p54i-control-fields-may-first::before::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round54/papfields-may.json::p54i-control-fields-may-last::before::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round54/papfields-must.json::p54i-control-fields-must-first::before::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round54/papfields-must.json::p54f-pip-piptype-edge-tab::w-edge-tab::status"
+    status: 400
+    got_error_codes: ["ELEMENT_UNREADABLE"]
+  - observation: "round54/papfields-must.json::p54f-pip-piptype-edge-tab::r-edge-tab::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round54/papfields-must.json::p54f-pip-piptype-one-element-list::w-one-element-list::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round54/papfields-must.json::p54f-pip-piptype-one-element-list::r-one-element-list::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round54/papfields-must.json::p54f-pip-piptype-blank-cr::w-blank-cr::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round54/papfields-must.json::p54f-pip-piptype-blank-cr::r-blank-cr::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round54/papfields-must.json::p54f-pip-piptype-blank-ff::w-blank-ff::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round54/papfields-must.json::p54f-pip-piptype-blank-ff::r-blank-ff::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round54/papfields-must.json::p54f-pip-piptype-blank-lf::w-blank-lf::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round54/papfields-must.json::p54f-pip-piptype-blank-lf::r-blank-lf::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round54/papfields-must.json::p54f-pip-piptype-blank-lsep::w-blank-lsep::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round54/papfields-must.json::p54f-pip-piptype-blank-lsep::r-blank-lsep::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round54/papfields-must.json::p54f-pip-piptype-blank-nbsp::w-blank-nbsp::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round54/papfields-must.json::p54f-pip-piptype-blank-nbsp::r-blank-nbsp::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round54/papfields-must.json::p54f-pip-piptype-blank-tab::w-blank-tab::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round54/papfields-must.json::p54f-pip-piptype-blank-tab::r-blank-tab::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round54/papfields-must.json::p54f-pip-piptype-blank-vt::w-blank-vt::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round54/papfields-must.json::p54f-pip-piptype-blank-vt::r-blank-vt::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round54/papfields-must.json::p54f-pip-piptype-edge-cr::w-edge-cr::status"
+    status: 400
+    got_error_codes: ["ELEMENT_UNREADABLE"]
+  - observation: "round54/papfields-must.json::p54f-pip-piptype-edge-cr::r-edge-cr::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round54/papfields-must.json::p54f-pip-piptype-edge-ff::w-edge-ff::status"
+    status: 400
+    got_error_codes: ["ELEMENT_UNREADABLE"]
+  - observation: "round54/papfields-must.json::p54f-pip-piptype-edge-ff::r-edge-ff::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round54/papfields-must.json::p54f-pip-piptype-edge-lf::w-edge-lf::status"
+    status: 400
+    got_error_codes: ["ELEMENT_UNREADABLE"]
+  - observation: "round54/papfields-must.json::p54f-pip-piptype-edge-lf::r-edge-lf::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round54/papfields-must.json::p54i-control-fields-must-last::before::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round54/papfields-should.json::p54i-control-fields-should-first::before::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round54/papfields-should.json::p54f-pip-custommapping-empty-string::w-empty-string::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round54/papfields-should.json::p54f-pip-custommapping-empty-string::r-empty-string::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round54/papfields-should.json::p54f-pip-custommapping-blank-space::w-blank-space::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round54/papfields-should.json::p54f-pip-custommapping-blank-space::r-blank-space::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round54/papfields-should.json::p54f-pip-custommapping-blank-cr::w-blank-cr::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round54/papfields-should.json::p54f-pip-custommapping-blank-cr::r-blank-cr::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round54/papfields-should.json::p54f-pip-custommapping-blank-ff::w-blank-ff::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round54/papfields-should.json::p54f-pip-custommapping-blank-ff::r-blank-ff::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round54/papfields-should.json::p54f-pip-custommapping-blank-lf::w-blank-lf::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round54/papfields-should.json::p54f-pip-custommapping-blank-lf::r-blank-lf::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round54/papfields-should.json::p54f-pip-custommapping-blank-lsep::w-blank-lsep::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round54/papfields-should.json::p54f-pip-custommapping-blank-lsep::r-blank-lsep::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round54/papfields-should.json::p54f-pip-custommapping-blank-nbsp::w-blank-nbsp::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round54/papfields-should.json::p54f-pip-custommapping-blank-nbsp::r-blank-nbsp::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round54/papfields-should.json::p54f-pip-custommapping-blank-tab::w-blank-tab::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round54/papfields-should.json::p54f-pip-custommapping-blank-tab::r-blank-tab::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round54/papfields-should.json::p54f-pip-custommapping-blank-vt::w-blank-vt::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round54/papfields-should.json::p54f-pip-custommapping-blank-vt::r-blank-vt::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round54/papfields-should.json::p54f-simplifiedpolicy-predicates-empty-string::w-empty-string::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round54/papfields-should.json::p54f-simplifiedpolicy-predicates-blank-space::w-blank-space::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round54/papfields-should.json::p54f-simplifiedpolicy-predicates-blank-cr::w-blank-cr::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round54/papfields-should.json::p54f-simplifiedpolicy-predicates-blank-ff::w-blank-ff::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round54/papfields-should.json::p54f-simplifiedpolicy-predicates-blank-lf::w-blank-lf::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round54/papfields-should.json::p54f-simplifiedpolicy-predicates-blank-lsep::w-blank-lsep::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round54/papfields-should.json::p54f-simplifiedpolicy-predicates-blank-tab::w-blank-tab::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round54/papfields-should.json::p54f-simplifiedpolicy-predicates-blank-vt::w-blank-vt::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round54/papfields-should.json::p54f-simplifiedpolicy-roles-absent::w-absent::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round54/papfields-should.json::p54f-simplifiedpolicy-roles-empty-string::w-empty-string::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round54/papfields-should.json::p54f-simplifiedpolicy-roles-null::w-null::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round54/papfields-should.json::p54f-simplifiedpolicy-roles-blank-space::w-blank-space::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round54/papfields-should.json::p54f-simplifiedpolicy-roles-blank-cr::w-blank-cr::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round54/papfields-should.json::p54f-simplifiedpolicy-roles-blank-ff::w-blank-ff::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round54/papfields-should.json::p54f-simplifiedpolicy-roles-blank-lf::w-blank-lf::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round54/papfields-should.json::p54f-simplifiedpolicy-roles-blank-lsep::w-blank-lsep::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round54/papfields-should.json::p54f-simplifiedpolicy-roles-blank-nbsp::w-blank-nbsp::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round54/papfields-should.json::p54f-simplifiedpolicy-roles-blank-tab::w-blank-tab::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round54/papfields-should.json::p54f-simplifiedpolicy-roles-blank-vt::w-blank-vt::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round54/papfields-should.json::p54f-pip-requestattributes-empty-string::w-empty-string::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round54/papfields-should.json::p54f-pip-requestattributes-empty-string::r-empty-string::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round54/papfields-should.json::p54f-pip-requestattributes-blank-space::w-blank-space::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round54/papfields-should.json::p54f-pip-requestattributes-blank-space::r-blank-space::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round54/papfields-should.json::p54f-pip-requestattributes-blank-cr::w-blank-cr::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round54/papfields-should.json::p54f-pip-requestattributes-blank-cr::r-blank-cr::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round54/papfields-should.json::p54f-pip-requestattributes-blank-ff::w-blank-ff::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round54/papfields-should.json::p54f-pip-requestattributes-blank-ff::r-blank-ff::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round54/papfields-should.json::p54f-pip-requestattributes-blank-lf::w-blank-lf::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round54/papfields-should.json::p54f-pip-requestattributes-blank-lf::r-blank-lf::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round54/papfields-should.json::p54f-pip-requestattributes-blank-lsep::w-blank-lsep::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round54/papfields-should.json::p54f-pip-requestattributes-blank-lsep::r-blank-lsep::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round54/papfields-should.json::p54f-pip-requestattributes-blank-nbsp::w-blank-nbsp::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round54/papfields-should.json::p54f-pip-requestattributes-blank-nbsp::r-blank-nbsp::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round54/papfields-should.json::p54f-pip-requestattributes-blank-tab::w-blank-tab::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round54/papfields-should.json::p54f-pip-requestattributes-blank-tab::r-blank-tab::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round54/papfields-should.json::p54f-pip-requestattributes-blank-vt::w-blank-vt::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round54/papfields-should.json::p54f-pip-requestattributes-blank-vt::r-blank-vt::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round54/papfields-should.json::p54f-pip-productmapping-empty-string::w-empty-string::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round54/papfields-should.json::p54f-pip-productmapping-empty-string::r-empty-string::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round54/papfields-should.json::p54f-pip-productmapping-blank-space::w-blank-space::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round54/papfields-should.json::p54f-pip-productmapping-blank-space::r-blank-space::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round54/papfields-should.json::p54f-pip-productmapping-blank-cr::w-blank-cr::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round54/papfields-should.json::p54f-pip-productmapping-blank-cr::r-blank-cr::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round54/papfields-should.json::p54f-pip-productmapping-blank-ff::w-blank-ff::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round54/papfields-should.json::p54f-pip-productmapping-blank-ff::r-blank-ff::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round54/papfields-should.json::p54f-pip-productmapping-blank-lf::w-blank-lf::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round54/papfields-should.json::p54f-pip-productmapping-blank-lf::r-blank-lf::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round54/papfields-should.json::p54f-pip-productmapping-blank-lsep::w-blank-lsep::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round54/papfields-should.json::p54f-pip-productmapping-blank-lsep::r-blank-lsep::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round54/papfields-should.json::p54f-pip-productmapping-blank-nbsp::w-blank-nbsp::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round54/papfields-should.json::p54f-pip-productmapping-blank-nbsp::r-blank-nbsp::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round54/papfields-should.json::p54f-pip-productmapping-blank-tab::w-blank-tab::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round54/papfields-should.json::p54f-pip-productmapping-blank-tab::r-blank-tab::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round54/papfields-should.json::p54f-pip-productmapping-blank-vt::w-blank-vt::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round54/papfields-should.json::p54f-pip-productmapping-blank-vt::r-blank-vt::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round54/papfields-should.json::p54f-pip-type-one-element-list::w-one-element-list::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round54/papfields-should.json::p54f-pip-type-one-element-list::r-one-element-list::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round54/papfields-should.json::p54f-pip-type-blank-cr::w-blank-cr::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round54/papfields-should.json::p54f-pip-type-blank-cr::r-blank-cr::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round54/papfields-should.json::p54f-pip-type-blank-ff::w-blank-ff::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round54/papfields-should.json::p54f-pip-type-blank-ff::r-blank-ff::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round54/papfields-should.json::p54f-pip-type-blank-lf::w-blank-lf::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round54/papfields-should.json::p54f-pip-type-blank-lf::r-blank-lf::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round54/papfields-should.json::p54f-pip-type-blank-lsep::w-blank-lsep::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round54/papfields-should.json::p54f-pip-type-blank-lsep::r-blank-lsep::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round54/papfields-should.json::p54f-pip-type-blank-nbsp::w-blank-nbsp::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round54/papfields-should.json::p54f-pip-type-blank-nbsp::r-blank-nbsp::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round54/papfields-should.json::p54f-pip-type-blank-tab::w-blank-tab::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round54/papfields-should.json::p54f-pip-type-blank-tab::r-blank-tab::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round54/papfields-should.json::p54f-pip-type-blank-vt::w-blank-vt::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round54/papfields-should.json::p54f-pip-type-blank-vt::r-blank-vt::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round54/papfields-should.json::p54f-pip-type-edge-lsep::w-edge-lsep::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round54/papfields-should.json::p54f-pip-type-edge-lsep::r-edge-lsep::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round54/papfields-should.json::p54f-pip-url-one-element-list::w-one-element-list::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round54/papfields-should.json::p54f-pip-url-one-element-list::r-one-element-list::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round54/papfields-should.json::p54f-pip-jsonpath-one-element-list::w-one-element-list::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round54/papfields-should.json::p54f-pip-jsonpath-one-element-list::r-one-element-list::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round54/papfields-should.json::p54f-pip-jsonpath-blank-cr::w-blank-cr::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round54/papfields-should.json::p54f-pip-jsonpath-blank-cr::r-blank-cr::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round54/papfields-should.json::p54f-pip-jsonpath-blank-ff::w-blank-ff::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round54/papfields-should.json::p54f-pip-jsonpath-blank-ff::r-blank-ff::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round54/papfields-should.json::p54f-pip-jsonpath-blank-lf::w-blank-lf::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round54/papfields-should.json::p54f-pip-jsonpath-blank-lf::r-blank-lf::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round54/papfields-should.json::p54f-pip-jsonpath-blank-lsep::w-blank-lsep::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round54/papfields-should.json::p54f-pip-jsonpath-blank-lsep::r-blank-lsep::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round54/papfields-should.json::p54f-pip-jsonpath-blank-tab::w-blank-tab::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round54/papfields-should.json::p54f-pip-jsonpath-blank-tab::r-blank-tab::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round54/papfields-should.json::p54f-pip-jsonpath-blank-vt::w-blank-vt::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round54/papfields-should.json::p54f-pip-jsonpath-blank-vt::r-blank-vt::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round54/papfields-should.json::p54f-pip-httpmethod-one-element-list::w-one-element-list::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round54/papfields-should.json::p54f-pip-httpmethod-one-element-list::r-one-element-list::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round54/papfields-should.json::p54f-pip-httpmethod-blank-cr::w-blank-cr::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round54/papfields-should.json::p54f-pip-httpmethod-blank-cr::r-blank-cr::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round54/papfields-should.json::p54f-pip-httpmethod-blank-ff::w-blank-ff::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round54/papfields-should.json::p54f-pip-httpmethod-blank-ff::r-blank-ff::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round54/papfields-should.json::p54f-pip-httpmethod-blank-lf::w-blank-lf::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round54/papfields-should.json::p54f-pip-httpmethod-blank-lf::r-blank-lf::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round54/papfields-should.json::p54f-pip-httpmethod-blank-lsep::w-blank-lsep::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round54/papfields-should.json::p54f-pip-httpmethod-blank-lsep::r-blank-lsep::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round54/papfields-should.json::p54f-pip-httpmethod-blank-nbsp::w-blank-nbsp::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round54/papfields-should.json::p54f-pip-httpmethod-blank-nbsp::r-blank-nbsp::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round54/papfields-should.json::p54f-pip-httpmethod-blank-tab::w-blank-tab::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round54/papfields-should.json::p54f-pip-httpmethod-blank-tab::r-blank-tab::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round54/papfields-should.json::p54f-pip-httpmethod-blank-vt::w-blank-vt::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round54/papfields-should.json::p54f-pip-httpmethod-blank-vt::r-blank-vt::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round54/papfields-should.json::p54f-pip-httpmethod-edge-cr::w-edge-cr::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round54/papfields-should.json::p54f-pip-httpmethod-edge-cr::r-edge-cr::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round54/papfields-should.json::p54f-pip-httpmethod-edge-ff::w-edge-ff::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round54/papfields-should.json::p54f-pip-httpmethod-edge-ff::r-edge-ff::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round54/papfields-should.json::p54f-pip-httpmethod-edge-lf::w-edge-lf::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round54/papfields-should.json::p54f-pip-httpmethod-edge-lf::r-edge-lf::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round54/papfields-should.json::p54f-pip-httpmethod-edge-lsep::w-edge-lsep::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round54/papfields-should.json::p54f-pip-httpmethod-edge-lsep::r-edge-lsep::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round54/papfields-should.json::p54f-pip-resourcetype-one-element-list::w-one-element-list::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round54/papfields-should.json::p54f-pip-resourcetype-one-element-list::r-one-element-list::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round54/papfields-should.json::p54f-simplifiedpolicy-resourcetype-one-element-list::w-one-element-list::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round54/papfields-should.json::p54f-simplifiedpolicy-operation-one-element-list::w-one-element-list::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round54/papfields-should.json::p54f-simplifiedpolicy-id-one-element-list::w-one-element-list::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round54/papfields-should.json::p54f-simplifiedpolicy-id-blank-cr::w-blank-cr::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round54/papfields-should.json::p54f-simplifiedpolicy-id-blank-ff::w-blank-ff::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round54/papfields-should.json::p54f-simplifiedpolicy-id-blank-lf::w-blank-lf::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round54/papfields-should.json::p54f-simplifiedpolicy-id-blank-lsep::w-blank-lsep::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round54/papfields-should.json::p54f-simplifiedpolicy-id-blank-nbsp::w-blank-nbsp::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round54/papfields-should.json::p54f-simplifiedpolicy-id-blank-tab::w-blank-tab::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round54/papfields-should.json::p54f-simplifiedpolicy-id-blank-vt::w-blank-vt::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round54/papfields-should.json::p54f-simplifiedpolicy-id-edge-cr::w-edge-cr::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round54/papfields-should.json::p54f-simplifiedpolicy-id-edge-ff::w-edge-ff::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round54/papfields-should.json::p54f-simplifiedpolicy-id-edge-lf::w-edge-lf::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round54/papfields-should.json::p54f-simplifiedpolicy-id-edge-lsep::w-edge-lsep::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round54/papfields-should.json::p54f-pip-name-blank-cr::w-blank-cr::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round54/papfields-should.json::p54f-pip-name-blank-cr::r-blank-cr::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round54/papfields-should.json::p54f-pip-name-blank-ff::w-blank-ff::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round54/papfields-should.json::p54f-pip-name-blank-ff::r-blank-ff::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round54/papfields-should.json::p54f-pip-name-blank-lf::w-blank-lf::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round54/papfields-should.json::p54f-pip-name-blank-lf::r-blank-lf::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round54/papfields-should.json::p54f-pip-name-blank-lsep::w-blank-lsep::status"
+    status: 400
+    got_error_codes: ["ELEMENT_UNREADABLE"]
+  - observation: "round54/papfields-should.json::p54f-pip-name-blank-lsep::r-blank-lsep::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round54/papfields-should.json::p54f-pip-name-blank-nbsp::w-blank-nbsp::status"
+    status: 400
+    got_error_codes: ["ELEMENT_UNREADABLE"]
+  - observation: "round54/papfields-should.json::p54f-pip-name-blank-nbsp::r-blank-nbsp::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round54/papfields-should.json::p54f-pip-name-blank-tab::w-blank-tab::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round54/papfields-should.json::p54f-pip-name-blank-tab::r-blank-tab::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round54/papfields-should.json::p54f-pip-name-blank-vt::w-blank-vt::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round54/papfields-should.json::p54f-pip-name-blank-vt::r-blank-vt::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round54/papfields-should.json::p54f-pip-name-edge-cr::w-edge-cr::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round54/papfields-should.json::p54f-pip-name-edge-cr::r-edge-cr::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round54/papfields-should.json::p54f-pip-name-edge-ff::w-edge-ff::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round54/papfields-should.json::p54f-pip-name-edge-ff::r-edge-ff::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round54/papfields-should.json::p54f-pip-name-edge-lf::w-edge-lf::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round54/papfields-should.json::p54f-pip-name-edge-lf::r-edge-lf::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round54/papfields-should.json::p54f-pip-name-edge-lsep::w-edge-lsep::status"
+    status: 400
+    got_error_codes: ["ELEMENT_UNREADABLE"]
+  - observation: "round54/papfields-should.json::p54f-pip-name-edge-lsep::r-edge-lsep::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round54/papfields-should.json::p54f-pip-name-edge-vt::w-edge-vt::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round54/papfields-should.json::p54f-pip-name-edge-vt::r-edge-vt::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round54/papfields-should.json::p54f-pip-headers-blank-cr::w-blank-cr::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round54/papfields-should.json::p54f-pip-headers-blank-cr::r-blank-cr::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round54/papfields-should.json::p54f-pip-headers-blank-ff::w-blank-ff::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round54/papfields-should.json::p54f-pip-headers-blank-ff::r-blank-ff::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round54/papfields-should.json::p54f-pip-headers-blank-lf::w-blank-lf::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round54/papfields-should.json::p54f-pip-headers-blank-lf::r-blank-lf::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round54/papfields-should.json::p54f-pip-headers-blank-lsep::w-blank-lsep::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round54/papfields-should.json::p54f-pip-headers-blank-lsep::r-blank-lsep::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round54/papfields-should.json::p54f-pip-headers-blank-tab::w-blank-tab::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round54/papfields-should.json::p54f-pip-headers-blank-tab::r-blank-tab::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round54/papfields-should.json::p54f-pip-headers-blank-vt::w-blank-vt::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round54/papfields-should.json::p54f-pip-headers-blank-vt::r-blank-vt::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round54/papfields-should.json::p54f-pip-header-blank-cr::w-blank-cr::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round54/papfields-should.json::p54f-pip-header-blank-cr::r-blank-cr::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round54/papfields-should.json::p54f-pip-header-blank-ff::w-blank-ff::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round54/papfields-should.json::p54f-pip-header-blank-ff::r-blank-ff::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round54/papfields-should.json::p54f-pip-header-blank-lf::w-blank-lf::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round54/papfields-should.json::p54f-pip-header-blank-lf::r-blank-lf::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round54/papfields-should.json::p54f-pip-header-blank-lsep::w-blank-lsep::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round54/papfields-should.json::p54f-pip-header-blank-lsep::r-blank-lsep::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round54/papfields-should.json::p54f-pip-header-blank-tab::w-blank-tab::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round54/papfields-should.json::p54f-pip-header-blank-tab::r-blank-tab::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round54/papfields-should.json::p54f-pip-header-blank-vt::w-blank-vt::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round54/papfields-should.json::p54f-pip-header-blank-vt::r-blank-vt::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round54/papfields-should.json::p54f-simplifiedpolicy-condition-one-element-list::w-one-element-list::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round54/papfields-should.json::p54f-simplifiedpolicy-condition-blank-cr::w-blank-cr::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round54/papfields-should.json::p54f-simplifiedpolicy-condition-blank-ff::w-blank-ff::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round54/papfields-should.json::p54f-simplifiedpolicy-condition-blank-lf::w-blank-lf::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round54/papfields-should.json::p54f-simplifiedpolicy-condition-blank-lsep::w-blank-lsep::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round54/papfields-should.json::p54f-simplifiedpolicy-condition-blank-nbsp::w-blank-nbsp::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round54/papfields-should.json::p54f-simplifiedpolicy-condition-blank-tab::w-blank-tab::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round54/papfields-should.json::p54f-simplifiedpolicy-condition-blank-vt::w-blank-vt::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round54/papfields-should.json::p54f-simplifiedpolicy-condition-edge-lsep::w-edge-lsep::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round54/papfields-should.json::p54f-pip-cacheable-blank-lsep::w-blank-lsep::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round54/papfields-should.json::p54f-pip-cacheable-blank-lsep::r-blank-lsep::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round54/papfields-should.json::p54f-pip-cacheable-blank-nbsp::w-blank-nbsp::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round54/papfields-should.json::p54f-pip-cacheable-blank-nbsp::r-blank-nbsp::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round54/papfields-should.json::p54f-pip-cacheperiod-blank-lsep::w-blank-lsep::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round54/papfields-should.json::p54f-pip-cacheperiod-blank-lsep::r-blank-lsep::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round54/papfields-should.json::p54f-pip-cacheperiod-blank-nbsp::w-blank-nbsp::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round54/papfields-should.json::p54f-pip-cacheperiod-blank-nbsp::r-blank-nbsp::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round54/papfields-should.json::p54f-simplifiedpolicy-applicableforfrontend-blank-lsep::w-blank-lsep::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round54/papfields-should.json::p54f-simplifiedpolicy-applicableforfrontend-blank-nbsp::w-blank-nbsp::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round54/papfields-should.json::p54i-control-fields-should-last::before::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round54/papseq-may.json::p54s-control-may-first::empty-the-domain::read"
+    status: 404
+    got_error_codes: []
+  - observation: "round54/papseq-may.json::p54s-0353::target::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round54/papseq-may.json::p54s-0353::target::error-class"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round54/papseq-may.json::p54s-control-may-last::empty-the-domain::read"
+    status: 404
+    got_error_codes: []
+  - observation: "round54/papseq-must.json::p54s-control-must-first::empty-the-domain::read"
+    status: 404
+    got_error_codes: []
+  - observation: "round54/papseq-must.json::p54s-control-must-last::empty-the-domain::read"
+    status: 404
+    got_error_codes: []
+  - observation: "round54/papseq-should.json::p54s-control-should-first::empty-the-domain::read"
+    status: 404
+    got_error_codes: []
+  - observation: "round54/papseq-should.json::p54s-0364::target::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round54/papseq-should.json::p54s-0364::target::error-class"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round54/papseq-should.json::p54s-0248::read-domain-pips::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round54/papseq-should.json::p54s-0248::target::read"
+    status: 404
+    got_error_codes: []
+  - observation: "round54/papseq-should.json::p54s-0136::write-domain-pips::status"
+    status: 400
+    got_error_codes: ["ELEMENT_UNREADABLE"]
+  - observation: "round54/papseq-should.json::p54s-0012::assign-permissions::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round54/papseq-should.json::p54s-0012::target::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round54/papseq-should.json::p54s-0012::target::error-class"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round54/papseq-should.json::p54s-0322::read-domain-pips::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round54/papseq-should.json::p54s-0247::write-domain-pips::status"
+    status: 400
+    got_error_codes: ["ELEMENT_UNREADABLE"]
+  - observation: "round54/papseq-should.json::p54s-0247::target::read"
+    status: 404
+    got_error_codes: []
+  - observation: "round54/papseq-should.json::p54s-0253::target::read"
+    status: 404
+    got_error_codes: []
+  - observation: "round54/papseq-should.json::p54s-0256::target::read"
+    status: 404
+    got_error_codes: []
+  - observation: "round54/papseq-should.json::p54s-0267::assign-permissions::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round54/papseq-should.json::p54s-control-should-last::empty-the-domain::read"
+    status: 404
+    got_error_codes: []
+  - observation: "round54/papstate-must.json::p54-state-control-must-first::before::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round54/papstate-must.json::p54-state-pips-body-shape::before::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round54/papstate-must.json::p54-state-pips-body-shape::w2::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round54/papstate-must.json::p54-state-pips-body-shape::w3::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round54/papstate-must.json::p54-state-pips-body-shape::w4::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round54/papstate-must.json::p54-state-pips-body-shape::w5::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round54/papstate-must.json::p54-state-policies-body-shape::w2::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round54/papstate-must.json::p54-state-policies-body-shape::w3::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round54/papstate-must.json::p54-state-policies-body-shape::w4::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round54/papstate-must.json::p54-state-policies-body-shape::w5::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round54/papstate-must.json::p54-state-pips-element-shape::before::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round54/papstate-must.json::p54-state-pips-element-shape::w2::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round54/papstate-must.json::p54-state-policies-element-shape::w2::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round54/papstate-must.json::p54-state-control-must-last::before::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round58/fields-assign.json::sp58-assign-role-one-element-list::assign::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round58/fields-assign.json::sp58-assign-role-one-element-list::assign::error-class"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round58/fields-assign.json::sp58-assign-level-empty-string::assign::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round58/fields-assign.json::sp58-assign-level-empty-string::assign::error-class"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round58/fields-assign.json::sp58-assign-level-blank-space::assign::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round58/fields-assign.json::sp58-assign-level-blank-space::assign::error-class"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round58/fields-assign.json::sp58-assign-level-edge-space::assign::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round58/fields-assign.json::sp58-assign-level-edge-space::assign::error-class"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round58/fields-assign.json::sp58-assign-level-edge-tab::assign::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round58/fields-assign.json::sp58-assign-level-edge-tab::assign::error-class"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round58/fields-assign.json::sp58-assign-level-edge-lf::assign::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round58/fields-assign.json::sp58-assign-level-edge-lf::assign::error-class"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round58/fields-assign.json::sp58-assign-level-edge-nbsp::assign::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round58/fields-assign.json::sp58-assign-level-edge-nbsp::assign::error-class"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round58/fields-assign.json::sp58-assign-level-other-type::assign::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round58/fields-assign.json::sp58-assign-level-other-type::assign::error-class"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round58/fields-assign.json::sp58-assign-level-one-element-list::assign::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round58/fields-assign.json::sp58-assign-level-one-element-list::assign::error-class"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round58/fields-assign.json::sp58-assign-mapping-empty-string::assign::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round58/fields-assign.json::sp58-assign-mapping-empty-string::assign::error-class"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round58/fields-assign.json::sp58-assign-mapping-blank-space::assign::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round58/fields-assign.json::sp58-assign-mapping-blank-space::assign::error-class"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round58/fields-assign.json::sp58-assign-permission-one-element-list::assign::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round58/fields-assign.json::sp58-assign-permission-one-element-list::assign::error-class"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round58/fields-assign.json::sp58-assign-pipnames-empty-string::assign::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round58/fields-assign.json::sp58-assign-pipnames-empty-string::assign::error-class"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round58/fields-assign.json::sp58-assign-pipnames-blank-space::assign::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round58/fields-assign.json::sp58-assign-pipnames-blank-space::assign::error-class"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round58/fields-assign.json::sp58-assign-pipnames-other-type::assign::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round58/fields-assign.json::sp58-assign-pipnames-other-type::assign::error-class"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round59/diff2pap-must.json::p59s-control-d2-must-first::empty-the-domain::read"
+    status: 404
+    got_error_codes: []
+  - observation: "round59/diff2pap-must.json::p59s-control-d2-must-last::empty-the-domain::read"
+    status: 404
+    got_error_codes: []
+  - observation: "round59/diff2pap-should.json::p59s-control-d2-should-first::empty-the-domain::read"
+    status: 404
+    got_error_codes: []
+  - observation: "round59/diff2pap-should.json::p59s-control-d2-should-last::empty-the-domain::read"
+    status: 404
+    got_error_codes: []
+  - observation: "round65/diff2pap-may.json::p65s-control-d2-may-first::empty-the-domain::read"
+    status: 404
+    got_error_codes: []
+  - observation: "round65/diff2pap-may.json::d2p65-cdd5426099::w-one-element-list::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round65/diff2pap-may.json::p65s-control-d2-may-last::empty-the-domain::read"
+    status: 404
+    got_error_codes: []
+  - observation: "round65/diff2pap-must.json::p65s-control-d2-must-first::empty-the-domain::read"
+    status: 404
+    got_error_codes: []
+  - observation: "round65/diff2pap-must.json::p65s-control-d2-must-last::empty-the-domain::read"
+    status: 404
+    got_error_codes: []
+  - observation: "round65/diff2pap-should.json::p65s-control-d2-should-first::empty-the-domain::read"
+    status: 404
+    got_error_codes: []
+  - observation: "round65/diff2pap-should.json::p65s-control-d2-should-last::empty-the-domain::read"
+    status: 404
+    got_error_codes: []
+  - observation: "round65/open-gaps.json::p65g-filtered-headers-object::w1::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round65/open-gaps.json::p65g-filtered-headers-object::w1::error-class"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round65/open-gaps.json::p65g-assign-pip-names-text::w1::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round65/open-gaps.json::p65g-assign-pip-names-text::w1::error-class"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round65/open-gaps.json::p65g-import-pips-number::w1::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round65/open-gaps.json::p65g-import-pips-number::w1::error-class"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round65/open-gaps.json::p65g-import-pips-refused::w1::status"
+    status: 400
+    got_error_codes: ["ELEMENT_UNREADABLE"]
+  - observation: "round65/open-gaps.json::p65g-import-pips-refused::w1::error-class"
+    status: 400
+    got_error_codes: ["ELEMENT_UNREADABLE"]
+  - observation: "round65/open-gaps.json::p65g-import-pips-refused::r1::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round65/open-gaps.json::p65g-import-pips-twin-domains::w1::status"
+    status: 400
+    got_error_codes: ["DUPLICATE_ELEMENT"]
+  - observation: "round65/open-gaps.json::p65g-import-pips-twin-domains::w1::error-class"
+    status: 400
+    got_error_codes: ["DUPLICATE_ELEMENT"]
+  - observation: "round65/open-gaps.json::p65g-import-pips-twin-domains::r1::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round65/open-gaps.json::p65g-import-pips-twin-domains::r2::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round65/open-gaps.json::p65g-import-sets-number::w1::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round65/open-gaps.json::p65g-import-sets-number::w1::error-class"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round65/papfields-may.json::p65i-control-fields-may-first::before::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round65/papfields-may.json::p65f-simplifiedpolicy-reason-one-element-list::w-one-element-list::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round65/papfields-may.json::p65f-pip-deprecated-blank-lsep::w-blank-lsep::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round65/papfields-may.json::p65f-pip-deprecated-blank-lsep::r-blank-lsep::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round65/papfields-may.json::p65f-pip-deprecated-blank-nbsp::w-blank-nbsp::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round65/papfields-may.json::p65f-pip-deprecated-blank-nbsp::r-blank-nbsp::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round65/papfields-may.json::p65i-control-fields-may-last::before::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round65/papfields-must.json::p65i-control-fields-must-first::before::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round65/papfields-must.json::p65f-pip-piptype-edge-lsep::w-edge-lsep::status"
+    status: 400
+    got_error_codes: ["ELEMENT_UNREADABLE"]
+  - observation: "round65/papfields-must.json::p65f-pip-piptype-edge-lsep::r-edge-lsep::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round65/papfields-must.json::p65f-pip-piptype-edge-vt::w-edge-vt::status"
+    status: 400
+    got_error_codes: ["ELEMENT_UNREADABLE"]
+  - observation: "round65/papfields-must.json::p65f-pip-piptype-edge-vt::r-edge-vt::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round65/papfields-must.json::p65i-control-fields-must-last::before::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round65/papfields-should.json::p65i-control-fields-should-first::before::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round65/papfields-should.json::p65f-simplifiedpolicy-component-absent::w-absent::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round65/papfields-should.json::p65f-simplifiedpolicy-component-null::w-null::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round65/papfields-should.json::p65f-simplifiedpolicy-component-one-element-list::w-one-element-list::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round65/papfields-should.json::p65f-simplifiedpolicy-rsqlpredicate-one-element-list::w-one-element-list::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round65/papfields-should.json::p65f-pip-httpmethod-edge-vt::w-edge-vt::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round65/papfields-should.json::p65f-pip-httpmethod-edge-vt::r-edge-vt::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round65/papfields-should.json::p65f-simplifiedpolicy-id-edge-vt::w-edge-vt::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round65/papfields-should.json::p65i-control-fields-should-last::before::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round65/papseq-may.json::p65s-control-may-first::empty-the-domain::read"
+    status: 404
+    got_error_codes: []
+  - observation: "round65/papseq-may.json::p65s-control-may-last::empty-the-domain::read"
+    status: 404
+    got_error_codes: []
+  - observation: "round65/papseq-must.json::p65s-control-must-first::empty-the-domain::read"
+    status: 404
+    got_error_codes: []
+  - observation: "round65/papseq-must.json::p65s-control-must-last::empty-the-domain::read"
+    status: 404
+    got_error_codes: []
+  - observation: "round66/open-gaps.json::p66g-assign-permission-not-text::w2::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round66/open-gaps.json::p66g-assign-permission-not-text::w2::error-class"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round66/open-gaps.json::p66g-import-pips-refused::w1::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round66/open-gaps.json::p66g-import-pips-refused::w1::error-class"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round66/open-gaps.json::p66g-import-sets-refused-id::w1::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round66/open-gaps.json::p66g-import-sets-refused-id::w1::error-class"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round66/open-survivors.json::p66x-scope-in-simplified-undeclared::w2::status"
+    status: 400
+    got_error_codes: ["PIP_NOT_DECLARED"]
+  - observation: "round66/open-survivors.json::p66x-scope-in-simplified-undeclared::w2::error-class"
+    status: 400
+    got_error_codes: ["PIP_NOT_DECLARED"]
+  - observation: "round66/open-survivors.json::p66x-simplified-empty-roles-text::w2::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round66/open-survivors.json::p66x-simplified-empty-roles-text::w2::error-class"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round66/papfields-may.json::p66i-control-fields-may-first::before::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round66/papfields-may.json::p66i-control-fields-may-last::before::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round66/papfields-should.json::p66i-control-fields-should-first::before::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round66/papfields-should.json::p66i-control-fields-should-last::before::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round66/papmeta-must.json::p66-meta-exp-import-sets::cleanup-d0::status"
+    status: 404
+    got_error_codes: []
+  - observation: "round66/papmeta-must.json::p66-meta-exp-import-sets::cleanup-0-s::status"
+    status: 404
+    got_error_codes: []
+  - observation: "round66/papmeta-must.json::p66-meta-exp-import-sets::cleanup-0-u::status"
+    status: 404
+    got_error_codes: []
+  - observation: "round66/papmeta-must.json::p66-meta-wr-import-sets::cleanup-0-s::status"
+    status: 404
+    got_error_codes: []
+  - observation: "round66/papmeta-must.json::p66-meta-wr-import-sets::cleanup-0-u::status"
+    status: 404
+    got_error_codes: []
+  - observation: "round66/papmeta-should.json::p66-meta-var-write-domain-pips-post-a::p0-r1::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round66/papmeta-should.json::p66-meta-var-write-domain-pips-post-b::p0-r1::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round67/fields-assign.json::sp67-assign-level-blank-tab::assign::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round67/fields-assign.json::sp67-assign-level-blank-tab::assign::error-class"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round67/fields-assign.json::sp67-assign-level-blank-lf::assign::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round67/fields-assign.json::sp67-assign-level-blank-lf::assign::error-class"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round67/fields-assign.json::sp67-assign-level-blank-cr::assign::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round67/fields-assign.json::sp67-assign-level-blank-cr::assign::error-class"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round67/fields-assign.json::sp67-assign-level-blank-ff::assign::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round67/fields-assign.json::sp67-assign-level-blank-ff::assign::error-class"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round67/fields-assign.json::sp67-assign-level-blank-vt::assign::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round67/fields-assign.json::sp67-assign-level-blank-vt::assign::error-class"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round67/fields-assign.json::sp67-assign-level-blank-nbsp::assign::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round67/fields-assign.json::sp67-assign-level-blank-nbsp::assign::error-class"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round67/fields-assign.json::sp67-assign-level-blank-lsep::assign::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round67/fields-assign.json::sp67-assign-level-blank-lsep::assign::error-class"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round67/fields-assign.json::sp67-assign-level-edge-cr::assign::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round67/fields-assign.json::sp67-assign-level-edge-cr::assign::error-class"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round67/fields-assign.json::sp67-assign-level-edge-ff::assign::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round67/fields-assign.json::sp67-assign-level-edge-ff::assign::error-class"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round67/fields-assign.json::sp67-assign-level-edge-vt::assign::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round67/fields-assign.json::sp67-assign-level-edge-vt::assign::error-class"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round67/fields-assign.json::sp67-assign-level-edge-lsep::assign::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round67/fields-assign.json::sp67-assign-level-edge-lsep::assign::error-class"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round67/fields-assign.json::sp67-assign-level-other-type::assign::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round67/fields-assign.json::sp67-assign-level-other-type::assign::error-class"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round67/fields-assign.json::sp67-assign-mapping-blank-tab::assign::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round67/fields-assign.json::sp67-assign-mapping-blank-tab::assign::error-class"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round67/fields-assign.json::sp67-assign-mapping-blank-lf::assign::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round67/fields-assign.json::sp67-assign-mapping-blank-lf::assign::error-class"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round67/fields-assign.json::sp67-assign-mapping-blank-cr::assign::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round67/fields-assign.json::sp67-assign-mapping-blank-cr::assign::error-class"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round67/fields-assign.json::sp67-assign-mapping-blank-ff::assign::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round67/fields-assign.json::sp67-assign-mapping-blank-ff::assign::error-class"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round67/fields-assign.json::sp67-assign-mapping-blank-vt::assign::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round67/fields-assign.json::sp67-assign-mapping-blank-vt::assign::error-class"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round67/fields-assign.json::sp67-assign-mapping-blank-nbsp::assign::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round67/fields-assign.json::sp67-assign-mapping-blank-nbsp::assign::error-class"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round67/fields-assign.json::sp67-assign-mapping-blank-lsep::assign::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round67/fields-assign.json::sp67-assign-mapping-blank-lsep::assign::error-class"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round67/fields-assign.json::sp67-assign-pipnames-blank-tab::assign::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round67/fields-assign.json::sp67-assign-pipnames-blank-tab::assign::error-class"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round67/fields-assign.json::sp67-assign-pipnames-blank-lf::assign::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round67/fields-assign.json::sp67-assign-pipnames-blank-lf::assign::error-class"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round67/fields-assign.json::sp67-assign-pipnames-blank-cr::assign::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round67/fields-assign.json::sp67-assign-pipnames-blank-cr::assign::error-class"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round67/fields-assign.json::sp67-assign-pipnames-blank-ff::assign::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round67/fields-assign.json::sp67-assign-pipnames-blank-ff::assign::error-class"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round67/fields-assign.json::sp67-assign-pipnames-blank-vt::assign::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round67/fields-assign.json::sp67-assign-pipnames-blank-vt::assign::error-class"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round67/fields-assign.json::sp67-assign-pipnames-blank-nbsp::assign::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round67/fields-assign.json::sp67-assign-pipnames-blank-nbsp::assign::error-class"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round67/fields-assign.json::sp67-assign-pipnames-blank-lsep::assign::status"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round67/fields-assign.json::sp67-assign-pipnames-blank-lsep::assign::error-class"
+    status: 400
+    got_error_codes: ["FORMAT_INVALID"]
+  - observation: "round71/open-gaps.json::p71g-import-pips-two-domains::w1::status"
+    status: 400
+    got_error_codes: ["DUPLICATE_ELEMENT"]
+  - observation: "round71/open-gaps.json::p71g-import-pips-two-domains::w1::error-class"
+    status: 400
+    got_error_codes: ["DUPLICATE_ELEMENT"]
+  - observation: "round71/papmeta-should.json::p71-meta-exp-import-sets::cleanup-d0::status"
+    status: 404
+    got_error_codes: []
+  - observation: "round71/papmeta-should.json::p71-meta-exp-import-sets::cleanup-0-s::status"
+    status: 404
+    got_error_codes: []
+  - observation: "round71/papmeta-should.json::p71-meta-exp-import-sets::cleanup-0-u::status"
+    status: 404
+    got_error_codes: []
+  - observation: "round71/papmeta-should.json::p71-meta-var-write-domain-pips-post-a::p0-r1::read-raw"
+    status: 404
+    got_error_codes: []
+  - observation: "round71/papmeta-should.json::p71-meta-var-write-domain-pips-post-b::p0-r1::read-raw"
+    status: 404
+    got_error_codes: []

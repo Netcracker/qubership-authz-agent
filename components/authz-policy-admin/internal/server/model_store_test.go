@@ -68,8 +68,9 @@ func exec(t *testing.T, config *pgx.ConnConfig, statements ...string) {
 }
 
 // execV4Aware runs statements inside one transaction after setting
-// authz.v4_policysets_aware = '1' and authz.parity_sizes_aware = '1' so test
-// fixtures can seed or reset collection_sizes across the write barriers.
+// authz.v4_policysets_aware = '1', authz.parity_sizes_aware = '1', and
+// authz.bare_mapping_pips_aware = '1' so test fixtures can seed or reset
+// collection_sizes across the write barriers.
 func execV4Aware(t *testing.T, config *pgx.ConnConfig, statements ...string) {
 	t.Helper()
 	conn := pgtest.Connect(t, config)
@@ -84,6 +85,9 @@ func execV4Aware(t *testing.T, config *pgx.ConnConfig, statements ...string) {
 	if _, err := tx.Exec(context.Background(), `SELECT set_config('authz.parity_sizes_aware', '1', true)`); err != nil {
 		t.Fatalf("set authz.parity_sizes_aware: %v", err)
 	}
+	if _, err := tx.Exec(context.Background(), `SELECT set_config('authz.bare_mapping_pips_aware', '1', true)`); err != nil {
+		t.Fatalf("set authz.bare_mapping_pips_aware: %v", err)
+	}
 	for _, s := range statements {
 		if _, err := tx.Exec(context.Background(), s); err != nil {
 			t.Fatalf("%s: %v", s, err)
@@ -95,7 +99,8 @@ func execV4Aware(t *testing.T, config *pgx.ConnConfig, statements ...string) {
 }
 
 // execV4AwareArgs runs one parameterized SQL statement inside a transaction
-// with authz.v4_policysets_aware = '1' and authz.parity_sizes_aware = '1'.
+// with authz.v4_policysets_aware = '1', authz.parity_sizes_aware = '1', and
+// authz.bare_mapping_pips_aware = '1'.
 func execV4AwareArgs(t *testing.T, config *pgx.ConnConfig, statement string, args ...any) {
 	t.Helper()
 	conn := pgtest.Connect(t, config)
@@ -109,6 +114,9 @@ func execV4AwareArgs(t *testing.T, config *pgx.ConnConfig, statement string, arg
 	}
 	if _, err := tx.Exec(context.Background(), `SELECT set_config('authz.parity_sizes_aware', '1', true)`); err != nil {
 		t.Fatalf("set authz.parity_sizes_aware: %v", err)
+	}
+	if _, err := tx.Exec(context.Background(), `SELECT set_config('authz.bare_mapping_pips_aware', '1', true)`); err != nil {
+		t.Fatalf("set authz.bare_mapping_pips_aware: %v", err)
 	}
 	if _, err := tx.Exec(context.Background(), statement, args...); err != nil {
 		t.Fatalf("%s: %v", statement, err)

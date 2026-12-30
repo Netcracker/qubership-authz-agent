@@ -104,8 +104,10 @@ func TestMigration_ReconcileParityCollectionSizesUpgradeBarrierAndRollback(t *te
 		t.Fatalf("commit seed: %v", err)
 	}
 
-	// Run full migration list (includes 20261228000001_reconcile_parity_collection_sizes).
-	runMigrationsSet(t, config, all)
+	// Run migrations through 20261228000001_reconcile_parity_collection_sizes to
+	// isolate its barrier, forced-replay, and rollback checks from later barriers.
+	throughParity := all[:6]
+	runMigrationsSet(t, config, throughParity)
 
 	// Compute expected exact counters.
 	t1Items, _, err := model.BuildTenantV3PIPs("t1", []model.TenantPIPInput{
@@ -257,7 +259,7 @@ func TestMigration_ReconcileParityCollectionSizesUpgradeBarrierAndRollback(t *te
 		t.Fatalf("delete bun_migrations row: %v", err)
 	}
 	beforeReplay := state(t, conn)
-	runMigrationsSet(t, config, all)
+	runMigrationsSet(t, config, throughParity)
 	if afterReplay := state(t, conn); afterReplay != beforeReplay {
 		t.Errorf("forced replay altered state:\nbefore:\n%s\nafter:\n%s", beforeReplay, afterReplay)
 	}
@@ -290,7 +292,7 @@ func TestMigration_ReconcileParityCollectionSizesUpgradeBarrierAndRollback(t *te
 		`UPDATE collection_sizes SET item_bytes = 7, item_count = 1 WHERE form = 'v3_pips'`); err != nil {
 		t.Fatalf("post-rollback update v3_pips failed: %v", err)
 	}
-	runMigrationsSet(t, config, all)
+	runMigrationsSet(t, config, throughParity)
 
 	var gotB, gotC int64
 	if err := conn.QueryRow(context.Background(),
@@ -427,4 +429,195 @@ func TestMigration_ReconcileParityCollectionSizesRejectsOversizedActiveExpr(t *t
 			t.Errorf("collection_sizes(v3_policySets) = (%d, %d, %v), want (%d, 1, nil)", gotB, gotC, err, len(wantV3))
 		}
 	})
+}
+
+func TestMigration_ReconcileBareMergedMappingPIPsAfterParitySizes(t *testing.T) {
+	if len(reconcileBareMergedMappingPIPs.statements) != 0 || reconcileBareMergedMappingPIPs.fn == nil {
+		t.Fatalf("reconcileBareMergedMappingPIPs must run exclusively inside fn after admin_state FOR UPDATE")
+	}
+
+	throughParityPR1 := all[:6]
+	config := pgtest.Database(t)
+	runMigrationsSet(t, config, throughParityPR1)
+	conn := pgtest.Connect(t, config)
+
+	// Simulate a DB that already ran 20261228000001_reconcile_parity_collection_sizes
+	// on PR #557 (parity_sizes_reconciled = true) with a bare suffixed MAPPING PIP
+	// whose v3_pips counters were reconciled to (0, 0) under the old omission rule.
+	bareDoc := `{"name":"subject.permissions.bare","pipType":"MAPPING","type":"UUID","domain":"billing","cacheable":false}`
+	tx, err := conn.Begin(context.Background())
+	if err != nil {
+		t.Fatalf("begin seed tx: %v", err)
+	}
+	for _, stmt := range []string{
+		`SELECT set_config('authz.obligations_aware', '1', true)`,
+		`SELECT set_config('authz.v4_policysets_aware', '1', true)`,
+		`SELECT set_config('authz.parity_sizes_aware', '1', true)`,
+		`INSERT INTO pips (tenant, name, domain, document) VALUES ('t1', 'subject.permissions.bare', 'billing', '` + bareDoc + `'::jsonb)`,
+		`DELETE FROM tenant_collection_sizes WHERE form = 'v3_pips'`,
+		`UPDATE collection_sizes SET item_bytes = 0, item_count = 0 WHERE form = 'v3_pips'`,
+		`UPDATE admin_state SET snapshot_revision = 20, obligations_count = 1, parity_sizes_reconciled = true WHERE id = 1`,
+		`UPDATE collection_state SET revision = 5, last_modified = '2026-01-01T00:00:00Z' WHERE collection = 'pips'`,
+	} {
+		if _, err := tx.Exec(context.Background(), stmt); err != nil {
+			_ = tx.Rollback(context.Background())
+			t.Fatalf("seed %s: %v", stmt, err)
+		}
+	}
+	if err := tx.Commit(context.Background()); err != nil {
+		t.Fatalf("commit seed: %v", err)
+	}
+
+	// Upgrading runs 20261229000001_reconcile_bare_merged_mapping_pips even though parity_sizes_reconciled is already true.
+	runMigrationsSet(t, config, all)
+
+	wantItems, _, err := model.BuildTenantV3PIPs("t1", []model.TenantPIPInput{
+		{Name: "subject.permissions.bare", Domain: "billing", HasDomain: true, Raw: []byte(bareDoc)},
+	}, true)
+	if err != nil || len(wantItems) != 1 {
+		t.Fatalf("BuildTenantV3PIPs(t1) = (%d items, %v), want 1 item", len(wantItems), err)
+	}
+	wantBytes := int64(len(wantItems[0]))
+
+	var tcsB, tcsC int64
+	if err := conn.QueryRow(context.Background(),
+		`SELECT item_bytes, item_count FROM tenant_collection_sizes WHERE tenant = 't1' AND form = 'v3_pips'`).Scan(&tcsB, &tcsC); err != nil || tcsB != wantBytes || tcsC != 1 {
+		t.Errorf("tenant_collection_sizes(t1, v3_pips) = (%d, %d, %v), want (%d, 1, nil)", tcsB, tcsC, err, wantBytes)
+	}
+	var colB, colC int64
+	if err := conn.QueryRow(context.Background(),
+		`SELECT item_bytes, item_count FROM collection_sizes WHERE form = 'v3_pips'`).Scan(&colB, &colC); err != nil || colB != wantBytes || colC != 1 {
+		t.Errorf("collection_sizes(v3_pips) = (%d, %d, %v), want (%d, 1, nil)", colB, colC, err, wantBytes)
+	}
+	var snapRev, pipsRev int64
+	var bareReconciled bool
+	if err := conn.QueryRow(context.Background(),
+		`SELECT snapshot_revision, bare_mapping_pips_reconciled FROM admin_state WHERE id = 1`).Scan(&snapRev, &bareReconciled); err != nil || snapRev != 21 || !bareReconciled {
+		t.Errorf("admin_state(id=1) = (snapshot_revision=%d, bare_mapping_pips_reconciled=%v, err=%v), want (21, true, nil)",
+			snapRev, bareReconciled, err)
+	}
+	if err := conn.QueryRow(context.Background(), `SELECT revision FROM collection_state WHERE collection = 'pips'`).Scan(&pipsRev); err != nil || pipsRev != 6 {
+		t.Errorf("collection_state(pips).revision = (%d, %v), want (6, nil)", pipsRev, err)
+	}
+
+	// Re-running on an already-reconciled DB (even after deleting the bun_migrations row) is a pure no-op.
+	if _, err := conn.Exec(context.Background(),
+		`DELETE FROM bun_migrations WHERE name = '20261229000001_reconcile_bare_merged_mapping_pips'`); err != nil {
+		t.Fatalf("delete bun_migrations row: %v", err)
+	}
+	beforeReplay := state(t, conn)
+	runMigrationsSet(t, config, all)
+	if afterReplay := state(t, conn); afterReplay != beforeReplay {
+		t.Errorf("replaying 20261229000001_reconcile_bare_merged_mapping_pips altered already-reconciled DB:\nbefore:\n%s\nafter:\n%s", beforeReplay, afterReplay)
+	}
+
+	const wantBareBarrierErr = "cannot update v3_pips collection sizes from a pre-bare-mapping-pips replica after migration 20261229000001_reconcile_bare_merged_mapping_pips"
+
+	// Simulated PR #557 replica (sets obligations_aware, v4_policysets_aware,
+	// and parity_sizes_aware, but NOT bare_mapping_pips_aware) is rejected on v3_pips
+	// while still allowed on v3_policySets by this trigger.
+	pr557Tx, err := conn.Begin(context.Background())
+	if err != nil {
+		t.Fatalf("begin pr557 tx: %v", err)
+	}
+	for _, stmt := range []string{
+		`SELECT set_config('authz.obligations_aware', '1', true)`,
+		`SELECT set_config('authz.v4_policysets_aware', '1', true)`,
+		`SELECT set_config('authz.parity_sizes_aware', '1', true)`,
+	} {
+		if _, err := pr557Tx.Exec(context.Background(), stmt); err != nil {
+			_ = pr557Tx.Rollback(context.Background())
+			t.Fatalf("pr557 %s: %v", stmt, err)
+		}
+	}
+	if _, err := pr557Tx.Exec(context.Background(),
+		`UPDATE collection_sizes SET item_bytes = item_bytes WHERE form = 'v3_policySets'`); err != nil {
+		_ = pr557Tx.Rollback(context.Background())
+		t.Errorf("PR #557 tx update on v3_policySets failed unexpectedly: %v", err)
+	}
+	_, err = pr557Tx.Exec(context.Background(),
+		`UPDATE collection_sizes SET item_bytes = item_bytes WHERE form = 'v3_pips'`)
+	_ = pr557Tx.Rollback(context.Background())
+	if err == nil || !strings.Contains(err.Error(), wantBareBarrierErr) {
+		t.Errorf("PR #557 tx update on v3_pips err = %v, want %q", err, wantBareBarrierErr)
+	}
+
+	// Aware replica setting both parity_sizes_aware and bare_mapping_pips_aware succeeds on v3_pips.
+	awareTx, err := conn.Begin(context.Background())
+	if err != nil {
+		t.Fatalf("begin aware tx: %v", err)
+	}
+	for _, stmt := range []string{
+		`SELECT set_config('authz.parity_sizes_aware', '1', true)`,
+		`SELECT set_config('authz.bare_mapping_pips_aware', '1', true)`,
+	} {
+		if _, err := awareTx.Exec(context.Background(), stmt); err != nil {
+			_ = awareTx.Rollback(context.Background())
+			t.Fatalf("aware %s: %v", stmt, err)
+		}
+	}
+	if _, err := awareTx.Exec(context.Background(),
+		`UPDATE collection_sizes SET item_bytes = item_bytes WHERE form = 'v3_pips'`); err != nil {
+		t.Errorf("aware tx update on v3_pips failed: %v", err)
+	}
+	_ = awareTx.Rollback(context.Background())
+
+	// Documented rollback teardown removes the bare-mapping-pips barrier,
+	// allows a PR #557 write to v3_pips, and re-upgrading restores counters and barrier.
+	rbTx, err := conn.Begin(context.Background())
+	if err != nil {
+		t.Fatalf("begin bare rollback tx: %v", err)
+	}
+	for _, stmt := range []string{
+		`SELECT id FROM admin_state WHERE id = 1 FOR UPDATE`,
+		`SELECT set_config('authz.obligations_aware', '1', true)`,
+		`DROP TRIGGER IF EXISTS reject_pre_bare_mapping_pips_write ON collection_sizes`,
+		`DROP FUNCTION IF EXISTS reject_pre_bare_mapping_pips_write()`,
+		`UPDATE admin_state SET bare_mapping_pips_reconciled = false WHERE id = 1`,
+		`DELETE FROM bun_migrations WHERE name = '20261229000001_reconcile_bare_merged_mapping_pips'`,
+	} {
+		if _, err := rbTx.Exec(context.Background(), stmt); err != nil {
+			_ = rbTx.Rollback(context.Background())
+			t.Fatalf("bare rollback %s: %v", stmt, err)
+		}
+	}
+	if err := rbTx.Commit(context.Background()); err != nil {
+		t.Fatalf("commit bare rollback: %v", err)
+	}
+
+	// Simulated stale PR #557 write (with parity_sizes_aware) succeeds after teardown.
+	staleTx, err := conn.Begin(context.Background())
+	if err != nil {
+		t.Fatalf("begin stale tx: %v", err)
+	}
+	if _, err := staleTx.Exec(context.Background(), `SELECT set_config('authz.parity_sizes_aware', '1', true)`); err != nil {
+		_ = staleTx.Rollback(context.Background())
+		t.Fatalf("set parity_sizes_aware: %v", err)
+	}
+	if _, err := staleTx.Exec(context.Background(), `UPDATE collection_sizes SET item_bytes = 0, item_count = 0 WHERE form = 'v3_pips'`); err != nil {
+		_ = staleTx.Rollback(context.Background())
+		t.Fatalf("post-rollback PR #557 update v3_pips failed: %v", err)
+	}
+	if err := staleTx.Commit(context.Background()); err != nil {
+		t.Fatalf("commit stale tx: %v", err)
+	}
+
+	runMigrationsSet(t, config, all)
+	if err := conn.QueryRow(context.Background(),
+		`SELECT item_bytes, item_count FROM collection_sizes WHERE form = 'v3_pips'`).Scan(&colB, &colC); err != nil || colB != wantBytes || colC != 1 {
+		t.Errorf("post re-upgrade collection_sizes(v3_pips) = (%d, %d, %v), want (%d, 1, nil)", colB, colC, err, wantBytes)
+	}
+	reCheckTx, err := conn.Begin(context.Background())
+	if err != nil {
+		t.Fatalf("begin reCheck tx: %v", err)
+	}
+	if _, err := reCheckTx.Exec(context.Background(), `SELECT set_config('authz.parity_sizes_aware', '1', true)`); err != nil {
+		_ = reCheckTx.Rollback(context.Background())
+		t.Fatalf("set parity_sizes_aware: %v", err)
+	}
+	_, err = reCheckTx.Exec(context.Background(), `UPDATE collection_sizes SET item_bytes = item_bytes WHERE form = 'v3_pips'`)
+	_ = reCheckTx.Rollback(context.Background())
+	if err == nil || !strings.Contains(err.Error(), wantBareBarrierErr) {
+		t.Errorf("restored bare-mapping-pips barrier err = %v, want %q", err, wantBareBarrierErr)
+	}
 }

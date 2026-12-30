@@ -35,12 +35,16 @@ const subjectPermissionsName = "subject.permissions"
 // it preserves its domain (when set), cacheable (defaulting to true when
 // absent or null), and whichever of productMapping and customMapping it
 // carries (preserving empty {} maps and emitting the entry even when both are
-// absent). When the tenant has multiple MAPPING declarations or a single
-// suffixed MAPPING declaration, they are merged into one subject.permissions
-// with cacheable true, no domain, productMapping (as {} when no merged
-// declaration has a non-empty productMapping), and customMapping (when any
-// merged declaration has a non-null customMapping); if neither a non-empty
-// productMapping nor a non-null customMapping exists, no entry is emitted.
+// absent).
+//
+// When the tenant has multiple MAPPING declarations or a single suffixed
+// MAPPING declaration, they are merged into one subject.permissions with
+// cacheable true, no domain, productMapping (as {} when no merged declaration
+// has a non-empty productMapping), and customMapping (when any merged
+// declaration has a non-null customMapping). Any declaration with malformed
+// mapping JSON is ignored; when at least one valid MAPPING declaration remains,
+// the merged subject.permissions entry is emitted even when both maps are empty
+// or absent.
 func MergeMappingPIPs(pips []PIP) []PIP {
 	var nonMapping []PIP
 	var mapping []PIP
@@ -92,38 +96,47 @@ func MergeMappingPIPs(pips []PIP) []PIP {
 	} else {
 		product := map[string]map[string]map[string]struct{}{}
 		custom := map[string]map[string]map[string]struct{}{}
-		hasProduct := false
+		hasValid := false
 		hasCustom := false
 
 		for _, p := range mapping {
-			if m, ok := parsePermissionMapping(p.ProductMapping); ok && len(m) > 0 {
-				hasProduct = true
-				mergePermissionMap(product, m)
+			pAbsent := isAbsentOrNullJSON(p.ProductMapping)
+			cAbsent := isAbsentOrNullJSON(p.CustomMapping)
+			var pm map[string]map[string]map[string]struct{}
+			pOK := pAbsent
+			if !pAbsent {
+				pm, pOK = parsePermissionMapping(p.ProductMapping)
 			}
-			if m, ok := parsePermissionMapping(p.CustomMapping); ok {
+			var cm map[string]map[string]map[string]struct{}
+			cOK := cAbsent
+			if !cAbsent {
+				cm, cOK = parsePermissionMapping(p.CustomMapping)
+			}
+			if !pOK || !cOK {
+				continue
+			}
+			hasValid = true
+			mergePermissionMap(product, pm)
+			if !cAbsent {
 				hasCustom = true
-				mergePermissionMap(custom, m)
+				mergePermissionMap(custom, cm)
 			}
 		}
 
-		if !hasProduct && !hasCustom {
+		if !hasValid {
 			if nonMapping == nil {
 				return []PIP{}
 			}
 			return nonMapping
 		}
 
+		productRaw, _ := encode(sortPermissionMap(product))
 		projected = PIP{
-			Name:      subjectPermissionsName,
-			PipType:   &pipType,
-			Type:      &returnType,
-			Cacheable: json.RawMessage("true"),
-		}
-		if hasProduct {
-			raw, _ := encode(sortPermissionMap(product))
-			projected.ProductMapping = raw
-		} else {
-			projected.ProductMapping = json.RawMessage("{}")
+			Name:           subjectPermissionsName,
+			PipType:        &pipType,
+			Type:           &returnType,
+			ProductMapping: productRaw,
+			Cacheable:      json.RawMessage("true"),
 		}
 		if hasCustom {
 			raw, _ := encode(sortPermissionMap(custom))
@@ -144,6 +157,11 @@ func MergeMappingPIPs(pips []PIP) []PIP {
 		out = append(out, projected)
 	}
 	return out
+}
+
+func isAbsentOrNullJSON(raw json.RawMessage) bool {
+	trimmed := bytes.TrimSpace(raw)
+	return len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null"))
 }
 
 func parsePermissionMapping(raw json.RawMessage) (map[string]map[string]map[string]struct{}, bool) {

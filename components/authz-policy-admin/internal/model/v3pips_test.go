@@ -227,9 +227,23 @@ func TestBuildTenantV3PIPs(t *testing.T) {
 		}
 	})
 
-	t.Run("empty MAPPING produces no subject.permissions item", func(t *testing.T) {
+	t.Run("bare suffixed MAPPING emits merged subject.permissions with empty productMapping", func(t *testing.T) {
 		rows := []TenantPIPInput{
-			{Name: "subject.empty_map", Domain: "d1", HasDomain: true, Raw: []byte(`{"name":"subject.empty_map","pipType":"MAPPING"}`)},
+			{Name: "subject.permissions.empty", Domain: "d1", HasDomain: true, Raw: []byte(`{"name":"subject.permissions.empty","pipType":"MAPPING"}`)},
+		}
+		items, canonicals, err := BuildTenantV3PIPs("acme", rows, false)
+		if err != nil {
+			t.Fatalf("BuildTenantV3PIPs error = %v", err)
+		}
+		wantItem := `{"name":"subject.permissions","pipType":"MAPPING","type":"UUID","productMapping":{},"cacheable":true,"tenantId":"acme"}`
+		if len(items) != 1 || len(canonicals) != 1 || string(items[0]) != wantItem {
+			t.Errorf("BuildTenantV3PIPs = (items=%s, canonicals=%d), want ([%s], 1)", items, len(canonicals), wantItem)
+		}
+	})
+
+	t.Run("malformed MAPPING payload produces no subject.permissions item", func(t *testing.T) {
+		rows := []TenantPIPInput{
+			{Name: "subject.permissions.bad", Domain: "d1", HasDomain: true, Raw: []byte(`{"name":"subject.permissions.bad","pipType":"MAPPING","productMapping":123}`)},
 		}
 		items, canonicals, err := BuildTenantV3PIPs("acme", rows, false)
 		if err != nil {

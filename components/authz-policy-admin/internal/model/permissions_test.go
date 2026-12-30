@@ -1580,4 +1580,230 @@ func TestApplyAssignPermissions_ParityBareCreateMergedSizingAndDuplicateUnion(t 
 				gotBytes, gotCount, wantBytes, len(items))
 		}
 	})
+
+	t.Run("AfterTenantV3Bytes matches BuildTenantV3PIPs with partially malformed and bare multi-declaration MAPPING PIPs", func(t *testing.T) {
+		mp := "MAPPING"
+		checkParity := func(t *testing.T, stored []PIP, role, level string, mappings []AssignPermissionMapping) {
+			t.Helper()
+			res, errs, ierr := ApplyAssignPermissions("acme", stored, nil, role, level, mappings, 0)
+			if ierr != nil || len(errs) != 0 {
+				t.Fatalf("ApplyAssignPermissions = (errs=%+v, ierr=%v), want clean", errs, ierr)
+			}
+			byName := make(map[string]PIP, len(stored)+len(res.Changed))
+			for _, p := range stored {
+				byName[p.Name] = p
+			}
+			for _, p := range res.Changed {
+				byName[p.Name] = p
+			}
+			rows := make([]TenantPIPInput, 0, len(byName))
+			for _, p := range byName {
+				raw, err := encode(p)
+				if err != nil {
+					t.Fatalf("encode(%s): %v", p.Name, err)
+				}
+				rows = append(rows, TenantPIPInput{Name: p.Name, Raw: raw})
+			}
+			items, _, err := BuildTenantV3PIPs("acme", rows, false)
+			if err != nil {
+				t.Fatalf("BuildTenantV3PIPs: %v", err)
+			}
+			var wantBytes int64
+			for _, it := range items {
+				wantBytes += int64(len(it))
+			}
+			if res.AfterTenantV3Bytes != wantBytes || res.AfterTenantV3Count != int64(len(items)) {
+				t.Errorf("AfterTenantV3 = (%d, %d), want (%d, %d) matching BuildTenantV3PIPs (items=%s)",
+					res.AfterTenantV3Bytes, res.AfterTenantV3Count, wantBytes, len(items), items)
+			}
+		}
+
+		t.Run("untouched legacy MAPPING with valid productMapping and malformed customMapping", func(t *testing.T) {
+			stored := []PIP{
+				{
+					Name:           "subject.custom.nonperm",
+					PipType:        &mp,
+					ProductMapping: json.RawMessage(`{"subject.roles":{"LEGACY":["p.legacy.only"]}}`),
+					CustomMapping:  json.RawMessage(`123`),
+				},
+			}
+			checkParity(t, stored, "ADMIN", PermissionLevelProduct, []AssignPermissionMapping{
+				{Permission: "p.new", PIPNames: []string{"subject.permissions"}},
+			})
+		})
+
+		t.Run("untouched legacy MAPPING with malformed productMapping and valid customMapping", func(t *testing.T) {
+			stored := []PIP{
+				{
+					Name:           "subject.custom.nonperm",
+					PipType:        &mp,
+					ProductMapping: json.RawMessage(`"bad"`),
+					CustomMapping:  json.RawMessage(`{"subject.roles":{"LEGACY":["c.legacy.only"]}}`),
+				},
+			}
+			checkParity(t, stored, "ADMIN", PermissionLevelCustom, []AssignPermissionMapping{
+				{Permission: "c.new", PIPNames: []string{"subject.permissions"}},
+			})
+		})
+
+		t.Run("bare untouched legacy MAPPING alongside cleared permission PIP matches BuildTenantV3PIPs", func(t *testing.T) {
+			stored := []PIP{
+				{Name: "subject.custom.bare", PipType: &mp},
+				{
+					Name:           "subject.permissions.a",
+					PipType:        &mp,
+					ProductMapping: json.RawMessage(`{"subject.roles":{"ADMIN":["p.old"]}}`),
+				},
+			}
+			checkParity(t, stored, "ADMIN", PermissionLevelProduct, nil)
+		})
+
+		t.Run("computePostAssignTenantV3PIPsSize matches BuildTenantV3PIPs on bare multi-declaration, affected malformed sibling, and lone control", func(t *testing.T) {
+			checkDirect := func(t *testing.T, stored []PIP, post []PIP, role, level string, permTable []string, affected map[string]*assignAffectedPIP) {
+				t.Helper()
+				gotBytes, gotCount, err := computePostAssignTenantV3PIPsSize("acme", stored, role, level, permTable, affected, false, false, nil)
+				if err != nil {
+					t.Fatalf("computePostAssignTenantV3PIPsSize: %v", err)
+				}
+				rows := make([]TenantPIPInput, 0, len(post))
+				for _, p := range post {
+					raw, err := encode(p)
+					if err != nil {
+						t.Fatalf("encode(%s): %v", p.Name, err)
+					}
+					rows = append(rows, TenantPIPInput{Name: p.Name, Raw: raw})
+				}
+				items, _, err := BuildTenantV3PIPs("acme", rows, false)
+				if err != nil {
+					t.Fatalf("BuildTenantV3PIPs: %v", err)
+				}
+				var wantBytes int64
+				for _, it := range items {
+					wantBytes += int64(len(it))
+				}
+				if gotBytes != wantBytes || gotCount != int64(len(items)) {
+					t.Errorf("computePostAssignTenantV3PIPsSize = (%d, %d), want (%d, %d) matching BuildTenantV3PIPs (items=%s)",
+						gotBytes, gotCount, wantBytes, len(items), items)
+				}
+			}
+
+			// Bare multi-declaration MAPPING PIPs (both maps absent) emit merged empty productMapping:{}.
+			bareA := PIP{Name: "subject.permissions.a", PipType: &mp}
+			bareB := PIP{Name: "subject.permissions.b", PipType: &mp}
+			checkDirect(t, []PIP{bareA, bareB}, []PIP{bareA, bareB}, "ADMIN", PermissionLevelProduct, nil, nil)
+
+			// Affected suffixed MAPPING with malformed untouched customMapping on product assign is discarded.
+			billingProd := PIP{
+				Name:           "subject.permissions.billing",
+				PipType:        &mp,
+				ProductMapping: json.RawMessage(`{"subject.roles":{"OTHER":["p.old"]}}`),
+				CustomMapping:  json.RawMessage(`123`),
+			}
+			ordersProd := PIP{
+				Name:           "subject.permissions.orders",
+				PipType:        &mp,
+				ProductMapping: json.RawMessage(`{"subject.roles":{"OTHER":["p.ok"]}}`),
+			}
+			billingProdAfter := billingProd
+			billingProdAfter.ProductMapping = json.RawMessage(`{"subject.roles":{"ADMIN":["p.new"],"OTHER":["p.old"]}}`)
+			checkDirect(t, []PIP{billingProd, ordersProd}, []PIP{billingProdAfter, ordersProd},
+				"ADMIN", PermissionLevelProduct, []string{"p.new"},
+				map[string]*assignAffectedPIP{
+					billingProd.Name: {name: billingProd.Name, pip: &billingProd, isPerm: true, desired: []int32{0}},
+				})
+
+			// Affected suffixed MAPPING with malformed untouched productMapping on custom assign is discarded.
+			billingCust := PIP{
+				Name:           "subject.permissions.billing",
+				PipType:        &mp,
+				ProductMapping: json.RawMessage(`123`),
+				CustomMapping:  json.RawMessage(`{"subject.roles":{"OTHER":["c.old"]}}`),
+			}
+			ordersCust := PIP{
+				Name:          "subject.permissions.orders",
+				PipType:       &mp,
+				CustomMapping: json.RawMessage(`{"subject.roles":{"OTHER":["c.ok"]}}`),
+			}
+			billingCustAfter := billingCust
+			billingCustAfter.CustomMapping = json.RawMessage(`{"subject.roles":{"ADMIN":["c.new"],"OTHER":["c.old"]}}`)
+			checkDirect(t, []PIP{billingCust, ordersCust}, []PIP{billingCustAfter, ordersCust},
+				"ADMIN", PermissionLevelCustom, []string{"c.new"},
+				map[string]*assignAffectedPIP{
+					billingCust.Name: {name: billingCust.Name, pip: &billingCust, isPerm: true, desired: []int32{0}},
+				})
+
+			// Lone subject.permissions control retains valid productMapping when customMapping is malformed.
+			lone := PIP{
+				Name:           "subject.permissions",
+				PipType:        &mp,
+				ProductMapping: json.RawMessage(`{"subject.roles":{"OTHER":["p.keep"]}}`),
+				CustomMapping:  json.RawMessage(`123`),
+			}
+			loneAfter := lone
+			loneAfter.ProductMapping = json.RawMessage(`{"subject.roles":{"ADMIN":["p.new"],"OTHER":["p.keep"]}}`)
+			checkDirect(t, []PIP{lone}, []PIP{loneAfter},
+				"ADMIN", PermissionLevelProduct, []string{"p.new"},
+				map[string]*assignAffectedPIP{
+					lone.Name: {name: lone.Name, pip: &lone, isPerm: true, desired: []int32{0}},
+				})
+
+			tokType := "TOKEN"
+			nonMapping := PIP{Name: "subject.tok", PipType: &tokType}
+
+			// All-malformed multi-declaration emits no merged subject.permissions entry.
+			malformedA := PIP{Name: "subject.permissions.a", PipType: &mp, ProductMapping: json.RawMessage(`123`)}
+			malformedB := PIP{Name: "subject.permissions.b", PipType: &mp, CustomMapping: json.RawMessage(`123`)}
+			checkDirect(t, []PIP{malformedA, malformedB}, []PIP{malformedA, malformedB}, "ADMIN", PermissionLevelProduct, nil, nil)
+
+			// Malformed unaffected MAPPING followed by a non-MAPPING PIP still counts the trailing PIP.
+			checkDirect(t, []PIP{malformedA, nonMapping}, []PIP{malformedA, nonMapping}, "ADMIN", PermissionLevelProduct, nil, nil)
+
+			// Lone unaffected subject.permissions with both product and custom mappings plus trailing non-MAPPING PIP.
+			loneBoth := PIP{
+				Name:           "subject.permissions",
+				PipType:        &mp,
+				ProductMapping: json.RawMessage(`{"subject.roles":{"OTHER":["p.keep"]}}`),
+				CustomMapping:  json.RawMessage(`{"subject.roles":{"OTHER":["c.keep"]}}`),
+			}
+			checkDirect(t, []PIP{loneBoth, nonMapping}, []PIP{loneBoth, nonMapping}, "ADMIN", PermissionLevelProduct, nil, nil)
+
+			// Lone affected subject.permissions preserves the opposite mapping level in both directions.
+			loneCustAfter := loneBoth
+			loneCustAfter.CustomMapping = json.RawMessage(`{"subject.roles":{"ADMIN":["c.new"],"OTHER":["c.keep"]}}`)
+			checkDirect(t, []PIP{loneBoth, nonMapping}, []PIP{loneCustAfter, nonMapping},
+				"ADMIN", PermissionLevelCustom, []string{"c.new"},
+				map[string]*assignAffectedPIP{
+					loneBoth.Name: {name: loneBoth.Name, pip: &loneBoth, isPerm: true, desired: []int32{0}},
+				})
+			loneProdAfter := loneBoth
+			loneProdAfter.ProductMapping = json.RawMessage(`{"subject.roles":{"ADMIN":["p.new"],"OTHER":["p.keep"]}}`)
+			checkDirect(t, []PIP{loneBoth}, []PIP{loneProdAfter},
+				"ADMIN", PermissionLevelProduct, []string{"p.new"},
+				map[string]*assignAffectedPIP{
+					loneBoth.Name: {name: loneBoth.Name, pip: &loneBoth, isPerm: true, desired: []int32{0}},
+				})
+
+			// Suffixed MAPPING affected at custom preserves valid productMapping, and affected at product preserves valid customMapping.
+			suffixedBoth := PIP{
+				Name:           "subject.permissions.billing",
+				PipType:        &mp,
+				ProductMapping: json.RawMessage(`{"subject.roles":{"OTHER":["p.keep"]}}`),
+				CustomMapping:  json.RawMessage(`{"subject.roles":{"OTHER":["c.keep"]}}`),
+			}
+			suffixedCustAfter := suffixedBoth
+			suffixedCustAfter.CustomMapping = json.RawMessage(`{"subject.roles":{"ADMIN":["c.new"],"OTHER":["c.keep"]}}`)
+			checkDirect(t, []PIP{suffixedBoth}, []PIP{suffixedCustAfter},
+				"ADMIN", PermissionLevelCustom, []string{"c.new"},
+				map[string]*assignAffectedPIP{
+					suffixedBoth.Name: {name: suffixedBoth.Name, pip: &suffixedBoth, isPerm: true, desired: []int32{0}},
+				})
+			suffixedProdAfter := suffixedBoth
+			suffixedProdAfter.ProductMapping = json.RawMessage(`{"subject.roles":{"ADMIN":["p.new"],"OTHER":["p.keep"]}}`)
+			checkDirect(t, []PIP{suffixedBoth}, []PIP{suffixedProdAfter},
+				"ADMIN", PermissionLevelProduct, []string{"p.new"},
+				map[string]*assignAffectedPIP{
+					suffixedBoth.Name: {name: suffixedBoth.Name, pip: &suffixedBoth, isPerm: true, desired: []int32{0}},
+				})
+		})
+	})
 }

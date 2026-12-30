@@ -340,10 +340,10 @@ supported `/access` API major versions (`1`, `2`, `3`, and `4`).
 - `GET /access/v3/config/pips` returns the PIP declarations of every tenant wrapped in `{hash,
   lastModificationTimestamp, pips}`. A lone `subject.permissions` `MAPPING` declaration preserves its stored `domain`,
   `cacheable`, and mapping fields (and is emitted even when both mapping fields are absent); multiple or suffixed
-  `MAPPING` declarations are merged into one `subject.permissions` entry with `cacheable: true`, no `domain`, and
-  `productMapping` (emitted as `{}` when only `customMapping` is present), or omitted when neither a non-empty
-  `productMapping` nor a non-null `customMapping` exists. `GET /access/v1/pip/export/all` returns the same projected
-  PIP items as a bare JSON array with no envelope.
+  `MAPPING` declarations merge into one `subject.permissions` entry with `cacheable: true`, no `domain`,
+  `productMapping` (emitted as `{}` when no merged declaration has non-empty entries), and `customMapping` whenever at
+  least one merged declaration carries a non-null `customMapping`. `GET /access/v1/pip/export/all` returns the same
+  projected PIP items as a bare JSON array with no envelope.
 - `GET /access/v3/config/obligations` streams the merged obligations of every tenant wrapped in `{hash,
   lastModificationTimestamp, obligations}`. Concrete resource types are matched case-insensitively across domains and
   roles of each tenant using the lexicographically smallest UTF-8 stored spelling; operation `ALL` expands to both
@@ -561,7 +561,7 @@ existing pre-Stage-6 database (whether `AUTHZ_TENANT_MANAGER_URL` is set or empt
 
 ### Mixed-version upgrades and rollback with schema-barrier migrations
 
-Three migrations install fail-closed PostgreSQL write barriers so pre-migration replicas cannot silently drift
+Four migrations install fail-closed PostgreSQL write barriers so pre-migration replicas cannot silently drift
 accounting or bypass collection-size limits (cross-release mixed-version policy is tracked in issue `#500`):
 
 - `20261221000001_obligations_table` creates `obligations`, adds `obligations_count` and `obligations_bytes` to
@@ -584,23 +584,34 @@ accounting or bypass collection-size limits (cross-release mixed-version policy 
   pre-parity replicas that do not set `authz.parity_sizes_aware = '1'` with PostgreSQL error
   `cannot update distributed collection sizes from a pre-parity replica after migration 20261228000001_reconcile_parity_collection_sizes`.
 
-Concurrent mixed-version writes across `20261222000001_v4_policysets_size` or
-`20261228000001_reconcile_parity_collection_sizes` are unsupported; for policy-set and PIP writes touching
-`v3_pips`, `v3_policySets`, or `v4_policySets`, PostgreSQL rejects and rolls back transactions from unaware replicas
-so distributed collection accounting and ADR-0112 R13 enforcement cannot drift. Note that
-`reject_pre_parity_sizes_write` fires only on `collection_sizes` rows for `v3_pips`, `v3_policySets`, and
-`v4_policySets`: an obligations-aware pre-parity replica can still commit obligations-only writes (updating
-`v3_obligations` and `admin_state`) and policy-set writes whose affected top-level roots remain non-`ACTIVE` both
-before and after the write (such as creating a new top-level `DRAFT` policy set, which does not update `v3_policySets`
-or `v4_policySets`). Operators relying on read-only rollback must enforce read-only
-routing at the ingress or load-balancer layer rather than relying on the trigger alone. Because
-`20261228000001_reconcile_parity_collection_sizes` also accompanies a v3/v4 distribution serialization change (bare
-lone `subject.permissions` and omitted absent `PolicySet.Domain`), mixing pre-parity and parity replicas behind
-distribution or polling traffic produces differing collection hashes on the same committed rows; drain both write and
-distribution/polling traffic during the transition.
+- `20261229000001_reconcile_bare_merged_mapping_pips` locks `admin_state FOR UPDATE`, reconciles `v3_pips`
+  `collection_sizes` and `tenant_collection_sizes` (bumping `collection_state('pips')` and `snapshot_revision` if
+  counters change) for databases that already completed `20261228000001_reconcile_parity_collection_sizes` before
+  `MergeMappingPIPs` emitted merged `subject.permissions` entries for bare or empty suffixed `MAPPING` declarations,
+  marks `admin_state.bare_mapping_pips_reconciled = true`, and installs `reject_pre_bare_mapping_pips_write` (`BEFORE
+  UPDATE ON collection_sizes FOR EACH ROW WHEN (NEW.form = 'v3_pips')`) rejecting `v3_pips` writes from older replicas
+  (including pre-bare-mapping-pips replicas that already set `authz.parity_sizes_aware = '1'`) that do not set
+  `authz.bare_mapping_pips_aware = '1'` with PostgreSQL error
+  `cannot update v3_pips collection sizes from a pre-bare-mapping-pips replica after migration 20261229000001_reconcile_bare_merged_mapping_pips`.
 
-- **Required upgrade procedure (across `20261222000001_v4_policysets_size` and
-  `20261228000001_reconcile_parity_collection_sizes`):**
+Concurrent mixed-version writes across `20261222000001_v4_policysets_size`,
+`20261228000001_reconcile_parity_collection_sizes`, or `20261229000001_reconcile_bare_merged_mapping_pips` are
+unsupported; for policy-set and PIP writes touching `v3_pips`, `v3_policySets`, or `v4_policySets`, PostgreSQL rejects
+and rolls back transactions from unaware replicas so distributed collection accounting and ADR-0112 R13 enforcement
+cannot drift. Note that `reject_pre_parity_sizes_write` fires only on `collection_sizes` rows for `v3_pips`,
+`v3_policySets`, and `v4_policySets`, and `reject_pre_bare_mapping_pips_write` fires only on `v3_pips`: an
+obligations-aware pre-parity replica can still commit obligations-only writes (updating `v3_obligations` and
+`admin_state`) and policy-set writes whose affected top-level roots remain non-`ACTIVE` both before and after the write
+(such as creating a new top-level `DRAFT` policy set, which does not update `v3_policySets` or `v4_policySets`).
+Operators relying on read-only rollback must enforce read-only routing at the ingress or load-balancer layer rather
+than relying on the trigger alone. Because `20261228000001_reconcile_parity_collection_sizes` and
+`20261229000001_reconcile_bare_merged_mapping_pips` accompany v3/v4 distribution serialization changes (bare
+`subject.permissions`, bare merged suffixed `MAPPING` declarations, and omitted absent `PolicySet.Domain`), mixing
+older and newer replicas behind distribution or polling traffic produces differing collection hashes on the same
+committed rows; drain both write and distribution/polling traffic during the transition.
+
+- **Required upgrade procedure (across `20261222000001_v4_policysets_size`,
+  `20261228000001_reconcile_parity_collection_sizes`, and `20261229000001_reconcile_bare_merged_mapping_pips`):**
   1. Drain write, distribution, and polling traffic from older replicas and wait for every in-flight request to finish
      (for example, scale older replicas to `REPLICAS=0` and wait for Pod termination).
   2. Start the new replicas; migrations run to completion, reconcile collection sizes, and install the fail-closed
@@ -608,30 +619,45 @@ distribution/polling traffic during the transition.
   3. Resume write, distribution, and polling routing to the new replicas only after `/ready` answers `200`.
 - **Safe in-place rollback (read-only on older replicas):** Block write traffic at routing or ingress when rolling back
   without tearing down the barriers; all rows stay intact and reads and distribution keep working on older replicas,
-  while `reject_pre_parity_sizes_write` additionally fences writes that update `v3_pips`, `v3_policySets`, or
+  while `reject_pre_bare_mapping_pips_write` fences `v3_pips` writes from pre-bare-mapping-pips replicas and
+  `reject_pre_parity_sizes_write` additionally fences writes that update `v3_pips`, `v3_policySets`, or
   `v4_policySets` with `500` (obligations-only writes and policy-set writes whose affected top-level roots remain
-  non-`ACTIVE` both before and after the write from obligations-aware pre-parity replicas are not fenced by this
-  trigger) until a newer release is restored.
-  When rolling back across `20261228000001_reconcile_parity_collection_sizes`, older replicas serve the pre-parity
-  projection (omitting bare `subject.permissions` and emitting `"domain":""` on domainless policy sets) until upgraded
-  again.
+  non-`ACTIVE` both before and after the write from obligations-aware pre-parity replicas are not fenced by these
+  triggers) until a newer release is restored.
+  When rolling back across `20261228000001_reconcile_parity_collection_sizes` or
+  `20261229000001_reconcile_bare_merged_mapping_pips`, older replicas serve the earlier projection (omitting bare
+  `subject.permissions`, omitting bare merged suffixed `MAPPING` declarations, or emitting `"domain":""` on domainless
+  policy sets) until upgraded again.
 - **Full rollback re-enabling legacy writes:**
   1. Quiesce write, distribution, and polling traffic (scale to `REPLICAS=0`) and wait for all in-flight requests to
      finish.
   2. In one PostgreSQL transaction after locking `admin_state` (`SELECT id FROM admin_state WHERE id = 1 FOR UPDATE`),
      run `SELECT set_config('authz.obligations_aware', '1', true)` (required whenever
      `admin_state.obligations_count > 0` because updating `admin_state` fires `reject_legacy_write_with_obligations`).
-     To roll back `20261228000001_reconcile_parity_collection_sizes`, drop trigger `reject_pre_parity_sizes_write` on
+     To roll back `20261229000001_reconcile_bare_merged_mapping_pips`, drop trigger
+     `reject_pre_bare_mapping_pips_write` on `collection_sizes`, drop function
+     `reject_pre_bare_mapping_pips_write()`, run
+     `UPDATE admin_state SET bare_mapping_pips_reconciled = false WHERE id = 1`, and delete
+     `20261229000001_reconcile_bare_merged_mapping_pips` from `bun_migrations`. To also roll back
+     `20261228000001_reconcile_parity_collection_sizes`, drop trigger `reject_pre_parity_sizes_write` on
      `collection_sizes`, drop function `reject_pre_parity_sizes_write()`, run
      `UPDATE admin_state SET parity_sizes_reconciled = false WHERE id = 1`, and delete
-     `20261228000001_reconcile_parity_collection_sizes` from `bun_migrations`. Because pre-parity replicas enforce
-     ADR-0112 R13 (24 MiB) by applying pre-parity size deltas to `collection_sizes` (for example, emitting
-     `"domain":""` on domainless policy sets against smaller post-parity baselines), do not resume legacy writes until
-     you either restore a pre-upgrade backup or explicitly reconcile `collection_sizes` (`v3_pips`, `v3_policySets`,
-     `v4_policySets`) and `tenant_collection_sizes` (`v3_pips`) back to pre-parity serialized totals inside the same
-     locked transaction; otherwise stay on read-only rollback. Re-upgrading later while quiesced re-runs
-     `20261228000001_reconcile_parity_collection_sizes` automatically and restores parity counters. When also rolling
-     back `20261222000001_v4_policysets_size`, drop trigger `reject_legacy_write_without_v4_policysets` on
+     `20261228000001_reconcile_parity_collection_sizes` from `bun_migrations`. Because older replicas enforce
+     ADR-0112 R13 (24 MiB) by applying earlier-projection size deltas to `collection_sizes` (for example, omitting bare
+     merged suffixed `MAPPING` declarations or emitting `"domain":""` on domainless policy sets against newer
+     baselines), do not resume legacy writes until you either restore a pre-upgrade backup or explicitly reconcile
+     `collection_sizes` (`v3_pips`, `v3_policySets`, `v4_policySets`) and `tenant_collection_sizes` (`v3_pips`) back to
+     the target release's serialized totals inside the same locked transaction — setting the awareness GUC for every
+     barrier migration kept installed (for example, `SELECT set_config('authz.parity_sizes_aware', '1', true)` when
+     rolling back only `20261229000001_reconcile_bare_merged_mapping_pips` while keeping
+     `20261228000001_reconcile_parity_collection_sizes`, and `SELECT set_config('authz.v4_policysets_aware', '1',
+     true)` when updating `v3_policySets` while keeping `20261222000001_v4_policysets_size`); otherwise stay on
+     read-only rollback.
+     Re-upgrading later while quiesced automatically re-runs only the migrations whose `bun_migrations` records and
+     reconciliation markers were reset, restoring their counters and barriers; rolling back only
+     `20261229000001_reconcile_bare_merged_mapping_pips` does not re-run
+     `20261228000001_reconcile_parity_collection_sizes`. When
+     also rolling back `20261222000001_v4_policysets_size`, drop trigger `reject_legacy_write_without_v4_policysets` on
      `collection_sizes`, drop function `reject_legacy_write_without_v4_policysets()`, delete `'v4_policySets'` from
      `collection_sizes`, and delete `20261222000001_v4_policysets_size` from `bun_migrations`.
   3. When also rolling back to a pre-obligations release (across `20261221000001_obligations_table`), run in the same
@@ -782,3 +808,33 @@ import/export/replaceAll/delete paths, the domain obligations and permissions
 administration paths, the v1/v3/v4 distribution paths, and `/api-version`.  It
 returns 405 on `PATCH` for `domainPIPs`, on `POST`/`PATCH`/`DELETE` for
 `domainPolicies`, and does not implement tenant-management routes.
+
+## PAP parity suite
+
+`internal/papparity/replay` replays 58 frozen capture files (1064 sequence cases and 4791 PAP observations across 12
+operation bindings covering 11 administration and distribution operations) against an in-process `authz-policy-admin`
+instance backed by PostgreSQL (ADR-0114). The frozen captures live under
+[`test/parity/suite/testdata/`](../../test/parity/suite/testdata/) and are never edited when service responses change.
+
+Run the full replay suite (requires Docker for the ephemeral PostgreSQL container):
+
+```bash
+go test -race -count=1 -timeout 10m ./components/authz-policy-admin/internal/papparity/...
+```
+
+Run only the pure-Go unit tests for fixture loading, normalization, and allowlist validation (no Docker required):
+
+```bash
+go test -race -count=1 ./components/authz-policy-admin/internal/papparity
+```
+
+Two YAML manifests under `internal/papparity/replay/` govern expected differences and non-2xx responses:
+
+- [`internal/papparity/replay/allowed-differences.yaml`](internal/papparity/replay/allowed-differences.yaml) records
+  every intentional departure from the frozen capture (citing a numbered ADR rule, its `departure_class`, explicit
+  `widens_access`, and exact `got_error_codes`, plus `caused_by` causal links on consequential read departures and
+  `expected_got_body_sha256` on `body_mismatch` read deltas) together with the three reviewed recording-stand artifact
+  classes defined in `internal/papparity/allowlist.go`. Any unlisted difference or stale allowlist entry fails the run.
+- [`internal/papparity/replay/expected-error-codes.yaml`](internal/papparity/replay/expected-error-codes.yaml) pins
+  the exact HTTP `status` and ADR-0112 R15 `got_error_codes` returned on every equal-status non-2xx observation. Any
+  unmatched or stale pin fails the run.

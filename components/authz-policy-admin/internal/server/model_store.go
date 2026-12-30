@@ -151,6 +151,9 @@ func (s *store) write(ctx context.Context, fn func(ctx context.Context, tx *sql.
 		if _, err := tx.Tx.ExecContext(ctx, `SELECT set_config('authz.parity_sizes_aware', '1', true)`); err != nil {
 			return fmt.Errorf("marking transaction parity-sizes-aware: %w", err)
 		}
+		if _, err := tx.Tx.ExecContext(ctx, `SELECT set_config('authz.bare_mapping_pips_aware', '1', true)`); err != nil {
+			return fmt.Errorf("marking transaction bare-mapping-pips-aware: %w", err)
+		}
 		txCtx := context.WithValue(ctx, snapshotRevisionKey{}, &snapshotRevisionState{})
 		return fn(txCtx, tx.Tx, total)
 	})

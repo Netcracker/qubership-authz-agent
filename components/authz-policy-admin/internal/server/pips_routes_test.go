@@ -1155,23 +1155,40 @@ func TestPIPs_ValidationEdgeCasesAndCrossRouteDependencies(t *testing.T) {
 		}
 	})
 
-	t.Run("DELETE domainPIPs and DELETE pip refuse v3_pips growth past MaxCollectionBytes when lone bare subject.permissions appears", func(t *testing.T) {
+	t.Run("DELETE domainPIPs and DELETE pip refuse v3_pips growth past MaxCollectionBytes when lone subject.permissions exposes domain", func(t *testing.T) {
 		config := migratedDatabase(t)
-		// Seed bare subject.permissions in domain-a and bare subject.permissions.extra in domain-b.
-		// While both exist, MergeMappingPIPs returns empty (v3_pips = 0 items, envelope only).
-		// Deleting subject.permissions.extra leaves lone bare subject.permissions, which emits in v3_pips (~180+ bytes).
+		// Seed bare subject.permissions in a long-named domain and bare subject.permissions.extra in domain-b.
+		// While both exist, MergeMappingPIPs merges them without a domain field (~165 bytes with envelope).
+		// Deleting subject.permissions.extra leaves lone subject.permissions, which emits its long domain (~260+ bytes).
+		longDomain := "domain-" + strings.Repeat("a", 110)
 		muxSeed := serverOn(t, config, discardLog{})
-		if rec := request(t, muxSeed, http.MethodPut, pipsPath+"domain-a",
-			`[{"name":"subject.permissions","pipType":"MAPPING","description":"`+strings.Repeat("x", 200)+`"}]`); rec.Code != http.StatusCreated {
-			t.Fatalf("seed domain-a = %d %s", rec.Code, rec.Body)
+		if rec := request(t, muxSeed, http.MethodPut, pipsPath+longDomain,
+			`[{"name":"subject.permissions","pipType":"MAPPING"}]`); rec.Code != http.StatusCreated {
+			t.Fatalf("seed %s = %d %s", longDomain, rec.Code, rec.Body)
 		}
 		if rec := request(t, muxSeed, http.MethodPut, pipsPath+"domain-b",
 			`[{"name":"subject.permissions.extra","pipType":"MAPPING"}]`); rec.Code != http.StatusCreated {
 			t.Fatalf("seed domain-b = %d %s", rec.Code, rec.Body)
 		}
 
+		// Measure exact pre-delete and post-delete v3_pips sizes and place MaxCollectionBytes strictly between them.
+		var preBytes, preCount int64
+		if err := pgtest.Connect(t, config).QueryRow(context.Background(),
+			`SELECT item_bytes, item_count FROM collection_sizes WHERE form = 'v3_pips'`).Scan(&preBytes, &preCount); err != nil {
+			t.Fatalf("read pre-delete v3_pips size: %v", err)
+		}
+		preTotal := v3ResponseBytes("pips", preBytes, preCount)
+		postItem := `{"name":"subject.permissions","pipType":"MAPPING","type":"UUID","domain":"` + longDomain + `","cacheable":true,"tenantId":"acme"}`
+		postTotal := v3ResponseBytes("pips", int64(len(postItem)), 1)
+		if preTotal >= postTotal {
+			t.Fatalf("expected delete to grow v3_pips: preTotal=%d, postTotal=%d", preTotal, postTotal)
+		}
+
 		tight := validate.DefaultLimits
-		tight.MaxCollectionBytes = 200
+		tight.MaxCollectionBytes = preTotal + (postTotal-preTotal)/2
+		if tight.MaxCollectionBytes < preTotal || tight.MaxCollectionBytes >= postTotal {
+			t.Fatalf("tight.MaxCollectionBytes=%d not strictly between preTotal=%d and postTotal=%d", tight.MaxCollectionBytes, preTotal, postTotal)
+		}
 		muxTight := serverWithLimits(t, config, tight)
 		before := stored(t, config)
 
@@ -1223,34 +1240,69 @@ func TestPIPs_ValidationEdgeCasesAndCrossRouteDependencies(t *testing.T) {
 	t.Run("DELETE domainPIPs accumulates both PIP_NOT_DECLARED and LIMIT_EXCEEDED in one refusal", func(t *testing.T) {
 		config := migratedDatabase(t)
 		muxSeed := serverOn(t, config, discardLog{})
-		// domain-a holds bare subject.permissions (long domain name so lone emission > tight MaxCollectionBytes)
-		// and a GENERAL PIP referencing subject.hdr.
-		// domain-b holds subject.hdr (HEADER) and bare subject.permissions.extra (suppresses lone subject.permissions).
-		longDom := "domain-a-" + strings.Repeat("x", 100)
-		if rec := request(t, muxSeed, http.MethodPut, pipsPath+"domain-b", `[
-			{"name":"subject.hdr","pipType":"HEADER","header":"X-Hdr"},
+		// domain-a holds bare subject.permissions (128-byte domain name so lone emission > merged emission + subject.h)
+		// and a GENERAL PIP referencing subject.h.
+		// domain "b" holds subject.h (HEADER) and bare subject.permissions.extra (merges subject.permissions without domain).
+		longDom := "domain-a-" + strings.Repeat("x", 119)
+		if rec := request(t, muxSeed, http.MethodPut, pipsPath+"b", `[
+			{"name":"subject.h","pipType":"HEADER","header":"X"},
 			{"name":"subject.permissions.extra","pipType":"MAPPING"}
 		]`); rec.Code != http.StatusCreated {
-			t.Fatalf("seed domain-b = %d %s", rec.Code, rec.Body)
+			t.Fatalf("seed domain b = %d %s", rec.Code, rec.Body)
 		}
 		if rec := request(t, muxSeed, http.MethodPut, pipsPath+longDom, `[
 			{"name":"subject.permissions","pipType":"MAPPING"},
-			{"name":"subject.ref","pipType":"GENERAL","url":"http://pip/ref","requestAttributes":{"h":"${subject.hdr}"}}
+			{"name":"subject.ref","pipType":"GENERAL","url":"http://pip/ref","requestAttributes":{"h":"${subject.h}"}}
 		]`); rec.Code != http.StatusCreated {
 			t.Fatalf("seed domain-a = %d %s", rec.Code, rec.Body)
 		}
 
-		// Measure current v3_pips (subject.hdr + subject.ref, ~260 bytes). Deleting domain-b removes
-		// small subject.hdr and restores lone subject.permissions with longDom + long description, growing v3_pips.
-		// Ensure post-delete v3_pips strictly exceeds pre-delete v3_pips by padding subject.permissions.
-		execArgs(t, config, `UPDATE pips SET document = jsonb_set(document, '{domain}', to_jsonb($1::text)) WHERE tenant = 'acme' AND name = 'subject.permissions'`, longDom)
-		// Tighten MaxCollectionBytes just below the post-delete v3_pips size while keeping pre-delete smaller.
+		// Measure exact pre-delete v3_pips size and exact post-delete size (domain "b" deleted)
+		// from the real stored documents, then place MaxCollectionBytes strictly between them.
+		var preBytes, preCount int64
+		conn := pgtest.Connect(t, config)
+		if err := conn.QueryRow(context.Background(),
+			`SELECT item_bytes, item_count FROM collection_sizes WHERE form = 'v3_pips'`).Scan(&preBytes, &preCount); err != nil {
+			t.Fatalf("read pre-delete v3_pips size: %v", err)
+		}
+		preTotal := v3ResponseBytes("pips", preBytes, preCount)
+		rows, err := conn.Query(context.Background(),
+			`SELECT name, domain, document::text FROM pips WHERE tenant = 'acme' AND COALESCE(domain, '') <> 'b' ORDER BY name COLLATE "C"`)
+		if err != nil {
+			t.Fatalf("query remaining pips: %v", err)
+		}
+		var remaining []model.TenantPIPInput
+		for rows.Next() {
+			var name, dom, doc string
+			if err := rows.Scan(&name, &dom, &doc); err != nil {
+				rows.Close()
+				t.Fatalf("scan remaining pip: %v", err)
+			}
+			remaining = append(remaining, model.TenantPIPInput{Name: name, Domain: dom, HasDomain: dom != "", Raw: []byte(doc)})
+		}
+		rows.Close()
+		postItems, _, err := model.BuildTenantV3PIPs("acme", remaining, true)
+		if err != nil {
+			t.Fatalf("BuildTenantV3PIPs(post-delete): %v", err)
+		}
+		var postBytes int64
+		for _, item := range postItems {
+			postBytes += int64(len(item))
+		}
+		postTotal := v3ResponseBytes("pips", postBytes, int64(len(postItems)))
+		if preTotal >= postTotal {
+			t.Fatalf("expected delete to grow v3_pips: preTotal=%d, postTotal=%d", preTotal, postTotal)
+		}
+
 		tight := validate.DefaultLimits
-		tight.MaxCollectionBytes = 300
+		tight.MaxCollectionBytes = preTotal
+		if tight.MaxCollectionBytes < preTotal || tight.MaxCollectionBytes >= postTotal {
+			t.Fatalf("tight.MaxCollectionBytes=%d not strictly between preTotal=%d and postTotal=%d", tight.MaxCollectionBytes, preTotal, postTotal)
+		}
 		muxTight := serverWithLimits(t, config, tight)
 		before := stored(t, config)
 
-		rec := request(t, muxTight, http.MethodDelete, pipsPath+"domain-b", "")
+		rec := request(t, muxTight, http.MethodDelete, pipsPath+"b", "")
 		if rec.Code != http.StatusBadRequest ||
 			!strings.Contains(rec.Body.String(), "PIP_NOT_DECLARED") ||
 			!strings.Contains(rec.Body.String(), "LIMIT_EXCEEDED") {
