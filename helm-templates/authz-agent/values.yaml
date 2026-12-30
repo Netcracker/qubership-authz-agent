@@ -296,6 +296,8 @@ M2M_AUTH_MODE: legacy
 #   (authz-agent-ADR-0096 R19). Set it where Keycloak serves its realms without
 #   /auth, as Keycloak 17 and later do by default:
 #   http://keycloak:8080/realms/cloud-common/protocol/openid-connect/token.
+#   The agent follows no redirect from the token endpoint, so set this to the
+#   URL that returns the token without a redirect.
 AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL: ''
 
 # Policy delivery configuration (authz-agent-ADR-0071).
