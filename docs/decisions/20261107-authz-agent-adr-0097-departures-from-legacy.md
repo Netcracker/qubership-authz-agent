@@ -30,9 +30,9 @@ The agent replaces the PDP of legacy access-control. Projects wrote and tuned th
 legacy, and their applications append the text of a `check/filter` predicate to their own queries as legacy writes it.
 
 The parity suite records the answers of a live access-control 6.1.6 as goldens and compares the agent with them. Some
-recorded answers are defects: for the same policy data and the same request, the answer depends on the order in which
-legacy evaluates the operands of a condition, or on which of two sources failed. The suite lists each case where the
-agent answers differently, still runs it, and compares the agent with the recorded entry.
+recorded answers are defects: the answer changes when the operands of a condition are swapped, or depends on which of
+two sources failed. The suite lists each case where the agent answers differently, still runs it, and compares the agent
+with the recorded entry.
 
 ## Decision
 
@@ -71,10 +71,9 @@ meaning and only toward less access, and record every other departure in an ADR 
 - **R2** (`translate`). A departure that removes a defect of meaning needs no ADR of its own, provided it is a narrowing
   departure. A departure that removes a defect of meaning and allows more than legacy is governed by R5.
 - **R3** (`translate`). The answer does not depend on the order of the operands of an `AND` or an `OR`. The agent
-  evaluates every operand that can change the result, and does not reproduce the point at which legacy stops evaluating
-  a condition. ADR-0098 R19 item 2 is the exception: when the answers of one decision request pass the limit of that
-  item, which source fails can depend on when each call finishes reading its body and when each item of a bulk
-  request derives its records.
+  evaluates every operand that can change the result. ADR-0098 R19 item 2 is the exception: when the answers of one
+  decision request pass the limit of that item, which source fails can depend on when each call finishes reading its
+  body and when each item of a bulk request derives its records.
 
 #### Departures that need a decision
 
@@ -94,7 +93,8 @@ meaning and only toward less access, and record every other departure in an ADR 
   give allows more through `subject allowed` in an ALLOW rule or `subject denied` in a DENY rule. The rule covers every
   departure of this and other ADRs. Where a rule calls its departure a narrowing departure, or says that it allows
   nothing more, it speaks of the decision in which the departure occurs, not of a decision that reads it. A decision
-  that depends on an unknown value is not definite: item 4 of the unknown values of ADR-0098 decides it.
+  that depends on an unknown value, or that ADR-0098 R32 leaves unevaluated, is not definite: item 4 of the unknown
+  values of ADR-0098 decides it.
 
 #### The text of an answer
 
@@ -169,9 +169,8 @@ meaning and only toward less access, and record every other departure in an ADR 
   or a `\u` escape that is one half of a surrogate pair without the other. The same key in two different objects is not
   a repeat. Keys are compared after their escapes are decoded, so `"a"` and `"\u0061"` are one key and `type` and `Type`
   are two, and a repeated key is refused whether or not it names a field of the request. Legacy decides a body with a
-  repeated key on the last value of that key; the refusal is a check legacy does not make, under R6. The goldens do not
-  record the legacy answer to invalid UTF-8, to an unpaired surrogate escape, or to a body that is not JSON; the three
-  messages of 400 that follow are the agent's own.
+  repeated key on the last value of that key; the refusal is a check legacy does not make, under R6. The three messages
+  of 400 that follow are the agent's own.
 
   A body is readable when it is one JSON value nested no deeper than the agent's limit, with no key repeated within one
   object, with text that is valid UTF-8 and holds no `\u` escape of an unpaired surrogate, and with nothing but space,
@@ -258,9 +257,9 @@ parser (R13).
 - **A1. Fix every legacy defect the team finds, including those that allow less than intended.** Rejected by R1 and
   R4: a project whose policies rely on such a defect would lose access on migration with no decision anyone can point
   to.
-- **A2. Reproduce the order in which legacy evaluates a condition.** Rejected by R3: in the agent, the order of clauses
-  comes from the generated module and from the evaluator's early exit, so the answer would change when the module is
-  regenerated.
+- **A2. Let the answer depend on the order of the operands, as in legacy.** Rejected by R3: in the agent, the order of
+  clauses comes from the generated module and from the evaluator's early exit, so the answer would change when the
+  module is regenerated.
 - **A3. Write a mongodb predicate as valid JSON.** Rejected by R7: an application that appends or parses the predicate
   would get a different query. ADR-0099 A12 rejects escaping a substituted value.
 - **A4. Accept a divergence with a free-text reason or a design note outside the ADRs.** Rejected by R8: the reason
@@ -275,8 +274,7 @@ Negative:
 - A `check/resource/bulk/operations` request whose ids, each counted once per operation, take more bytes than the limit
   of the agent gets 400, where legacy answers it (R14).
 - A check body with a key repeated in one object gets 400, where legacy decides it on the last value (R13). A body that
-  has invalid UTF-8 or an unpaired surrogate escape, is not JSON, is cut off, or nests too deep gets 400 too, and the
-  goldens do not record the legacy answer to it (R13).
+  has invalid UTF-8 or an unpaired surrogate escape, is not JSON, is cut off, or nests too deep gets 400 too (R13).
 - A fix of some of the defects of a listed parity case waits for the fixes of the others where nobody can establish that
   the new answer corrects a part of the difference from the golden and adds no new one, as can happen with two
   predicates of `check/filter` (R11).
@@ -290,8 +288,6 @@ Follow-ups:
 - The entries for `general-pip-dict` in `test/parity/suite/accepted_divergences.go` name
   `docs/parity/general-pip-dict-divergences.md`, which is not in the repository, and they allow what legacy denies. The
   departure is the one that ADR-0083 R12 names, so R8 requires the entries to cite that rule (#266, #267).
-- The substitution of `${subject.isM2M}` in `requestAttributes`, which legacy does not perform, is a decision of the
-  owner without a record. It needs an ADR rule under R6.
 - Three records depart from legacy without a numbered rule that names the departure, so their parity entries have no
   rule to cite under R8. Each needs a rule that names it, as ADR-0083 R12 does for a number or a boolean that a PIP
   gives:

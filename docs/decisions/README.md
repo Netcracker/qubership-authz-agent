@@ -19,8 +19,8 @@ the operators of ADR-0083 too.
 - **Negative** consequences are costs the decision accepts, so they are not defects.
 
 Cite a rule or another numbered element of a record, such as a premise, a goal, an alternative, or an open point, by its
-whole address, because a search for the address has to find every text that depends on it. The form holds in the records,
-code comments, documentation, commit messages, and descriptions:
+whole address, because a search for the address has to find every text that depends on it. The form holds in the
+records, code comments, documentation, commit messages, and descriptions:
 
 - The address is the record and the number, as `ADR-0091 R22`. Inside its own record the number alone is enough, except
   under **Related ADRs** and in a series that also names an element of another record.

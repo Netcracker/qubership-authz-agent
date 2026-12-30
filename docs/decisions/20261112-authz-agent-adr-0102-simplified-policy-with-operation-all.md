@@ -43,7 +43,8 @@ also refuses with 400 `resourceType: ALL` with a condition, with another `compon
 It accepts `resourceType: " ALL "`, with spaces around the word, together with the `component` `PARITY` and the
 `operation` `READ`, and applies the policy to the resource type named `ALL`
 (`p50f-simplifiedpolicy-resourcetype-edge-space`). The export tells the two apart: the set of the first has the
-`component` `ALL` and the target `true`, and the set of the second has the target `resourceType == 'ALL'`.
+`component` `ALL` and probably the target `true`, as its policy does, and the set of the second has the target
+`resourceType == 'ALL'`.
 
 Legacy grants a policy whose `component`, `resourceType`, and `operation` are all `ALL`, with no condition and no
 predicates, to a subject that holds its role. In the tenant suite of #42, tenant A holds such a policy for

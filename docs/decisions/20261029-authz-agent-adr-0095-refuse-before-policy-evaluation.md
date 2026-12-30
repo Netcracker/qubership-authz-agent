@@ -50,10 +50,7 @@ token in `Authorization`:
   (`o78-bulk-ic72-roles-string/`, `o78-bulkops-ic72-roles-string/`, `o78-filter-ic72-roles-string/`). Each of these
   policies has a condition that reads `subject.id`, `subject.name`, or `subject.roles`.
 
-The goldens do not show why the answers differ: the tokens differ in their signer and in other claims, and no golden
-asks for the second token a policy whose condition does not read the subject. No golden records a claim that is a
-number, a boolean, or an object, a list with a `null`, a list, or an object among its elements, or a token in
-`Authorization` whose claim is a string.
+The goldens do not show why the answers differ: the tokens differ in their signer and in other claims.
 
 Policies read the identifier of the subject from the claim `sub`, which RFC 7519 defines as a string. Legacy evaluates
 the policies for an `Incoming-Token` whose `sub` is a list or a number. For a list, `subject.id` and `subject.name` are
@@ -61,8 +58,7 @@ the policies for an `Incoming-Token` whose `sub` is a list or a number. For a li
 `subject.roles IS EMPTY` then denies, even where the other operand of its `OR` is true
 (`check-resource-v1-outcome/regular/ic72-sub-array/`). For a number, the name and the roles are read, and `subject.id`
 is not `null` (`ic72-sub-number/`). With an absent `sub` or one that is `null`, only `subject.id` is `null`
-(`ic72-sub-absent/`, `ic72-sub-null/`). No golden records a `sub` that is a boolean or an object, or a token in
-`Authorization` whose `sub` is not a string.
+(`ic72-sub-absent/`, `ic72-sub-null/`).
 
 ## Decision
 

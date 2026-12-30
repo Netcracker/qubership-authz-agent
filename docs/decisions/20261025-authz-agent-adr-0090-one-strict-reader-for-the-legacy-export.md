@@ -39,31 +39,32 @@ The agent takes its policies from the v3 configuration export of legacy access-c
 `GET /access/v3/config/policySets` and `GET /access/v3/config/pips`. The export reflects what the legacy PAP stored, and
 the PAP enforces several properties before it stores anything:
 
-- A PIP name is unique within a tenant. The key of a PIP declaration is the name and the tenant, and the domain is not
-  part of it. The PAP rejects a second declaration of a name in another domain.
-- Every element of a policy set tree has a non-empty `tenantId`, and the PAP sets it from the request tenant, not from
-  the request body. A child set can only reference a parent of the same tenant, and the key of a set is its
-  `policySetId` and its tenant.
-- A rule stores its querydsl template in the field `predicate`. No version of legacy has a field `querydslPredicate`. A
-  simplified policy carries only `rsqlPredicate` and `predicates.mongodbPredicate` in the simplified API; the rule
-  legacy builds from it, which the export carries, has only `rsqlPredicate` and `mongodbPredicate`
-  (`r29fields-predicates-every-key`). The PAP ignores unknown fields instead of rejecting them.
-- PAP 6.1.6 trims a condition and parses it before storing it, so `True` and `tRUE` are rejected and only `true`,
-  `TRUE`, `false`, and `FALSE` are stored as constant conditions.
+- A PIP name is unique within a tenant, whatever the domain. The PAP rejects a second declaration of a name in another
+  domain (`r29pap-header-name-in-another-domain-bad`).
+- Every element of a policy set tree has a non-empty `tenantId`, which is probably always the tenant of the request that
+  stored it, whatever its body names. A child set can only reference a parent of the same tenant, and a `policySetId`
+  names one set of a tenant.
+- A rule stores its querydsl template in the field `predicate`, not in a field `querydslPredicate`. A simplified policy
+  carries only `rsqlPredicate` and `predicates.mongodbPredicate` in the simplified API; the rule legacy builds from it,
+  which the export carries, has only `rsqlPredicate` and `mongodbPredicate` (`r29fields-predicates-every-key`). The PAP
+  ignores unknown fields instead of rejecting them.
+- PAP 6.1.6 stores a condition without the spaces around it (`p50f-simplifiedpolicy-condition-edge-space`) and refuses
+  `True` (`a19-whole-true-upper`) and `tRuE` (`a19-whole-true-mixed`), so probably only `true`, `TRUE`, `false`, and
+  `FALSE` are stored as constant conditions.
 
-The export does not keep the first two properties when a tenant has customized a policy set or a PIP. Legacy writes a
-customized element under the tenant that reads the export, not under the tenant that owns it. A reader can therefore see
-two declarations of one PIP name in one tenant, two top-level sets of one tenant with one `policySetId`, and a policy or
-a rule of another tenant inside a set. Serving `GET /access/v3/config/policySets` in that state also moves the other
-tenant's policies into the reader's set with the same `policySetId`, and removing the customization does not move them
-back. Nothing in the export tells the tenant's own element from the moved one.
+The export does not keep the first two properties when a tenant has customized a policy set or a PIP. The export
+probably gives a customized element the tenant that reads it, not the tenant that owns the element. A reader can
+therefore see two declarations of one PIP name in one tenant, two top-level sets of one tenant with one `policySetId`,
+and a policy or a rule of another tenant inside a set. Serving `GET /access/v3/config/policySets` in that state probably
+also moves the other tenant's policies into the reader's set with the same `policySetId`, and removing the customization
+probably does not move them back. Nothing in the export tells the tenant's own element from the moved one.
 
 The agent read the export in more than one place, and each reader solved these questions locally. The runtime reader
 maps a rule's `querydslPredicate` and leaves `predicate` unmapped. In the production configuration corpus, about 525
 rules carry a querydsl template in `predicate` and none carries `querydslPredicate`, so the filter returns no querydsl
 condition for any of them. A rule like "the first declaration wins" for a repeated name of a PIP other than MAPPING has
-no legacy behavior to match either: legacy exports PIP declarations in hash order, so "first" has no stable meaning
-there. For MAPPING PIPs with different names, legacy joins the permissions that each of them grants
+no legacy behavior to match either: legacy probably exports PIP declarations in no stable order, so "first" has no
+stable meaning there. For MAPPING PIPs with different names, legacy joins the permissions that each of them grants
 (`two-domain-mapping`).
 
 ## Decision
@@ -113,8 +114,8 @@ follows five rules.
   cannot read, such as a policy or a set with an unknown combining algorithm that is not blank, or a rule whose effect
   is not blank and is none of `ALLOW`, `DENY`, `NOT_APPLICABLE`, and `USE_FILTER_CONDITION`, fails the tenant's
   candidate snapshot (`Export.Failed`) and keeps the previous snapshot. So does a `type` of a set, a `status` of a
-  nested set, or a `ruleType` of a rule that is not blank and that legacy does not know: legacy, by its source code,
-  then answers every request with an error. A condition or a target that is not blank and does not parse, such as
+  nested set, or a `ruleType` of a rule that is not blank and that legacy does not know: legacy then probably answers
+  every request with an error. A condition or a target that is not blank and does not parse, such as
   `resource.a ==`, is read into the tree as an unsupported form, which rejects the candidate and keeps the previous
   snapshot too. None of these faults rejects the candidate inside an isolated node or a set that legacy never evaluates:
   ADR-0100 R15 decides them there. An `iterate` whose `foreach` or combining algorithm legacy cannot evaluate is read,
@@ -123,11 +124,10 @@ follows five rules.
 - **R3** (`translate`). Text is normalized once, in the reader. A whole condition or a whole target equal to `true` or
   `false`, ignoring ASCII case and the characters up to U+0020 around it, which Java's `String.trim` removes, becomes a
   constant node. One that is blank after that trim isolates its node under ADR-0100 R13; every other one is parsed into
-  the tree. The Rego generator never reads the text of a condition or a target. The legacy PDP compares the text before
-  trimming it, so by its source code it answers 500 to each request that evaluates the condition `true` with a space
-  before it, where the agent decides the request. This departure allows more under ADR-0097 R5, and so does the same
-  reading of a target if legacy fails there. PAP 6.1.6 stores the trimmed text, so only an older PAP stored such a
-  condition.
+  the tree. The Rego generator never reads the text of a condition or a target. Legacy probably answers 500 to each
+  request that evaluates the condition `true` with a space before it, where the agent decides the request. This
+  departure allows more under ADR-0097 R5, and so does the same reading of a target if legacy fails there. PAP 6.1.6
+  stores the condition without the spaces around it, so only an older PAP can have stored such a condition.
 - **R4** (`translate`). The reader carries no semantics. It keeps values, paths, and absent fields as written. What they
   mean belongs to ADR-0082 for jsonPath, ADR-0083 for values, and the Rego generator for everything else, such as an
   absent combining algorithm, an absent effect, or the effects `NOT_APPLICABLE` and `USE_FILTER_CONDITION`. One field is
@@ -138,9 +138,10 @@ follows five rules.
 
 ### Justification
 
-The PAP's storage keeps the invariants of R2, and the export breaks them only where a tenant has a customization.
-Isolating the damaged element confines that defect to the requests the element can affect. Without the checks, each
-consumer of the tree needs its own answer for a duplicate name or a foreign tenant, and those answers drift apart.
+The PAP probably keeps the invariants of R2, and the export probably breaks them only where a tenant has a
+customization. Isolating the damaged element confines that defect to the requests the element can affect. Without the
+checks, each consumer of the tree needs its own answer for a duplicate name or a foreign tenant, and those answers drift
+apart.
 Identical copies leave nothing to choose: whichever is the tenant's own decides alike, so keeping one gives no access
 that the tenant's own element does not give. The owner decided on 2026-12-28 that the reader does not isolate them.
 
@@ -148,10 +149,10 @@ We considered four alternatives:
 
 - **A lenient reader with fallback rules in each consumer.** This is how the readers grew. It produced a field that
   legacy never writes and lost the field that production configurations use.
-- **Reproducing legacy on a damaged export.** For a repeated name of a PIP other than MAPPING, the legacy PDP library
-  uses the first declaration in hash order, which is an accident of the implementation and cannot be reproduced or
-  tested. For a repeated MAPPING PIP, joining the grants would give a subject the permissions that another tenant
-  grants. For a set that holds another tenant's policy, legacy evaluates that policy in the tenant that read the export.
+- **Reproducing legacy on a damaged export.** For a repeated name of a PIP other than MAPPING, legacy probably uses one
+  of the declarations, and which one does not follow from the export, so its choice cannot be reproduced or tested. For
+  a repeated MAPPING PIP, joining the grants would give a subject the permissions that another tenant grants. For a set
+  that holds another tenant's policy, legacy probably evaluates that policy in the tenant that read the export.
 - **Failing the tenant on a damaged export.** A customization in one tenant would then stop every request of another
   tenant.
 - **Rejecting unknown fields.** Legacy ignores them, and an export from a newer legacy version could add a field that

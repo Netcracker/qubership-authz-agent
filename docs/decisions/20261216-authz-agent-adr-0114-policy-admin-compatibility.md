@@ -24,9 +24,9 @@ kichasov
 authz-policy-admin replaces the administration and distribution API of access-control. Configuration tools, tenant
 administrators, in-process evaluators, and `authz-agent` already rely on that API.
 
-Releases of access-control differ: 6.1.6 trims a condition before it stores it, and an older release stored it as
-written (ADR-0090). Some behavior of access-control is a defect: where a tenant has customized a policy set,
-reading `GET /access/v3/config/policySets` can move policies from one tenant to another (ADR-0090).
+Releases of access-control differ: 6.1.6 stores a condition without the spaces around it, and an older release probably
+stored it as written (ADR-0090). Some behavior of access-control is a defect: where a tenant has customized a policy
+set, reading `GET /access/v3/config/policySets` probably moves policies from one tenant to another (ADR-0090).
 
 ## Decision
 
@@ -76,9 +76,9 @@ something or that access grows, so the rule says so (R2).
 One release as the reference gives every implementer and every test the same answer, and 6.1.6 is also the
 reference of ADR-0097 (R1).
 
-access-control 6.1.6 keeps nested policies and rules in hash sets, so their order carries no meaning, and reproducing it
-would need a copy of Java's hash order. The ids of simplified policies are different: deploying the same
-policies again keeps them, and new ids on each deployment would make every client fetch the policy sets again (R1).
+The order in which access-control 6.1.6 lists nested policies and rules is probably not stable, so the observable
+contract leaves it out. The ids of simplified policies are different: deploying the same policies again keeps them, and
+new ids on each deployment would make every client fetch the policy sets again (R1).
 
 ### Alternatives considered
 
