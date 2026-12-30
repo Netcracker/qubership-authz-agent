@@ -296,6 +296,8 @@ var notListed = map[string]string{
 	"internal/token/keys.maxResponseBytes":                     "token limits wait for the pull requests on tokens",
 	"internal/token/keys.DefaultHTTPTimeout":                   "token limits wait for the pull requests on tokens",
 	"internal/token/keys.maxListedSkippedKeys":                 "token limits wait for the pull requests on tokens",
+	"internal/token/keys.maxParserErrorRunes":                  "token limits wait for the pull requests on tokens",
+	"internal/token/keys.maxQuotedRunes":                       "token limits wait for the pull requests on tokens",
 	"internal/token/keys.maxLoadsPerMinute":                    "token limits wait for the pull requests on tokens",
 	"internal/token/keys.maxRealmNameBytes":                    "token limits wait for the pull requests on tokens",
 	"internal/token/verify.maxIssuerBytes":                     "token limits wait for the pull requests on tokens",
