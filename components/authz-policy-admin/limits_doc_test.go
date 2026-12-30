@@ -122,8 +122,8 @@ func TestVerifyLimitsMarkdown_DetectsDrift(t *testing.T) {
 			md: "## Limits\n\n" +
 				"| Limit | Value | Constant | Scope and behavior |\n" +
 				"| --- | --- | --- | --- |\n" +
-				"| Migration lock wait | `60s` | `lockWait` (`database.go`) | Wait bound |\n",
-			want: "lockWait in database.go = 2m0s, README table says 1m0s",
+				"| Migration lock wait and apply | `60s` | `migrationTimeout` (`database.go`) | Wait bound |\n",
+			want: "migrationTimeout in database.go = 2m0s, README table says 1m0s",
 		},
 		{
 			name: "nonexistent constant",
@@ -138,7 +138,7 @@ func TestVerifyLimitsMarkdown_DetectsDrift(t *testing.T) {
 			md: "## Limits\n\n" +
 				"| Limit | Value | Constant | Scope and behavior |\n" +
 				"| --- | --- | --- | --- |\n" +
-				"| Unchecked limit | `10s` | `lockWait` | Missing file path |\n",
+				"| Unchecked limit | `10s` | `migrationTimeout` | Missing file path |\n",
 			want: "Constant cell",
 		},
 		{
@@ -146,7 +146,7 @@ func TestVerifyLimitsMarkdown_DetectsDrift(t *testing.T) {
 			md: "## Limits\n\n" +
 				"| Limit | Value | Constant | Scope and behavior |\n" +
 				"| --- | --- | --- | --- |\n" +
-				"| Test limit | `10s` | `lockWait` (`limits_doc_test.go`) | Must be production code |\n",
+				"| Test limit | `10s` | `migrationTimeout` (`limits_doc_test.go`) | Must be production code |\n",
 			want: "production Go file",
 		},
 		{

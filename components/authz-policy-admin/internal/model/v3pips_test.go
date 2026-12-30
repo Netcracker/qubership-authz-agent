@@ -15,8 +15,12 @@
 package model
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -279,6 +283,218 @@ func TestBuildTenantV3PIPs(t *testing.T) {
 			if _, _, err := BuildTenantV3PIPs("acme", []TenantPIPInput{bad}, false); err == nil {
 				t.Errorf("BuildTenantV3PIPs(tolerant=false, %s) error = nil, want error", bad.Name)
 			}
+		}
+	})
+}
+
+// countErrContext counts Err() calls while always returning nil.
+type countErrContext struct {
+	context.Context
+	count atomic.Int32
+}
+
+func newCountErrContext() *countErrContext {
+	return &countErrContext{Context: context.Background()}
+}
+
+func (c *countErrContext) Err() error {
+	c.count.Add(1)
+	return nil
+}
+
+// cancelAfterErrContext cancels after remaining Err() checks so cooperative
+// loops stop deterministically mid-loop without timing dependence.
+type cancelAfterErrContext struct {
+	context.Context
+	remaining atomic.Int32
+}
+
+func newCancelAfterErrContext(n int32) *cancelAfterErrContext {
+	c := &cancelAfterErrContext{Context: context.Background()}
+	c.remaining.Store(n)
+	return c
+}
+
+func (c *cancelAfterErrContext) Err() error {
+	if c.remaining.Add(-1) < 0 {
+		return context.Canceled
+	}
+	return nil
+}
+
+func TestV3PIPs_CooperativeContextCancellation(t *testing.T) {
+	t.Run("BuildTenantV3PIPsContext stops mid-row loop", func(t *testing.T) {
+		rows := make([]TenantPIPInput, 8)
+		for i := range rows {
+			name := fmt.Sprintf("subject.p%d", i)
+			rows[i] = TenantPIPInput{
+				Name:      name,
+				Domain:    "d1",
+				HasDomain: true,
+				Raw:       []byte(fmt.Sprintf(`{"name":%q,"pipType":"TOKEN","claim":"c"}`, name)),
+			}
+		}
+		// Place malformed JSON on the final row with tolerant=false so removing
+		// the input-loop ctx.Err() check fails with a JSON syntax error before
+		// reaching the output loop.
+		rows[7].Raw = []byte(`{bad`)
+		ctx := newCancelAfterErrContext(3)
+		_, _, err := BuildTenantV3PIPsContext(ctx, "acme", rows, false)
+		if !errors.Is(err, context.Canceled) {
+			t.Errorf("BuildTenantV3PIPsContext = %v, want context.Canceled", err)
+		}
+	})
+
+	t.Run("BuildTenantV3PIPsContext stops in ordinary output loop and trailing merged emission", func(t *testing.T) {
+		// 5 non-mapping rows, 0 MAPPING rows -> insertedMerged == true so no
+		// trailing check can mask the output loop. Exact total Err() checks = 12
+		// (1 entry + 5 input + 1 MergeMappingPIPsContext entry + 5 output).
+		nonMapRows := make([]TenantPIPInput, 5)
+		for i := range nonMapRows {
+			name := fmt.Sprintf("subject.%c", 'a'+i)
+			nonMapRows[i] = TenantPIPInput{
+				Name:      name,
+				Domain:    "d1",
+				HasDomain: true,
+				Raw:       []byte(fmt.Sprintf(`{"name":%q,"pipType":"TOKEN","claim":"c"}`, name)),
+			}
+		}
+		cnt1 := newCountErrContext()
+		if _, _, err := BuildTenantV3PIPsContext(cnt1, "acme", nonMapRows, false); err != nil {
+			t.Fatalf("dry run ordinary output: %v", err)
+		}
+		if got := cnt1.count.Load(); got != 12 {
+			t.Fatalf("ordinary output dry-run Err() checks = %d, want 12", got)
+		}
+		if _, _, err := BuildTenantV3PIPsContext(newCancelAfterErrContext(10), "acme", nonMapRows, false); !errors.Is(err, context.Canceled) {
+			t.Errorf("BuildTenantV3PIPsContext(output loop cancel at 10) = %v, want context.Canceled", err)
+		}
+
+		// 2 non-mapping rows sorting before subject.permissions + 1 bare MAPPING row ->
+		// exact total Err() checks = 10 (1 entry + 3 input + 3 MergeMappingPIPsContext +
+		// 2 output + 1 trailing !insertedMerged). Canceling at 9 hits only the trailing check.
+		trailingRows := []TenantPIPInput{
+			{Name: "subject.a", Domain: "d1", HasDomain: true, Raw: []byte(`{"name":"subject.a","pipType":"TOKEN","claim":"c"}`)},
+			{Name: "subject.b", Domain: "d1", HasDomain: true, Raw: []byte(`{"name":"subject.b","pipType":"TOKEN","claim":"c"}`)},
+			{Name: "subject.permissions.m", Domain: "d1", HasDomain: true, Raw: []byte(`{"name":"subject.permissions.m","pipType":"MAPPING"}`)},
+		}
+		cnt2 := newCountErrContext()
+		if _, _, err := BuildTenantV3PIPsContext(cnt2, "acme", trailingRows, false); err != nil {
+			t.Fatalf("dry run trailing merged: %v", err)
+		}
+		if got := cnt2.count.Load(); got != 10 {
+			t.Fatalf("trailing merged dry-run Err() checks = %d, want 10", got)
+		}
+		if _, _, err := BuildTenantV3PIPsContext(newCancelAfterErrContext(9), "acme", trailingRows, false); !errors.Is(err, context.Canceled) {
+			t.Errorf("BuildTenantV3PIPsContext(trailing merged cancel at 9) = %v, want context.Canceled", err)
+		}
+	})
+
+	t.Run("MergeMappingPIPsContext stops in non-mapping output loop", func(t *testing.T) {
+		pipType := pipTypeMapping
+		tokenType := "TOKEN"
+		pips := []PIP{
+			{Name: "subject.permissions.m", PipType: &pipType},
+		}
+		for i := range 5 {
+			pips = append(pips, PIP{
+				Name:    fmt.Sprintf("subject.%c", 'a'+i),
+				PipType: &tokenType,
+			})
+		}
+		// 1 entry + 6 classify + 1 mapping loop + 5 nonMapping output = 13.
+		cnt := newCountErrContext()
+		if _, err := MergeMappingPIPsContext(cnt, pips); err != nil {
+			t.Fatalf("dry run MergeMappingPIPsContext non-mapping output: %v", err)
+		}
+		if got := cnt.count.Load(); got != 13 {
+			t.Fatalf("MergeMappingPIPsContext dry-run Err() checks = %d, want 13", got)
+		}
+		if _, err := MergeMappingPIPsContext(newCancelAfterErrContext(11), pips); !errors.Is(err, context.Canceled) {
+			t.Errorf("MergeMappingPIPsContext(non-mapping output cancel at 11) = %v, want context.Canceled", err)
+		}
+	})
+
+	t.Run("MergeMappingPIPsContext stops in multi-mapping loop without inner parsing masking", func(t *testing.T) {
+		pipType := pipTypeMapping
+		pips := make([]PIP, 6)
+		for i := range pips {
+			// Absent ProductMapping and CustomMapping so parsePermissionMappingContext
+			// is never called and cannot mask the for _, p := range mapping check.
+			pips[i] = PIP{
+				Name:    fmt.Sprintf("subject.permissions.%d", i),
+				PipType: &pipType,
+			}
+		}
+		// 1 entry + 6 classification = 7 checks; remaining=9 cancels at mapping[2].
+		ctx := newCancelAfterErrContext(9)
+		_, err := MergeMappingPIPsContext(ctx, pips)
+		if !errors.Is(err, context.Canceled) {
+			t.Errorf("MergeMappingPIPsContext = %v, want context.Canceled", err)
+		}
+	})
+
+	t.Run("parsePermissionMappingContext stops at outer, middle, and inner loops without masking", func(t *testing.T) {
+		cases := []struct {
+			name      string
+			raw       string
+			remaining int32
+		}{
+			{name: "outer attr loop", raw: `{"a":{},"b":{},"c":{},"d":{}}`, remaining: 2},
+			{name: "middle val loop", raw: `{"a":{"v1":[],"v2":[],"v3":[],"v4":[]}}`, remaining: 3},
+			{name: "inner perms loop", raw: `{"a":{"v1":["p1","p2","p3","p4"]}}`, remaining: 4},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				if _, ok, err := parsePermissionMappingContext(context.Background(), json.RawMessage(tc.raw)); err != nil || !ok {
+					t.Fatalf("parsePermissionMappingContext(live, %s) = (ok=%v, err=%v), want (true, nil)", tc.name, ok, err)
+				}
+				_, _, err := parsePermissionMappingContext(newCancelAfterErrContext(tc.remaining), json.RawMessage(tc.raw))
+				if !errors.Is(err, context.Canceled) {
+					t.Errorf("parsePermissionMappingContext(%s) = %v, want context.Canceled", tc.name, err)
+				}
+			})
+		}
+
+		// Single large subject.permissions via MergeMappingPIPsContext returns context.Canceled instead of silently skipping.
+		pipType := pipTypeMapping
+		_, err := MergeMappingPIPsContext(newCancelAfterErrContext(5), []PIP{{
+			Name:           subjectPermissionsName,
+			PipType:        &pipType,
+			ProductMapping: json.RawMessage(`{"a":{"v1":["p1","p2","p3","p4","p5"]}}`),
+		}})
+		if !errors.Is(err, context.Canceled) {
+			t.Errorf("MergeMappingPIPsContext(single subject.permissions) = %v, want context.Canceled", err)
+		}
+	})
+
+	t.Run("mergePermissionMapContext stops at outer, middle, and inner loops without masking", func(t *testing.T) {
+		outerSrc := map[string]map[string]map[string]struct{}{"a": {}, "b": {}, "c": {}, "d": {}}
+		if err := mergePermissionMapContext(newCancelAfterErrContext(2), map[string]map[string]map[string]struct{}{}, outerSrc); !errors.Is(err, context.Canceled) {
+			t.Errorf("mergePermissionMapContext(outer) = %v, want context.Canceled", err)
+		}
+		midSrc := map[string]map[string]map[string]struct{}{"a": {"v1": {}, "v2": {}, "v3": {}, "v4": {}}}
+		if err := mergePermissionMapContext(newCancelAfterErrContext(3), map[string]map[string]map[string]struct{}{}, midSrc); !errors.Is(err, context.Canceled) {
+			t.Errorf("mergePermissionMapContext(middle) = %v, want context.Canceled", err)
+		}
+		innerSrc := map[string]map[string]map[string]struct{}{"a": {"v1": {"p1": {}, "p2": {}, "p3": {}, "p4": {}}}}
+		if err := mergePermissionMapContext(newCancelAfterErrContext(4), map[string]map[string]map[string]struct{}{}, innerSrc); !errors.Is(err, context.Canceled) {
+			t.Errorf("mergePermissionMapContext(inner) = %v, want context.Canceled", err)
+		}
+	})
+
+	t.Run("sortPermissionMapContext stops at outer, middle, and inner loops without masking", func(t *testing.T) {
+		outerM := map[string]map[string]map[string]struct{}{"a": {}, "b": {}, "c": {}, "d": {}}
+		if _, err := sortPermissionMapContext(newCancelAfterErrContext(2), outerM); !errors.Is(err, context.Canceled) {
+			t.Errorf("sortPermissionMapContext(outer) = %v, want context.Canceled", err)
+		}
+		midM := map[string]map[string]map[string]struct{}{"a": {"v1": {}, "v2": {}, "v3": {}, "v4": {}}}
+		if _, err := sortPermissionMapContext(newCancelAfterErrContext(3), midM); !errors.Is(err, context.Canceled) {
+			t.Errorf("sortPermissionMapContext(middle) = %v, want context.Canceled", err)
+		}
+		innerM := map[string]map[string]map[string]struct{}{"a": {"v1": {"p1": {}, "p2": {}, "p3": {}, "p4": {}}}}
+		if _, err := sortPermissionMapContext(newCancelAfterErrContext(4), innerM); !errors.Is(err, context.Canceled) {
+			t.Errorf("sortPermissionMapContext(inner) = %v, want context.Canceled", err)
 		}
 	})
 }

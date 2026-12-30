@@ -49,13 +49,14 @@ func migratedDatabase(t *testing.T) *pgx.ConnConfig {
 	config := pgtest.Database(t)
 	fence := &pgstart.Fence{}
 	err := pgstart.Run(context.Background(), pgstart.Config{
-		Open:         pgstart.OpenWith(config, fence, nil),
-		Fence:        fence,
-		LockKey:      1,
-		LockWait:     10 * time.Second,
-		LockPoll:     50 * time.Millisecond,
-		CheckTimeout: 5 * time.Second,
-		Migrations:   schema.Migrations(),
+		Open:             pgstart.OpenWith(config, fence, nil),
+		Fence:            fence,
+		LockKey:          1,
+		MigrationTimeout: 10 * time.Second,
+		TableLockTimeout: 5 * time.Second,
+		LockPoll:         50 * time.Millisecond,
+		CheckTimeout:     5 * time.Second,
+		Migrations:       schema.Migrations(),
 	})
 	if err != nil {
 		t.Fatalf("migrate database %s: %v", config.Database, err)

@@ -42,18 +42,22 @@ import (
 // "authzpa" read as a number.
 const migrationLockKey int64 = 0x617574687a7061
 
-// The bounds of the start. The connection check and the encoding check are
-// each bounded by connectTimeout; attempts repeat after a pause that doubles
-// from retryFirst up to retryMax, and the start warns of them at most once in
-// warnEvery. A replica tries the lock once in lockPoll, each try bounded by
-// connectTimeout, and gives up lockWait after its first try.
+// The bounds of the start (ADR-0109 R10, R14). connectTimeout bounds each
+// connection check, encoding check, advisory-lock try, advisory-unlock try,
+// transaction rollback, and session cleanup wait. Unreachable or lost-session
+// attempts repeat after a pause that doubles from retryFirst up to retryMax,
+// logging a warning at most once in warnEvery. A replica tries the advisory
+// lock once in lockPoll; migrationTimeout bounds the combined wait for that
+// lock and applying the schema migrations, and tableLockTimeout bounds each
+// wait of a schema migration statement for a PostgreSQL table lock.
 const (
-	connectTimeout = 10 * time.Second
-	retryFirst     = time.Second
-	retryMax       = 30 * time.Second
-	warnEvery      = 30 * time.Second
-	lockWait       = 120 * time.Second
-	lockPoll       = time.Second
+	connectTimeout   = 10 * time.Second
+	retryFirst       = time.Second
+	retryMax         = 30 * time.Second
+	warnEvery        = 30 * time.Second
+	migrationTimeout = 120 * time.Second
+	tableLockTimeout = 10 * time.Second
+	lockPoll         = time.Second
 )
 
 // database is how the command reaches its PostgreSQL database.
@@ -65,8 +69,8 @@ type database struct {
 	// poll returns a dedicated pool for GET /access/v3/config/polling so
 	// polling isolates its DBaaS cache lock and connections from store traffic.
 	poll server.Open
-	// migrate reaches the database, repeating while it is unreachable, and
-	// applies the schema migrations.
+	// migrate reaches the database, repeating while it is unreachable or while
+	// a startup session is lost, and applies the schema migrations.
 	migrate func(context.Context) error
 }
 
@@ -103,18 +107,24 @@ func dbaasDatabase(pool *dbaasbase.DbaaSPool) (database, error) {
 	migrate := func(ctx context.Context) error {
 		logger.Infof("looking for the database of the classifier %v", classifier)
 		return pgstart.Start(ctx, pgstart.Config{
-			Open:         acquire(migratorClient),
-			Fence:        fence,
-			LockKey:      migrationLockKey,
-			LockWait:     lockWait,
-			LockPoll:     lockPoll,
-			CheckTimeout: connectTimeout,
-			Migrations:   schema.Migrations(),
+			Open:             acquire(migratorClient),
+			Fence:            fence,
+			LockKey:          migrationLockKey,
+			MigrationTimeout: migrationTimeout,
+			TableLockTimeout: tableLockTimeout,
+			LockPoll:         lockPoll,
+			CheckTimeout:     connectTimeout,
+			Migrations:       schema.Migrations(),
 		}, pgstart.Retry{
 			First:     retryFirst,
 			Max:       retryMax,
 			WarnEvery: warnEvery,
 			Warn: func(err error, attempts int, pause time.Duration) {
+				if errors.Is(err, pgstart.ErrSessionLost) {
+					logger.Warnf("the database of the classifier %v lost its startup session after %d attempts, the next one in %s: %v",
+						classifier, attempts, pause, err)
+					return
+				}
 				logger.Warnf("the database of the classifier %v is unreachable after %d attempts, the next one in %s: %v",
 					classifier, attempts, pause, err)
 			},

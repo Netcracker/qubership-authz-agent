@@ -16,8 +16,12 @@ package schema
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"fmt"
+	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -44,13 +48,14 @@ func TestMigrations_RunAgainChangeNothing(t *testing.T) {
 	config := pgtest.Database(t)
 	fence := &pgstart.Fence{}
 	if err := pgstart.Run(context.Background(), pgstart.Config{
-		Open:         pgstart.OpenWith(config, fence, nil),
-		Fence:        fence,
-		LockKey:      1,
-		LockWait:     10 * time.Second,
-		LockPoll:     50 * time.Millisecond,
-		CheckTimeout: 5 * time.Second,
-		Migrations:   Migrations(),
+		Open:             pgstart.OpenWith(config, fence, nil),
+		Fence:            fence,
+		LockKey:          1,
+		MigrationTimeout: 10 * time.Second,
+		TableLockTimeout: 5 * time.Second,
+		LockPoll:         50 * time.Millisecond,
+		CheckTimeout:     5 * time.Second,
+		Migrations:       Migrations(),
 	}); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
@@ -108,13 +113,14 @@ func TestMigrations_ReconcileV3PIPsIdentity(t *testing.T) {
 	}
 	fence := &pgstart.Fence{}
 	if err := pgstart.Run(context.Background(), pgstart.Config{
-		Open:         pgstart.OpenWith(config, fence, nil),
-		Fence:        fence,
-		LockKey:      1,
-		LockWait:     10 * time.Second,
-		LockPoll:     50 * time.Millisecond,
-		CheckTimeout: 5 * time.Second,
-		Migrations:   preUpgrade,
+		Open:             pgstart.OpenWith(config, fence, nil),
+		Fence:            fence,
+		LockKey:          1,
+		MigrationTimeout: 10 * time.Second,
+		TableLockTimeout: 5 * time.Second,
+		LockPoll:         50 * time.Millisecond,
+		CheckTimeout:     5 * time.Second,
+		Migrations:       preUpgrade,
 	}); err != nil {
 		t.Fatalf("pre-upgrade migrate: %v", err)
 	}
@@ -259,13 +265,14 @@ func TestMigrations_ReconcileV3PIPsIdentity(t *testing.T) {
 	// Upgrade by running full Migrations() including reconcile_v3_pips_identity.
 	fence2 := &pgstart.Fence{}
 	if err := pgstart.Run(context.Background(), pgstart.Config{
-		Open:         pgstart.OpenWith(config, fence2, nil),
-		Fence:        fence2,
-		LockKey:      1,
-		LockWait:     10 * time.Second,
-		LockPoll:     50 * time.Millisecond,
-		CheckTimeout: 5 * time.Second,
-		Migrations:   Migrations(),
+		Open:             pgstart.OpenWith(config, fence2, nil),
+		Fence:            fence2,
+		LockKey:          1,
+		MigrationTimeout: 10 * time.Second,
+		TableLockTimeout: 5 * time.Second,
+		LockPoll:         50 * time.Millisecond,
+		CheckTimeout:     5 * time.Second,
+		Migrations:       Migrations(),
 	}); err != nil {
 		t.Fatalf("upgrade migrate: %v", err)
 	}
@@ -451,7 +458,7 @@ func TestMigrations_ReconcileV3PIPsIdentity(t *testing.T) {
 		f := &pgstart.Fence{}
 		if err := pgstart.Run(context.Background(), pgstart.Config{
 			Open: pgstart.OpenWith(cfg2, f, nil), Fence: f, LockKey: 1,
-			LockWait: 10 * time.Second, LockPoll: 50 * time.Millisecond, CheckTimeout: 5 * time.Second,
+			MigrationTimeout: 10 * time.Second, TableLockTimeout: 5 * time.Second, LockPoll: 50 * time.Millisecond, CheckTimeout: 5 * time.Second,
 			Migrations: pre2,
 		}); err != nil {
 			t.Fatalf("pre2 migrate: %v", err)
@@ -471,7 +478,7 @@ func TestMigrations_ReconcileV3PIPsIdentity(t *testing.T) {
 		f2 := &pgstart.Fence{}
 		if err := pgstart.Run(context.Background(), pgstart.Config{
 			Open: pgstart.OpenWith(cfg2, f2, nil), Fence: f2, LockKey: 1,
-			LockWait: 10 * time.Second, LockPoll: 50 * time.Millisecond, CheckTimeout: 5 * time.Second,
+			MigrationTimeout: 10 * time.Second, TableLockTimeout: 5 * time.Second, LockPoll: 50 * time.Millisecond, CheckTimeout: 5 * time.Second,
 			Migrations: Migrations(),
 		}); err != nil {
 			t.Fatalf("upgrade2 migrate: %v", err)
@@ -506,7 +513,7 @@ func TestMigrations_ReconcileV3PIPsIdentity(t *testing.T) {
 		f := &pgstart.Fence{}
 		if err := pgstart.Run(context.Background(), pgstart.Config{
 			Open: pgstart.OpenWith(cfg3, f, nil), Fence: f, LockKey: 1,
-			LockWait: 10 * time.Second, LockPoll: 50 * time.Millisecond, CheckTimeout: 5 * time.Second,
+			MigrationTimeout: 10 * time.Second, TableLockTimeout: 5 * time.Second, LockPoll: 50 * time.Millisecond, CheckTimeout: 5 * time.Second,
 			Migrations: pre3,
 		}); err != nil {
 			t.Fatalf("pre3 migrate: %v", err)
@@ -545,7 +552,7 @@ func TestMigrations_ReconcileV3PIPsIdentity(t *testing.T) {
 		f3 := &pgstart.Fence{}
 		if err := pgstart.Run(context.Background(), pgstart.Config{
 			Open: pgstart.OpenWith(cfg3, f3, nil), Fence: f3, LockKey: 1,
-			LockWait: 10 * time.Second, LockPoll: 50 * time.Millisecond, CheckTimeout: 5 * time.Second,
+			MigrationTimeout: 10 * time.Second, TableLockTimeout: 5 * time.Second, LockPoll: 50 * time.Millisecond, CheckTimeout: 5 * time.Second,
 			Migrations: Migrations(),
 		}); err != nil {
 			t.Fatalf("upgrade3 migrate: %v", err)
@@ -578,7 +585,7 @@ func TestMigrations_ReconcileV3PIPsIdentity(t *testing.T) {
 		f := &pgstart.Fence{}
 		if err := pgstart.Run(context.Background(), pgstart.Config{
 			Open: pgstart.OpenWith(cfg, f, nil), Fence: f, LockKey: 1,
-			LockWait: 10 * time.Second, LockPoll: 50 * time.Millisecond, CheckTimeout: 5 * time.Second,
+			MigrationTimeout: 10 * time.Second, TableLockTimeout: 5 * time.Second, LockPoll: 50 * time.Millisecond, CheckTimeout: 5 * time.Second,
 			Migrations: pre,
 		}); err != nil {
 			t.Fatalf("pre-reconcile migrate: %v", err)
@@ -590,7 +597,7 @@ func TestMigrations_ReconcileV3PIPsIdentity(t *testing.T) {
 		f := &pgstart.Fence{}
 		if err := pgstart.Run(context.Background(), pgstart.Config{
 			Open: pgstart.OpenWith(cfg, f, nil), Fence: f, LockKey: 1,
-			LockWait: 10 * time.Second, LockPoll: 50 * time.Millisecond, CheckTimeout: 5 * time.Second,
+			MigrationTimeout: 10 * time.Second, TableLockTimeout: 5 * time.Second, LockPoll: 50 * time.Millisecond, CheckTimeout: 5 * time.Second,
 			Migrations: Migrations(),
 		}); err != nil {
 			t.Fatalf("reconcile migrate: %v", err)
@@ -709,13 +716,14 @@ func TestMigrations_StartWithAnEmptyModel(t *testing.T) {
 	config := pgtest.Database(t)
 	fence := &pgstart.Fence{}
 	if err := pgstart.Run(context.Background(), pgstart.Config{
-		Open:         pgstart.OpenWith(config, fence, nil),
-		Fence:        fence,
-		LockKey:      1,
-		LockWait:     10 * time.Second,
-		LockPoll:     50 * time.Millisecond,
-		CheckTimeout: 5 * time.Second,
-		Migrations:   Migrations(),
+		Open:             pgstart.OpenWith(config, fence, nil),
+		Fence:            fence,
+		LockKey:          1,
+		MigrationTimeout: 10 * time.Second,
+		TableLockTimeout: 5 * time.Second,
+		LockPoll:         50 * time.Millisecond,
+		CheckTimeout:     5 * time.Second,
+		Migrations:       Migrations(),
 	}); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
@@ -751,13 +759,14 @@ func TestMigration_LeavesNothingWhenAStatementFails(t *testing.T) {
 	migrations.Add(migrate.Migration{Name: failing.name, Up: failing.up})
 	fence := &pgstart.Fence{}
 	err := pgstart.Run(context.Background(), pgstart.Config{
-		Open:         pgstart.OpenWith(config, fence, nil),
-		Fence:        fence,
-		LockKey:      1,
-		LockWait:     10 * time.Second,
-		LockPoll:     50 * time.Millisecond,
-		CheckTimeout: 5 * time.Second,
-		Migrations:   migrations,
+		Open:             pgstart.OpenWith(config, fence, nil),
+		Fence:            fence,
+		LockKey:          1,
+		MigrationTimeout: 10 * time.Second,
+		TableLockTimeout: 5 * time.Second,
+		LockPoll:         50 * time.Millisecond,
+		CheckTimeout:     5 * time.Second,
+		Migrations:       migrations,
 	})
 	if err == nil || !strings.Contains(err.Error(), "division by zero") {
 		t.Fatalf("migrate = %v, want the error of the second statement", err)
@@ -785,13 +794,14 @@ func TestMigrations_ObligationsTableAndLegacyWriteBarrier(t *testing.T) {
 	}
 	fence := &pgstart.Fence{}
 	if err := pgstart.Run(ctx, pgstart.Config{
-		Open:         pgstart.OpenWith(config, fence, nil),
-		Fence:        fence,
-		LockKey:      1,
-		LockWait:     10 * time.Second,
-		LockPoll:     50 * time.Millisecond,
-		CheckTimeout: 5 * time.Second,
-		Migrations:   preUpgrade,
+		Open:             pgstart.OpenWith(config, fence, nil),
+		Fence:            fence,
+		LockKey:          1,
+		MigrationTimeout: 10 * time.Second,
+		TableLockTimeout: 5 * time.Second,
+		LockPoll:         50 * time.Millisecond,
+		CheckTimeout:     5 * time.Second,
+		Migrations:       preUpgrade,
 	}); err != nil {
 		t.Fatalf("pre-upgrade migrate: %v", err)
 	}
@@ -804,13 +814,14 @@ func TestMigrations_ObligationsTableAndLegacyWriteBarrier(t *testing.T) {
 	// Upgrade to the full migration set.
 	fence2 := &pgstart.Fence{}
 	if err := pgstart.Run(ctx, pgstart.Config{
-		Open:         pgstart.OpenWith(config, fence2, nil),
-		Fence:        fence2,
-		LockKey:      1,
-		LockWait:     10 * time.Second,
-		LockPoll:     50 * time.Millisecond,
-		CheckTimeout: 5 * time.Second,
-		Migrations:   Migrations(),
+		Open:             pgstart.OpenWith(config, fence2, nil),
+		Fence:            fence2,
+		LockKey:          1,
+		MigrationTimeout: 10 * time.Second,
+		TableLockTimeout: 5 * time.Second,
+		LockPoll:         50 * time.Millisecond,
+		CheckTimeout:     5 * time.Second,
+		Migrations:       Migrations(),
 	}); err != nil {
 		t.Fatalf("upgrade migrate: %v", err)
 	}
@@ -942,13 +953,14 @@ func TestMigrations_KeyColumnsUseByteOrderCollation(t *testing.T) {
 	config := pgtest.Database(t)
 	fence := &pgstart.Fence{}
 	if err := pgstart.Run(context.Background(), pgstart.Config{
-		Open:         pgstart.OpenWith(config, fence, nil),
-		Fence:        fence,
-		LockKey:      1,
-		LockWait:     10 * time.Second,
-		LockPoll:     50 * time.Millisecond,
-		CheckTimeout: 5 * time.Second,
-		Migrations:   Migrations(),
+		Open:             pgstart.OpenWith(config, fence, nil),
+		Fence:            fence,
+		LockKey:          1,
+		MigrationTimeout: 10 * time.Second,
+		TableLockTimeout: 5 * time.Second,
+		LockPoll:         50 * time.Millisecond,
+		CheckTimeout:     5 * time.Second,
+		Migrations:       Migrations(),
 	}); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
@@ -978,6 +990,310 @@ func TestMigrations_KeyColumnsUseByteOrderCollation(t *testing.T) {
 			t.Errorf("collation of %s.%s = %q, want %q", col.table, col.column, got, "C")
 		}
 	}
+}
+
+// cancelAfterErrContext cancels after remaining Err() checks made by
+// authz-policy-admin code (ignoring background database/sql Rows.awaitDone and
+// driver Err() calls) so Go-loop cancellation is deterministic and flake-free.
+type cancelAfterErrContext struct {
+	context.Context
+	remaining atomic.Int32
+}
+
+func newCancelAfterErrContext(n int32) *cancelAfterErrContext {
+	c := &cancelAfterErrContext{Context: context.Background()}
+	c.remaining.Store(n)
+	return c
+}
+
+func (c *cancelAfterErrContext) Err() error {
+	if pc, _, _, ok := runtime.Caller(1); ok {
+		if fn := runtime.FuncForPC(pc); fn != nil && !strings.HasPrefix(fn.Name(), "authz-agent/components/authz-policy-admin/") {
+			return nil
+		}
+	}
+	if c.remaining.Add(-1) < 0 {
+		return context.Canceled
+	}
+	return nil
+}
+
+func openExecModeDB(t *testing.T, config *pgx.ConnConfig) *sql.DB {
+	t.Helper()
+	execCfg := config.Copy()
+	execCfg.DefaultQueryExecMode = pgx.QueryExecModeExec
+	db := stdlib.OpenDB(*execCfg)
+	t.Cleanup(func() { _ = db.Close() })
+	return db
+}
+
+func TestMigrations_CooperativeGoLoopCancellation(t *testing.T) {
+	t.Run("reconcilePolicySetIdentities stops in affected loop with zero post-SELECT SQL", func(t *testing.T) {
+		config := pgtest.Database(t)
+		runMigrationsSet(t, config, all)
+
+		db := openExecModeDB(t, config)
+		tx, err := db.BeginTx(context.Background(), nil)
+		if err != nil {
+			t.Fatalf("BeginTx: %v", err)
+		}
+		defer func() { _ = tx.Rollback() }()
+
+		// Seed 6 rows matching the SQL filter (object with non-string policySetId)
+		// that fail json.Unmarshal(&model.PolicySet) and therefore execute zero UPDATEs.
+		for i := range 6 {
+			id := fmt.Sprintf("11111111-1111-4111-8111-1111111111%02d", i)
+			if _, err := tx.ExecContext(context.Background(),
+				`INSERT INTO policy_sets (tenant, id, status, type, domain, document) VALUES ('t1', $1, 'ACTIVE', 'POLICY_SET', 'd1', '{"policySetId": 123}'::jsonb)`,
+				id); err != nil {
+				t.Fatalf("seed policy_set %d: %v", i, err)
+			}
+		}
+
+		// Cancel on row 1 of rows.Next() (check #1) and assert no further ctx.Err() check ran.
+		scanCtx := newCancelAfterErrContext(0)
+		_, _, err = reconcilePolicySetIdentities(scanCtx, tx)
+		if err != context.Canceled {
+			t.Errorf("reconcilePolicySetIdentities(rows.Next cancel) = %v, want bare context.Canceled", err)
+		}
+		if got := scanCtx.remaining.Load(); got != -1 {
+			t.Errorf("reconcilePolicySetIdentities(rows.Next cancel) remaining = %d, want -1", got)
+		}
+
+		// Cancel at 6 (all rows.Next() checks) + 2 (iteration 3 of affected loop).
+		affectedCtx := newCancelAfterErrContext(8)
+		_, _, err = reconcilePolicySetIdentities(affectedCtx, tx)
+		if err != context.Canceled {
+			t.Errorf("reconcilePolicySetIdentities(affected loop cancel) = %v, want bare context.Canceled", err)
+		}
+		if got := affectedCtx.remaining.Load(); got != -1 {
+			t.Errorf("reconcilePolicySetIdentities(affected loop cancel) remaining = %d, want -1", got)
+		}
+	})
+
+	t.Run("v4PolicySetsSizeTx stops mid-scan loop before post-loop SQL", func(t *testing.T) {
+		config := pgtest.Database(t)
+		runMigrationsSet(t, config, all)
+
+		bunDB := bun.NewDB(openExecModeDB(t, config), pgdialect.New())
+		tx, err := bunDB.BeginTx(context.Background(), nil)
+		if err != nil {
+			t.Fatalf("BeginTx: %v", err)
+		}
+		defer func() { _ = tx.Rollback() }()
+
+		if _, err := tx.Tx.ExecContext(context.Background(), `DELETE FROM collection_sizes WHERE form = 'v4_policySets'`); err != nil {
+			t.Fatalf("delete v4_policySets size row: %v", err)
+		}
+		for i := range 6 {
+			id := fmt.Sprintf("22222222-2222-4222-8222-2222222222%02d", i)
+			if _, err := tx.Tx.ExecContext(context.Background(),
+				`INSERT INTO policy_sets (tenant, id, status, type, domain, document) VALUES ('t1', $1, 'ACTIVE', 'POLICY_SET', 'd1', '{"policySetId": 123}'::jsonb)`,
+				id); err != nil {
+				t.Fatalf("seed active policy_set %d: %v", i, err)
+			}
+		}
+
+		// Under QueryExecModeExec (0 driver Err() checks), remaining=2 cancels on row 3 of rows.Next().
+		err = v4PolicySetsSizeTx(newCancelAfterErrContext(2), tx)
+		if err != context.Canceled {
+			t.Errorf("v4PolicySetsSizeTx(mid-scan cancel) = %v, want bare context.Canceled", err)
+		}
+	})
+
+	t.Run("reconcileParityPolicySetsSizes stops mid-scan loop before post-loop SQL", func(t *testing.T) {
+		config := pgtest.Database(t)
+		runMigrationsSet(t, config, all)
+
+		db := openExecModeDB(t, config)
+		tx, err := db.BeginTx(context.Background(), nil)
+		if err != nil {
+			t.Fatalf("BeginTx: %v", err)
+		}
+		defer func() { _ = tx.Rollback() }()
+
+		for i := range 6 {
+			id := fmt.Sprintf("33333333-3333-4333-8333-3333333333%02d", i)
+			if _, err := tx.ExecContext(context.Background(),
+				`INSERT INTO policy_sets (tenant, id, status, type, domain, document) VALUES ('t1', $1, 'ACTIVE', 'POLICY_SET', 'd1', '{"policySetId": 123}'::jsonb)`,
+				id); err != nil {
+				t.Fatalf("seed active policy_set %d: %v", i, err)
+			}
+		}
+
+		_, err = reconcileParityPolicySetsSizes(newCancelAfterErrContext(2), tx)
+		if err != context.Canceled {
+			t.Errorf("reconcileParityPolicySetsSizes(mid-scan cancel) = %v, want bare context.Canceled", err)
+		}
+	})
+	t.Run("reconcilePIPIdentities stops in Go loop with zero post-SELECT SQL", func(t *testing.T) {
+		config := pgtest.Database(t)
+		pre := migrate.NewMigrations()
+		for _, m := range all[:2] {
+			pre.Add(migrate.Migration{Name: m.name, Up: m.up})
+		}
+		fence := &pgstart.Fence{}
+		if err := pgstart.Run(context.Background(), pgstart.Config{
+			Open:             pgstart.OpenWith(config, fence, nil),
+			Fence:            fence,
+			LockKey:          1,
+			MigrationTimeout: 10 * time.Second,
+			TableLockTimeout: 5 * time.Second,
+			LockPoll:         50 * time.Millisecond,
+			CheckTimeout:     5 * time.Second,
+			Migrations:       pre,
+		}); err != nil {
+			t.Fatalf("pre migrate: %v", err)
+		}
+
+		// Seed one row with non-string "name": 123 (matches SQL filter
+		// jsonb_typeof(document->'name') <> 'string' so the tenant is selected,
+		// while Go json.Unmarshal skips it with zero UPDATEs) plus multiple
+		// already-matching rows and matching tenant_collection_sizes so zero
+		// SQL runs after pipRows.Close().
+		conn := pgtest.Connect(t, config)
+		var expectedInputs []model.TenantPIPInput
+		for i := range 6 {
+			name := fmt.Sprintf("subject.good%d", i)
+			raw := fmt.Sprintf(`{"cacheable":false,"claim":"c","domain":"d1","name":%q,"pipType":"TOKEN","type":"UUID"}`, name)
+			expectedInputs = append(expectedInputs, model.TenantPIPInput{
+				Name: name, Domain: "d1", HasDomain: true, Raw: []byte(raw),
+			})
+			if _, err := conn.Exec(context.Background(),
+				`INSERT INTO pips (tenant, name, domain, document) VALUES ('t1', $1, 'd1', $2::jsonb)`, name, raw); err != nil {
+				t.Fatalf("seed good pip %d: %v", i, err)
+			}
+		}
+		if _, err := conn.Exec(context.Background(),
+			`INSERT INTO pips (tenant, name, domain, document) VALUES ('t1', 'subject.badnum', 'd1', '{"name":123}'::jsonb)`); err != nil {
+			t.Fatalf("seed non-string name pip: %v", err)
+		}
+		items, _, err := model.BuildTenantV3PIPs("t1", expectedInputs, true)
+		if err != nil {
+			t.Fatalf("BuildTenantV3PIPs: %v", err)
+		}
+		var wantBytes int64
+		for _, it := range items {
+			wantBytes += int64(len(it))
+		}
+		if _, err := conn.Exec(context.Background(),
+			`INSERT INTO tenant_collection_sizes (tenant, form, item_bytes, item_count) VALUES ('t1', 'v3_pips', $1, $2)`,
+			wantBytes, int64(len(items))); err != nil {
+			t.Fatalf("seed tenant_collection_sizes: %v", err)
+		}
+
+		db := openExecModeDB(t, config)
+		tx, err := db.BeginTx(context.Background(), nil)
+		if err != nil {
+			t.Fatalf("BeginTx: %v", err)
+		}
+		defer func() { _ = tx.Rollback() }()
+
+		// Under QueryExecModeExec (0 driver Err() checks):
+		// #1 tenantRows.Next(), #2 for _, tenant, #3-#9 pipRows.Next(),
+		// #10-#16 inputs loop, #17 BuildTenantV3PIPsContext.
+		for _, stage := range []struct {
+			name      string
+			remaining int32
+		}{
+			{"tenantRows.Next", 0},
+			{"tenant loop", 1},
+			{"pipRows.Next", 2},
+			{"inputs loop", 12},
+		} {
+			stageCtx := newCancelAfterErrContext(stage.remaining)
+			_, _, err = reconcilePIPIdentities(stageCtx, tx)
+			if err != context.Canceled {
+				t.Errorf("reconcilePIPIdentities(%s cancel) = %v, want bare context.Canceled", stage.name, err)
+			}
+			if got := stageCtx.remaining.Load(); got != -1 {
+				t.Errorf("reconcilePIPIdentities(%s cancel) remaining = %d, want -1", stage.name, got)
+			}
+		}
+
+		_, _, err = reconcilePIPIdentities(newCancelAfterErrContext(16), tx)
+		if !errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), "sizing v3 PIPs") {
+			t.Errorf("reconcilePIPIdentities(projection cancel) = %v, want wrapped sizing v3 PIPs context.Canceled", err)
+		}
+	})
+
+	t.Run("reconcileParityV3PIPsSizes stops independently at tenant scan, tenant loop, PIP scan, and projection", func(t *testing.T) {
+		t.Run("tenant scan and tenant iteration loops on zero-PIP tenants", func(t *testing.T) {
+			config := pgtest.Database(t)
+			runMigrationsSet(t, config, all)
+
+			db := openExecModeDB(t, config)
+			tx, err := db.BeginTx(context.Background(), nil)
+			if err != nil {
+				t.Fatalf("BeginTx: %v", err)
+			}
+			defer func() { _ = tx.Rollback() }()
+
+			// Seed 2 zero-PIP tenants (only in tenant_collection_sizes, 0 rows in pips):
+			// under QueryExecModeExec (0 driver Err() checks), check #1-#2 are
+			// tenantRows.Next(), check #3 is for _, tenant (t1), and check #4 is
+			// t1's wrapped BuildTenantV3PIPsContext.
+			for _, tenant := range []string{"t1", "t2"} {
+				if _, err := tx.ExecContext(context.Background(),
+					`INSERT INTO tenant_collection_sizes (tenant, form, item_bytes, item_count) VALUES ($1, 'v3_pips', 10, 1)`,
+					tenant); err != nil {
+					t.Fatalf("seed tenant_collection_sizes %s: %v", tenant, err)
+				}
+			}
+
+			// Cancel at check #2 (2nd tenantRows.Next() row): asserting remaining == -1
+			// ensures tenantRows.Next() returned immediately rather than continuing into for _, tenant.
+			tenantScanCtx := newCancelAfterErrContext(1)
+			if _, err := reconcileParityV3PIPsSizes(tenantScanCtx, tx); err != context.Canceled {
+				t.Errorf("reconcileParityV3PIPsSizes(tenant scan cancel) = %v, want bare context.Canceled", err)
+			}
+			if got := tenantScanCtx.remaining.Load(); got != -1 {
+				t.Errorf("reconcileParityV3PIPsSizes(tenant scan cancel) remaining = %d, want -1", got)
+			}
+
+			// Cancel at check #3 (for _, tenant iteration 1): removing tenant-loop
+			// check moves check #3 into t1's wrapped BuildTenantV3PIPsContext.
+			tenantLoopCtx := newCancelAfterErrContext(2)
+			if _, err := reconcileParityV3PIPsSizes(tenantLoopCtx, tx); err != context.Canceled {
+				t.Errorf("reconcileParityV3PIPsSizes(tenant loop cancel) = %v, want bare context.Canceled", err)
+			}
+			if got := tenantLoopCtx.remaining.Load(); got != -1 {
+				t.Errorf("reconcileParityV3PIPsSizes(tenant loop cancel) remaining = %d, want -1", got)
+			}
+		})
+
+		t.Run("PIP scan loop and BuildTenantV3PIPsContext projection on 1-tenant 3-PIP seed", func(t *testing.T) {
+			config := pgtest.Database(t)
+			runMigrationsSet(t, config, all)
+
+			db := openExecModeDB(t, config)
+			tx, err := db.BeginTx(context.Background(), nil)
+			if err != nil {
+				t.Fatalf("BeginTx: %v", err)
+			}
+			defer func() { _ = tx.Rollback() }()
+
+			for i := range 3 {
+				name := fmt.Sprintf("subject.p%d", i)
+				raw := fmt.Sprintf(`{"cacheable":false,"claim":"c","domain":"d1","name":%q,"pipType":"TOKEN","type":"UUID"}`, name)
+				if _, err := tx.ExecContext(context.Background(),
+					`INSERT INTO pips (tenant, name, domain, document) VALUES ('t1', $1, 'd1', $2::jsonb)`, name, raw); err != nil {
+					t.Fatalf("seed pip %d: %v", i, err)
+				}
+			}
+
+			// Under QueryExecModeExec (0 driver Err() checks):
+			// #1 tenantRows.Next(), #2 for _, tenant, #3-#5 pipRows.Next(),
+			// #6 BuildTenantV3PIPsContext (wrapped "sizing v3 PIPs").
+			if _, err := reconcileParityV3PIPsSizes(newCancelAfterErrContext(4), tx); err != context.Canceled {
+				t.Errorf("reconcileParityV3PIPsSizes(PIP scan cancel) = %v, want bare context.Canceled", err)
+			}
+			_, err = reconcileParityV3PIPsSizes(newCancelAfterErrContext(5), tx)
+			if !errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), "sizing v3 PIPs") {
+				t.Errorf("reconcileParityV3PIPsSizes(projection cancel) = %v, want wrapped sizing v3 PIPs context.Canceled", err)
+			}
+		})
+	})
 }
 
 // state renders the columns, constraints, and indexes of the public schema
