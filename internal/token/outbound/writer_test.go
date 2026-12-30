@@ -245,16 +245,50 @@ func TestWriter_CutsAParseErrorTo200Runes(t *testing.T) {
 	checkCutAfter(t, err, "POST "+w.cfg.TokenURL+": ")
 }
 
-// net/http parses the Location header of a redirect before CheckRedirect
-// stops it, and the error for a header it cannot parse quotes the header
-// twice.
+// A transport error from http.Client.Do has its cause quoted and cut to 200
+// runes.
 func TestWriter_CutsTheCauseOfAFailedRequestTo200Runes(t *testing.T) {
-	e := newTokenEndpoint(t, "")
-	e.status = http.StatusFound
-	e.location = "/%zz" + strings.Repeat("7", 4096)
-	w, _ := newTestWriter(t, e, inTempDir(t, "token"))
+	w, _ := newTestWriterAt(t, "https://idp.example/token", inTempDir(t, "token"))
+	w.cfg.Client = &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+		return nil, errors.New("dial failed: " + strings.Repeat("7", 4096))
+	})}
 	_, err := w.Refresh(context.Background())
 	checkCutAfter(t, err, "POST "+w.cfg.TokenURL+": ")
+}
+
+// A 3xx redirect from the token endpoint fails with HTTP 302 without including
+// Location in the error, even when Location is unparsable or carries userinfo
+// credentials.
+func TestWriter_OmitsRedirectLocationFromErrors(t *testing.T) {
+	const secret = "hunter2"
+	tests := []struct {
+		name     string
+		location string
+	}{
+		{"valid URL with userinfo", "https://bob:" + secret + "@example.com/login"},
+		{"unparsable URL with userinfo", "https://bob:" + secret + "@example.com/%zz"},
+		{"unparsable oversized Location", "/%zz" + strings.Repeat("7", 4096)},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			e := newTokenEndpoint(t, "")
+			e.status = http.StatusFound
+			e.location = tt.location
+			w, _ := newTestWriter(t, e, inTempDir(t, "token"))
+			_, err := w.Refresh(context.Background())
+			if err == nil {
+				t.Fatal("Refresh() error = nil, want HTTP 302 error")
+			}
+			msg := err.Error()
+			if strings.Contains(msg, secret) {
+				t.Errorf("Refresh() error = %q, leaks redirect secret %q", msg, secret)
+			}
+			want := "POST " + w.tokenURL + ": HTTP 302"
+			if msg != want {
+				t.Errorf("Refresh() error = %q, want %q", msg, want)
+			}
+		})
+	}
 }
 
 func TestWriter_RefreshErrorWrapsTheContextErrorOfTheRequest(t *testing.T) {

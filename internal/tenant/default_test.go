@@ -700,6 +700,70 @@ func TestDefault_RunNamesTheTargetOfARefusedRedirect(t *testing.T) {
 	})
 }
 
+func TestDefault_RunOmitsRedirectLocationCredentials(t *testing.T) {
+	const secret = "hunter2"
+	tests := []struct {
+		name     string
+		location string
+		want     string
+	}{
+		{
+			"valid URL with userinfo",
+			"https://bob:" + secret + "@example.com/login",
+			`HTTP 302 to "https://example.com/login": redirects are not followed`,
+		},
+		{
+			"valid URL with userinfo, query, and fragment",
+			"https://bob:" + secret + "@example.com:8443/login?token=" + secret + "#" + secret,
+			`HTTP 302 to "https://example.com:8443/login": redirects are not followed`,
+		},
+		{
+			"valid URL with userinfo and percent-encoded path",
+			"https://bob:" + secret + "@example.com/a%2Fb",
+			`HTTP 302 to "https://example.com/a%2Fb": redirects are not followed`,
+		},
+		{
+			"protocol-relative URL with userinfo",
+			"//bob:" + secret + "@example.com/login",
+			`HTTP 302 to "//example.com/login": redirects are not followed`,
+		},
+		{
+			"relative path with query",
+			"/v4/tenants?password=" + secret,
+			`HTTP 302 to "/v4/tenants": redirects are not followed`,
+		},
+		{
+			"unparsable URL with userinfo",
+			"https://bob:" + secret + "@example.com/%zz",
+			`HTTP 302: redirects are not followed`,
+		},
+		{
+			"opaque URL with userinfo",
+			"mailto:bob:" + secret + "@example.com",
+			`HTTP 302: redirects are not followed`,
+		},
+		{
+			"query-only Location",
+			"?password=" + secret,
+			`HTTP 302: redirects are not followed`,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := firstWarning(t, reply{status: http.StatusFound, location: tt.location})
+			if strings.Contains(got, secret) {
+				t.Errorf("warning %q leaks redirect secret %q", got, secret)
+			}
+			if !strings.Contains(got, managerURL) {
+				t.Errorf("warning %q does not name tenant-manager URL %q", got, managerURL)
+			}
+			if !strings.Contains(got, tt.want) {
+				t.Errorf("warning %q does not hold %q", got, tt.want)
+			}
+		})
+	}
+}
+
 // firstWarning runs a Default against a tenant-manager that gives answer, and
 // returns the warning of the first attempt.
 func firstWarning(t *testing.T, answer reply) string {

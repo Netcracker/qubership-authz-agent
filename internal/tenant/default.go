@@ -240,7 +240,10 @@ func (d *Default) translate(ctx context.Context) (string, error) {
 		return "", err
 	}
 	req.Header.Set("Accept", "text/plain")
-	resp, err := d.client.Do(req)
+	var redir redirectTarget
+	client := *d.client
+	client.Transport = captureRedirectTransport{next: client.Transport, target: &redir}
+	resp, err := client.Do(req)
 	if err != nil {
 		return "", fmt.Errorf("tenant-manager: %w", err)
 	}
@@ -253,11 +256,14 @@ func (d *Default) translate(ctx context.Context) (string, error) {
 		return "", fmt.Errorf("tenant-manager GET %s: HTTP 404: tenant-manager knows no tenant of this name, or the URL does not lead to tenant-manager, so check the name of the default tenant and the tenant-manager URL", d.endpoint)
 	}
 	if resp.StatusCode >= 300 && resp.StatusCode <= 399 {
-		target := "without a Location"
-		if location := resp.Header.Get("Location"); location != "" {
-			target = "to " + short(location)
+		var target string
+		switch {
+		case redir.target != "":
+			target = " to " + short(redir.target)
+		case !redir.hasLocation:
+			target = " without a Location"
 		}
-		return "", fmt.Errorf("tenant-manager GET %s: HTTP %d %s: redirects are not followed, so set the tenant-manager URL to the address that answers", d.endpoint, resp.StatusCode, target)
+		return "", fmt.Errorf("tenant-manager GET %s: HTTP %d%s: redirects are not followed, so set the tenant-manager URL to the address that answers", d.endpoint, resp.StatusCode, target)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
 		return "", fmt.Errorf("tenant-manager GET %s: HTTP %d", d.endpoint, resp.StatusCode)
@@ -270,6 +276,59 @@ func (d *Default) translate(ctx context.Context) (string, error) {
 		return "", fmt.Errorf("tenant-manager GET %s: the response body %s is not 1 to 128 ASCII letters, digits, '.', '_', and '-'", d.endpoint, short(id))
 	}
 	return id, nil
+}
+
+// redirectTarget records the sanitized Location that [captureRedirectTransport]
+// removed from a response.
+type redirectTarget struct {
+	hasLocation bool
+	// target holds the Location reduced to scheme, host, and path when it
+	// parses as a non-opaque URL, or "" otherwise.
+	target string
+}
+
+// captureRedirectTransport wraps an [http.RoundTripper], records a sanitized
+// redirect target from Location, and removes Location before [http.Client.Do]
+// parses it. [http.Client.Do] parses Location on a 3xx before CheckRedirect
+// runs and repeats an unparsable header whole in its error, which can carry
+// credentials from userinfo.
+type captureRedirectTransport struct {
+	next   http.RoundTripper
+	target *redirectTarget
+}
+
+func (t captureRedirectTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	next := t.next
+	if next == nil {
+		next = http.DefaultTransport
+	}
+	resp, err := next.RoundTrip(req)
+	if resp != nil {
+		if loc := resp.Header.Get("Location"); loc != "" {
+			t.target.hasLocation = true
+			t.target.target = safeRedirectTarget(loc)
+			resp.Header.Del("Location")
+		}
+	}
+	return resp, err
+}
+
+// safeRedirectTarget returns raw reduced to its scheme, host, and path when
+// raw parses as a non-opaque URL, dropping userinfo, query, and fragment so
+// credentials in a redirect target never reach an error or a log line. It
+// returns "" when raw does not parse, is opaque, or has none of those parts.
+func safeRedirectTarget(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil || u.Opaque != "" {
+		return ""
+	}
+	clean := url.URL{
+		Scheme:  u.Scheme,
+		Host:    u.Host,
+		Path:    u.Path,
+		RawPath: u.RawPath,
+	}
+	return clean.String()
 }
 
 // short quotes s for a message, cut to 64 bytes with the cut marked: s can be
