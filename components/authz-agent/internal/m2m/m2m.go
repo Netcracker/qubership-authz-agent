@@ -152,8 +152,29 @@ func New(cfg Config, log Logger) *Source {
 	}
 }
 
-func noRedirect(*http.Request, []*http.Request) error {
-	return http.ErrUseLastResponse
+// redirectError is the refusal of an answer with a 3xx status. location is its
+// Location header, "" for none.
+type redirectError struct {
+	status   int
+	location string
+}
+
+func (e *redirectError) Error() string {
+	return fmt.Sprintf("HTTP %d: redirects are not followed", e.status)
+}
+
+// refuseRedirects fails a request that gets a 3xx answer with a
+// [redirectError]. A CheckRedirect comes too late for that: [http.Client]
+// parses the Location first, and its error quotes one that does not parse.
+type refuseRedirects struct{ next http.RoundTripper }
+
+func (t refuseRedirects) RoundTrip(r *http.Request) (*http.Response, error) {
+	resp, err := t.next.RoundTrip(r)
+	if err != nil || resp.StatusCode < 300 || resp.StatusCode >= 400 {
+		return resp, err
+	}
+	_ = resp.Body.Close()
+	return nil, &redirectError{status: resp.StatusCode, location: resp.Header.Get("Location")}
 }
 
 // Bearer returns the token a call presents. It returns [ErrNoToken] before
@@ -348,23 +369,26 @@ func fetchToken(ctx context.Context, client *http.Client, tokenURL, clientID, cl
 	// Location of a 307 or 308 on any host, and follows 301, 302, and 303 as
 	// GET.
 	reqClient := *client
-	reqClient.CheckRedirect = noRedirect
+	if reqClient.Transport == nil {
+		reqClient.Transport = http.DefaultTransport
+	}
+	reqClient.Transport = refuseRedirects{next: reqClient.Transport}
 	resp, err := reqClient.Do(req)
+	redirect := (*redirectError)(nil)
 	switch {
+	case errors.As(err, &redirect):
+		target := "without a Location"
+		if redirect.location != "" {
+			target = "to " + locationText(redirect.location, hidden)
+		}
+		return "", 0, fmt.Errorf("POST %s: HTTP %d %s: redirects are not followed, so set "+
+			"AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL to the address that answers", urltext.AtText(at), redirect.status, target)
 	case err != nil && hidden:
 		return "", 0, urltext.ErrorAt(err, at)
 	case err != nil:
 		return "", 0, urltext.Error(err)
 	}
 	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
-		target := "without a Location"
-		if loc := resp.Header.Get("Location"); loc != "" {
-			target = "to " + locationText(loc, hidden)
-		}
-		return "", 0, fmt.Errorf("POST %s: HTTP %d %s: redirects are not followed, so set "+
-			"AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL to the address that answers", urltext.AtText(at), resp.StatusCode, target)
-	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if err != nil {
 		return "", 0, fmt.Errorf("read response: %w", urltext.CauseAt(err, at))

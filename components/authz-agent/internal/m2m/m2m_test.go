@@ -488,7 +488,13 @@ func TestRun_LogsNoPasswordOfTheTokenEndpoint(t *testing.T) {
 			"POST http://idp:123/token: HTTP 307 to " + hidden + ": " + notFollowed},
 		{"a redirect that repeats a password and does not parse", "http://reader:/s3cret@idp/token",
 			answer(http.StatusTemporaryRedirect, "http://h:port/s3cret@idp/token", http.NoBody), hidden,
-			"Post " + hidden + ": the request failed (*errors.errorString)"},
+			"POST " + hidden + ": HTTP 307 to " + hidden + ": " + notFollowed},
+		{"a redirect to a URL with a password and a port that is not a number", "http://idp:123/token",
+			answer(http.StatusTemporaryRedirect, "http://reader:s3cret@idp:port/token", http.NoBody), "http://idp:123/token",
+			"POST http://idp:123/token: HTTP 307 to " + hidden + ": " + notFollowed},
+		{"a redirect to a URL whose password has a bad escape", "http://reader:s3cret@idp:123/token",
+			answer(http.StatusTemporaryRedirect, "http://reader:s3cret%zz@idp/token", http.NoBody), "http://xxxxx:xxxxx@idp:123/token",
+			"POST http://xxxxx:xxxxx@idp:123/token: HTTP 307 to " + hidden + ": " + notFollowed},
 		{"an answer that repeats a password", "http://reader:/s3cret@idp/token",
 			answer(http.StatusNotFound, "", strings.NewReader("no /s3cret@idp/token here")), hidden,
 			"HTTP 404 with a body left out, since it can repeat the URL of the token endpoint, which may hold a password"},
@@ -551,8 +557,8 @@ func TestFetchToken_RefusesRedirects(t *testing.T) {
 			if _, _, err := fetchToken(context.Background(), callerClient, idp.URL, "id", "example-secret"); err == nil || err.Error() != wantErr {
 				t.Errorf("fetchToken() error = %v, want %q", err, wantErr)
 			}
-			if callerClient.CheckRedirect != nil {
-				t.Errorf("fetchToken() mutated caller's http.Client.CheckRedirect, want nil")
+			if callerClient.Transport != nil {
+				t.Errorf("fetchToken() mutated caller's http.Client.Transport, want nil")
 			}
 			src := New(Config{
 				TokenURL:         idp.URL,
@@ -592,8 +598,8 @@ func TestFetchToken_RefusesRedirects(t *testing.T) {
 		if _, _, err := fetchToken(context.Background(), callerClient, tokenURL, "id", "example-secret"); err == nil || err.Error() != wantErr {
 			t.Errorf("fetchToken() error = %v, want %q", err, wantErr)
 		}
-		if callerClient.CheckRedirect != nil {
-			t.Errorf("fetchToken() mutated caller's http.Client.CheckRedirect, want nil")
+		if callerClient.Transport != nil {
+			t.Errorf("fetchToken() mutated caller's http.Client.Transport, want nil")
 		}
 		src := New(Config{
 			TokenURL:         tokenURL,
