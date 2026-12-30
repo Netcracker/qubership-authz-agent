@@ -7,5 +7,6 @@ use (
 	./test/integration/tenantmanager
 	./test/parity/suite
 	./test/suitecheck
+	./tools/diffcoverage
 	./tools/mutationreport
 )

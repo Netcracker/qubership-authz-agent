@@ -33,6 +33,12 @@ value itself.
 
 Tests: Go `testing` from the standard library, with `testing/synctest` for code that waits on goroutines or timers. testify is used only in `test/integration/testify`, `test/parity/suite`, and `test/suitecheck`, and go-cmp only in `test/parity/suite`; new tests elsewhere use neither. Mutation: mutago, through `make mutation-diff`.
 
+Run `make test` for unit tests of the root module; it prints the changed non-test Go lines that no test executed (pass
+`DIFF_BASE=<ref>` for a stacked branch or fork, or `DIFF_COVERAGE=0` to skip coverage instrumentation). On an unfiltered
+`make test` run, for each unacknowledged uncovered line add a test that executes it or explain why it cannot be covered
+(or mark it with `// diff-coverage: ignore -- <reason>`); a filtered run (`TEST_PACKAGES`, or `-run`, `-skip`, or
+`-short` in `TEST_ARGS`) reflects only the tests that ran, so re-run unfiltered `make test` before acting on its report.
+
 For a branch that changes Go code outside `test/`, run `make mutation-diff` after `git fetch` and act on the report it prints. Do not run mutago with `--update-baseline`.
 
 It mutates the lines changed since the merge base with `MUTATION_BASE`, `origin/main` by default. When the base of the pull request is another branch, as for a stacked pull request, or when `origin` is a fork, pass the base branch of the upstream repository, such as `MUTATION_BASE=upstream/main`.
