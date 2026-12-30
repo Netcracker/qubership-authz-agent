@@ -96,4 +96,16 @@ func TestAnAnswerWhoseSelectionStopsAtTheWorkLimitFailsItsPIP(t *testing.T) {
 		}
 		warned(t, log)
 	})
+	t.Run("in a predicate below a target of an undeclared PIP", func(t *testing.T) {
+		r, log := jsonPathTenant(t, refusalcases.ClaimPath, refusalcases.Claims, `{"policySetId": "s", "name": "s",
+			"status": "ACTIVE", "tenantId": "t", "target": "resourceType == 'doc'", "combiningAlgorithm": "DENY_UNLESS_PERMIT",
+			"policies": [{"policyId": "p", "target": "subject.other == 'x'", "combiningAlgorithm": "DENY_UNLESS_PERMIT",
+				"tenantId": "t", "rules": [{"ruleId": "allow", "target": "operation == 'read'", "effect": "ALLOW",
+					"tenantId": "t", "rsqlPredicate": "id=in=(${subject.g})"}]}]}`)
+		const wantReason = "PIP resolution failed: subject.g, subject.other"
+		if got := filterDocAs(t, r); got.Result != regogen.FilterDeny || got.Reason != wantReason {
+			t.Errorf("Filter(doc, read) = %s with the reason %q, want %s with %q", got.Result, got.Reason, regogen.FilterDeny, wantReason)
+		}
+		warned(t, log)
+	})
 }
