@@ -624,17 +624,22 @@ func TestV3Hash_CanonicalPropertiesAndVectors(t *testing.T) {
 		}
 	})
 
-	t.Run("pips hash merges MAPPING, omits empty MAPPING, includes unknown keys", func(t *testing.T) {
+	t.Run("pips hash merges MAPPING, emits bare MAPPING, includes unknown keys", func(t *testing.T) {
 		config := migratedDatabase(t)
 		mux := serverOn(t, config, discardLog{})
 
-		// An empty MAPPING PIP (no productMapping or customMapping) is omitted from v3 and hash.
+		// A bare suffixed MAPPING PIP (no productMapping or customMapping) emits a merged
+		// subject.permissions entry with productMapping:{} in v3 and its hash.
 		if rec := request(t, mux, http.MethodPost, pipImportPath,
 			`[{"name":"subject.permissions.empty","pipType":"MAPPING"}]`); rec.Code != http.StatusOK {
 			t.Fatalf("import empty MAPPING = %d %s", rec.Code, rec.Body)
 		}
-		if got := v3(t, mux, v3PIPsPath); got.Hash != wantEmptyHash || string(got.PIPs) != "[]" {
-			t.Errorf("empty MAPPING v3 = (%s, %s), want (%s, [])", got.Hash, got.PIPs, wantEmptyHash)
+		emptyMergedCanon := `{"cacheable":true,"name":"subject.permissions","pipType":"MAPPING","productMapping":{},"type":"UUID"}`
+		wantBareSum := sha256.Sum256([]byte(`[["acme",` + emptyMergedCanon + `]]`))
+		wantBareHash := hex.EncodeToString(wantBareSum[:])
+		wantBarePIPs := `[{"name":"subject.permissions","pipType":"MAPPING","type":"UUID","productMapping":{},"cacheable":true,"tenantId":"acme"}]`
+		if got := v3(t, mux, v3PIPsPath); got.Hash != wantBareHash || string(got.PIPs) != wantBarePIPs {
+			t.Errorf("empty MAPPING v3 = (%s, %s), want (%s, %s)", got.Hash, got.PIPs, wantBareHash, wantBarePIPs)
 		}
 
 		// Add a non-empty MAPPING PIP and TOKEN PIPs sorting both before and after subject.permissions.

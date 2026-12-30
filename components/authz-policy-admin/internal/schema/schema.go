@@ -138,7 +138,12 @@ func reconcileV3PIPsIdentityTx(ctx context.Context, tx bun.Tx) error {
 	if err := tx.Tx.QueryRowContext(ctx, `SELECT id FROM admin_state WHERE id = 1 FOR UPDATE`).Scan(&lockID); err != nil {
 		return fmt.Errorf("locking admin_state: %w", err)
 	}
-	for _, setting := range []string{"authz.obligations_aware", "authz.v4_policysets_aware", "authz.parity_sizes_aware"} {
+	for _, setting := range []string{
+		"authz.obligations_aware",
+		"authz.v4_policysets_aware",
+		"authz.parity_sizes_aware",
+		"authz.bare_mapping_pips_aware",
+	} {
 		if _, err := tx.Tx.ExecContext(ctx, `SELECT set_config($1, '1', true)`, setting); err != nil {
 			return fmt.Errorf("setting %s: %w", setting, err)
 		}
@@ -633,6 +638,7 @@ func reconcileParityCollectionSizesTx(ctx context.Context, tx bun.Tx) error {
 		`SELECT set_config('authz.obligations_aware', '1', true)`,
 		`SELECT set_config('authz.v4_policysets_aware', '1', true)`,
 		`SELECT set_config('authz.parity_sizes_aware', '1', true)`,
+		`SELECT set_config('authz.bare_mapping_pips_aware', '1', true)`,
 	} {
 		if _, err := tx.Tx.ExecContext(ctx, setting); err != nil {
 			return fmt.Errorf("setting migration awareness flag: %w", err)
@@ -941,8 +947,98 @@ func reconcileParityPolicySetsSizes(ctx context.Context, tx *sql.Tx) (bool, erro
 	return changed, nil
 }
 
+// reconcileBareMergedMappingPIPs reconciles v3_pips counters for databases that
+// already completed 20261228000001_reconcile_parity_collection_sizes before
+// MergeMappingPIPs began emitting merged subject.permissions entries for bare
+// or empty suffixed MAPPING declarations (ADR-0110 R1), and installs a
+// fail-closed BEFORE UPDATE barrier on collection_sizes for v3_pips so older
+// replicas (including pre-bare-mapping-pips replicas that already set
+// authz.parity_sizes_aware = '1') cannot overwrite reconciled v3_pips counters
+// during a rolling upgrade. All work runs inside fn after locking admin_state
+// FOR UPDATE.
+var reconcileBareMergedMappingPIPs = migration{
+	name: "20261229000001_reconcile_bare_merged_mapping_pips",
+	fn:   reconcileBareMergedMappingPIPsTx,
+}
+
+func reconcileBareMergedMappingPIPsTx(ctx context.Context, tx bun.Tx) error {
+	var lockID int
+	if err := tx.Tx.QueryRowContext(ctx, `SELECT id FROM admin_state WHERE id = 1 FOR UPDATE`).Scan(&lockID); err != nil {
+		return fmt.Errorf("locking admin_state: %w", err)
+	}
+	for _, setting := range []string{
+		`SELECT set_config('authz.obligations_aware', '1', true)`,
+		`SELECT set_config('authz.parity_sizes_aware', '1', true)`,
+		`SELECT set_config('authz.bare_mapping_pips_aware', '1', true)`,
+	} {
+		if _, err := tx.Tx.ExecContext(ctx, setting); err != nil {
+			return fmt.Errorf("setting migration awareness flag: %w", err)
+		}
+	}
+	if _, err := tx.Tx.ExecContext(ctx,
+		`ALTER TABLE admin_state ADD COLUMN IF NOT EXISTS bare_mapping_pips_reconciled boolean NOT NULL DEFAULT false`,
+	); err != nil {
+		return fmt.Errorf("adding admin_state.bare_mapping_pips_reconciled: %w", err)
+	}
+
+	barrierStmts := []string{
+		`CREATE OR REPLACE FUNCTION reject_pre_bare_mapping_pips_write()
+		RETURNS trigger LANGUAGE plpgsql AS $$
+		BEGIN
+			IF current_setting('authz.bare_mapping_pips_aware', true) IS DISTINCT FROM '1' THEN
+				RAISE EXCEPTION 'cannot update v3_pips collection sizes from a pre-bare-mapping-pips replica after migration 20261229000001_reconcile_bare_merged_mapping_pips';
+			END IF;
+			RETURN NEW;
+		END $$`,
+		`DROP TRIGGER IF EXISTS reject_pre_bare_mapping_pips_write ON collection_sizes`,
+		`CREATE TRIGGER reject_pre_bare_mapping_pips_write
+			BEFORE UPDATE ON collection_sizes
+			FOR EACH ROW WHEN (NEW.form = 'v3_pips')
+			EXECUTE FUNCTION reject_pre_bare_mapping_pips_write()`,
+	}
+	for _, stmt := range barrierStmts {
+		if _, err := tx.Tx.ExecContext(ctx, stmt); err != nil {
+			return fmt.Errorf("installing bare-mapping-pips write barrier: %w", err)
+		}
+	}
+
+	var reconciled bool
+	if err := tx.Tx.QueryRowContext(ctx,
+		`SELECT bare_mapping_pips_reconciled FROM admin_state WHERE id = 1`,
+	).Scan(&reconciled); err != nil {
+		return fmt.Errorf("checking admin_state.bare_mapping_pips_reconciled: %w", err)
+	}
+	if reconciled {
+		return nil
+	}
+
+	pipsChanged, err := reconcileParityV3PIPsSizes(ctx, tx.Tx)
+	if err != nil {
+		return err
+	}
+	if pipsChanged {
+		if _, err := tx.Tx.ExecContext(ctx,
+			`UPDATE collection_state SET revision = revision + 1, last_modified = clock_timestamp() WHERE collection = 'pips'`,
+		); err != nil {
+			return fmt.Errorf("bumping pips collection_state revision: %w", err)
+		}
+		if _, err := tx.Tx.ExecContext(ctx,
+			`UPDATE admin_state SET bare_mapping_pips_reconciled = true, snapshot_revision = snapshot_revision + 1 WHERE id = 1`,
+		); err != nil {
+			return fmt.Errorf("marking bare MAPPING PIPs reconciled with snapshot bump: %w", err)
+		}
+		return nil
+	}
+	if _, err := tx.Tx.ExecContext(ctx,
+		`UPDATE admin_state SET bare_mapping_pips_reconciled = true WHERE id = 1`,
+	); err != nil {
+		return fmt.Errorf("marking bare MAPPING PIPs reconciled: %w", err)
+	}
+	return nil
+}
+
 // all lists the migrations in the order they apply.
-var all = []migration{stubTables, modelTables, reconcileV3PIPsIdentity, obligationsTable, v4PolicySetsSize, reconcileParityCollectionSizes}
+var all = []migration{stubTables, modelTables, reconcileV3PIPsIdentity, obligationsTable, v4PolicySetsSize, reconcileParityCollectionSizes, reconcileBareMergedMappingPIPs}
 
 // migration is one migration: its name, which the migrator records once the
 // migration has committed, its statements, and an optional Go step run in the

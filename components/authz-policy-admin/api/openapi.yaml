@@ -347,9 +347,8 @@ paths:
         PIP declaration of the tenant, or when removing `MAPPING` declarations
         leaves a lone `subject.permissions` declaration whose v3 projection
         grows the `v3_pips` collection response past 24 MiB (25165824 bytes,
-        `LIMIT_EXCEEDED`, for example when a bare lone declaration begins
-        emitting or when its `domain`, `cacheable: false`, or empty
-        `productMapping: {}` is restored relative to the merged projection).
+        `LIMIT_EXCEEDED`, for example when its `domain` or `cacheable: false`
+        is restored relative to the merged projection).
       responses:
         '200':
           description: The PIP declarations of the domain were deleted. No body.
@@ -1192,9 +1191,8 @@ paths:
         declaration of the tenant, or when removing a `MAPPING` declaration
         leaves a lone `subject.permissions` declaration whose v3 projection
         grows the `v3_pips` collection response past 24 MiB (25165824 bytes,
-        `LIMIT_EXCEEDED`, for example when a bare lone declaration begins
-        emitting or when its `domain`, `cacheable: false`, or empty
-        `productMapping: {}` is restored relative to the merged projection).
+        `LIMIT_EXCEEDED`, for example when its `domain` or `cacheable: false`
+        is restored relative to the merged projection).
       responses:
         '200':
           description: The declaration is absent from the tenant. No body.
@@ -1359,11 +1357,10 @@ paths:
         (emitted even when both are absent). When a tenant has multiple
         `MAPPING` declarations or a single suffixed `MAPPING` declaration, they
         are merged into one `subject.permissions` declaration (`pipType`
-        `MAPPING`, `type` `UUID`, `cacheable` `true`, no `domain`) when at
-        least one carries a non-empty `productMapping` or a non-null
-        `customMapping`, always including `productMapping` (as `{}` when no
-        merged declaration has non-empty `productMapping`); otherwise the
-        tenant's `MAPPING` declarations are omitted from v3.
+        `MAPPING`, `type` `UUID`, `cacheable` `true`, no `domain`), always
+        including `productMapping` (as `{}` when no merged declaration has
+        non-empty `productMapping`) and including `customMapping` whenever at
+        least one merged declaration carries a non-null `customMapping`.
 
         Distribution routes serve every tenant and ignore tenant selectors for
         M2M callers. Any user token carrying a `tenant-id` claim whose request
@@ -1402,9 +1399,9 @@ paths:
         non-empty, `cacheable`, and whichever of `productMapping` and
         `customMapping` it carries even when bare, whereas multiple or suffixed
         `MAPPING` declarations merge into one `subject.permissions` entry per
-        tenant when non-empty; both forms emit `pipType: "MAPPING"`,
-        `type: "UUID"`, and omit `cachePeriod`, `description`, `deprecated`,
-        and unknown members).
+        tenant with `productMapping` defaulting to `{}`; both forms emit
+        `pipType: "MAPPING"`, `type: "UUID"`, and omit `cachePeriod`,
+        `description`, `deprecated`, and unknown members).
 
         Distribution routes serve every tenant and ignore tenant selectors for
         M2M callers. Any user token carrying a `tenant-id` claim whose request

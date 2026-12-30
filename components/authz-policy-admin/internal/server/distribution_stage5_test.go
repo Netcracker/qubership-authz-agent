@@ -605,9 +605,9 @@ func TestV1ExportAllPIPs_BareArrayTenantIDAndMergedMappingVariants(t *testing.T)
 	// Seed 5 tenants exercising every MAPPING merge variant:
 	// t1: productMapping + customMapping + TOKEN
 	// t2: productMapping only (customMapping omitted)
-	// t3: customMapping only (productMapping omitted)
-	// t4: empty customMapping {} -> emits subject.permissions with empty customMapping {}
-	// t5: neither mapping -> merged subject.permissions omitted
+	// t3: customMapping only (merged suffixed MAPPING emits empty productMapping: {})
+	// t4: empty customMapping {} (merged suffixed MAPPING emits empty productMapping: {} and customMapping: {})
+	// t5: neither mapping (merged suffixed MAPPING emits subject.permissions with empty productMapping: {} and no customMapping)
 	for _, w := range []struct {
 		method, path, body string
 		want               int
@@ -647,8 +647,8 @@ func TestV1ExportAllPIPs_BareArrayTenantIDAndMergedMappingVariants(t *testing.T)
 	if err := json.Unmarshal(v1Rec.Body.Bytes(), &items); err != nil {
 		t.Fatalf("decode v1 pips: %v", err)
 	}
-	if len(items) != 5 {
-		t.Fatalf("len(v1 pips) = %d, want 5; body=%s", len(items), v1Rec.Body)
+	if len(items) != 6 {
+		t.Fatalf("len(v1 pips) = %d, want 6; body=%s", len(items), v1Rec.Body)
 	}
 	byKey := map[string]map[string]any{}
 	for _, item := range items {
@@ -685,9 +685,16 @@ func TestV1ExportAllPIPs_BareArrayTenantIDAndMergedMappingVariants(t *testing.T)
 			t.Errorf("t4/subject.permissions productMapping = %#v, want empty {}", p4["productMapping"])
 		}
 	}
-	// t5 has neither mapping -> no merged subject.permissions emitted.
-	if p5 := byKey["t5/subject.permissions"]; p5 != nil {
-		t.Errorf("t5/subject.permissions = %#v, want omitted when neither mapping is present", p5)
+	// t5 has a bare suffixed MAPPING declaration -> merged subject.permissions with empty productMapping:{} and no customMapping.
+	if p5 := byKey["t5/subject.permissions"]; p5 == nil {
+		t.Errorf("missing t5/subject.permissions; body=%s", v1Rec.Body)
+	} else {
+		if pm, ok := p5["productMapping"].(map[string]any); !ok || len(pm) != 0 {
+			t.Errorf("t5/subject.permissions productMapping = %#v, want empty {}", p5["productMapping"])
+		}
+		if _, hasCust := p5["customMapping"]; hasCust {
+			t.Errorf("t5/subject.permissions has customMapping, want omitted: %#v", p5)
+		}
 	}
 
 	// Missing Authorization -> 401 on all 4 new collection routes.

@@ -2027,6 +2027,7 @@ func computePostAssignTenantV3PIPsSize(
 
 	product := map[string]map[string]map[string]struct{}{}
 	custom := map[string]map[string]map[string]struct{}{}
+	hasValid := false
 	hasProduct := false
 	hasCustom := false
 	mergedDesiredPID := make([]bool, len(permTable))
@@ -2065,38 +2066,102 @@ func computePostAssignTenantV3PIPsSize(
 		}
 
 		aff, isAffected := affectedByName[p.Name]
-		if !isAffected {
-			if m, ok := parsePermissionMapping(p.ProductMapping); ok && (isLoneSubjectPerms || len(m) > 0) {
-				hasProduct = true
-				mergePermissionMap(product, m)
+		if isLoneSubjectPerms {
+			if !isAffected {
+				if m, ok := parsePermissionMapping(p.ProductMapping); ok {
+					hasProduct = true
+					mergePermissionMap(product, m)
+				}
+				if m, ok := parsePermissionMapping(p.CustomMapping); ok {
+					hasCustom = true
+					mergePermissionMap(custom, m)
+				}
+				continue
 			}
-			if m, ok := parsePermissionMapping(p.CustomMapping); ok {
+			if level == PermissionLevelCustom {
+				if m, ok := parsePermissionMapping(p.ProductMapping); ok {
+					hasProduct = true
+					mergePermissionMap(product, m)
+				}
+				applyAffectedTarget(custom, &hasCustom, p.CustomMapping, aff.isPerm, aff.desired)
+			} else {
+				applyAffectedTarget(product, &hasProduct, p.ProductMapping, aff.isPerm, aff.desired)
+				if m, ok := parsePermissionMapping(p.CustomMapping); ok {
+					hasCustom = true
+					mergePermissionMap(custom, m)
+				}
+			}
+			continue
+		}
+
+		// Multi-declaration / suffixed MAPPING path: match MergeMappingPIPs by
+		// discarding the entire declaration whenever either mapping field is
+		// non-absent/non-null and malformed.
+		if !isAffected {
+			pAbsent := isAbsentOrNullJSON(p.ProductMapping)
+			cAbsent := isAbsentOrNullJSON(p.CustomMapping)
+			var pm map[string]map[string]map[string]struct{}
+			pOK := pAbsent
+			if !pAbsent {
+				pm, pOK = parsePermissionMapping(p.ProductMapping)
+			}
+			var cm map[string]map[string]map[string]struct{}
+			cOK := cAbsent
+			if !cAbsent {
+				cm, cOK = parsePermissionMapping(p.CustomMapping)
+			}
+			if !pOK || !cOK {
+				continue
+			}
+			hasValid = true
+			mergePermissionMap(product, pm)
+			if !cAbsent {
 				hasCustom = true
-				mergePermissionMap(custom, m)
+				mergePermissionMap(custom, cm)
 			}
 			continue
 		}
 
 		if level == PermissionLevelCustom {
-			if m, ok := parsePermissionMapping(p.ProductMapping); ok && (isLoneSubjectPerms || len(m) > 0) {
-				hasProduct = true
-				mergePermissionMap(product, m)
+			pAbsent := isAbsentOrNullJSON(p.ProductMapping)
+			var pm map[string]map[string]map[string]struct{}
+			pOK := pAbsent
+			if !pAbsent {
+				pm, pOK = parsePermissionMapping(p.ProductMapping)
 			}
+			if !pOK {
+				continue
+			}
+			hasValid = true
+			mergePermissionMap(product, pm)
 			applyAffectedTarget(custom, &hasCustom, p.CustomMapping, aff.isPerm, aff.desired)
 		} else {
+			cAbsent := isAbsentOrNullJSON(p.CustomMapping)
+			var cm map[string]map[string]map[string]struct{}
+			cOK := cAbsent
+			if !cAbsent {
+				cm, cOK = parsePermissionMapping(p.CustomMapping)
+			}
+			if !cOK {
+				continue
+			}
+			hasValid = true
 			applyAffectedTarget(product, &hasProduct, p.ProductMapping, aff.isPerm, aff.desired)
-			if m, ok := parsePermissionMapping(p.CustomMapping); ok {
+			if !cAbsent {
 				hasCustom = true
-				mergePermissionMap(custom, m)
+				mergePermissionMap(custom, cm)
 			}
 		}
 	}
 
-	if needCreateSubjectPerms && !bareCreate {
-		if level == PermissionLevelCustom {
-			applyAffectedTarget(custom, &hasCustom, nil, true, createdDesired)
-		} else {
-			applyAffectedTarget(product, &hasProduct, nil, true, createdDesired)
+	if needCreateSubjectPerms {
+		hasValid = true
+		if !bareCreate {
+			if level == PermissionLevelCustom {
+				applyAffectedTarget(custom, &hasCustom, nil, true, createdDesired)
+			} else {
+				applyAffectedTarget(product, &hasProduct, nil, true, createdDesired)
+			}
 		}
 	}
 
@@ -2152,17 +2217,13 @@ func computePostAssignTenantV3PIPsSize(
 		}
 		totalBytes += int64(len(raw))
 		totalCount++
-	} else if hasProduct || hasCustom {
+	} else if hasValid {
 		merged := newSubjectPermissionsPIP()
-		if hasProduct {
-			raw, err := encode(sortPermissionMap(product))
-			if err != nil {
-				return 0, 0, err
-			}
-			merged.ProductMapping = raw
-		} else {
-			merged.ProductMapping = json.RawMessage("{}")
+		rawProduct, err := encode(sortPermissionMap(product))
+		if err != nil {
+			return 0, 0, err
 		}
+		merged.ProductMapping = rawProduct
 		if hasCustom {
 			raw, err := encode(sortPermissionMap(custom))
 			if err != nil {

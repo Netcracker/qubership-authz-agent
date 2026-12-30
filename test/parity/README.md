@@ -98,6 +98,15 @@ case:
 - The golden files themselves should not be edited — they are the record of
   what the legacy service did, not a living test spec.
 
+## PAP parity suite (`authz-policy-admin`)
+
+The frozen PAP sequence captures under `suite/testdata/cases/round*/`, `suite/testdata/golden/round*/`, and
+[`suite/testdata/pap-operations.json`](suite/testdata/pap-operations.json) are replayed directly against
+`authz-policy-admin` and PostgreSQL by the in-process suite in `components/authz-policy-admin/internal/papparity/replay`
+(no kind cluster required). See
+[PAP parity suite](../../components/authz-policy-admin/README.md#pap-parity-suite) for the run commands and manifest
+maintenance rules under ADR-0114.
+
 ## Directory layout
 
 ```text
@@ -109,7 +118,9 @@ test/parity/
     ├── compare.go                       (golden read/diff; no write/record path)
     ├── accepted_divergences.go
     ├── testdata/
-    │   ├── golden/                      (129 committed golden JSON files)
+    │   ├── pap-operations.json          (frozen PAP operation catalog)
+    │   ├── cases/round*/                (58 frozen PAP sequence case files)
+    │   ├── golden/                      (127 authz-agent goldens + 58 round*/ PAP goldens)
     │   └── fixtures/                    (seed policies and PIPs)
     └── test_row*.go                     (one file per parity endpoint row)
 ```

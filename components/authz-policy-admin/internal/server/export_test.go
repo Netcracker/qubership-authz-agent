@@ -411,10 +411,10 @@ func jsonEqual(t *testing.T, got json.RawMessage, want string) bool {
 	return reflect.DeepEqual(g, w)
 }
 
-// For each tenant, v3 pips merges all MAPPING PIP declarations with a non-empty
-// productMapping or a customMapping into one subject.permissions entry with no
-// domain, and omits MAPPING declarations with neither. GET domainPIPs keeps
-// returning the individual declarations of each domain.
+// For each tenant, v3 pips merges multiple or suffixed MAPPING PIP declarations
+// into one subject.permissions entry with no domain (including bare/empty
+// MAPPING declarations as productMapping:{}). GET domainPIPs keeps returning
+// the individual declarations of each domain.
 func TestV3PIPs_MergesMappingPIPsPerTenant(t *testing.T) {
 	mux := newTestServer(t)
 	for _, w := range []struct{ path, body string }{
@@ -449,7 +449,8 @@ func TestV3PIPs_MergesMappingPIPsPerTenant(t *testing.T) {
 	  {"name":"subject.a","pipType":"TOKEN","type":"UUID","domain":"billing","claim":"a","cacheable":false,"tenantId":"t1"},
 	  {"name":"subject.permissions","pipType":"MAPPING","type":"UUID","productMapping":{"subject.roles":{"ADMIN":["p1","p2","p3"],"USER":["u1"]}},"customMapping":{"subject.roles":{"ADMIN":["c1"]}},"cacheable":true,"tenantId":"t1"},
 	  {"name":"subject.z","pipType":"TOKEN","type":"UUID","domain":"orders","claim":"z","cacheable":false,"tenantId":"t1"},
-	  {"name":"subject.only","pipType":"TOKEN","type":"UUID","domain":"billing","claim":"only","cacheable":false,"tenantId":"t2"}
+	  {"name":"subject.only","pipType":"TOKEN","type":"UUID","domain":"billing","claim":"only","cacheable":false,"tenantId":"t2"},
+	  {"name":"subject.permissions","pipType":"MAPPING","type":"UUID","productMapping":{},"cacheable":true,"tenantId":"t2"}
 	]`
 	if !jsonEqual(t, served.PIPs, want) {
 		t.Errorf("v3 pips = %s\nwant %s", served.PIPs, want)
