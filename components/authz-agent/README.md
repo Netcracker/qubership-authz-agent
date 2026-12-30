@@ -164,6 +164,7 @@ the default 10 seconds.
 | Limit | Value | What |
 | --- | --- | --- |
 | Refused redirect `Location` in M2M token warnings | 200 runes | Truncated with `"..."` when the token endpoint returns a 3xx response with a longer `Location` header |
+| Provider fetch and JSON-parse error cause in warnings | 200 runes | Quoted and truncated with `...` in trusted-provider discovery and JWKS failure warnings and status |
 
 ## Running it
 
