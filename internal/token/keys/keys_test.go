@@ -607,11 +607,26 @@ func TestRefresh_AJWKSWithoutAUsableKeyRemovesTheProvidersKeys(t *testing.T) {
 			if got := loaded(set, provider, "old"); got != tt.wantKept {
 				t.Errorf("Lookup(%q) found = %t, want %t", "old", got, tt.wantKept)
 			}
-			if !set.Ready() {
-				t.Errorf("Ready() = false after the source once loaded, want true")
+			if got := set.Ready(); got != tt.wantKept {
+				t.Errorf("Ready() before MarkAgentReady = %t, want %t", got, tt.wantKept)
+			}
+			missing := set.MissingRequired()
+			if tt.wantKept && len(missing) != 0 {
+				t.Errorf("MissingRequired() = %q, want empty", sourceIDs(missing))
+			}
+			if !tt.wantKept && (len(missing) != 1 || missing[0].ID() != IdentityProviderID) {
+				t.Errorf("MissingRequired() = %q, want [%q]", sourceIDs(missing), IdentityProviderID)
 			}
 		})
 	}
+}
+
+func sourceIDs(sources []Source) []string {
+	ids := make([]string, len(sources))
+	for i, s := range sources {
+		ids[i] = s.ID()
+	}
+	return ids
 }
 
 // Keycloak publishes an encryption key beside the signing keys of a realm, so

@@ -34,11 +34,11 @@ type source struct {
 	// required marks a source [Set.Ready] waits for.
 	required bool
 	// lostKeys is signaled when a reload removes the keys of a required
-	// source, waking [Set.loadRequired] while the Set is not yet ready.
+	// source, waking [Set.loadRequired] while the agent is not yet ready.
 	lostKeys chan struct{}
 	// onStore, set on required sources, stores a new loadResult under
-	// [Set.readyMu], signals lostKeys when keys are removed, and updates Set
-	// readiness when keys are stored.
+	// [Set.readyMu] and signals lostKeys when keys are removed, waking
+	// [Set.loadRequired] while the agent is not yet ready.
 	onStore func(*loadResult)
 	// onDemand runs the on-demand loads of [Set.LookupOrReload].
 	onDemand onDemand

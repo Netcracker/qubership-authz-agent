@@ -18,10 +18,12 @@
 // [Provider.ReadinessRealms] is loaded when the first token names it.
 //
 // [ReadDir] reads the provider files, and [New] builds a [Set] from them.
-// [Set.Run] loads the keys of the required sources, retrying until they
-// arrive, and reloads every source on an interval, which also drops the keys a
-// source no longer publishes. [Set.Ready] reports whether the required
-// keys have arrived; keys that do not arrive stop nothing but readiness.
+// [Set.Run] loads the keys of the required sources, retrying any required
+// source without usable keys until [Set.MarkAgentReady] is called, and reloads
+// every source on an interval, which also drops the keys a source no longer
+// publishes. [Set.Ready] and [Set.MissingRequired] report whether every
+// required source holds a usable key; keys that do not arrive stop nothing but
+// readiness.
 //
 // [Set.Lookup] finds a key among the keys loaded. [Set.LookupOrReload] first
 // starts an on-demand load of the source of a token whose key is not loaded,
@@ -287,12 +289,12 @@ type Set struct {
 	// provider and every realm of [Provider.ReadinessRealms]. It does not
 	// change after New.
 	required []*source
-	// readyMu serializes required-source key-presence updates and the
-	// readiness check in [Set.storeRequired]. readyCh closes once when ready
-	// turns true.
-	readyMu sync.Mutex
-	ready   atomic.Bool
-	readyCh chan struct{}
+	// readyMu serializes required-source key-presence updates, readiness
+	// checks, and [Set.MarkAgentReady]. agentReadyCh closes once when
+	// [Set.MarkAgentReady] sets agentReady to true.
+	readyMu      sync.Mutex
+	agentReady   atomic.Bool
+	agentReadyCh chan struct{}
 	// warnings admits one warning a minute about a refused load, because a
 	// stream of tokens can reach that refusal on every request.
 	warnings *windowLimit
@@ -346,11 +348,11 @@ func New(cfg Config, opts Options) (*Set, error) {
 	}
 	opts = opts.withDefaults()
 	s := &Set{
-		opts:     opts,
-		single:   make(map[string]*source, len(cfg.Providers)),
-		readyCh:  make(chan struct{}),
-		warnings: newWindowLimit(1),
-		realms:   make(map[realmKey]*source),
+		opts:         opts,
+		single:       make(map[string]*source, len(cfg.Providers)),
+		agentReadyCh: make(chan struct{}),
+		warnings:     newWindowLimit(1),
+		realms:       make(map[realmKey]*source),
 	}
 	for _, p := range cfg.Providers {
 		t := &trusted{provider: &p, client: newClient(opts.HTTPTimeout), loads: newWindowLimit(maxLoadsPerMinute)}
@@ -371,10 +373,6 @@ func New(cfg Config, opts Options) (*Set, error) {
 			s.realms[key] = src
 			s.required = append(s.required, src)
 		}
-	}
-	if len(s.required) == 0 {
-		s.ready.Store(true)
-		close(s.readyCh)
 	}
 	return s, nil
 }
@@ -409,33 +407,17 @@ func (s *Set) newSource(t *trusted, from Source, address string, key realmKey, r
 }
 
 // storeRequired stores r on a required source under readyMu, waking
-// [Set.loadRequired] if its keys were removed and marking the Set ready once
-// every required source holds at least one usable key at the same moment.
+// [Set.loadRequired] if its keys were removed while the agent is not yet ready.
 func (s *Set) storeRequired(src *source, r *loadResult) {
 	s.readyMu.Lock()
-	s.storeRequiredLocked(src, r)
-	s.readyMu.Unlock()
-}
-
-func (s *Set) storeRequiredLocked(src *source, r *loadResult) {
 	src.current.Store(r)
+	s.readyMu.Unlock()
 	if len(r.keys) == 0 {
 		select {
 		case src.lostKeys <- struct{}{}:
 		default:
 		}
-		return
 	}
-	if s.ready.Load() {
-		return
-	}
-	for _, req := range s.required {
-		if !req.hasKeys() {
-			return
-		}
-	}
-	s.ready.Store(true)
-	close(s.readyCh)
 }
 
 // warnOnce logs a warning unless one went out in the last minute.
@@ -445,13 +427,56 @@ func (s *Set) warnOnce(now time.Time, format string, args ...any) {
 	}
 }
 
-// Ready reports whether every required source has held a usable key at the
-// same moment: each single provider, and each realm of
-// [Provider.ReadinessRealms]. Once true, it stays true, also when a reload
-// later removes those keys, so a server that fails does not take a running
-// service out of rotation.
+// Ready reports whether every required source currently holds a usable key:
+// each single provider, and each realm of [Provider.ReadinessRealms]. Before
+// [Set.MarkAgentReady] is called, a reload that removes a required source's
+// keys returns Ready to false. Once [Set.MarkAgentReady] is called, Ready
+// returns true even if a later reload removes those keys (ADR-0091 R20), so a
+// server that fails does not take a running service out of rotation.
 func (s *Set) Ready() bool {
-	return s.ready.Load()
+	s.readyMu.Lock()
+	defer s.readyMu.Unlock()
+	if s.agentReady.Load() {
+		return true
+	}
+	for _, req := range s.required {
+		if !req.hasKeys() {
+			return false
+		}
+	}
+	return true
+}
+
+// MissingRequired returns the required sources that currently hold no usable
+// signing key, ordered by [Source.ID]. Once [Set.MarkAgentReady] has been
+// called, it returns nil.
+func (s *Set) MissingRequired() []Source {
+	s.readyMu.Lock()
+	defer s.readyMu.Unlock()
+	if s.agentReady.Load() {
+		return nil
+	}
+	var missing []Source
+	for _, req := range s.required {
+		if !req.hasKeys() {
+			missing = append(missing, req.fetcher.source)
+		}
+	}
+	slices.SortFunc(missing, func(a, b Source) int { return strings.Compare(a.ID(), b.ID()) })
+	return missing
+}
+
+// MarkAgentReady records that the agent has met every readiness condition of
+// ADR-0091 R14. Once called, [Set.Ready] returns true, [Set.MissingRequired]
+// returns nil, and [Set.Run] stops startup retries of required sources
+// (ADR-0091 R20). Calling it more than once has no effect.
+func (s *Set) MarkAgentReady() {
+	s.readyMu.Lock()
+	if !s.agentReady.Load() {
+		s.agentReady.Store(true)
+		close(s.agentReadyCh)
+	}
+	s.readyMu.Unlock()
 }
 
 // sources returns every source of the Set at the time of the call.
@@ -685,10 +710,10 @@ func sortedErrors(failures []failure) []error {
 }
 
 // Run loads the required sources, retrying any required source without a
-// usable key with growing pauses until [Set.Ready] turns true, and reloads
-// every source every [Options.RefreshInterval]. Each source waits a random
-// delay of less than a tenth of the interval before its reload, so the pods
-// of one rollout do not reload in step. It logs every failure and returns
+// usable key with growing pauses until [Set.MarkAgentReady] is called, and
+// reloads every source every [Options.RefreshInterval]. Each source waits a
+// random delay of less than a tenth of the interval before its reload, so the
+// pods of one rollout do not reload in step. It logs every failure and returns
 // when ctx ends.
 func (s *Set) Run(ctx context.Context) {
 	var wg sync.WaitGroup
@@ -712,11 +737,12 @@ func (s *Set) Run(ctx context.Context) {
 	}
 }
 
-// loadRequired reloads src until the Set is ready or ctx ends, retrying with
-// growing pauses whenever src holds no usable key before readiness is reached.
+// loadRequired reloads src until [Set.MarkAgentReady] is called or ctx ends,
+// retrying with growing pauses whenever src holds no usable key before the
+// agent becomes ready.
 func (s *Set) loadRequired(ctx context.Context, src *source) {
 	delay := s.opts.firstRetryDelay
-	for !s.Ready() {
+	for !s.agentReady.Load() {
 		if !src.hasKeys() {
 			err := src.reload(ctx)
 			if ctx.Err() != nil {
@@ -724,7 +750,7 @@ func (s *Set) loadRequired(ctx context.Context, src *source) {
 			}
 			if err != nil {
 				s.opts.Log.Warnf("trusted providers: %v; retrying in %s", err, delay)
-				if !pauseUntil(ctx, s.readyCh, delay) {
+				if !pauseUntil(ctx, s.agentReadyCh, delay) {
 					return
 				}
 				delay = min(delay*2, maxRetryDelay)
@@ -732,12 +758,12 @@ func (s *Set) loadRequired(ctx context.Context, src *source) {
 			}
 		}
 		delay = s.opts.firstRetryDelay
-		// src holds usable keys while another required source may not; wait
-		// until the Set becomes ready, src loses its keys, or ctx ends.
+		// src holds usable keys while the agent may not be ready yet; wait
+		// until MarkAgentReady is called, src loses its keys, or ctx ends.
 		select {
 		case <-ctx.Done():
 			return
-		case <-s.readyCh:
+		case <-s.agentReadyCh:
 			return
 		case <-src.lostKeys:
 		}
