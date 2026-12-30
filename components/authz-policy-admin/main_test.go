@@ -1595,3 +1595,98 @@ func TestMain_SignalShutdownDuringMigrationExitsZero(t *testing.T) {
 		t.Errorf("child stderr on clean SIGTERM during migration = %q, want empty", child.stderr.String())
 	}
 }
+
+// ADR-0109 R13/R14 end-to-end with pgdbaas: terminating the migrator session
+// after it acquired migrationLockKey (closing Fence) recovers through pgdbaas's
+// renewConnection + Fence.reset() and emits the lost-session warning.
+func TestDbaasDatabase_RecoversFromLostMigratorSession(t *testing.T) {
+	chartEnvironment(t)
+	rec := records(t)
+	pgCfg := pgtest.Database(t)
+
+	// Pre-create bun_migrations and hold ACCESS EXCLUSIVE on it so the real
+	// migrator takes migrationLockKey (closing Fence) and blocks on
+	// bun_migrations until we terminate that exact session.
+	setup := pgtest.Connect(t, pgCfg)
+	if _, err := setup.Exec(context.Background(), `CREATE TABLE bun_migrations (
+		id bigserial PRIMARY KEY,
+		name varchar,
+		group_id bigint,
+		migrated_at timestamptz NOT NULL DEFAULT current_timestamp
+	)`); err != nil {
+		t.Fatalf("create bun_migrations: %v", err)
+	}
+	blockerTx, err := setup.Begin(context.Background())
+	if err != nil {
+		t.Fatalf("begin blocker tx: %v", err)
+	}
+	var blockerReleased atomic.Bool
+	defer func() {
+		if !blockerReleased.Load() {
+			_ = blockerTx.Rollback(context.Background())
+		}
+	}()
+	if _, err := blockerTx.Exec(context.Background(), "LOCK TABLE bun_migrations IN ACCESS EXCLUSIVE MODE"); err != nil {
+		t.Fatalf("lock bun_migrations: %v", err)
+	}
+
+	db, err := dbaasDatabase(newDbaaSPool(containerSecret{config: pgCfg}))
+	if err != nil {
+		t.Fatalf("dbaasDatabase: %v", err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	migDone := make(chan error, 1)
+	go func() { migDone <- db.migrate(ctx) }()
+
+	// Wait until a session holds migrationLockKey in pg_locks AND is waiting on
+	// the bun_migrations table lock, then terminate THAT victim PID.
+	admin := pgtest.Admin(t)
+	var victimPID int
+	for deadline := time.Now().Add(8 * time.Second); ; time.Sleep(25 * time.Millisecond) {
+		err := admin.QueryRow(context.Background(), `
+			SELECT l.pid
+			FROM pg_locks l
+			JOIN pg_stat_activity a ON a.pid = l.pid
+			WHERE a.datname = $1
+			  AND l.locktype = 'advisory'
+			  AND l.granted
+			  AND ((l.classid::bigint << 32) | (l.objid::bigint & 4294967295)) = $2
+			  AND a.wait_event_type = 'Lock'
+			LIMIT 1`,
+			pgCfg.Database, migrationLockKey,
+		).Scan(&victimPID)
+		if err == nil && victimPID != 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("migrator did not acquire migrationLockKey and block on bun_migrations within 8s")
+		}
+	}
+	if _, err := admin.Exec(context.Background(), "SELECT pg_terminate_backend($1)", victimPID); err != nil {
+		t.Fatalf("terminate migrator backend %d: %v", victimPID, err)
+	}
+	if err := blockerTx.Rollback(context.Background()); err != nil {
+		t.Fatalf("release bun_migrations lock: %v", err)
+	}
+	blockerReleased.Store(true)
+
+	select {
+	case err := <-migDone:
+		if err != nil {
+			t.Fatalf("db.migrate after lost session = %v, want nil", err)
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatal("db.migrate did not recover within 15s after lost session")
+	}
+
+	if !rec.contains("warn", "lost its startup session") {
+		t.Errorf("warn logs = %v, want a warning containing %q", rec.lines, "lost its startup session")
+	}
+	// Verify migrations actually completed on the recovered session.
+	var count int
+	if err := setup.QueryRow(context.Background(), "SELECT count(*) FROM bun_migrations").Scan(&count); err != nil || count == 0 {
+		t.Errorf("bun_migrations count = (%d, %v), want > 0", count, err)
+	}
+}

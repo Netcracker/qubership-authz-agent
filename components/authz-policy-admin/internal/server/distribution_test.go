@@ -1670,13 +1670,14 @@ func TestV3PIPsUpgradeReconcilesCountersForOtherTenants(t *testing.T) {
 		// Apply upgrade migrations.
 		fence := &pgstart.Fence{}
 		if err := pgstart.Run(context.Background(), pgstart.Config{
-			Open:         pgstart.OpenWith(config, fence, nil),
-			Fence:        fence,
-			LockKey:      1,
-			LockWait:     10 * time.Second,
-			LockPoll:     50 * time.Millisecond,
-			CheckTimeout: 5 * time.Second,
-			Migrations:   schema.Migrations(),
+			Open:             pgstart.OpenWith(config, fence, nil),
+			Fence:            fence,
+			LockKey:          1,
+			MigrationTimeout: 10 * time.Second,
+			TableLockTimeout: 5 * time.Second,
+			LockPoll:         50 * time.Millisecond,
+			CheckTimeout:     5 * time.Second,
+			Migrations:       schema.Migrations(),
 		}); err != nil {
 			t.Fatalf("upgrade migrate: %v", err)
 		}
@@ -1856,7 +1857,7 @@ func TestMigrationReconcile_InvalidatesPrewarmedV3Caches(t *testing.T) {
 	fence := &pgstart.Fence{}
 	if err := pgstart.Run(context.Background(), pgstart.Config{
 		Open: pgstart.OpenWith(config, fence, nil), Fence: fence, LockKey: 1,
-		LockWait: 10 * time.Second, LockPoll: 50 * time.Millisecond, CheckTimeout: 5 * time.Second,
+		MigrationTimeout: 10 * time.Second, TableLockTimeout: 5 * time.Second, LockPoll: 50 * time.Millisecond, CheckTimeout: 5 * time.Second,
 		Migrations: schema.Migrations(),
 	}); err != nil {
 		t.Fatalf("upgrade migrate: %v", err)

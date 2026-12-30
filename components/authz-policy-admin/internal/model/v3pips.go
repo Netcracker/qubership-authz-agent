@@ -16,6 +16,7 @@ package model
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"slices"
@@ -103,6 +104,15 @@ func CanonicalPIPWithName(raw []byte, name string) ([]byte, error) {
 // PIPs merged via [MergeMappingPIPs]. When tolerant is true, rows whose JSON
 // cannot decode into [PIP] are skipped rather than returning an error.
 func BuildTenantV3PIPs(tenant string, rows []TenantPIPInput, tolerant bool) (items [][]byte, canonicals [][]byte, err error) {
+	return BuildTenantV3PIPsContext(context.Background(), tenant, rows, tolerant)
+}
+
+// BuildTenantV3PIPsContext behaves like [BuildTenantV3PIPs], stopping with
+// ctx.Err() when ctx ends while processing rows.
+func BuildTenantV3PIPsContext(ctx context.Context, tenant string, rows []TenantPIPInput, tolerant bool) (items [][]byte, canonicals [][]byte, err error) {
+	if err := ctx.Err(); err != nil {
+		return nil, nil, err
+	}
 	tenantJSON, err := encode(tenant)
 	if err != nil {
 		return nil, nil, err
@@ -120,6 +130,9 @@ func BuildTenantV3PIPs(tenant string, rows []TenantPIPInput, tolerant bool) (ite
 	var mapping []PIP
 
 	for _, r := range sorted {
+		if err := ctx.Err(); err != nil {
+			return nil, nil, err
+		}
 		var check PIP
 		if err := json.Unmarshal(r.Raw, &check); err != nil {
 			if tolerant {
@@ -148,7 +161,10 @@ func BuildTenantV3PIPs(tenant string, rows []TenantPIPInput, tolerant bool) (ite
 		}
 	}
 
-	mergedSlice := MergeMappingPIPs(mapping)
+	mergedSlice, err := MergeMappingPIPsContext(ctx, mapping)
+	if err != nil {
+		return nil, nil, err
+	}
 	var hasMerged bool
 	var mergedPIP PIP
 	var mergedCanon []byte
@@ -184,6 +200,9 @@ func BuildTenantV3PIPs(tenant string, rows []TenantPIPInput, tolerant bool) (ite
 	}
 
 	for _, nm := range nonMapping {
+		if err := ctx.Err(); err != nil {
+			return nil, nil, err
+		}
 		if !insertedMerged && strings.Compare(mergedPIP.Name, nm.pip.Name) < 0 {
 			if err := emitMerged(); err != nil {
 				return nil, nil, err
@@ -198,6 +217,9 @@ func BuildTenantV3PIPs(tenant string, rows []TenantPIPInput, tolerant bool) (ite
 		items = append(items, raw)
 	}
 	if !insertedMerged {
+		if err := ctx.Err(); err != nil {
+			return nil, nil, err
+		}
 		if err := emitMerged(); err != nil {
 			return nil, nil, err
 		}

@@ -201,6 +201,10 @@ func reconcilePIPIdentities(ctx context.Context, tx *sql.Tx) (int64, bool, error
 	}
 	var tenants []string
 	for tenantRows.Next() {
+		if err := ctx.Err(); err != nil {
+			_ = tenantRows.Close()
+			return 0, false, err
+		}
 		var tenant string
 		if err := tenantRows.Scan(&tenant); err != nil {
 			_ = tenantRows.Close()
@@ -222,6 +226,9 @@ func reconcilePIPIdentities(ctx context.Context, tx *sql.Tx) (int64, bool, error
 	var sourceBytesDelta, deltaBytes, deltaCount int64
 	var anyNonMappingUpdated bool
 	for _, tenant := range tenants {
+		if err := ctx.Err(); err != nil {
+			return 0, false, err
+		}
 		var beforeBytes, beforeCount int64
 		err := tx.QueryRowContext(ctx,
 			`SELECT item_bytes, item_count FROM tenant_collection_sizes WHERE tenant = $1 AND form = 'v3_pips'`,
@@ -244,6 +251,10 @@ func reconcilePIPIdentities(ctx context.Context, tx *sql.Tx) (int64, bool, error
 		}
 		var inputs []model.TenantPIPInput
 		for pipRows.Next() {
+			if err := ctx.Err(); err != nil {
+				_ = pipRows.Close()
+				return 0, false, err
+			}
 			var name string
 			var domain sql.NullString
 			var raw []byte
@@ -267,6 +278,9 @@ func reconcilePIPIdentities(ctx context.Context, tx *sql.Tx) (int64, bool, error
 		}
 
 		for i := range inputs {
+			if err := ctx.Err(); err != nil {
+				return 0, false, err
+			}
 			inp := &inputs[i]
 			if inp.Name == "" {
 				continue
@@ -310,7 +324,7 @@ func reconcilePIPIdentities(ctx context.Context, tx *sql.Tx) (int64, bool, error
 			inp.Raw = newCanon
 		}
 
-		items, _, err := model.BuildTenantV3PIPs(tenant, inputs, true)
+		items, _, err := model.BuildTenantV3PIPsContext(ctx, tenant, inputs, true)
 		if err != nil {
 			return 0, false, fmt.Errorf("sizing v3 PIPs for %q: %w", tenant, err)
 		}
@@ -376,6 +390,10 @@ func reconcilePolicySetIdentities(ctx context.Context, tx *sql.Tx) (int64, bool,
 	}
 	var affected []psRow
 	for rows.Next() {
+		if err := ctx.Err(); err != nil {
+			_ = rows.Close()
+			return 0, false, err
+		}
 		var r psRow
 		if err := rows.Scan(&r.tenant, &r.id, &r.status, &r.typ, &r.domain, &r.raw); err != nil {
 			_ = rows.Close()
@@ -398,6 +416,9 @@ func reconcilePolicySetIdentities(ctx context.Context, tx *sql.Tx) (int64, bool,
 	var activeChanged bool
 	tenantJSONCache := make(map[string]json.RawMessage)
 	for _, r := range affected {
+		if err := ctx.Err(); err != nil {
+			return 0, false, err
+		}
 		var check model.PolicySet
 		if json.Unmarshal(r.raw, &check) != nil {
 			continue
@@ -543,6 +564,10 @@ func v4PolicySetsSizeTx(ctx context.Context, tx bun.Tx) error {
 		var itemBytes, itemCount int64
 		tenantJSONCache := make(map[string]json.RawMessage)
 		for rows.Next() {
+			if err := ctx.Err(); err != nil {
+				_ = rows.Close()
+				return err
+			}
 			var tenant, id, status, typ string
 			var domain sql.NullString
 			var raw []byte
@@ -734,6 +759,10 @@ func reconcileParityV3PIPsSizes(ctx context.Context, tx *sql.Tx) (bool, error) {
 	}
 	var tenants []string
 	for rows.Next() {
+		if err := ctx.Err(); err != nil {
+			_ = rows.Close()
+			return false, err
+		}
 		var tenant string
 		if err := rows.Scan(&tenant); err != nil {
 			_ = rows.Close()
@@ -752,6 +781,9 @@ func reconcileParityV3PIPsSizes(ctx context.Context, tx *sql.Tx) (bool, error) {
 	var totalBytes, totalCount int64
 	changed := false
 	for _, tenant := range tenants {
+		if err := ctx.Err(); err != nil {
+			return false, err
+		}
 		var beforeBytes, beforeCount int64
 		hasBefore := true
 		if err := tx.QueryRowContext(ctx,
@@ -773,6 +805,10 @@ func reconcileParityV3PIPsSizes(ctx context.Context, tx *sql.Tx) (bool, error) {
 		}
 		var inputs []model.TenantPIPInput
 		for pipRows.Next() {
+			if err := ctx.Err(); err != nil {
+				_ = pipRows.Close()
+				return false, err
+			}
 			var name string
 			var dom sql.NullString
 			var raw []byte
@@ -795,7 +831,7 @@ func reconcileParityV3PIPsSizes(ctx context.Context, tx *sql.Tx) (bool, error) {
 			return false, fmt.Errorf("closing pips cursor for %q: %w", tenant, err)
 		}
 
-		items, _, err := model.BuildTenantV3PIPs(tenant, inputs, true)
+		items, _, err := model.BuildTenantV3PIPsContext(ctx, tenant, inputs, true)
 		if err != nil {
 			return false, fmt.Errorf("sizing v3 PIPs for %q: %w", tenant, err)
 		}
@@ -866,6 +902,10 @@ func reconcileParityPolicySetsSizes(ctx context.Context, tx *sql.Tx) (bool, erro
 	var v3BytesTotal, v3CountTotal, v4BytesTotal, v4CountTotal int64
 	tenantJSONCache := make(map[string]json.RawMessage)
 	for rows.Next() {
+		if err := ctx.Err(); err != nil {
+			_ = rows.Close()
+			return false, err
+		}
 		var tenant, id, status, typ string
 		var domain sql.NullString
 		var raw []byte

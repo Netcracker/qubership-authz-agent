@@ -373,13 +373,14 @@ func TestMigration_ReconcileParityCollectionSizesRejectsOversizedActiveExpr(t *t
 			}
 			fence := &pgstart.Fence{}
 			err = pgstart.Run(context.Background(), pgstart.Config{
-				Open:         pgstart.OpenWith(config, fence, nil),
-				Fence:        fence,
-				LockKey:      1,
-				LockWait:     10 * time.Second,
-				LockPoll:     50 * time.Millisecond,
-				CheckTimeout: 5 * time.Second,
-				Migrations:   migs,
+				Open:             pgstart.OpenWith(config, fence, nil),
+				Fence:            fence,
+				LockKey:          1,
+				MigrationTimeout: 10 * time.Second,
+				TableLockTimeout: 5 * time.Second,
+				LockPoll:         50 * time.Millisecond,
+				CheckTimeout:     5 * time.Second,
+				Migrations:       migs,
 			})
 			if err == nil || !strings.Contains(err.Error(), tc.id) || !strings.Contains(err.Error(), tc.wantField) ||
 				!strings.Contains(err.Error(), "exceeding 65536 runes") {

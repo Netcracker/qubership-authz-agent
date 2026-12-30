@@ -212,13 +212,14 @@ func buildFileHarnesses(t *testing.T, files []papparity.LoadedFile) []*fileHarne
 	tmplCfg := pgtest.Database(t)
 	fence := &pgstart.Fence{}
 	if err := pgstart.Run(ctx, pgstart.Config{
-		Open:         pgstart.OpenWith(tmplCfg, fence, nil),
-		Fence:        fence,
-		LockKey:      1,
-		LockWait:     10 * time.Second,
-		LockPoll:     50 * time.Millisecond,
-		CheckTimeout: 5 * time.Second,
-		Migrations:   schema.Migrations(),
+		Open:             pgstart.OpenWith(tmplCfg, fence, nil),
+		Fence:            fence,
+		LockKey:          1,
+		MigrationTimeout: 10 * time.Second,
+		TableLockTimeout: 5 * time.Second,
+		LockPoll:         50 * time.Millisecond,
+		CheckTimeout:     5 * time.Second,
+		Migrations:       schema.Migrations(),
 	}); err != nil {
 		t.Fatalf("migrate template database %s: %v", tmplCfg.Database, err)
 	}

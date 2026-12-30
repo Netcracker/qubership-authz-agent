@@ -59,13 +59,14 @@ func runMigrationsSet(t *testing.T, config *pgx.ConnConfig, list []migration) {
 	}
 	fence := &pgstart.Fence{}
 	if err := pgstart.Run(context.Background(), pgstart.Config{
-		Open:         pgstart.OpenWith(config, fence, nil),
-		Fence:        fence,
-		LockKey:      1,
-		LockWait:     10 * time.Second,
-		LockPoll:     50 * time.Millisecond,
-		CheckTimeout: 5 * time.Second,
-		Migrations:   migs,
+		Open:             pgstart.OpenWith(config, fence, nil),
+		Fence:            fence,
+		LockKey:          1,
+		MigrationTimeout: 10 * time.Second,
+		TableLockTimeout: 5 * time.Second,
+		LockPoll:         50 * time.Millisecond,
+		CheckTimeout:     5 * time.Second,
+		Migrations:       migs,
 	}); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
@@ -391,13 +392,14 @@ func TestMigration_V4PolicySetsSizeRealMigrationRaceWithLegacyWrite(t *testing.T
 			}
 			fence := &pgstart.Fence{}
 			migDone <- pgstart.Run(context.Background(), pgstart.Config{
-				Open:         pgstart.OpenWith(config, fence, nil),
-				Fence:        fence,
-				LockKey:      1,
-				LockWait:     10 * time.Second,
-				LockPoll:     20 * time.Millisecond,
-				CheckTimeout: 5 * time.Second,
-				Migrations:   migs,
+				Open:             pgstart.OpenWith(config, fence, nil),
+				Fence:            fence,
+				LockKey:          1,
+				MigrationTimeout: 10 * time.Second,
+				TableLockTimeout: 5 * time.Second,
+				LockPoll:         20 * time.Millisecond,
+				CheckTimeout:     5 * time.Second,
+				Migrations:       migs,
 			})
 		}()
 		waitForLockWaits(t, config, 1)
@@ -513,13 +515,14 @@ func TestMigration_V4PolicySetsSizeRealMigrationRaceWithLegacyWrite(t *testing.T
 			}
 			fence := &pgstart.Fence{}
 			migDone <- pgstart.Run(context.Background(), pgstart.Config{
-				Open:         pgstart.OpenWith(config, fence, nil),
-				Fence:        fence,
-				LockKey:      1,
-				LockWait:     10 * time.Second,
-				LockPoll:     20 * time.Millisecond,
-				CheckTimeout: 5 * time.Second,
-				Migrations:   migs,
+				Open:             pgstart.OpenWith(config, fence, nil),
+				Fence:            fence,
+				LockKey:          1,
+				MigrationTimeout: 10 * time.Second,
+				TableLockTimeout: 5 * time.Second,
+				LockPoll:         20 * time.Millisecond,
+				CheckTimeout:     5 * time.Second,
+				Migrations:       migs,
 			})
 		}()
 		// Proves v4PolicySetsSizeTx blocks on admin_state FOR UPDATE while legacyTx runs.

@@ -478,18 +478,23 @@ unknown one.
 
 ## Database
 
-`authz-policy-admin` keeps the policies and PIPs it stores in a PostgreSQL
-database (authz-agent-ADR-0109), so a restart keeps the last uploaded state and
-every replica serves the same content. It reaches the database through the
-DBaaS client, which reads the connection properties from a Secret mounted under
+`authz-policy-admin` keeps the policies and PIPs it stores in a PostgreSQL 14
+or later database with `UTF8` encoding (authz-agent-ADR-0109), so a restart
+keeps the last uploaded state and every replica serves the same content.
+PostgreSQL 14+ is required for both DBaaS-provisioned databases and
+operator-provided connection secrets (`idle_session_timeout` is set on the
+startup migration session). It reaches the database through the DBaaS client,
+which reads the connection properties from a Secret mounted under
 `/etc/secrets/dbaas-secrets`: the Secret whose `metadata.json` names the type
 `postgresql` and the classifier `microserviceName` `MICROSERVICE_NAME`,
 `namespace` `MICROSERVICE_NAMESPACE`, `scope` `service`. The DBaaS client
 receives no M2M token and does not ask DBaaS for a database over the network
 (outbound M2M tokens are used only for `tenant-manager` when
-`AUTHZ_TENANT_MANAGER_URL` is set). Until it finds such a Secret and reaches the
-database, it does not report ready, and logs
-`the database of the classifier … is unreachable after <n> attempts`.
+`AUTHZ_TENANT_MANAGER_URL` is set). Until it finds such a Secret, confirms
+`UTF8` encoding, and finishes schema migrations, it does not report ready;
+while retrying, it logs
+`the database of the classifier ... is unreachable after <n> attempts` or
+`the database of the classifier ... lost its startup session after <n> attempts`.
 
 The Helm chart mounts the Secret in one of two ways:
 
@@ -781,12 +786,13 @@ ADR-0112 R18, are defined in their owning ADRs):
 | Poll final check timeout | `500ms` | `maxPollFinalCheck` (`internal/server/polling.go`) | Maximum duration of the answer-time committed-state comparison run when a held `GET /access/v3/config/polling` hold ends, and maximum cache warm-up lead before expiry (ADR-0110 R10) |
 | Concurrent held polls per replica | `128` | `maxConcurrentPolls` (`internal/server/polling.go`) | Maximum number of concurrently held `GET /access/v3/config/polling` requests per replica; further matching polls with remaining hold time answer 503 at once (matching polls whose hold budget expired before entering the hold complete without taking a hold slot) (ADR-0110 R11) |
 | Port shutdown wait | `1s` | `shutdownTimeout` (`main.go`) | Maximum drain time a stopping port waits for in-flight handlers after stopping acceptance (held polls wake immediately with 204 and `Connection: close` before draining); logs a warning if the deadline expires |
-| Migration lock wait | `120s` | `lockWait` (`database.go`) | Maximum time a replica waits to acquire the PostgreSQL migration advisory lock before exiting with status 1 (ADR-0109 R10) |
+| Migration lock wait and apply | `120s` | `migrationTimeout` (`database.go`) | Combined bound from the first advisory-lock try through applying all pending schema migrations and unlocking; refreshes PostgreSQL `statement_timeout` (remaining floor) before statements and `idle_session_timeout` and `idle_in_transaction_session_timeout` (remaining ceiling, set outside transactions before `BEGIN` so an aborted transaction cannot revert to an older value), ending the statement and session and exiting with status 1 if exceeded (ADR-0109 R10; requires PostgreSQL 14+) |
+| Migration table-lock wait | `10s` | `tableLockTimeout` (`database.go`) | Maximum wait of each schema migration statement for a PostgreSQL table lock (`lock_timeout`); exceeding it ends the statement and session and exits with status 1 without running a down migration (ADR-0109 R10, R13) |
 | Migration lock poll interval | `1s` | `lockPoll` (`database.go`) | Pause between attempts to acquire the PostgreSQL migration advisory lock |
-| Database connection check timeout | `10s` | `connectTimeout` (`database.go`) | Maximum duration of one startup database connection check, one encoding check, or one migration advisory-lock attempt |
-| Database retry initial delay | `1s` | `retryFirst` (`database.go`) | Initial pause before retrying after the database is unreachable at startup; doubles on each retry up to `retryMax` |
-| Database retry maximum delay | `30s` | `retryMax` (`database.go`) | Maximum pause between consecutive startup database retries |
-| Database unreachable warning interval | `30s` | `warnEvery` (`database.go`) | Minimum interval between warning log records while the database is unreachable at startup |
+| Database connection check timeout | `10s` | `connectTimeout` (`database.go`) | Maximum duration of one startup database connection check, encoding check, advisory-lock or unlock try, migration transaction rollback, or bounded session cleanup wait |
+| Database retry initial delay | `1s` | `retryFirst` (`database.go`) | Initial pause before retrying after the database is unreachable or a startup session is lost; doubles on each retry up to `retryMax` (ADR-0109 R14) |
+| Database retry maximum delay | `30s` | `retryMax` (`database.go`) | Maximum pause between consecutive startup database retries (ADR-0109 R14) |
+| Database startup retry warning interval | `30s` | `warnEvery` (`database.go`) | Minimum interval between warning log records while the database is unreachable or losing its startup session (ADR-0109 R14) |
 
 ## Image
 
