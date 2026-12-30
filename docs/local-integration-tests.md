@@ -230,8 +230,8 @@ test/scripts/test-image-ca.sh local/authz-agent:ci
 ```
 
 Image M2M token check: runs the agent image with a projected token file at `/var/run/secrets/tokens/netcracker/token`
-and checks that `M2M_AUTH_MODE=k8s` and `M2M_AUTH_MODE=hybrid` send it on the first policy pull. It needs Docker and
-the image that `make e2e-images` builds:
+and checks that `M2M_AUTH_MODE=k8s` and `M2M_AUTH_MODE=hybrid` send it on the first policy pull. It needs Docker,
+`openssl`, and the image that `make e2e-images` builds:
 
 ```bash
 test/scripts/test-image-m2m-token.sh local/authz-agent:ci

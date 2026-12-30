@@ -27,8 +27,8 @@
 #     mock token endpoint works and the check distinguishes the two tokens).
 #
 # Usage: test/scripts/test-image-m2m-token.sh [image]   (default: local/authz-agent:ci)
-# Needs docker. No external network access is required after the images are
-# present locally.
+# Needs docker and openssl. No external network access is required after the
+# images are present locally.
 
 set -euo pipefail
 
@@ -40,10 +40,16 @@ K8S_TOKEN="k8s-projected-token-451"
 HYBRID_TOKEN="hybrid-projected-token-451"
 CLIENT_CREDS_TOKEN="client-credentials-token-451"
 
-if ! command -v docker >/dev/null 2>&1; then
-  echo "error: required command not found: docker" >&2
-  exit 1
-fi
+require_cmd() {
+  local cmd="$1"
+  if ! command -v "${cmd}" >/dev/null 2>&1; then
+    echo "error: required command not found: ${cmd}" >&2
+    exit 1
+  fi
+}
+
+require_cmd docker
+require_cmd openssl
 
 failures=0
 
@@ -78,19 +84,33 @@ write_projected_token() {
   ln -s ..data/token "${dir}/token"
 }
 
-mkdir -p "${work}/nginx" "${work}/secret"
+mkdir -p "${work}/nginx" "${work}/tls" "${work}/ca" "${work}/secret"
 write_projected_token "${work}/tokens-k8s" "${K8S_TOKEN}"
 write_projected_token "${work}/tokens-hybrid" "${HYBRID_TOKEN}"
 printf 'test-client-id' >"${work}/secret/username"
 printf 'test-client-secret' >"${work}/secret/password"
 
-# Mock HTTP server acting as both policy source and client-credentials token
+# Ephemeral test CA and server certificate for the mock policy source and token
+# endpoint so the check sends bearer tokens over TLS only.
+openssl req -x509 -newkey rsa:2048 -nodes -keyout "${work}/ca.key" -out "${work}/ca/ca.crt" -days 1 \
+  -subj "/CN=authz-agent image-m2m test CA" 2>/dev/null
+cp "${work}/ca/ca.crt" "${work}/tls/ca.crt"
+openssl req -newkey rsa:2048 -nodes -keyout "${work}/tls/tls.key" -out "${work}/tls/tls.csr" \
+  -subj "/CN=mock-k8s" 2>/dev/null
+printf 'subjectAltName=DNS:mock-k8s,DNS:mock-hybrid-file,DNS:mock-hybrid-fallback,DNS:localhost\nbasicConstraints=CA:FALSE\nextendedKeyUsage=serverAuth\n' \
+  >"${work}/tls.ext"
+openssl x509 -req -in "${work}/tls/tls.csr" -CA "${work}/ca/ca.crt" -CAkey "${work}/ca.key" -CAcreateserial \
+  -out "${work}/tls/tls.crt" -days 1 -extfile "${work}/tls.ext" 2>/dev/null
+
+# Mock HTTPS server acting as both policy source and client-credentials token
 # endpoint. Network aliases distinguish the three test cases in the access log.
 cat >"${work}/nginx/default.conf" <<EOF
 log_format authz_capture 'CAPTURE|\$http_host|\$request_method \$uri|\$http_authorization';
 
 server {
-  listen 8080;
+  listen 8443 ssl;
+  ssl_certificate /etc/nginx/tls/tls.crt;
+  ssl_certificate_key /etc/nginx/tls/tls.key;
   access_log /dev/stdout authz_capture;
   error_log /dev/stderr warn;
 
@@ -124,13 +144,14 @@ mock="$(docker run -d --name "mock-${network}" --network "${network}" \
   --network-alias mock-hybrid-file \
   --network-alias mock-hybrid-fallback \
   -v "${work}/nginx/default.conf:/etc/nginx/conf.d/default.conf:ro" \
+  -v "${work}/tls:/etc/nginx/tls:ro" \
   "${NGINX_IMAGE}")"
 containers+=("${mock}")
 
 deadline=$((SECONDS + WAIT_SECONDS))
-until docker exec "${mock}" curl -s -o /dev/null http://localhost:8080/healthz 2>/dev/null; do
+until docker exec "${mock}" curl --cacert /etc/nginx/tls/ca.crt -fsS -o /dev/null https://localhost:8443/healthz 2>/dev/null; do
   if ((SECONDS >= deadline)); then
-    echo "error: mock server did not answer http://localhost:8080/healthz within ${WAIT_SECONDS}s:" >&2
+    echo "error: mock server did not answer https://localhost:8443/healthz within ${WAIT_SECONDS}s:" >&2
     docker logs "${mock}" 2>&1 | tail -20 >&2
     exit 1
   fi
@@ -143,16 +164,16 @@ running() {
 }
 
 # wait_for_first_pull <host_alias> <agent_container>: waits until the mock
-# logs the first GET /access/v3/config/policySets for <host_alias>:8080 and
+# logs the first GET /access/v3/config/policySets for <host_alias>:8443 and
 # prints the captured Authorization header value (which is '-' when no
 # Authorization header was sent).
 wait_for_first_pull() {
   local host="$1" container="$2" deadline=$((SECONDS + WAIT_SECONDS)) mock_logs line
   while ((SECONDS < deadline)); do
     mock_logs="$(docker logs "${mock}" 2>&1 || true)"
-    line="$(grep -m1 "^CAPTURE|${host}:8080|GET /access/v3/config/policySets|" <<<"${mock_logs}" || true)"
+    line="$(grep -m1 "^CAPTURE|${host}:8443|GET /access/v3/config/policySets|" <<<"${mock_logs}" || true)"
     if [[ -n "${line}" ]]; then
-      printf '%s\n' "${line#CAPTURE|"${host}":8080|GET /access/v3/config/policySets|}"
+      printf '%s\n' "${line#CAPTURE|"${host}":8443|GET /access/v3/config/policySets|}"
       return 0
     fi
     running "${container}" || return 1
@@ -172,8 +193,9 @@ run_agent() {
     --tmpfs /app/ncdiag:mode=1777 \
     --tmpfs /etc/ssl/certs:mode=1777 \
     --tmpfs /usr/local/share/ca-certificates:mode=1777 \
+    -v "${work}/ca:/tmp/cert:ro" \
     -e AUTHZ_TRUSTED_PROVIDERS_FILE= \
-    -e "AUTHZ_PAP_CLIENT_SOURCE_URL=http://${host}:8080" \
+    -e "AUTHZ_PAP_CLIENT_SOURCE_URL=https://${host}:8443" \
     -e AUTHZ_PAP_CLIENT_PULL_INTERVAL=1 \
     -e "M2M_AUTH_MODE=${mode}" \
     -e SIGTERM_EXIT_DELAY=0 \
@@ -202,12 +224,12 @@ docker rm -f -v "${k8s_agent}" >/dev/null 2>&1 || true
 hybrid_file_agent="$(run_agent hybrid-file mock-hybrid-file hybrid \
   -v "${work}/tokens-hybrid:/var/run/secrets/tokens/netcracker:ro" \
   -v "${work}/secret:/etc/secret:ro" \
-  -e AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL=http://mock-hybrid-file:8080/token \
+  -e AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL=https://mock-hybrid-file:8443/token \
   -e AUTHZ_CLIENT_CREDENTIALS_CLIENT_ID_FILE=/etc/secret/username \
   -e AUTHZ_CLIENT_CREDENTIALS_CLIENT_SECRET_FILE=/etc/secret/password)"
 containers+=("${hybrid_file_agent}")
 if got="$(wait_for_first_pull mock-hybrid-file "${hybrid_file_agent}")"; then
-  token_calls="$(docker logs "${mock}" 2>&1 | grep -c '^CAPTURE|mock-hybrid-file:8080|POST /token|' || true)"
+  token_calls="$(docker logs "${mock}" 2>&1 | grep -c '^CAPTURE|mock-hybrid-file:8443|POST /token|' || true)"
   hybrid_logs="$(docker logs "${hybrid_file_agent}" 2>&1)"
   want_log="M2M_AUTH_MODE is hybrid and a file is present at /var/run/secrets/tokens/netcracker/token, so the agent sends the token in that file"
   log_matched=false
@@ -231,12 +253,12 @@ docker rm -f -v "${hybrid_file_agent}" >/dev/null 2>&1 || true
 # the client-credentials token from the mounted file token).
 hybrid_fallback_agent="$(run_agent hybrid-fallback mock-hybrid-fallback hybrid \
   -v "${work}/secret:/etc/secret:ro" \
-  -e AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL=http://mock-hybrid-fallback:8080/token \
+  -e AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL=https://mock-hybrid-fallback:8443/token \
   -e AUTHZ_CLIENT_CREDENTIALS_CLIENT_ID_FILE=/etc/secret/username \
   -e AUTHZ_CLIENT_CREDENTIALS_CLIENT_SECRET_FILE=/etc/secret/password)"
 containers+=("${hybrid_fallback_agent}")
 if got="$(wait_for_first_pull mock-hybrid-fallback "${hybrid_fallback_agent}")"; then
-  token_calls="$(docker logs "${mock}" 2>&1 | grep -c '^CAPTURE|mock-hybrid-fallback:8080|POST /token|' || true)"
+  token_calls="$(docker logs "${mock}" 2>&1 | grep -c '^CAPTURE|mock-hybrid-fallback:8443|POST /token|' || true)"
   if [[ "${got}" == "Bearer ${CLIENT_CREDS_TOKEN}" && "${token_calls}" -ge 1 ]]; then
     pass "M2M_AUTH_MODE=hybrid without mounted token file falls back to the client-credentials token"
   else
