@@ -147,7 +147,7 @@ IDENTITY_PROVIDER_URL: http://identity-provider:8080
 trustedProviders:
   identity-provider:
     # The iss of the tokens and the address of the keys, each with {realm} in
-    # place of the realm name. Each one left out is derived from
+    # place of the realm name. Each one left out or null is derived from
     # IDENTITY_PROVIDER_URL, as `<base>/auth/realms/{realm}` and
     # `<base>/auth/realms/{realm}/protocol/openid-connect/certs`, also where the
     # other is set. For a Keycloak that names its public address in iss:

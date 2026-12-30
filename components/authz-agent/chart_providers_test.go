@@ -149,6 +149,13 @@ func TestChart_BuildsProviderFilesThatTheAgentReads(t *testing.T) {
 				"jwksBearerTokenFile": "/var/run/secrets/tokens/kubernetes/token"}}}`,
 		},
 		{
+			name: "with the derived addresses, where a later values file sets them to null",
+			values: []map[string]any{
+				trusted("identity-provider", map[string]any{"issuerTemplate": "https://sso.example.com/realms/{realm}", "jwksUri": "http://keycloak:8080/realms/{realm}/certs"}),
+				trusted("identity-provider", map[string]any{"issuerTemplate": nil, "jwksUri": nil}),
+			},
+		},
+		{
 			name:   "without a realm to wait for",
 			values: []map[string]any{trusted("identity-provider", map[string]any{"readinessRealms": []any{}})},
 			identityProvider: `{"providers": {"identity-provider": {
@@ -223,6 +230,8 @@ func TestChart_RefusesTrustedProvidersThatNoProviderFileCanHold(t *testing.T) {
 			members: map[string]any{"jwksUri": "https://sso.example.com/certs"}, want: "/jwksUri'"},
 		{name: "a jwksUri of another scheme", provider: "identity-provider",
 			members: map[string]any{"jwksUri": "ftp://sso.example.com/{realm}"}, want: "/jwksUri'"},
+		{name: "an empty issuerTemplate", provider: "identity-provider", members: map[string]any{"issuerTemplate": ""}, want: "/issuerTemplate'"},
+		{name: "an empty jwksUri", provider: "identity-provider", members: map[string]any{"jwksUri": ""}, want: "/jwksUri'"},
 		{name: "an empty realm name", provider: "identity-provider", members: map[string]any{"readinessRealms": []any{""}}, want: "/readinessRealms/0'"},
 		{name: "no readinessRealms", provider: "identity-provider", members: map[string]any{"readinessRealms": nil}, want: "missing property 'readinessRealms'"},
 		{name: "an issuer that is no URL", provider: "kubernetes", members: map[string]any{"issuer": "kubernetes/serviceaccount"}, want: "/issuer'"},

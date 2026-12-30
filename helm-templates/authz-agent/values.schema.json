@@ -351,8 +351,11 @@
           ],
           "properties": {
             "issuerTemplate": {
-              "description": "The iss of the tokens, with {realm} in place of the realm name. Left out, it is <IDENTITY_PROVIDER_URL>/auth/realms/{realm}. Set it where Keycloak names another address in iss, such as its public one; a wrong value leaves the Pod ready and refuses every token of Keycloak with TOKEN_ISSUER_UNKNOWN",
-              "allOf": [
+              "description": "The iss of the tokens, with {realm} in place of the realm name. Left out or null, it is <IDENTITY_PROVIDER_URL>/auth/realms/{realm}. Set it where Keycloak names another address in iss, such as its public one; a wrong value leaves the Pod ready and refuses every token of Keycloak with TOKEN_ISSUER_UNKNOWN",
+              "anyOf": [
+                {
+                  "type": "null"
+                },
                 {
                   "$ref": "#/definitions/realmTemplateUrl"
                 }
@@ -362,13 +365,20 @@
               ]
             },
             "jwksUri": {
-              "description": "The http or https address of the keys of a realm, with {realm} in place of its name. Left out, it is <IDENTITY_PROVIDER_URL>/auth/realms/{realm}/protocol/openid-connect/certs, whatever issuerTemplate is",
-              "allOf": [
+              "description": "The http or https address of the keys of a realm, with {realm} in place of its name. Left out or null, it is <IDENTITY_PROVIDER_URL>/auth/realms/{realm}/protocol/openid-connect/certs, whatever issuerTemplate is",
+              "anyOf": [
                 {
-                  "$ref": "#/definitions/httpUrl"
+                  "type": "null"
                 },
                 {
-                  "$ref": "#/definitions/realmTemplateUrl"
+                  "allOf": [
+                    {
+                      "$ref": "#/definitions/httpUrl"
+                    },
+                    {
+                      "$ref": "#/definitions/realmTemplateUrl"
+                    }
+                  ]
                 }
               ],
               "examples": [
