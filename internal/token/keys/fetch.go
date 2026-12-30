@@ -186,12 +186,14 @@ func (f *fetcher) fetch(ctx context.Context) ([]Key, error) {
 // is not read. A request that [http.Client.Do] fails, a redirect whose Location
 // header does not parse included, is a *requestError, and so is a body that
 // cannot be read to its end.
+//
+// The request has no Accept header, so the server chooses the media type: the
+// API server of Kubernetes answers 406 to application/json.
 func (f *fetcher) get(ctx context.Context) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, f.address, nil)
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("Accept", "application/json")
 	if path := f.source.Provider.JWKSBearerTokenFile; path != "" {
 		token, err := readToken(path)
 		if err != nil {

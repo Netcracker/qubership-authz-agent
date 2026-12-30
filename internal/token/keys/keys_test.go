@@ -139,6 +139,34 @@ func TestRefresh_SkipsAWeakRSAKeyWithTheJWXFloorsLowered(t *testing.T) {
 	}
 }
 
+// A server may answer 406 to a request whose Accept names no media type it
+// produces. The API server of Kubernetes produces application/jwk-set+json
+// alone, and another provider may produce application/json alone.
+func TestRefresh_LeavesTheMediaTypeOfTheJWKSToTheServer(t *testing.T) {
+	jwks, err := json.Marshal(map[string]any{"keys": []json.RawMessage{ecJWK(t, "k1", nil)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, produced := range []string{"application/jwk-set+json", "application/json"} {
+		t.Run(produced, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if accept := r.Header.Get("Accept"); accept != "" && !strings.Contains(accept, produced) && !strings.Contains(accept, "*/*") {
+					w.WriteHeader(http.StatusNotAcceptable)
+					return
+				}
+				w.Header().Set("Content-Type", produced)
+				_, _ = w.Write(jwks)
+			}))
+			defer srv.Close()
+			provider := singleOf(IdentityProviderID, &fakeIdP{srv: srv})
+			set := mustNew(t, Config{Providers: []Provider{provider}}, testOptions())
+			if err := set.Refresh(t.Context()); err != nil {
+				t.Errorf("Refresh() from a server that produces %s alone: %v", produced, err)
+			}
+		})
+	}
+}
+
 func TestRefresh_AcceptsAJWKSOfExactly1MiB(t *testing.T) {
 	idp := newIdP(t)
 	idp.jwks = paddedJWKS(ecJWK(t, "k1", nil), maxResponseBytes)
