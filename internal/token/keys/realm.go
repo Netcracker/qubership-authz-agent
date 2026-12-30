@@ -61,42 +61,46 @@ func (s *Set) lookupRealmOrStart(ctx context.Context, t *trusted, name, kid stri
 	if src != nil {
 		return keys, src, plan, hit, nil
 	}
-	src, plan, err := s.realmSource(ctx, t, name)
-	return nil, src, plan, false, err
+	return s.realmSource(ctx, t, name, kid)
 }
 
 // realmSource returns the source of the realm name of the realms provider t
 // together with its [onDemandPlan], adding it and starting its first load when
-// no token named that realm before. It returns an [*UnavailableError] when the
-// limit of [maxLoadsPerMinute] on-demand loads of t refuses another, and when
-// the Set already holds [Options.maxRealms] realms. A realm that is not
-// required and never loaded a usable key stays for a minute after its last
-// load started, so its tokens send no request, and the Set then drops it at
-// the next new realm or the next [Set.Refresh]. Names that exist on no server
-// therefore cannot fill it; a realm that loaded keys keeps its place.
+// no token named that realm before. When another goroutine added the realm
+// before realmsMu was acquired and kid is already loaded, it returns the cached
+// keys with hit=true without starting or joining a load. It returns an
+// [*UnavailableError] when the limit of [maxLoadsPerMinute] on-demand loads of
+// t refuses another, and when the Set already holds [Options.maxRealms] realms.
+// A realm that is not required and never loaded a usable key stays for a minute
+// after its last load started, so its tokens send no request, and the Set then
+// drops it at the next new realm or the next [Set.Refresh]. Names that exist on
+// no server therefore cannot fill it; a realm that loaded keys keeps its place.
 //
 // The iss is read before the signature verifies, so a stream of such names can
 // reach this code on every request. The limit of loads comes first, and a realm
 // the realm limit refuses gives its load back, because no load starts for it.
 // The search for realms to drop runs only once one is due, so at the realm
 // limit a token refused before then costs no search over the held realms.
-func (s *Set) realmSource(ctx context.Context, t *trusted, name string) (*source, onDemandPlan, error) {
+func (s *Set) realmSource(ctx context.Context, t *trusted, name, kid string) ([]Key, *source, onDemandPlan, bool, error) {
 	key := realmKey{t, name}
 	s.realmsMu.Lock()
 	defer s.realmsMu.Unlock()
 	if src, ok := s.realms[key]; ok {
-		return src, src.onDemand.startOrJoin(ctx), nil
+		if keys, ok := src.find(kid); ok {
+			return keys, src, onDemandPlan{}, true, nil
+		}
+		return nil, src, src.onDemand.startOrJoin(ctx), false, nil
 	}
 	now := time.Now()
 	if !t.loads.take(now) {
 		s.warnOnce(now, "trusted providers: realm %q of provider %q is not loaded, and its tokens are refused for now: %s", name, t.provider.ID, t.loadLimitReason())
-		return nil, onDemandPlan{}, &UnavailableError{Reason: reasonLoadLimit}
+		return nil, nil, onDemandPlan{}, false, &UnavailableError{Reason: reasonLoadLimit}
 	}
 	s.dropFailedRealms(now)
 	if len(s.realms) >= s.opts.maxRealms {
 		t.loads.refund(now)
 		s.warnOnce(now, "trusted providers: realm %q of provider %q is not loaded, and its tokens are refused: the agent holds %d realms, the most it keeps", name, t.provider.ID, s.opts.maxRealms)
-		return nil, onDemandPlan{}, &UnavailableError{Reason: fmt.Sprintf("the agent holds %d realms, the most it keeps", s.opts.maxRealms)}
+		return nil, nil, onDemandPlan{}, false, &UnavailableError{Reason: fmt.Sprintf("the agent holds %d realms, the most it keeps", s.opts.maxRealms)}
 	}
 	src := s.newSource(t, Source{Provider: t.provider, Realm: name}, t.jwks.with(name), key, false)
 	s.realms[key] = src
@@ -104,7 +108,7 @@ func (s *Set) realmSource(ctx context.Context, t *trusted, name string) (*source
 	if due := now.Add(reloadInterval); due.Before(s.nextDrop) {
 		s.nextDrop = due
 	}
-	return src, plan, nil
+	return nil, src, plan, false, nil
 }
 
 func (s *Set) knownRealm(key realmKey) (*source, bool) {

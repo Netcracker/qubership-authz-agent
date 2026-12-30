@@ -297,7 +297,7 @@ type Set struct {
 	// stream of tokens can reach that refusal on every request.
 	warnings *windowLimit
 
-	// realmsMu guards realms, nextDrop, and the pinned count of each realm
+	// realmsMu guards realms, nextDrop, and the refreshing count of each realm
 	// source.
 	realmsMu sync.RWMutex
 	// realms holds the sources of the realms.
@@ -623,8 +623,8 @@ func (s *Set) refresh(ctx context.Context, spread time.Duration) error {
 				if !s.beginRealmRefresh(src) {
 					return
 				}
+				defer s.endRealmRefresh(src)
 				errs[i] = src.reload(ctx)
-				s.endRealmRefresh(src)
 				return
 			}
 			errs[i] = src.reload(ctx)

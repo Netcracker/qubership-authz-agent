@@ -946,7 +946,8 @@ func TestLookupOrReload_ReturnsAKeyStoredByAReloadWhileTheOnDemandLoadOutlastsTh
 		// Swap hold so the queued on-demand fetch blocks past ReloadWait, then
 		// release Refresh so it stores "rotated".
 		secondHold := make(chan struct{})
-		defer close(secondHold)
+		releaseSecondHold := sync.OnceFunc(func() { close(secondHold) })
+		defer releaseSecondHold()
 		kc.setHold(secondHold)
 		releaseFirstHold()
 		if err := <-refreshDone; err != nil {
@@ -960,6 +961,7 @@ func TestLookupOrReload_ReturnsAKeyStoredByAReloadWhileTheOnDemandLoadOutlastsTh
 		if got := onlyKey(t, res.keys).ID; got != "rotated" {
 			t.Errorf("LookupOrReload() kid = %q, want %q", got, "rotated")
 		}
+		releaseSecondHold()
 		synctest.Wait()
 	})
 }
@@ -1538,7 +1540,7 @@ func TestLookupOrReload_KeepsAnIdleRealmOnlyWhileALoadRuns(t *testing.T) {
 		})
 	})
 
-	t.Run("realmSource joins existing realm added concurrently", func(t *testing.T) {
+	t.Run("realmSource returns cached key or joins reload on concurrently added realm", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			kc := newKeycloakTransport(t)
 			kc.publishRealm("raced", ecJWK(t, "k1", nil))
@@ -1551,13 +1553,25 @@ func TestLookupOrReload_KeepsAnIdleRealmOnlyWhileALoadRuns(t *testing.T) {
 				t.Fatal("knownRealm(raced) = false, want true")
 			}
 			time.Sleep(61 * time.Second)
-			kc.publishRealm("raced", ecJWK(t, "k1", nil), ecJWK(t, "k2", nil))
-			src, plan, err := set.realmSource(t.Context(), set.templates[0], "raced")
+			// Cached kid must hit immediately without starting a reload.
+			keys, src, plan, hit, err := set.realmSource(t.Context(), set.templates[0], "raced", "k1")
 			if err != nil {
-				t.Fatalf("realmSource(raced) error = %v", err)
+				t.Fatalf("realmSource(raced, k1) error = %v", err)
 			}
-			if src != existing {
-				t.Fatalf("realmSource(raced) = %p, want existing source %p", src, existing)
+			if !hit || src != existing || plan.running != nil || len(keys) != 1 || keys[0].ID != "k1" {
+				t.Fatalf("realmSource(raced, k1) = (keys=%v, src=%p, running=%v, hit=%v), want ([k1], %p, nil, true)", keys, src, plan.running != nil, hit, existing)
+			}
+			if loads := kc.loadsOf("raced"); loads != 1 {
+				t.Fatalf("loads of raced after cached hit = %d, want 1", loads)
+			}
+			// Missing kid joins/starts reload on the existing source.
+			kc.publishRealm("raced", ecJWK(t, "k1", nil), ecJWK(t, "k2", nil))
+			_, src, plan, hit, err = set.realmSource(t.Context(), set.templates[0], "raced", "k2")
+			if err != nil {
+				t.Fatalf("realmSource(raced, k2) error = %v", err)
+			}
+			if hit || src != existing {
+				t.Fatalf("realmSource(raced, k2) = (src=%p, hit=%v), want (%p, false)", src, hit, existing)
 			}
 			if _, waitErr := src.onDemand.await(t.Context(), plan); waitErr != nil {
 				t.Fatalf("await() error = %v", waitErr)
@@ -1600,6 +1614,8 @@ func TestRun_KeepsTheKeysThatAReloadFetchesForARealm(t *testing.T) {
 			_, _ = lookupRealm(t, set, "tenant")
 			kc.publishRealm("tenant", ecJWK(t, "k1", nil))
 			hold := make(chan struct{})
+			releaseHold := sync.OnceFunc(func() { close(hold) })
+			defer releaseHold()
 			kc.setHold(hold)
 			time.Sleep(10 * time.Second)
 			synctest.Wait()
@@ -1607,7 +1623,7 @@ func TestRun_KeepsTheKeysThatAReloadFetchesForARealm(t *testing.T) {
 			// from tenant's first load and trigger dropFailedRealms via another realm.
 			time.Sleep(time.Minute)
 			_, _ = lookupRealm(t, set, "invented")
-			close(hold)
+			releaseHold()
 			synctest.Wait()
 			if _, err := set.Lookup(Query{Issuer: iss("tenant"), KID: "k1"}); err != nil {
 				t.Errorf("Lookup(tenant, k1) after in-flight reload error = %v, want key found", err)
@@ -1627,6 +1643,8 @@ func TestRun_KeepsTheKeysThatAReloadFetchesForARealm(t *testing.T) {
 			// reload blocks on hold while "idle-failed" finishes 404 immediately.
 			kc.publishRealm("reloading", ecJWK(t, "", map[string]any{"kid": nil}))
 			hold := make(chan struct{})
+			releaseHold := sync.OnceFunc(func() { close(hold) })
+			defer releaseHold()
 			kc.setHold(hold)
 			time.Sleep(10 * time.Second)
 			synctest.Wait()
@@ -1637,7 +1655,7 @@ func TestRun_KeepsTheKeysThatAReloadFetchesForARealm(t *testing.T) {
 			if _, err := lookupRealm(t, set, "probe"); !errors.Is(err, ErrKeyUnknown) {
 				t.Fatalf("LookupOrReload(probe) while reloading is held error = %v, want %v (idle-failed dropped)", err, ErrKeyUnknown)
 			}
-			close(hold)
+			releaseHold()
 			synctest.Wait()
 			// 1 s later, "probe" is still within its minute while "reloading"
 			// finished failing and must now be dropped to admit "replacement".
