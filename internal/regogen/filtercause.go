@@ -21,10 +21,9 @@ import (
 // cause is a set of rules without a predicate in a dialect that keep a node
 // from giving a text there (ADR-0099 R5): the node gives the text if each of
 // them declares a predicate in the dialect, and does not if any of them still
-// has none. Inside an iterate, a rule counts once per pass. Only the first
-// ALLOW rule and the first DENY rule of the set are held, as the reason names
-// no other. The zero cause is the empty set, of a node that gives the text
-// already.
+// has none. Inside an iterate, a rule counts once per pass. Only one ALLOW rule
+// and one DENY rule of the set are held, as the reason names no other. The zero
+// cause is the empty set, of a node that gives the text already.
 type cause struct {
 	allow, deny *fnode
 	// never is set where no predicate of a rule gives the node a text.
@@ -88,17 +87,40 @@ func (e *filterEval) causes(n *fnode, pass int) dialectCauses {
 	if e.failsAt(n.own) {
 		return inEvery(pairCause{a: never, n: never})
 	}
-	var kids []dialectCauses
+	var sum causeSums
 	if n.kind == kindIterate {
 		for i := range e.req.Scope.Passes {
-			kids = append(kids, e.causes(n.kids[0], i))
+			sum.add(e.causes(n.kids[0], i))
 		}
-	} else {
-		for _, k := range n.kids {
-			kids = append(kids, e.causes(k, pass))
+		return sum.combine(n.alg)
+	}
+	kids := n.kids
+	if pass >= 0 {
+		sum, kids = e.passFreeCauses(n, pass), n.passKids
+	}
+	for _, k := range kids {
+		sum.add(e.causes(k, pass))
+	}
+	return sum.combine(n.alg)
+}
+
+// passFreeCauses gathers the causes of the children of n marked
+// [fnode.passFree], computed in the first pass that asks for them.
+func (e *filterEval) passFreeCauses(n *fnode, pass int) causeSums {
+	if s, ok := e.fixedCauses[n]; ok {
+		return s
+	}
+	var s causeSums
+	for _, k := range n.kids {
+		if k.passFree {
+			s.add(e.causes(k, pass))
 		}
 	}
-	return combineCauses(n.alg, kids)
+	if e.fixedCauses == nil {
+		e.fixedCauses = map[*fnode]causeSums{}
+	}
+	e.fixedCauses[n] = s
+	return s
 }
 
 // ruleCauses is [filterEval.causes] for the rule r.
@@ -132,44 +154,64 @@ func (e *filterEval) ruleCauses(r *fnode, pass int) (out dialectCauses) {
 	return out
 }
 
-// combineCauses applies algorithm alg to the causes of the children, as
+// causeSum is what an algorithm reads of the causes of the children of a node
+// in one dialect. The zero causeSum is that of a node without children.
+type causeSum struct {
+	// n is the cause of the text of an intersection of the children's n, which
+	// needs the text of every child.
+	n cause
+	// one is the child whose a gives a union of the children's a its text: one
+	// that has the text, else one that gets it with the rules of its n, else
+	// the first that can get it. rank tells these apart, and is 0 where no
+	// child can have the text.
+	one  pairCause
+	rank int
+	// others is n without the child one.
+	others cause
+}
+
+// add adds the causes k of the next child to s.
+func (s *causeSum) add(k pairCause) {
+	rank := 0
+	switch {
+	case k.a.empty():
+		rank = 3
+	case k.both:
+		rank = 2
+	case !k.a.never:
+		rank = 1
+	}
+	if rank > s.rank {
+		s.one, s.rank, s.others = k, rank, s.n
+	} else {
+		s.others = s.others.and(k.n)
+	}
+	s.n = s.n.and(k.n)
+}
+
+// causeSums holds the [causeSum] of a node by the index of [outputs].
+type causeSums [len(outputs)]causeSum
+
+func (s *causeSums) add(k dialectCauses) {
+	for i := range s {
+		s[i].add(k[i])
+	}
+}
+
+// combine applies algorithm alg to the causes of the children, as
 // [filterEval.combine] does to their rows.
-func combineCauses(alg policyir.Algorithm, kids []dialectCauses) (out dialectCauses) {
-	in := make([]pairCause, len(kids))
+func (s *causeSums) combine(alg policyir.Algorithm) (out dialectCauses) {
 	for i := range out {
-		for j := range kids {
-			in[j] = kids[j][i]
-		}
-		out[i] = combineIn(alg, in)
+		out[i] = s[i].combine(alg)
 	}
 	return out
 }
 
-// combineIn is [combineCauses] in one dialect. An intersection needs the text of
-// every child, and a union that of one: a child that has it, else one that
-// gets it with the rules of its n, else the first that can get it.
-func combineIn(alg policyir.Algorithm, kids []pairCause) pairCause {
-	n, one := cause{}, -1
-	rank := func(k pairCause) int {
-		switch {
-		case k.a.empty():
-			return 3
-		case k.both:
-			return 2
-		case !k.a.never:
-			return 1
-		}
-		return 0
-	}
-	for i, k := range kids {
-		n = n.and(k.n)
-		if rank(k) > 0 && (one < 0 || rank(k) > rank(kids[one])) {
-			one = i
-		}
-	}
-	a := pairCause{a: never}
-	if one >= 0 {
-		a = kids[one]
+// combine is [causeSums.combine] in one dialect.
+func (s *causeSum) combine(alg policyir.Algorithm) pairCause {
+	n, a := s.n, pairCause{a: never}
+	if s.rank > 0 {
+		a = s.one
 	}
 	switch alg {
 	case policyir.AlgorithmPermitUnlessDeny:
@@ -192,16 +234,8 @@ func combineIn(alg policyir.Algorithm, kids []pairCause) pairCause {
 			return pairCause{a: never, n: never}
 		case a.both:
 			return pairCause{a: n, n: n, both: true}
-		case one < 0:
-			return pairCause{a: never, n: n}
 		}
-		with := a.a
-		for i, k := range kids {
-			if i != one {
-				with = with.and(k.n)
-			}
-		}
-		return pairCause{a: with, n: n}
+		return pairCause{a: a.a.and(s.others), n: n}
 	}
 	return pairCause{a: never, n: never}
 }
@@ -221,14 +255,14 @@ func (e *filterEval) unwrittenReason(unwritten []int) string {
 	}
 	// a simplified policy is no rule, and the answer has a text in each dialect
 	// of its predicate
-	var tops []dialectCauses
+	var tops causeSums
 	for _, n := range e.m.filter.tops {
 		if n.kind != kindSimplified {
-			tops = append(tops, e.causes(n, -1))
+			tops.add(e.causes(n, -1))
 		}
 	}
 	// the root combines its children as PERMIT_OVERRIDES does (ADR-0099 R4)
-	root := combineCauses(policyir.AlgorithmPermitOverrides, tops)
+	root := tops.combine(policyir.AlgorithmPermitOverrides)
 	var fields []policyir.Text
 	var rules []*fnode
 	lacks := map[*fnode][]policyir.Text{}

@@ -189,6 +189,9 @@ type filterEval struct {
 	// fixedKids holds, for each set evaluated in a pass, what
 	// [filterEval.passFreeKids] returns.
 	fixedKids map[*fnode]pair
+	// fixedCauses holds, for each set or policy whose causes are read in a
+	// pass, what [filterEval.passFreeCauses] returns.
+	fixedCauses map[*fnode]causeSums
 }
 
 // tri is a three-valued status: true, false, or unknown. veto, of a

@@ -30,8 +30,8 @@ type occurrence struct {
 }
 
 // causeTree is a random tree of a filter whose rules have both predicates, an
-// rsqlPredicate alone, or none, and whose conditions hold or fail apart in
-// each pass.
+// rsqlPredicate alone, or none. A condition holds or fails apart in each pass, or
+// alike in all of them.
 type causeTree struct {
 	r     *rand.Rand
 	e     *filterEval
@@ -47,9 +47,14 @@ func (c *causeTree) node(depth int) *fnode {
 		if c.r.IntN(2) == 0 {
 			n.effect = "DENY"
 		}
-		c.e.m.filter.perPass[n.cond.key] = true
+		apart, held := c.r.IntN(2) == 0, c.r.IntN(5) > 0
+		c.e.m.filter.perPass[n.cond.key] = apart
+		c.e.st.t[n.cond.key] = held
 		for pass := -1; pass < len(c.e.req.Scope.Passes); pass++ {
-			c.e.st.tp[passKey{n.cond.key, pass}] = c.r.IntN(5) > 0
+			if apart {
+				held = c.r.IntN(5) > 0
+			}
+			c.e.st.tp[passKey{n.cond.key, pass}] = held
 		}
 		text := map[policyir.Dialect]policyir.PredicateTemplate{
 			policyir.DialectRSQL: policyir.NewPredicateTemplate("a==1")}
@@ -75,11 +80,10 @@ func (c *causeTree) node(depth int) *fnode {
 	if n.kind == kindSet {
 		for i, k := range n.kids {
 			if k.kind == kindRule {
-				n.kids[i] = &fnode{kind: kindPolicy, tgt: holds, alg: c.alg(), kids: []*fnode{k}, passKids: []*fnode{k}}
+				n.kids[i] = &fnode{kind: kindPolicy, tgt: holds, alg: c.alg(), kids: []*fnode{k}}
 			}
 		}
 	}
-	n.passKids = n.kids
 	return n
 }
 
@@ -188,7 +192,7 @@ func TestTheCauseOfAFilterWithoutADialectIsAMinimalSetOfRules(t *testing.T) {
 		c := &causeTree{r: rand.New(rand.NewPCG(seed, 0)), e: &filterEval{
 			m:   &Module{filter: &filterPlan{perPass: map[string]bool{}}},
 			req: &Request{Scope: &Scope{Passes: make([]map[string]Resolved, 2)}},
-			st:  &Statuses{tp: map[passKey]bool{}}}}
+			st:  &Statuses{t: map[string]bool{}, tp: map[passKey]bool{}}}}
 		c.e.sub = &substituter{m: c.e.m, req: c.e.req}
 		iterate := seed%2 == 1
 		top := c.node(2)
@@ -198,6 +202,7 @@ func TestTheCauseOfAFilterWithoutADialectIsAMinimalSetOfRules(t *testing.T) {
 		if iterate {
 			top = &fnode{kind: kindIterate, tgt: status{konst: true}, alg: c.alg(), kids: []*fnode{top}}
 		}
+		readsPassBelow(top, c.e.m.filter.perPass)
 		sets := c.minimalCauses(top)
 		if len(sets) > 0 && len(sets[0]) > 0 {
 			found++
