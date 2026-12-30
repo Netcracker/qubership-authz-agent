@@ -811,6 +811,17 @@ func TestBootstrap_BoundsAndQuotesFetchErrors(t *testing.T) {
 			}
 		}
 	})
+
+	t.Run("quoted keeps exact 200 runes whole and cuts 201 runes with multi-byte rune", func(t *testing.T) {
+		exact := strings.Repeat("a", 200)
+		if got, want := quoted(exact, 200), fmt.Sprintf("%q", exact); got != want {
+			t.Errorf("quoted(200 runes) = %q, want %q", got, want)
+		}
+		kept := "\u00e9" + strings.Repeat("a", 199)
+		if got, want := quoted(kept+"z", 200), fmt.Sprintf("%q...", kept); got != want {
+			t.Errorf("quoted(201 runes) = %q, want %q", got, want)
+		}
+	})
 }
 
 // TestBootstrap_LogsParseErrorWithAddress: non-JSON 200 answers for OIDC

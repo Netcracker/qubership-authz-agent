@@ -163,7 +163,7 @@ the default 10 seconds.
 
 | Limit | Value | What |
 | --- | --- | --- |
-| Provider fetch and JSON-parse error cause in warnings | 200 runes | Truncated with `"..."` in trusted-provider discovery and JWKS failure warnings and status |
+| Provider fetch and JSON-parse error cause in warnings | 200 runes | Quoted and truncated with `...` in trusted-provider discovery and JWKS failure warnings and status |
 
 ## Running it
 
