@@ -830,7 +830,8 @@
     "not": {
       "enum": [
         "AUTHZ_HTTP_ADDR",
-        "AUTHZ_PUBLIC_ADDR"
+        "AUTHZ_PUBLIC_ADDR",
+        "POD_NAMESPACE"
       ]
     }
   },
