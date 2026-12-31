@@ -37,7 +37,8 @@ func TestTheRowModelReadsTheDecisionForAnotherOperationByADR0098(t *testing.T) {
 		return &genTree{sets: []*genSet{{id: "w", target: "operation == 'write'", alg: alg, policies: policies}}}
 	}
 	allow := policy("true", "DENY_UNLESS_PERMIT", rule("true", "ALLOW", "true"))
-	isolated := &genPolicy{id: "iso", target: "true", alg: "DENY_UNLESS_PERMIT", isolated: true}
+	isolated := &genPolicy{id: "iso", target: "true", alg: "DENY_UNLESS_PERMIT", isolated: true,
+		rules: []*genRule{rule("true", "ALLOW", "true")}}
 	// nested is a decision for write that n decisions, one below the other,
 	// settle: the last of them reads no other.
 	nested := func(n int) *genTree {

@@ -987,7 +987,7 @@ func inappSearch(t *testing.T, seed uint64, rounds int, exclusions []inappExclus
 	t.Logf("%d cases of %d exclusions and %d conditions", len(cases), len(exclusions), len(reads))
 	seen := map[string][]string{}
 	for key, e := range found {
-		seen[key] = []string{fmt.Sprintf("%d cases, such as %s", e.cases, e.change), e.policies}
+		seen[fmt.Sprintf("REGOGEN_INAPPLICABLE_SEED=%d %s", seed, key)] = []string{fmt.Sprintf("%d cases, such as %s", e.cases, e.change), e.policies}
 	}
 	reportChanges(t, seen)
 }

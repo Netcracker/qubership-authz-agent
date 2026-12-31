@@ -190,8 +190,7 @@ func (m *rowModel) narrowed(rule string, n nodeRows) nodeRows {
 	return n
 }
 
-// deny makes the whole answer DENY under rule, for the part named what. An
-// empty what lets the filter leave out every row and does not require it to.
+// deny makes the whole answer DENY under rule, for the part named what.
 func (m *rowModel) deny(rule, what string) nodeRows {
 	m.denyAll = true
 	if m.out.unread == "" {
