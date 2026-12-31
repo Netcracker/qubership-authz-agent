@@ -38,6 +38,7 @@ import (
 	_ "github.com/netcracker/qubership-core-lib-go/v3/memlimit"
 	"github.com/netcracker/qubership-core-lib-go/v3/serviceloader"
 	"github.com/prometheus/client_golang/prometheus"
+	"github.com/valyala/fasthttp"
 
 	"authz-agent/components/authz-agent/internal/m2m"
 	"authz-agent/components/authz-agent/internal/pull"
@@ -80,16 +81,13 @@ const requestReadTimeout = 5 * time.Second
 const connectionIdleTimeout = 120 * time.Second
 
 // responseWriteTimeout is how long a client of either surface may take to
-// read an answer, from the end of the handler on, 130 seconds. The server
-// closes the connection of a slower one.
-//
-// It outlasts an idle connection and the arrival of the next request, because
-// fasthttp starts it only when a handler ends. A 408 or a 413 that a later
-// request on the connection gets before its handler is still written under the
-// deadline of the answer before it.
+// read an answer, counted from the moment the answer is ready. The server
+// closes the connection of a slower one. The timeout is shorter than
+// [shutdownTimeout], so an unread answer does not take up the whole wait of a
+// stopping agent.
 //
 // The Limits section of components/authz-agent/README.md lists this limit.
-const responseWriteTimeout = connectionIdleTimeout + requestReadTimeout + 5*time.Second
+const responseWriteTimeout = 5 * time.Second
 
 // internalConfig is the configuration of the server of the internal port.
 // Immutable: strings handed out by the request context must not alias the
@@ -112,6 +110,47 @@ func publicConfig() fiber.Config {
 	cfg := internalConfig()
 	cfg.StrictRouting, cfg.CaseSensitive = true, true
 	return cfg
+}
+
+// newInternalServer returns the server of the internal port, which serves the
+// default Prometheus registry on /prometheus.
+func newInternalServer() (*fiber.App, error) {
+	return newServer(fiberserver.New(internalConfig()).WithPrometheus("/prometheus"))
+}
+
+// newPublicServer returns the server of the public port.
+func newPublicServer() (*fiber.App, error) {
+	return newServer(fiberserver.New(publicConfig()))
+}
+
+// newServer returns the server that b describes, with [responseWriteTimeout]
+// started for each answer the server writes.
+//
+// fasthttp starts its write timeout only when a handler returns, and keeps
+// that deadline until the next handler returns. An error answer, such as a
+// 408 or a 413, and "100 Continue" are written without a handler, so the
+// hooks that fasthttp calls right before those writes start the timeout anew.
+func newServer(b *fiberserver.Builder) (*fiber.App, error) {
+	app, err := b.Process()
+	if err != nil {
+		return nil, err
+	}
+	// ctx.SetWriteDeadline would turn off the timeout after the handler. A
+	// connection that takes no deadline is closed, and the write fails too.
+	startWriteTimeout := func(ctx *fasthttp.RequestCtx) {
+		_ = ctx.Conn().SetWriteDeadline(time.Now().Add(responseWriteTimeout))
+	}
+	srv := app.Server()
+	answerError := srv.ErrorHandler
+	srv.ErrorHandler = func(ctx *fasthttp.RequestCtx, err error) {
+		startWriteTimeout(ctx)
+		answerError(ctx, err)
+	}
+	srv.ExpectHandler = func(ctx *fasthttp.RequestCtx) int {
+		startWriteTimeout(ctx)
+		return fasthttp.StatusContinue
+	}
+	return app, nil
 }
 
 func init() {
@@ -180,12 +219,12 @@ func run(environ []string, tokenFile, providersDir string) int {
 		DefaultTenant: defaultTenant.ID,
 	}
 
-	internal, err := fiberserver.New(internalConfig()).WithPrometheus("/prometheus").Process()
+	internal, err := newInternalServer()
 	if err != nil {
 		logStop("fiber: %v", err)
 		return 1
 	}
-	public, err := fiberserver.New(publicConfig()).Process()
+	public, err := newPublicServer()
 	if err != nil {
 		logStop("fiber: %v", err)
 		return 1

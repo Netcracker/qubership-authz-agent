@@ -517,8 +517,9 @@ signature, and it is current, with 30 seconds allowed for a difference between t
 | `Incoming-Token` | Missing or empty: the request is decided for the caller. Refused: 200 with every resource denied and no PIP called, unless the caller may not use the tenant | The same 503 |
 
 The agent checks the token in `Authorization` before it reads the body: a request whose token is missing or refused gets
-the answer of the first row whatever its body and its `Content-Encoding` hold. Two answers come before any token is
-checked: 413 for a body over 4 MiB on the wire, and 408 for a request that takes over 5 seconds to arrive
+the answer of the first row whatever its body and its `Content-Encoding` hold. The exception is a request that the agent
+does not receive whole. It is answered before any token is checked: 408 where it takes over 5 seconds to arrive, 413
+where its body is over 4 MiB on the wire, 431 where its headers are too large, and 400 where it is not valid HTTP
 ([Limits](#limits)). A body the agent cannot read gets 400 before the agent checks `Incoming-Token` and the tenant of
 the request.
 
@@ -589,16 +590,16 @@ The userId query parameter is not supported yet. To get the decision for another
 ```
 
 This differs from the legacy service, which decides such a request for the user that `userId` names.
-[#397](https://github.com/Netcracker/qubership-authz-agent/issues/397) tracks the support. The 408 for a request that
-arrives too slowly, the 413 for a body over its limit, the refusal of the token in `Authorization`, and the 400 for a
-body the agent cannot read or a missing `resourceType` come first. A request whose `Incoming-Token` is refused, or whose
-caller may not use the tenant, gets the 400 for `userId`.
+[#397](https://github.com/Netcracker/qubership-authz-agent/issues/397) tracks the support. The answer to a request
+that the agent does not receive whole, the 413 for a body over its limit, the refusal of the token in `Authorization`,
+and the 400 for a body the agent cannot read or a missing `resourceType` come first. A request whose `Incoming-Token` is
+refused, or whose caller may not use the tenant, gets the 400 for `userId`.
 
 ## The `resourceType` query parameter of `check/filter`
 
 `check/filter` needs the `resourceType` query parameter. A request without it is answered 400, and no policy of the
-tenant is evaluated and no source is called for it. Only the 408 for a request that arrives too slowly,
-the 413 for a body over its limit, and the refusal of the token in `Authorization` come first. The `message` reads:
+tenant is evaluated and no source is called for it. Only the answer to a request that the agent does not
+receive whole and the refusal of the token in `Authorization` come first. The `message` reads:
 
 ```text
 The resourceType query parameter is missing. Send the type of the resources to filter, as in ?resourceType=ORDER.
@@ -877,7 +878,7 @@ decide counts toward none of them.
 | --- | --- | --- | --- |
 | Time a request takes to arrive, from the opening of the connection or, on a connection kept open, from the first byte of the request, to the end of the body | 5 s | 408 before any token is checked, and the agent closes the connection | `components/authz-agent.requestReadTimeout` |
 | Time a connection stays open between two requests. A client that keeps connections in a pool should drop an idle one sooner, or a request it sends as the agent closes the connection fails | 120 s | The agent closes the connection without an answer | `components/authz-agent.connectionIdleTimeout` |
-| Time a client takes to read an answer | 130 s | The agent closes the connection, and the rest of the answer is lost | `components/authz-agent.responseWriteTimeout` |
+| Time a client takes to read an answer, from the moment the agent has it ready | 5 s | The agent closes the connection, and the rest of the answer is lost | `components/authz-agent.responseWriteTimeout` |
 
 **A value a condition reads.** The three limits bound the record the agent builds of each value it compares, wherever
 the value comes from: the request body, a token claim, a header, the roles of the token, the permissions of the

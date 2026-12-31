@@ -37,6 +37,10 @@ const checkFamilyRepresentatives = "check-family 400/401/403 is identical across
 // bytes on the wire alone.
 const filterBodyTooLarge = "check/filter decodes no body, so only an uncompressed body over 4 MiB gets 413, and the agent may close the connection before the client has sent it. Covered by TestBothPortsAnswerABodyOverMaxRequestBodyWith413 in components/authz-agent."
 
+// requestTooSlow justifies the 408 of every check route, which the HTTP server
+// answers before it looks at the path.
+const requestTooSlow = "check-route 408 needs a client that stalls for 5 seconds and does not depend on the route. Covered by TestBothPortsAnswerARequestThatStopsArrivingWith408AfterFiveSeconds in components/authz-agent."
+
 // defaultTenantUnresolved justifies the 503 of every check route. The agent
 // answers it only while tenant-manager has not resolved AUTHZ_DEFAULT_TENANT,
 // and the harness's tenant-manager emulator resolves it before the suite
@@ -70,6 +74,17 @@ var reachabilityWhitelist = map[responseTriple]string{
 	{Method: "POST", Path: "/access/v2/check/filter", Status: 403}:                   checkFamilyRepresentatives,
 	{Method: "POST", Path: "/access/v1/check/filter", Status: 413}:                   filterBodyTooLarge,
 	{Method: "POST", Path: "/access/v2/check/filter", Status: 413}:                   filterBodyTooLarge,
+
+	// 408 of every check route: needs a client that stalls.
+	{Method: "POST", Path: "/access/v1/check/resource", Status: 408}:                  requestTooSlow,
+	{Method: "POST", Path: "/access/v1/check/resource/bulk", Status: 408}:             requestTooSlow,
+	{Method: "POST", Path: "/access/v1/check/resource/bulk/operations", Status: 408}:  requestTooSlow,
+	{Method: "POST", Path: "/access/v1/check/filter", Status: 408}:                    requestTooSlow,
+	{Method: "POST", Path: "/access/v2/check/resource", Status: 408}:                  requestTooSlow,
+	{Method: "POST", Path: "/access/v2/check/resource/bulk/operations", Status: 408}:  requestTooSlow,
+	{Method: "POST", Path: "/access/v2/check/filter", Status: 408}:                    requestTooSlow,
+	{Method: "POST", Path: "/preview/v1/check/resource/bulk/operations", Status: 408}: requestTooSlow,
+	{Method: "POST", Path: "/preview/v2/check/resource/bulk/operations", Status: 408}: requestTooSlow,
 
 	// 503 of every check route: needs a default tenant tenant-manager has
 	// not resolved.
