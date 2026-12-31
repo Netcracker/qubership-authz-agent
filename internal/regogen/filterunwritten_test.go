@@ -168,11 +168,11 @@ func checkUnwrittenBatch(t *testing.T, batch []unwrittenTree, s diffSubject) {
 	fq := prepareFilter(t, m)
 	checkPairs := make([]diffCheck, 0, 2)
 	for _, cond := range []string{"true", "false"} {
-		checks, ok := checksOf(t, withPredicateRead(combined, cond), nil)
+		check, ok := checkOf(t, withPredicateRead(combined, cond), nil)
 		if !ok {
 			t.Fatalf("Generate refused the batch with the predicate read as %s", cond)
 		}
-		checkPairs = append(checkPairs, checks[0])
+		checkPairs = append(checkPairs, check)
 	}
 	// u.tree() reads only resource.d, so check/resource depends only on d ("y", "z", or "").
 	var dRows []diffRow

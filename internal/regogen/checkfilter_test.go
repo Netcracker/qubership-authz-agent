@@ -283,13 +283,11 @@ func diffSubjects(t *testing.T) []diffSubject {
 // part over the subject: an atom over the resource reads as true there, which
 // in a condition without negation is the row of R3 for a condition unknown
 // through the resource, unless settled, by the effect of the rule, names it as
-// one that the rule reads as false on every row. With readOnly, a predicate
-// restricts its rule only where the operation asked is read, so a decision for
-// write that subject allowed or subject denied reads ignores it; ADR-0099 does
-// not say which of the two readings a decision for another operation takes, and
-// the comparison holds a filter to the wider.
-func (tr *genTree) folded(readOnly bool, settled map[string][]string) *genTree {
-	c := tr.clone()
+// one that the rule reads as false on every row. The decision for write that
+// subject allowed or subject denied reads keeps the condition of the rule and
+// ignores the predicate ([nestedDecision]).
+func (tr *genTree) folded(settled map[string][]string) *genTree {
+	c, nested := tr.clone(), tr.reads("on resource")
 	c.eachSet(func(s *genSet) {
 		for _, p := range s.policies {
 			for _, r := range p.rules {
@@ -300,11 +298,13 @@ func (tr *genTree) folded(readOnly bool, settled map[string][]string) *genTree {
 				if r.pred.name == "bad" && r.effect == "DENY" {
 					f = genAtom("true")
 				}
-				if readOnly {
-					f = &genCond{op: "or", l: f, r: genAtom("operation == 'write'")}
-				}
+				write := genAtom("operation == 'write'")
 				if r.cond != nil {
 					f = &genCond{op: "and", l: r.cond.overSubject(settled[r.effect]), r: f}
+					write = &genCond{op: "and", l: write, r: r.cond}
+				}
+				if nested {
+					f = &genCond{op: "or", l: &genCond{op: "and", l: genAtom("operation == 'read'"), r: f}, r: write}
 				}
 				r.cond, r.pred = f, nil
 			}
@@ -389,27 +389,20 @@ func (c *genCond) atoms() []string {
 	return append(c.l.atoms(), c.r.atoms()...)
 }
 
-// checksOf generates check/resource of each folded reading of tr with settled
-// ([genTree.folded]), and reports false where the generator refuses one.
-func checksOf(t *testing.T, tr *genTree, settled map[string][]string) ([]diffCheck, bool) {
+// checkOf generates check/resource of tr folded with settled
+// ([genTree.folded]), and reports false where the generator refuses it.
+func checkOf(t *testing.T, tr *genTree, settled map[string][]string) (diffCheck, bool) {
 	t.Helper()
-	var checks []diffCheck
-	readings := []bool{false}
-	if tr.reads("on resource") {
-		readings = append(readings, true)
+	folded := tr.folded(settled)
+	ft, err := folded.export()
+	if err != nil {
+		t.Fatalf("export of the folded tree: %v\n%s", err, folded.policySets())
 	}
-	for _, readOnly := range readings {
-		ft, err := tr.folded(readOnly, settled).export()
-		if err != nil {
-			t.Fatalf("export of the folded tree: %v\n%s", err, tr.folded(readOnly, settled).policySets())
-		}
-		m, err := Generate(ft, table(t), DefaultOptions())
-		if err != nil {
-			return nil, false
-		}
-		checks = append(checks, diffCheck{m: m, pq: prepareAllow(t, m)})
+	m, err := Generate(ft, table(t), DefaultOptions())
+	if err != nil {
+		return diffCheck{}, false
 	}
-	return checks, true
+	return diffCheck{m: m, pq: prepareAllow(t, m)}, true
 }
 
 // diffCheck is a generated module of check/resource with its query.
@@ -445,9 +438,7 @@ const (
 // where tr or its folded copy does not generate.
 //
 // The filter is wider where, in some dialect, its text admits a row on which
-// check/resource of the folded tree denies read. A tree that reads a decision
-// for another operation is folded both ways ([genTree.folded]), and the
-// filter is wider only where both deny.
+// check/resource of the folded tree denies read.
 //
 // The filter is narrower where it leaves out a row that check/resource of the
 // folded tree allows and that the rules of ADR-0099 admit ([rowsByRule]). A
@@ -467,73 +458,85 @@ func checkFilterViolations(t *testing.T, tr *genTree, subjects []diffSubject,
 		return nil, false
 	}
 	// the subjects settle few comparisons differently, so few foldings differ
-	folded := map[string][]diffCheck{}
+	folded := map[string]diffCheck{}
 	fq := prepareFilter(t, filter)
 	rows := rowsReadBy(tr)
+	out := map[string]string{}
+	for _, s := range subjects {
+		m := &rowModel{t: t, s: s}
+		settled := m.settledFalse(tr)
+		check, ok := folded[fmt.Sprint(settled)]
+		if !ok {
+			if check, ok = checkOf(t, tr, settled); !ok {
+				return nil, false
+			}
+			folded[fmt.Sprint(settled)] = check
+		}
+		fa := evalFilter(t, filter, fq, Request{Body: Body{Operation: "read", ResourceType: "doc"},
+			Values: s.values, Roles: s.mmSubject.roles, Scope: s.scope})
+		allowed := make([]bool, len(rows))
+		for ri, r := range rows {
+			allowed[ri] = check.allows(t, s, r)
+		}
+		found := filterDifferences(t, tr, s, rows, fa, allowed, narrowed)
+		for rel, d := range found {
+			if _, ok := out[rel]; !ok {
+				out[rel] = d
+			}
+		}
+	}
+	return out, true
+}
+
+// filterDifferences returns, by relation, the first difference between the
+// answer fa to s and what tr asks of it, where allowed holds the rows that
+// check/resource of the folded tree allows.
+func filterDifferences(t *testing.T, tr *genTree, s diffSubject, rows []diffRow, fa FilterAnswer, allowed []bool,
+	narrowed *ruleCounts) map[string]string {
+	t.Helper()
 	out := map[string]string{}
 	note := func(rel, d string) {
 		if _, ok := out[rel]; !ok {
 			out[rel] = d
 		}
 	}
-	for _, s := range subjects {
-		m := &rowModel{t: t, s: s}
-		settled := m.settledFalse(tr)
-		checks, ok := folded[fmt.Sprint(settled)]
-		if !ok {
-			if checks, ok = checksOf(t, tr, settled); !ok {
-				return nil, false
-			}
-			folded[fmt.Sprint(settled)] = checks
+	dialects := append(slices.Clone(filterDialects), dialectCustom)
+	wants := rowsByDialect(t, tr, s, rows, dialects)
+	denied := fa.Result == FilterDeny && mayBeDenied(wants)
+	for i, d := range dialects {
+		want := wants[i]
+		if denied {
+			want.admitted, want.rules = make([]bool, len(rows)), map[string]bool{ruleR5: true}
 		}
-		fa := evalFilter(t, filter, fq, Request{Body: Body{Operation: "read", ResourceType: "doc"},
-			Values: s.values, Roles: s.mmSubject.roles, Scope: s.scope})
-		some, all := make([]bool, len(rows)), make([]bool, len(rows))
+		if fa.Result == FilterCondition && want.declared && !hasText(fa, d) {
+			note(relNullDialect, fmt.Sprintf("for %s: check/filter(read) = %s has no text in %s, in which a "+
+				"rule declares a predicate", s.name, filterText(fa, policyir.DialectRSQL), d))
+		}
+		if want.unread != "" && fa.Result != FilterDeny {
+			note(relFailureDeny, fmt.Sprintf("for %s, %s is reached, and check/filter(read) = %s, want %s",
+				s.name, want.unread, filterText(fa, policyir.DialectRSQL), FilterDeny))
+		}
+		admits, err := admitted(fa, d)
+		if err != nil {
+			note(relUnreadable, fmt.Sprintf("for %s in %s: %v", s.name, d, err))
+			continue
+		}
 		for ri, r := range rows {
-			all[ri] = true
-			for _, c := range checks {
-				allowed := c.allows(t, s, r)
-				some[ri], all[ri] = some[ri] || allowed, all[ri] && allowed
-			}
-		}
-		dialects := append(slices.Clone(filterDialects), dialectCustom)
-		wants := rowsByDialect(t, tr, s, rows, dialects)
-		denied := fa.Result == FilterDeny && mayBeDenied(wants)
-		for i, d := range dialects {
-			want := wants[i]
-			if denied {
-				want.admitted, want.rules = make([]bool, len(rows)), map[string]bool{ruleR5: true}
-			}
-			if fa.Result == FilterCondition && want.declared && !hasText(fa, d) {
-				note(relNullDialect, fmt.Sprintf("for %s: check/filter(read) = %s has no text in %s, in which a "+
-					"rule declares a predicate", s.name, filterText(fa, policyir.DialectRSQL), d))
-			}
-			if want.unread != "" && fa.Result != FilterDeny {
-				note(relFailureDeny, fmt.Sprintf("for %s, %s is reached, and check/filter(read) = %s, want %s",
-					s.name, want.unread, filterText(fa, policyir.DialectRSQL), FilterDeny))
-			}
-			admits, err := admitted(fa, d)
-			if err != nil {
-				note(relUnreadable, fmt.Sprintf("for %s in %s: %v", s.name, d, err))
-				continue
-			}
-			for ri, r := range rows {
-				in := admits(r.text()) == isTrue
-				switch {
-				case in && !some[ri]:
-					note(relWider, fmt.Sprintf("for %s, %s: check/filter(read) = %s admits it in %s; "+
-						"check/resource(read) of the folded tree denies it", s.name, r.name, filterText(fa, d), d))
-				case !in && all[ri] && !want.admitted[ri] && len(want.rules) > 0:
-					narrowed.add(want.rules)
-				case !in && all[ri]:
-					note(relNarrower, fmt.Sprintf("for %s, %s: check/filter(read) = %s leaves it out in %s; "+
-						"check/resource(read) of the folded tree allows it, and the rules that narrow the filter there, %v, "+
-						"do not leave it out", s.name, r.name, filterText(fa, d), d, slices.Sorted(maps.Keys(want.rules))))
-				}
+			in := admits(r.text()) == isTrue
+			switch {
+			case in && !allowed[ri]:
+				note(relWider, fmt.Sprintf("for %s, %s: check/filter(read) = %s admits it in %s; "+
+					"check/resource(read) of the folded tree denies it", s.name, r.name, filterText(fa, d), d))
+			case !in && allowed[ri] && !want.admitted[ri] && len(want.rules) > 0:
+				narrowed.add(want.rules)
+			case !in && allowed[ri]:
+				note(relNarrower, fmt.Sprintf("for %s, %s: check/filter(read) = %s leaves it out in %s; "+
+					"check/resource(read) of the folded tree allows it, and the rules that narrow the filter there, %v, "+
+					"do not leave it out", s.name, r.name, filterText(fa, d), d, slices.Sorted(maps.Keys(want.rules))))
 			}
 		}
 	}
-	return out, true
+	return out
 }
 
 // hasText reports whether the answer fa has a text in dialect d.
@@ -612,6 +615,15 @@ func checkFilterNamedTrees() map[string]*genTree {
 	iterateBeside := func(iterate string) *genTree {
 		a := &genSet{id: "a", target: "true", alg: "DENY_UNLESS_PERMIT", iterate: iterate}
 		return &genTree{sets: []*genSet{a, allowAll}}
+	}
+	// readUnderWrite reads, in r1, a decision for write that the set write
+	// settles, beside a DENY rule that only RSQL writes.
+	readUnderWrite := func(cond string, write *genSet) *genTree {
+		return &genTree{sets: []*genSet{write, set("r", "operation == 'read'", "DENY_OVERRIDES",
+			policy("rp", "true", "DENY_OVERRIDES",
+				rule("r1", "true", "ALLOW", genAtom(cond), bNotY),
+				rule("r2", "true", "ALLOW", nil, nil),
+				rule("r3", "true", "DENY", genAtom("resource.d IS NULL"), &diffMixed[0])))}}
 	}
 	return map[string]*genTree{
 		"an isolated policy beside one that allows, under DENY_OVERRIDES":     isolatedBeside("DENY_OVERRIDES", "true"),
@@ -693,6 +705,9 @@ func checkFilterNamedTrees() map[string]*genTree {
 					rule("r1", "true", "ALLOW", genAtom("subject allowed 'write' on resource"), bNotY),
 					rule("r2", "true", "DENY", nil, &diffMixed[0])),
 				policy("q", "true", "DENY_UNLESS_PERMIT", rule("r3", "true", "ALLOW", nil, &diffMixed[0])))}},
+		"subject allowed over a permit with a predicate, beside a denial only RSQL writes": readUnderWrite(
+			"subject allowed 'write' on resource", set("w", "operation == 'write'", "DENY_UNLESS_PERMIT",
+				policy("wp", "true", "DENY_UNLESS_PERMIT", rule("w1", "true", "ALLOW", nil, aOrB)))),
 		"subject allowed over a decision that reads a failed source beside a set that allows": {sets: []*genSet{
 			set("w", "operation == 'write'", "DENY_UNLESS_PERMIT", policy("wp", "true", "DENY_UNLESS_PERMIT",
 				rule("w1", "true", "ALLOW", genAtom("subject.g == 'x'"), nil))),
@@ -764,11 +779,13 @@ func TestTheFilterAdmitsTheRowsTheCheckAllows(t *testing.T) {
 }
 
 // The relation of [TestTheFilterAdmitsTheRowsTheCheckAllows] holds on the
-// trees of other seeds than 1. Each fixed seed draws trees up to one in which a
-// failed source leaves the decision for another operation as it is; the fourth
-// seed is drawn anew by each run, so that the runs together search trees no
-// fixed seed draws. REGOGEN_CHECKFILTER_SEED repeats a seed alone, and
-// REGOGEN_CHECKFILTER_TREES sets how many trees each seed draws of a kind.
+// trees of other seeds than 1. Each fixed seed draws trees up to one that reads
+// a decision for another operation which has one result whatever the unknown
+// values are: for the seeds 67 and 6213361548877212280 a failed source is one of
+// them, and for the other two no source fails. The last seed is drawn anew by
+// each run, so that the runs together search trees no fixed seed draws.
+// REGOGEN_CHECKFILTER_SEED repeats a seed alone, and REGOGEN_CHECKFILTER_TREES
+// sets how many trees each seed draws of a kind.
 func TestTheFilterAdmitsTheRowsTheCheckAllowsOnTreesOfOtherSeeds(t *testing.T) {
 	if testing.Short() {
 		t.Skip("draws trees for seconds")
@@ -778,7 +795,8 @@ func TestTheFilterAdmitsTheRowsTheCheckAllowsOnTreesOfOtherSeeds(t *testing.T) {
 		seed               uint64
 		generated, layered int
 	}
-	runs := []run{{67, 36, 0}, {14631211377717528290, 5, 0}, {6213361548877212280, 33, 0}, {rand.Uint64(), 24, 24}}
+	runs := []run{{67, 36, 0}, {14631211377717528290, 5, 0}, {6213361548877212280, 33, 0},
+		{456143021537997655, 22, 0}, {rand.Uint64(), 24, 24}}
 	if s := os.Getenv("REGOGEN_CHECKFILTER_SEED"); s != "" {
 		v, err := strconv.ParseUint(s, 10, 64)
 		if err != nil {

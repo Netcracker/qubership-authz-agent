@@ -17,7 +17,6 @@ package regogen
 import (
 	"encoding/json"
 	"fmt"
-	"maps"
 	"math/bits"
 	"slices"
 	"strings"
@@ -145,11 +144,7 @@ type rowModel struct {
 	s       diffSubject
 	rows    []diffRow
 	dialect policyir.Dialect
-	// predicates makes the predicate of a rule restrict it also in the
-	// decision that subject allowed or subject denied reads
-	// ([nestedDecision]).
-	predicates bool
-	out        *ruledRows
+	out     *ruledRows
 	// denyAll is set where the answer is DENY whatever the algorithms give.
 	denyAll bool
 }
@@ -206,34 +201,10 @@ func (m *rowModel) deny(rule, what string) nodeRows {
 }
 
 // rowsByRule returns the rows of ADR-0099 for the subject s of tr in dialect.
-// ADR-0099 does not say whether a predicate restricts its rule in a decision
-// for another operation ([genTree.folded]), so for a tree that reads such a
-// decision the result demands of the filter only what both readings do.
 func rowsByRule(t *testing.T, tr *genTree, s diffSubject, rows []diffRow, dialect policyir.Dialect) ruledRows {
 	t.Helper()
-	out := rowsOfReading(t, tr, s, rows, dialect, false)
-	if !tr.reads("on resource") {
-		return out
-	}
-	other := rowsOfReading(t, tr, s, rows, dialect, true)
-	for i := range out.admitted {
-		out.admitted[i] = out.admitted[i] && other.admitted[i]
-	}
-	maps.Copy(out.rules, other.rules)
-	if other.unread == "" {
-		out.unread = ""
-	}
-	out.declared, out.denies = out.declared && other.declared, out.denies || other.denies
-	return out
-}
-
-// rowsOfReading is [rowsByRule] for one reading of the predicates in the
-// decision for another operation ([rowModel]).
-func rowsOfReading(t *testing.T, tr *genTree, s diffSubject, rows []diffRow, dialect policyir.Dialect,
-	predicates bool) ruledRows {
-	t.Helper()
 	out := ruledRows{rules: map[string]bool{}}
-	m := &rowModel{t: t, tr: tr, s: s, rows: rows, dialect: dialect, predicates: predicates, out: &out}
+	m := &rowModel{t: t, tr: tr, s: s, rows: rows, dialect: dialect, out: &out}
 	var sets []nodeRows
 	for _, set := range tr.sets {
 		sets = append(sets, m.set(set, -1, false))
@@ -598,7 +569,9 @@ const (
 // nestedDecision evaluates, during check/filter, the decision for operation
 // that a condition reads. The attributes of the resource are unknown in it, and
 // a comparison with an unknown value is unknown whatever the other comparisons
-// are (ADR-0098 R1), so the outcomes of two nodes are independent.
+// are (ADR-0098 R1), so the outcomes of two nodes are independent. The predicate
+// of a rule restricts nothing in it: ADR-0099 R11 leaves the agreement of a
+// condition and a predicate to the author of the policies.
 type nestedDecision struct {
 	m         *rowModel
 	operation string
@@ -690,7 +663,7 @@ func (d *nestedDecision) rule(r *genRule, pass int) outcomes {
 	switch {
 	case cond == canFail:
 		return canNotApply
-	case cond == canHold && (r.pred == nil || !d.m.predicates):
+	case cond == canHold:
 		return effect
 	}
 	return effect | canNotApply
@@ -886,7 +859,7 @@ func newProbe(t *testing.T, key probeKey) *diffCheck {
 // rowsReadBy are the rows of [diffRows] without those that differ from an
 // earlier one only in columns tr does not read.
 func rowsReadBy(tr *genTree) []diffRow {
-	folded := tr.folded(false, nil)
+	folded := tr.folded(nil)
 	var read []string
 	for _, col := range []string{"a", "b", "c", "d"} {
 		if folded.reads("resource." + col) {
