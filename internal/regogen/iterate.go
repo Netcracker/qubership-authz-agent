@@ -126,8 +126,6 @@ func (g *gen) operandReadsItem(o policyir.Operand) bool {
 		return false
 	case policyir.Operation:
 		return g.fixedOp == nil
-	case policyir.Resource, policyir.ResourceType:
-		return true
 	}
 	k, ok := SpecKey(o)
 	if !ok {

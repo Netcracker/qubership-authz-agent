@@ -95,19 +95,19 @@ type records struct {
 
 // recordKey returns the key of [records.answers] for the record the built-in fn
 // reads for r from resp, a response of nc.http.send. It names what the record
-// depends on: the answer, how r selects its value, the fields read, and whether
-// the value may differ between the items. An answer of status 200 with a body
-// is named by the address and length of the text of its body, which the calls
-// under one cache that get equal bodies share ([regobuiltins.Send]), so their
-// readers share one record; body is that text, which the record keeps. Any
-// other answer carries no body, since raw_body is read for status 200 only,
-// and is named by its text; body is empty.
+// depends on: the answer, how r selects its value, the fields read, and the
+// owner of the value ([ownerOf]). An answer of status 200 with a body is named
+// by the address and length of the text of its body, which the calls under one
+// cache that get equal bodies share ([regobuiltins.Send]), so their readers
+// share one record; body is that text, which the record keeps. Any other answer
+// carries no body, since raw_body is read for status 200 only, and is named by
+// its text; body is empty.
 func recordKey(fn string, resp *ast.Term, r Read) (key, body string) {
 	selects := r.pipPath
 	if r.ent != nil {
 		selects = r.Key
 	}
-	shape := fmt.Sprintf("%s\x00%d\x00%t\x00%q\x00", fn, r.read, perItem(r.Ref), selects)
+	shape := fmt.Sprintf("%s\x00%d\x00%d\x00%q\x00", fn, r.read, ownerOf(r.Ref), selects)
 	if text, ok := answerBody(resp); ok {
 		return shape + fmt.Sprintf("body %p %d", unsafe.StringData(text), len(text)), text
 	}
@@ -264,14 +264,8 @@ func itemOperand(r *Ref) bool {
 }
 
 // perItem reports whether the items of a bulk request may give r different
-// values: an operand each item resolves from its body ([itemOperand]), a
-// lazily read resource path, the value an iterate's pass binds, and a GENERAL
-// or FILTERED PIP whose call reads the item's resource
-// ([callPlan].readsResource). Any other reference, the subject's attributes
-// and every other source, is one value for every item.
-func perItem(r *Ref) bool {
-	return itemOperand(r) || r.Path != "" || r.Pass || r.pip != nil && r.plan.readsResource
-}
+// values.
+func perItem(r *Ref) bool { return ownerOf(r) != ofRequest }
 
 // owner is the part of a request that a value belongs to. Two places of the
 // request that lie in the same part read the same value there.
@@ -284,24 +278,39 @@ const (
 	ofType                   // one resource type
 	ofOperation              // one operation
 	ofPass                   // one pass of the permission scope
+	noOwner                  // not known: nothing may take the value for one that two places share
 )
 
-// ownerOf returns the owner of the values of r. Whatever depends on which parts
-// of a request share a value asks it, rather than the kind of r.
+// ownerOf returns the owner of the values of r, and noOwner for a kind that it
+// has no case for. Whatever depends on which parts of a request share a value
+// asks it, rather than the kind of r.
 func ownerOf(r *Ref) owner {
-	switch {
-	case r.Pass:
+	if r.Pass {
 		return ofPass
-	case r.Kind == spectables.KindOperation:
-		return ofOperation
-	case r.Kind == spectables.KindResourceType:
-		return ofType
-	case !perItem(r):
-		return ofRequest
-	case r.pip != nil:
-		return ofAnswer
 	}
-	return ofResource
+	switch r.Kind {
+	case spectables.KindOperation:
+		return ofOperation
+	case spectables.KindResourceType:
+		return ofType
+	case spectables.KindResource, spectables.KindResPath, spectables.KindResNested, spectables.KindResJSONPath,
+		// null is the attribute resource.null where the resource has one
+		spectables.KindNull:
+		return ofResource
+	case spectables.KindPIPGeneral, spectables.KindPIPFiltered:
+		if r.pip != nil && r.plan.readsResource {
+			return ofAnswer
+		}
+		return ofRequest
+	case spectables.KindSubjID, spectables.KindSubjName, spectables.KindSubjType, spectables.KindSubjServiceAccount,
+		spectables.KindSubjRoles, spectables.KindSubjScopes, spectables.KindSubjPermissions,
+		spectables.KindSubjPermissionScope, spectables.KindSubjIsM2M,
+		spectables.KindPIPToken, spectables.KindPIPHeader, spectables.KindPIPMapping, spectables.KindEntitled,
+		spectables.KindLitStr, spectables.KindLitNum, spectables.KindLitBool, spectables.KindListStr1,
+		spectables.KindListStrN, spectables.KindListNum1, spectables.KindListNumN, spectables.KindPattern:
+		return ofRequest
+	}
+	return noOwner
 }
 
 // changesUnder reports whether the value of r can differ between two places of
@@ -318,6 +327,8 @@ func changesUnder(l, r *Ref) bool {
 	switch of {
 	case ofRequest:
 		return false
+	case noOwner:
+		return true
 	case ofOperation, ofPass:
 		return under != of
 	}
@@ -371,7 +382,7 @@ func (b *Bulk) project(req Request) error {
 	base := *m
 	base.Refs = nil
 	for _, r := range m.Refs {
-		if !itemOperand(r.Ref) && r.Path == "" && (r.pip == nil || !r.plan.readsResource) {
+		if o := ownerOf(r.Ref); o == ofRequest || o == ofPass {
 			base.Refs = append(base.Refs, r)
 		}
 	}
@@ -381,7 +392,7 @@ func (b *Bulk) project(req Request) error {
 	}
 	// A replay can supply a PIP value even when the call reads the item.
 	for _, r := range m.Refs {
-		if r.pip != nil && r.plan.readsResource {
+		if ownerOf(r.Ref) == ofAnswer {
 			if v, ok := shared.Values[r.Key]; ok {
 				if in.pipValues == nil {
 					in.pipValues = map[string]Resolved{}
@@ -787,7 +798,7 @@ func (item *PreparedItem) Input() (*Input, error) {
 				return nil, err
 			}
 		}
-		if r.pip == nil || !r.plan.readsResource {
+		if ownerOf(r.Ref) != ofAnswer {
 			continue
 		}
 		if in.calls == nil {

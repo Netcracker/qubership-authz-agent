@@ -18,6 +18,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"math/rand/v2"
 	"net/http"
 	"slices"
@@ -496,6 +497,56 @@ func TestABulkRequestKeepsNoAnswerForAnItemAndAPass(t *testing.T) {
 	}
 	if got := len(b.records.lists.answers); got > items+passes {
 		t.Errorf("answers kept for %d items and %d passes = %d, want at most %d", items, passes, got, items+passes)
+	}
+}
+
+// ownAnswers answers each call with a list of the body of the call.
+type ownAnswers struct{}
+
+func (ownAnswers) RoundTrip(r *http.Request) (*http.Response, error) {
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		return nil, err
+	}
+	return fixedAnswer{http.StatusOK, jsonvalue.Encode([]jsonvalue.Value{string(body)})}.RoundTrip(r)
+}
+
+func TestABulkRequestKeepsNoAnswerForTheOwnPIPAnswerOfAnItemAndAPass(t *testing.T) {
+	const items, passes = 20, 20
+	condition := "subject.g CONTAINS ANY subject.permissionScope.domain"
+	m, err := Generate(iterateTreeOf(t, "DENY_UNLESS_PERMIT", "ALLOW", condition,
+		`{"name": "subject.g", "pipType": "GENERAL", "url": "http://g", "requestAttributes": {"id": "${resource.id}"}}`),
+		table(t), agentOptions())
+	if err != nil {
+		t.Fatalf("Generate(%s): %v", condition, err)
+	}
+	var domains []string
+	for i := range passes {
+		domains = append(domains, fmt.Sprintf(`["d%d"]`, i))
+	}
+	b, err := NewBulk(m, Request{Scope: scopeOf(t, domains...), Values: ofUser(nil)})
+	if err != nil {
+		t.Fatalf("NewBulk: %v", err)
+	}
+	h := &regobuiltins.HTTP{Transport: ownAnswers{}, Token: own}
+	pq, ctx := allowQuery(t, m), h.Context(regobuiltins.WithCalls(context.Background()))
+	compared := 0
+	for i := range items {
+		read, err := ReadBody(fmt.Appendf(nil, `{"operation": "read", "type": "doc", "resource": {"id": "%d"}}`, i))
+		if err != nil {
+			t.Fatalf("ReadBody: %v", err)
+		}
+		in := bulkItem(t, b, read)
+		if _, err := pq.Eval(in.Context(ctx), rego.EvalParsedInput(in.Value())); err != nil {
+			t.Fatalf("Eval: %v", err)
+		}
+		compared += len(in.view.compared)
+	}
+	if compared != items*passes {
+		t.Errorf("answers kept with the resources of %d items for %d passes = %d, want %d", items, passes, compared, items*passes)
+	}
+	if got := len(b.records.lists.answers); got > items+passes {
+		t.Errorf("answers kept for the request over %d items and %d passes = %d, want at most %d", items, passes, got, items+passes)
 	}
 }
 

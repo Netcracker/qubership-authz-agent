@@ -19,6 +19,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"authz-agent/internal/regogen/spectables"
 )
 
 // limitPIPs declares, beside the sources of inappPIPs, the PIPs subject.pg,
@@ -45,21 +47,70 @@ func limitModule(t *testing.T, condition string) *inappModule {
 			"rsqlPredicate": "id==\"i\""}]}]}`, condition))})
 }
 
+func TestEveryKindOfOperandHasAnOwner(t *testing.T) {
+	owners := map[owner][]spectables.Kind{
+		ofRequest: {spectables.KindSubjID, spectables.KindSubjName, spectables.KindSubjType, spectables.KindSubjServiceAccount,
+			spectables.KindSubjRoles, spectables.KindSubjScopes, spectables.KindSubjPermissions, spectables.KindSubjPermissionScope,
+			spectables.KindSubjIsM2M, spectables.KindPIPToken, spectables.KindPIPHeader, spectables.KindPIPGeneral,
+			spectables.KindPIPFiltered, spectables.KindPIPMapping, spectables.KindEntitled, spectables.KindLitStr,
+			spectables.KindLitNum, spectables.KindLitBool, spectables.KindListStr1, spectables.KindListStrN,
+			spectables.KindListNum1, spectables.KindListNumN, spectables.KindPattern},
+		ofResource: {spectables.KindResource, spectables.KindResPath, spectables.KindResNested, spectables.KindResJSONPath,
+			spectables.KindNull},
+		ofType:      {spectables.KindResourceType},
+		ofOperation: {spectables.KindOperation},
+	}
+	want := map[spectables.Kind]owner{}
+	for o, kinds := range owners {
+		for _, k := range kinds {
+			want[k] = o
+		}
+	}
+	for _, k := range spectables.Kinds {
+		o, ok := want[k]
+		if !ok {
+			t.Errorf("the kind %q has no owner here: decide which part of a request its value belongs to, in this test and in ownerOf", k)
+			continue
+		}
+		if got := ownerOf(&Ref{Kind: k}); got != o {
+			t.Errorf("ownerOf(an operand of kind %q) = %d, want %d", k, got, o)
+		}
+	}
+}
+
+func TestAValueOfAKindWithoutAnOwnerCountsAsOneThatNothingShares(t *testing.T) {
+	unknown, resource := &Ref{Kind: "new"}, &Ref{Kind: spectables.KindResPath}
+	if !perItem(unknown) {
+		t.Error("perItem(an operand of an unknown kind) = false, want true")
+	}
+	if !changesUnder(resource, unknown) {
+		t.Error("changesUnder(an attribute of the resource, an operand of an unknown kind) = false, want true")
+	}
+	if !changesUnder(unknown, resource) {
+		t.Error("changesUnder(an operand of an unknown kind, an attribute of the resource) = false, want true")
+	}
+	in, known, other := &Input{view: &resourceView{}}, &list{owner: ofPass}, &list{owner: noOwner}
+	if kept := new(lists).answersOf(in, known, other); kept != nil {
+		t.Error("answersOf(the value of a pass, a value of an unknown kind) keeps the answer, want nil")
+	}
+}
+
 func TestAListIsLimitedWhereTheRightSideCanChangeWhileTheListStaysTheSame(t *testing.T) {
 	const pass, otherPass = "subject.permissionScope.k", "subject.permissionScope.m"
 	for _, tc := range []struct {
 		left               string
 		limited, unlimited []string
 	}{
-		{"subject.roles", []string{"resource.a", "resource.a[0]", "resourceType", "operation", "subject.pg", "subject.pf", pass},
+		{"subject.roles", []string{"resource.a", "resource.a[0]", "null", "resourceType", "operation", "subject.pg", "subject.pf", pass},
 			[]string{"subject.scopes", "subject.g", "'x', 'y'", "subject.roles"}},
 		{"subject.g", []string{"resource.a", "resourceType", "operation", "subject.pg", pass}, []string{"subject.h", "'x', 'y'"}},
 		{"subject.pg", []string{"resource.a", "resourceType", "operation", "subject.ph", "subject.pf", pass},
 			[]string{"subject.g", "subject.roles", "'x', 'y'", "subject.pg"}},
 		{"subject.pf", []string{"resource.a", "resourceType", "operation", "subject.ph", pass}, []string{"subject.g", "subject.pf"}},
 		{"resource.a", []string{"operation", pass},
-			[]string{"resource.b", "resource.b[0]", "resourceType", "subject.pg", "subject.roles", "'x', 'y'"}},
+			[]string{"resource.b", "resource.b[0]", "null", "resourceType", "subject.pg", "subject.roles", "'x', 'y'"}},
 		{"resource.a[0]", []string{"operation", pass}, []string{"resource.b", "subject.pg"}},
+		{"resourceType", []string{"resource.a", "operation", "subject.pg", pass}, []string{"subject.roles", "resourceType"}},
 		{pass, []string{"resource.a", "resourceType", "operation", "subject.pg"}, []string{otherPass, "subject.roles", "'x', 'y'"}},
 	} {
 		for want, rights := range map[bool][]string{true: tc.limited, false: tc.unlimited} {
@@ -90,7 +141,7 @@ func TestCheckFilterLimitsTheListsThatCheckResourceLimits(t *testing.T) {
 		if strings.HasPrefix(left, "resource") && left != "resourceType" {
 			continue
 		}
-		for _, right := range append(slices.Clone(operands), append(calledPerResource, "resource.b[0]", "resource.a.")...) {
+		for _, right := range append(slices.Clone(operands), append(calledPerResource, "resource.b[0]", "resource.a.", "null")...) {
 			for _, op := range []string{"IS SUBSET", "IS NOT SUBSET"} {
 				condition := left + " " + op + " " + right
 				if !inappParses(condition) {

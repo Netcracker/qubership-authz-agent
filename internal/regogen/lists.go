@@ -167,12 +167,12 @@ func (t *lists) answersOf(in *Input, a, b *list) *map[comparison]bool {
 		other = b.owner
 	}
 	switch other {
-	case ofOperation, ofType:
-		return nil
+	case ofRequest, ofPass:
+		return &t.answers
 	case ofResource, ofAnswer:
 		return &in.view.compared
 	}
-	return &t.answers
+	return nil
 }
 
 // dropPasses forgets the values of the passes, which the lists after the

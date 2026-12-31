@@ -381,7 +381,7 @@ func (v *resourceView) checkOperands(refs []Read) error {
 // whether the value comes from the resource.
 func (v *resourceView) checkCalls(refs []Read, subject func(*Ref) *pipRequest) (resource bool, err error) {
 	for _, r := range refs {
-		if r.pip == nil || !r.plan.readsResource || v.sent[r.Ref] != nil {
+		if ownerOf(r.Ref) != ofAnswer || v.sent[r.Ref] != nil {
 			continue
 		}
 		p := subject(r.Ref).withResource(v.body)
