@@ -109,8 +109,10 @@ type CustomPredicate struct {
 }
 
 // Tree is the effective policy configuration of one tenant. [NewTree] builds
-// it. Every string of a tree that [FromRegular] reads is valid UTF-8: a byte
-// outside UTF-8 and an unpaired surrogate read as U+FFFD.
+// it. In a tree that [FromRegular] reads, every string decoded from a JSON
+// string is valid UTF-8: a byte outside UTF-8 and an unpaired surrogate read
+// as U+FFFD. A field that holds raw JSON, such as [PIP.DefaultValue], keeps
+// the bytes of the export.
 type Tree struct {
 	Simplified []*SimplifiedGroup
 	Sets       []*PolicySet
