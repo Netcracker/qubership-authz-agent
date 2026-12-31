@@ -34,8 +34,8 @@ const maxQuoted = 64
 // The Limits section of components/authz-agent/README.md lists this limit.
 const maxExcerpt = 512
 
-// MaxText is the most bytes a [Text] holds, and that one argument of a line of
-// the log takes, which package logline cuts.
+// MaxText is the most bytes a [Text] holds. Package logline cuts to it each
+// value that a line of the log quotes and the message of a platform library.
 //
 // The Limits section of components/authz-agent/README.md lists this limit.
 const MaxText = 4096

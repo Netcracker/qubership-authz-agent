@@ -523,7 +523,7 @@
       "$id": "#/properties/AUTHZ_DEFAULT_TENANT",
       "type": "string",
       "title": "The AUTHZ_DEFAULT_TENANT schema",
-      "description": "Display name of the tenant a check request is decided in when it names none; tenant-manager resolves it to the tenant ID. The agent does not start with it empty",
+      "description": "Display name of the tenant a check request is decided in when neither the tenant-id claim of the user's token in Incoming-Token nor the request names one; tenant-manager resolves it to the tenant ID. The agent does not start with it empty",
       "default": "default",
       "examples": [
         "default"

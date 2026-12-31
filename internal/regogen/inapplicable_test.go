@@ -1206,8 +1206,6 @@ func TestAPolicyForAServiceAppliesByTheTokenAndTheOperation(t *testing.T) {
 	}
 }
 
-// The ids are 16 spellings of the number 0, which the index of IS SUBSET
-// refuses and CONTAINS compares as texts.
 func TestAConditionOnTheServiceAccountDecidesAlikeWithAndWithoutSubjectGroups(t *testing.T) {
 	ungrouped := agentOptions()
 	ungrouped.Groups = false
@@ -1238,6 +1236,8 @@ func TestAConditionOnTheServiceAccountDecidesAlikeWithAndWithoutSubjectGroups(t 
 	}
 }
 
+// The ids are 16 spellings of the number 0, which the index of IS SUBSET
+// refuses and CONTAINS compares as texts.
 func TestAnIndexRefusedForOneItemOfABulkRequestDecidesNoOtherItem(t *testing.T) {
 	const entitled = "subject.entitledResources.of('doc').as('owner')"
 	ids := make([]string, 16)

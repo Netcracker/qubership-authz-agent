@@ -59,7 +59,8 @@ type config struct {
 	// Mode is the value of M2M_AUTH_MODE, one of authModes.
 	Mode string
 	// DefaultTenant is the name of the tenant a check request is decided in
-	// when it names none. The tenant-manager at TenantManagerURL
+	// when neither the tenant-id claim of the user's token in Incoming-Token nor
+	// the request names one. The tenant-manager at TenantManagerURL
 	// resolves it to the tenant's ID; with an empty URL it is the ID.
 	DefaultTenant    string
 	TenantManagerURL string

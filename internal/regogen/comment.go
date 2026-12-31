@@ -74,9 +74,10 @@ func setLabel(id string) string {
 }
 
 // fullLabel returns set_ and the ID as [escapeID] writes it. No short label
-// of a UUID is a full label: in an escaped ID a _ is doubled, opens an
-// _x<hex code>_, or opens the _h of the digest, so none is followed by the hex
-// digit that follows the second _ of set_<8 hex digits>_<4 hex digits>.
+// of a UUID is a full label. A short label, set_<8 hex digits>_<4 hex digits>,
+// holds one _ after set_, and a hex digit follows it. An escaped ID that holds
+// one _ holds the _h of the digest, and every other _ comes in a pair: __ or
+// the two of _x<hex code>_.
 func fullLabel(id string) string { return "set_" + escapeID(id) }
 
 // setLabels gives the top-level sets and simplified groups of one tree their

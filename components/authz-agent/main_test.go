@@ -956,7 +956,7 @@ func TestASecondRequestGetsItsAnswerAfterTheLongestPause(t *testing.T) {
 			want int
 			// after is the time from the second request to its answer, and to
 			// the end of the connection where closes is set
-			after time.Duration
+			after  time.Duration
 			closes bool
 		}{
 			{"a body announced with Expect", "Expect: 100-continue\r\nContent-Length: 2\r\n", "[]", http.StatusOK, 0, false},
