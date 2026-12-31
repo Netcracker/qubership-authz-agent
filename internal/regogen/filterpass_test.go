@@ -350,3 +350,28 @@ func TestACustomPredicateParameterLeavesTheValuesOfThePermissionScopeAsTheyWere(
 		t.Errorf("the grant holds %v after the filter, want %v", grant["k"], want)
 	}
 }
+
+func TestAnEntryOfACustomPredicateCountsOnceAgainstOneMiBForThePassesThatShareIt(t *testing.T) {
+	kids := nestedSet(`"policies": [` + onePolicy("p", "DENY_OVERRIDES", `{"ruleId": "r", "target": "true", "effect": "ALLOW",
+		"tenantId": "t1", "customPredicate": {"predicate": "x", "params": {"v": "subject.p", "k": "subject.permissionScope.k"}}}`) + `]`)
+	value := strings.Repeat("x", 600<<10)
+	answers := map[string]fixedAnswer{"p": {http.StatusOK, `["` + value + `"]`}}
+	for _, tc := range []struct {
+		name, second, result string
+		overLimit            bool
+		custom               string
+	}{
+		{"two entries of 600 KiB", "-1e400", FilterDeny, true, "none"},
+		{"one entry of 600 KiB", "1e401", FilterCondition, false, `{"logic":{"op":"OR","apply":[{"path":"r"},{"path":"r"}]},` +
+			`"data":{"r":{"predicate":"x","params":{"k":["Infinity"],"v":["` + value + `"]}}}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := filterOverGrants(t, kids, answers, map[string][]jsonvalue.Value{"k": {jsonvalue.Number("1e400")}},
+				map[string][]jsonvalue.Value{"k": {jsonvalue.Number(tc.second)}})
+			if text := customText(got); got.Result != tc.result || got.OverLimit() != tc.overLimit || text != tc.custom {
+				t.Errorf("filter over k=1e400 and k=%s = %s (reason %q) %.120q of %d bytes, want %s (over the limit: %t) %.120q of %d bytes",
+					tc.second, got.Result, got.Reason, text, len(text), tc.result, tc.overLimit, tc.custom, len(tc.custom))
+			}
+		})
+	}
+}

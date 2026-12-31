@@ -860,8 +860,15 @@ type customBuilder struct {
 	data  *jsonvalue.Object
 	paths map[customEntry]string
 	// params and ids are the buffers of [customBuilder.read].
-	params []jsonvalue.Value
+	params []paramValue
 	ids    []byte
+}
+
+// paramValue is the value of a customPredicate parameter: that of scoped where
+// the parameter reads a scope key, and v otherwise.
+type paramValue struct {
+	v      jsonvalue.Value
+	scoped *scopedValue
 }
 
 // customEntry identifies an entry of data by its rule and the values of its
@@ -966,18 +973,16 @@ func (c *customBuilder) logic(x *fexpr) jsonvalue.Value {
 func (c *customBuilder) read(t *fterm) error {
 	c.params, c.ids = c.params[:0], c.ids[:0]
 	for _, p := range t.tmpl.custom.params {
-		v := p.v
+		v := paramValue{v: p.v}
 		var err error
 		switch {
 		case p.word == "":
 		case readsScopeKey(p.word):
-			var sv *scopedValue
-			if sv, err = t.sub.scopedParam(p.word, t.pass); err == nil {
-				v = sv.json()
-				c.ids = appendID(c.ids, t.sub.valueID(p.word, sv))
+			if v.scoped, err = t.sub.scopedParam(p.word, t.pass); err == nil {
+				c.ids = appendID(c.ids, t.sub.valueID(p.word, v.scoped))
 			}
 		default:
-			v, err = t.sub.param(p.word, t.pass)
+			v.v, err = t.sub.param(p.word, t.pass)
 		}
 		if err != nil {
 			return err
@@ -989,11 +994,15 @@ func (c *customBuilder) read(t *fterm) error {
 
 // object is the customPredicate c, whose parameters have the values vals, as an
 // entry of the data of customFilterCondition.
-func (c *customTemplate) object(vals []jsonvalue.Value) *jsonvalue.Object {
+func (c *customTemplate) object(vals []paramValue) *jsonvalue.Object {
 	o, params := jsonvalue.NewObject(), jsonvalue.NewObject()
 	o.Set("predicate", c.predicate)
 	for i, p := range c.params {
-		params.Set(p.name, vals[i])
+		v := vals[i].v
+		if vals[i].scoped != nil {
+			v = vals[i].scoped.json()
+		}
+		params.Set(p.name, v)
 	}
 	o.Set("params", params)
 	return o
