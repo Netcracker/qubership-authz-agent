@@ -145,8 +145,11 @@ request refused path=/access/v1/check/resource tenant=default status=403 reason=
 
 Every line of the log, except the one that says why the agent stops, writes an unprintable character of a value it quotes
 escaped, such as a line break as `\n`, and cuts a value that takes more than 4096 bytes: its start and its end remain,
-with ` … ` between them. So a request, the answer or the certificate of a server, and the policy export cannot start a
-line of their own in the log or fill it. Only the stack of a panic spans several lines.
+with ` … ` between them. This covers the headers that start a line about a request, `X-Request-Id` as `request_id`,
+`Tenant` as `tenant_id`, and `X-Channel-Request-Id` as `x_channel_request_id`, and the lines of the platform libraries,
+whose whole message counts as one value. So a request, the answer or the certificate of a server, and the policy export
+cannot start a line of their own in the log or fill it. Only the stack of a panic spans several lines. A line that waited
+5 s for a blocked output is an exception: the platform logger then writes those headers and that message as they are.
 
 A request whose handler panics is answered 500 and counted in `authz_agent_handler_panics_total` on `/prometheus`,
 labeled with the port it came to (`surface`: `internal` or `public`) and the matched route pattern. The first panic
@@ -952,7 +955,7 @@ how often the agent warns. Nothing fails over them.
 | Limit | Value | Over the limit | Constant |
 | --- | --- | --- | --- |
 | A condition, a jsonPath, or an error that a reason or a form quotes, and a reason in the `debug` line of a decision | 512 bytes | The start and the end are kept, with ` … ` between them | `internal/policyir.maxExcerpt` |
-| The reason of a failure, the text of a form, or one value that a line of the log quotes, its characters escaped | 4096 bytes | The start and end remain, with ` … ` between them | `internal/policyir.MaxText` |
+| The reason of a failure, the text of a form, one value that a line of the log quotes, its characters escaped, or the message of a platform library | 4096 bytes | The start and end remain, with ` … ` between them | `internal/policyir.MaxText` |
 | An ID or a name in `/health` or in a warning of a load | 64 bytes | The rest is left out, and `…` follows. Where a failure names a MAPPING PIP or a key of its table, ` (sha256 ` and the first 8 hex digits of the SHA-256 of the whole name or key follow, more digits where two faults would still read the same, so two of them the cut makes equal stay apart | `internal/policyir.maxQuoted` |
 | Body of a policy source answer other than 2xx that the error of the pull quotes | 256 bytes | The rest is left out, and `and more` follows the quote | `components/authz-agent/internal/pull.maxErrorBody` |
 | A url in a warning of a PIP, or the origin of a redirect in a warning or an error | 256 bytes | The rest is left out, and `...` follows the url | `internal/httpclient.MaxURLText` |

@@ -26,6 +26,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"math/big"
@@ -34,9 +35,11 @@ import (
 	"os"
 	"os/exec"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"authz-agent/internal/token/tokentest"
 )
@@ -65,56 +68,86 @@ func runAsAgentWithoutRoots() {
 }
 
 // checkLogOfAgent runs the agent with env in a child process of the current
-// test, waits until a line of its log holds marker, and checks that every line
-// up to it starts as the platform log starts one and has a limited length. It
-// returns the line with marker. The test calls [runAsAgentWithoutRoots] first.
-// started, where it is not nil, runs beside the agent with the addresses of its
-// two ports, and the agent runs until started returns: the agent logs a failed
-// call before it answers the request that made it.
+// test and returns the first line of its output that holds marker. It checks
+// every line that the agent writes, to the standard error too: the line starts
+// as the platform log starts one, has a limited length, and holds printable
+// characters only. The test calls [runAsAgentWithoutRoots] first. started, where
+// it is not nil, runs beside the agent with the addresses of its two ports. The
+// agent runs until the line is written and started returns: the agent logs a
+// failed call before it answers the request that made it.
 func checkLogOfAgent(t *testing.T, env []string, marker string, started func(ctx context.Context, public, internal string)) string {
 	t.Helper()
 	parent, _, _ := strings.Cut(t.Name(), "/")
 	public, internal := freeAddress(t), freeAddress(t)
-	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
-	defer cancel()
+	ctx, stop := context.WithTimeout(t.Context(), 30*time.Second)
+	defer stop()
 	agent := exec.CommandContext(ctx, os.Args[0], "-test.run=^"+parent+"$")
 	agent.Env = append(childOf(t), "GODEBUG=x509usefallbackroots=1", "AUTHZ_PUBLIC_ADDR="+public, "AUTHZ_HTTP_ADDR="+internal)
 	agent.Env = append(agent.Env, env...)
-	stdout, err := agent.StdoutPipe()
+	output, err := agent.StdoutPipe()
 	if err != nil {
 		t.Fatal(err)
 	}
+	agent.Stderr = agent.Stdout
 	if err := agent.Start(); err != nil {
 		t.Fatal(err)
 	}
 	done := make(chan struct{})
-	defer func() {
-		cancel()
-		<-done
-		_ = agent.Wait()
-	}()
 	go func() {
 		defer close(done)
 		if started != nil {
 			started(ctx, public, internal)
 		}
 	}()
-	out := bufio.NewReader(stdout)
-	var last string
-	for {
+	var found, last string
+	bad := 0
+	// a line that the end of the agent cut short is not complete, and not read
+	for out := bufio.NewReader(output); ; {
 		line, err := out.ReadString('\n')
 		if err != nil {
-			t.Fatalf("the log of the agent ended with %v before a line with %q; last line: %.500q", err, marker, last)
+			break
 		}
 		last = line
-		if !lineStart.MatchString(line) || len(line) > maxTestLine {
-			t.Errorf("a line of %d bytes, want one of at most %d that starts as the platform log starts it: %.500q", len(line), maxTestLine, line)
+		text := strings.TrimSuffix(line, "\n")
+		if fault := faultOfLine(text); fault != "" {
+			// a forged text may hold thousands of lines
+			if bad++; bad <= 5 {
+				t.Errorf("a line %s: %.500q", fault, text)
+			}
 		}
-		if strings.Contains(line, marker) {
-			<-done
-			return line
+		if found == "" && strings.Contains(line, marker) {
+			found = line
+			go func() {
+				<-done
+				stop()
+			}()
 		}
 	}
+	stop()
+	<-done
+	_ = agent.Wait()
+	if bad > 5 {
+		t.Errorf("%d lines like these in all", bad)
+	}
+	if found == "" {
+		t.Fatalf("the agent wrote no line with %q; last line: %.500q", marker, last)
+	}
+	return found
+}
+
+// faultOfLine says what makes text no line of the log of the agent, "" where
+// nothing does.
+func faultOfLine(text string) string {
+	if !lineStart.MatchString(text) {
+		return "that does not start as the platform log starts one"
+	}
+	if len(text) > maxTestLine {
+		return fmt.Sprintf("of %d bytes, over %d", len(text), maxTestLine)
+	}
+	if i := strings.IndexFunc(text, func(r rune) bool { return r == utf8.RuneError || !strconv.IsPrint(r) }); i >= 0 {
+		return fmt.Sprintf("with an unprintable character at byte %d, %.20q", i, text[i:])
+	}
+	return ""
 }
 
 // certifiedFor serves TLS on localhost with a self-signed certificate for
@@ -313,9 +346,9 @@ func TestStart_LogsTextOfAPIPOnOneShortLine(t *testing.T) {
 			}))
 			defer source.Close()
 			env := append(withToken(t), "TEST_PROVIDERS_DIR="+providerDir(t, identityProvider(issuer)), "AUTHZ_PAP_CLIENT_SOURCE_URL="+source.URL)
-			token := issuer.Sign(issuer.Claims())
+			header := http.Header{"Authorization": {"Bearer " + issuer.Sign(issuer.Claims())}}
 			line := checkLogOfAgent(t, env, "so the PIP fails", func(ctx context.Context, public, internal string) {
-				if err := askOnceReady(ctx, public, internal, token); err != nil && ctx.Err() == nil {
+				if _, err := askOnceReady(ctx, public, internal, header); err != nil && ctx.Err() == nil {
 					t.Errorf("ask the agent for a decision: %v", err)
 				}
 			})
@@ -326,9 +359,80 @@ func TestStart_LogsTextOfAPIPOnOneShortLine(t *testing.T) {
 	}
 }
 
-// askOnceReady waits until the agent at internal is ready, and asks its public
-// port for one decision about an Order.
-func askOnceReady(ctx context.Context, public, internal, token string) error {
+// headersInLog names each header of a request that the log writes, with its
+// field in a line.
+var headersInLog = []struct{ header, field string }{
+	{"X-Request-Id", "request_id"},
+	{"Tenant", "tenant_id"},
+	{"X-Channel-Request-Id", "x_channel_request_id"},
+}
+
+// hostileID holds characters that end a line or change how a terminal shows it,
+// a tab, and a byte that is not UTF-8. An HTTP server accepts each of them in
+// the value of a header.
+const hostileID = "rid\xc2\x85\xe2\x80\xa8\xc2\x9b2K\xe2\x80\xae\t\xffEND"
+
+// hostileIDInLog is hostileID as a line of the log may hold it.
+const hostileIDInLog = `rid\u0085\u2028\u009b2K\u202e\t\xffEND`
+
+// The request is refused, and warned about at the default log level, because
+// its header Tenant contradicts the tenant-id claim of its Incoming-Token.
+func TestStart_LogsTheHeadersOfARequestOnOneShortLine(t *testing.T) {
+	runAsAgentWithoutRoots()
+	issuer := tokentest.NewIssuer()
+	defer issuer.Close()
+	claims := issuer.Claims()
+	claims["tenant-id"] = "acme"
+	caller, user := issuer.Sign(issuer.Claims()), issuer.Sign(claims)
+	for _, h := range headersInLog {
+		for _, tc := range []struct{ name, value, want string }{
+			{"unprintable characters", hostileID, hostileIDInLog},
+			{"6000 bytes", strings.Repeat("x", 6000), strings.Repeat("x", 2045) + " … " + strings.Repeat("x", 2045)},
+			{"an ordinary ID", "0f8fad5b-d9cb-469f-a165-70867728950e", "0f8fad5b-d9cb-469f-a165-70867728950e"},
+		} {
+			t.Run(h.header+"/"+tc.name, func(t *testing.T) {
+				env := append(withToken(t), "TEST_PROVIDERS_DIR="+providerDir(t, identityProvider(issuer)),
+					"AUTHZ_PAP_CLIENT_SOURCE_URL="+answering(t, http.StatusOK, `{"policySets": [], "pips": []}`))
+				header := http.Header{"Authorization": {"Bearer " + caller}, "Incoming-Token": {"Bearer " + user}, "Tenant": {"other"}}
+				header.Set(h.header, tc.value)
+				line := checkLogOfAgent(t, env, "and the tenant-id claim of Incoming-Token names", func(ctx context.Context, public, internal string) {
+					if status, err := askOnceReady(ctx, public, internal, header); err != nil || status != http.StatusForbidden {
+						t.Errorf("the request is answered %d, %v, want 403", status, err)
+					}
+				})
+				if want := "[" + h.field + "=" + tc.want + "]"; !strings.Contains(line, want) {
+					t.Errorf("the warning = %q, want one that holds %q", line, want)
+				}
+			})
+		}
+	}
+}
+
+// At debug the platform libraries write the headers in lines of their own.
+func TestStart_LogsTheHeadersOfARequestAtDebugOnOneShortLine(t *testing.T) {
+	runAsAgentWithoutRoots()
+	issuer := tokentest.NewIssuer()
+	defer issuer.Close()
+	env := append(withToken(t), "LOG_LEVEL=debug", "TEST_PROVIDERS_DIR="+providerDir(t, identityProvider(issuer)),
+		"AUTHZ_PAP_CLIENT_SOURCE_URL="+answering(t, http.StatusOK, `{"policySets": [], "pips": []}`))
+	header := http.Header{"Authorization": {"Bearer none"}, "Accept-Language": {hostileID}}
+	for _, h := range headersInLog {
+		header.Set(h.header, hostileID)
+	}
+	line := checkLogOfAgent(t, env, "Will be used tenant = rid", func(ctx context.Context, public, internal string) {
+		if status, err := askOnceReady(ctx, public, internal, header); err != nil || status != http.StatusUnauthorized {
+			t.Errorf("the request is answered %d, %v, want 401", status, err)
+		}
+	})
+	if !strings.Contains(line, "[class=tenant]") || !strings.HasSuffix(line, "= "+hostileIDInLog+"\n") {
+		t.Errorf("the line of the tenant library = %q, want one that ends with %q", line, hostileIDInLog)
+	}
+}
+
+// askOnceReady waits until the agent at internal is ready, asks its public port
+// for one decision about an Order in a request with header, and returns the
+// status of the answer.
+func askOnceReady(ctx context.Context, public, internal string, header http.Header) (int, error) {
 	for {
 		resp, err := http.Get("http://" + internal + "/ready")
 		if err == nil {
@@ -339,20 +443,20 @@ func askOnceReady(ctx context.Context, public, internal, token string) error {
 		}
 		select {
 		case <-ctx.Done():
-			return errors.New("the agent is not ready")
+			return 0, errors.New("the agent is not ready")
 		case <-time.After(20 * time.Millisecond):
 		}
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://"+public+"/access/v1/check/resource",
 		strings.NewReader(`{"operation": "read", "type": "Order", "resource": {}}`))
 	if err != nil {
-		return err
+		return 0, err
 	}
+	req.Header = header.Clone()
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+token)
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		return err
+		return 0, err
 	}
-	return resp.Body.Close()
+	return resp.StatusCode, resp.Body.Close()
 }

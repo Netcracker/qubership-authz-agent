@@ -102,6 +102,14 @@ func TestLogger_WritesAnArgumentEscapedAndCut(t *testing.T) {
 		{"a text that only its escapes take to the limit", "%s", strings.Repeat("\n", limit/2), strings.Repeat(`\n`, limit/2)},
 		{"a text that only its escapes take over the limit", "%s", strings.Repeat("\n", limit/2+1),
 			strings.Repeat(`\n`, half/2) + " … " + strings.Repeat(`\n`, half/2)},
+		{"a quoted text whose start the cut would split", "%q", "a" + strings.Repeat("\n", 3000),
+			`"a` + strings.Repeat(`\n`, 1021) + " … " + strings.Repeat(`\n`, 1022) + `"`},
+		{"a quoted text whose end the cut would split", "%q", strings.Repeat("\n", 3000) + "b",
+			`"` + strings.Repeat(`\n`, 1022) + " … " + strings.Repeat(`\n`, 1021) + `b"`},
+		{"escaped apostrophes at both cuts", "%s", strings.Repeat(`\'`, 3000),
+			strings.Repeat(`\'`, half/2) + " … " + strings.Repeat(`\'`, half/2)},
+		{"backslashes that start no escape sequence at both cuts", "%s", strings.Repeat(`\-`, 3000),
+			strings.Repeat(`\-`, half/2) + `\` + " … " + "-" + strings.Repeat(`\-`, half/2)},
 		{"characters of several bytes at both cuts", "%s", strings.Repeat("€", limit),
 			strings.Repeat("€", half/3) + " … " + strings.Repeat("€", half/3)},
 	} {
@@ -112,6 +120,17 @@ func TestLogger_WritesAnArgumentEscapedAndCut(t *testing.T) {
 				t.Errorf("Warnf(%q, %.80q) wrote %q, want %q", tc.format, tc.arg, to.lines, want)
 			}
 		})
+	}
+}
+
+// fmt formats the argument of %p, and one beyond the verbs, on paths of its own.
+func TestLogger_WritesNoRawLineBreakWhereAVerbDoesNotFit(t *testing.T) {
+	for _, format := range []string{"%p", "%T", "%d", "%[3]s", "%*s", "%.*s", "no verb"} {
+		to := &record{}
+		New(to).Warnf(format, "a\nb", "c\nd")
+		if got := strings.Join(to.lines, ""); got == "" || strings.Contains(got, "\n") {
+			t.Errorf("Warnf(%q) wrote %q, want a line without a line break", format, got)
+		}
 	}
 }
 

@@ -31,16 +31,20 @@ const (
 )
 
 // writesItself names the functions that write a log line without logline, each
-// with the reason.
+// with the reason. A method is no function here: it is always checked.
 var writesItself = map[string]string{
 	agentPackage + ".logStop": "writes the operator's own settings, whatever the log level",
 }
+
+// tagSets are the build tags of each load of the agent. Together the loads have
+// to read every file of its packages.
+var tagSets = []string{"", "paritytest,complexity"}
 
 // A package that gets the platform logger, or prints, writes text of a server
 // or of the policy export with its line breaks and at any length. Where this
 // test fails, take the logger from the caller, or from logline.Get in main.
 func TestTheAgentWritesToItsLogOnlyThroughLogline(t *testing.T) {
-	excused := map[string]bool{}
+	excused, reported := map[string]bool{}, map[string]bool{}
 	for _, pkg := range agentPackages(t) {
 		if pkg.PkgPath == loglinePackage {
 			continue
@@ -48,15 +52,19 @@ func TestTheAgentWritesToItsLogOnlyThroughLogline(t *testing.T) {
 		for _, file := range pkg.Syntax {
 			for _, decl := range file.Decls {
 				name := ""
-				if f, ok := decl.(*ast.FuncDecl); ok {
+				if f, ok := decl.(*ast.FuncDecl); ok && f.Recv == nil {
 					name = pkg.PkgPath + "." + f.Name.Name
 				}
 				ast.Inspect(decl, func(n ast.Node) bool {
-					id, ok := n.(*ast.Ident)
-					if !ok {
-						return true
+					what := ""
+					switch n := n.(type) {
+					case *ast.Ident:
+						what = bypassesLogline(pkg.TypesInfo.ObjectOf(n))
+					case *ast.CallExpr:
+						if isPlatformLogger(pkg.TypesInfo.TypeOf(n)) {
+							what = "a call that returns the platform logger"
+						}
 					}
-					what := bypassesLogline(pkg.TypesInfo.ObjectOf(id))
 					if what == "" {
 						return true
 					}
@@ -64,8 +72,12 @@ func TestTheAgentWritesToItsLogOnlyThroughLogline(t *testing.T) {
 						excused[name] = true
 						return true
 					}
-					t.Errorf("%s: %s is %s; write the line through a logger of %s",
-						pkg.Fset.Position(id.Pos()), id.Name, what, loglinePackage)
+					// a file without a build tag is in every load
+					if at := pkg.Fset.Position(n.Pos()).String(); !reported[at+what] {
+						reported[at+what] = true
+						t.Errorf("%s: %s is %s; write the line through a logger of %s",
+							at, types.ExprString(n.(ast.Expr)), what, loglinePackage)
+					}
 					return true
 				})
 			}
@@ -78,13 +90,17 @@ func TestTheAgentWritesToItsLogOnlyThroughLogline(t *testing.T) {
 	}
 }
 
+func isPlatformLogger(t types.Type) bool {
+	return t != nil && types.TypeString(t, nil) == loggingPackage+".Logger"
+}
+
 // bypassesLogline says how the code that names obj can write to the log
 // without logline, "" where it cannot.
 func bypassesLogline(obj types.Object) string {
 	if obj == nil {
 		return ""
 	}
-	if v, ok := obj.(*types.Var); ok && types.TypeString(v.Type(), nil) == loggingPackage+".Logger" {
+	if v, ok := obj.(*types.Var); ok && isPlatformLogger(v.Type()) {
 		return "a value of the platform logger"
 	}
 	if obj.Pkg() == nil {
@@ -111,34 +127,55 @@ func bypassesLogline(obj types.Object) string {
 }
 
 // agentPackages loads the packages of this repository that the agent is built
-// from.
+// from, once with each of [tagSets]. A file that no load reads fails the test.
 func agentPackages(t *testing.T) []*packages.Package {
 	t.Helper()
-	roots, err := packages.Load(&packages.Config{
-		Mode: packages.NeedName | packages.NeedImports | packages.NeedDeps,
-	}, agentPackage)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var paths []string
-	packages.Visit(roots, nil, func(p *packages.Package) {
-		if strings.HasPrefix(p.PkgPath, "authz-agent/") {
-			paths = append(paths, p.PkgPath)
+	var all []*packages.Package
+	loads := map[string]int{}
+	ignored := map[string]int{}
+	for _, tags := range tagSets {
+		flags := []string{"-tags=" + tags}
+		roots, err := packages.Load(&packages.Config{
+			Mode: packages.NeedName | packages.NeedImports | packages.NeedDeps, BuildFlags: flags,
+		}, agentPackage)
+		if err != nil {
+			t.Fatal(err)
 		}
-	})
-	if !slices.Contains(paths, agentPackage) || !slices.Contains(paths, loglinePackage) {
-		t.Fatalf("the packages of the agent = %q, want %s and %s among them", paths, agentPackage, loglinePackage)
+		var paths []string
+		packages.Visit(roots, nil, func(p *packages.Package) {
+			if strings.HasPrefix(p.PkgPath, "authz-agent/") {
+				paths = append(paths, p.PkgPath)
+			}
+		})
+		if !slices.Contains(paths, agentPackage) || !slices.Contains(paths, loglinePackage) {
+			t.Fatalf("the packages of the agent = %q, want %s and %s among them", paths, agentPackage, loglinePackage)
+		}
+		pkgs, err := packages.Load(&packages.Config{
+			Mode: packages.NeedName | packages.NeedFiles | packages.NeedTypes | packages.NeedSyntax | packages.NeedTypesInfo, BuildFlags: flags,
+		}, paths...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, p := range pkgs {
+			if len(p.Errors) > 0 {
+				t.Fatalf("load %s with the tags %q: %v", p.PkgPath, tags, p.Errors)
+			}
+			loads[p.PkgPath]++
+			for _, file := range p.IgnoredFiles {
+				if strings.HasSuffix(file, ".go") && !strings.HasSuffix(file, "_test.go") {
+					ignored[file]++
+				}
+			}
+		}
+		all = append(all, pkgs...)
 	}
-	pkgs, err := packages.Load(&packages.Config{
-		Mode: packages.NeedName | packages.NeedTypes | packages.NeedSyntax | packages.NeedTypesInfo,
-	}, paths...)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, p := range pkgs {
-		if len(p.Errors) > 0 {
-			t.Fatalf("load %s: %v", p.PkgPath, p.Errors)
+	for _, p := range all {
+		for _, file := range p.IgnoredFiles {
+			if n := ignored[file]; n > 0 && n == loads[p.PkgPath] {
+				t.Errorf("no load of the agent reads %s: add its build tag to tagSets", file)
+				delete(ignored, file)
+			}
 		}
 	}
-	return pkgs
+	return all
 }

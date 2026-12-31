@@ -16,15 +16,16 @@
 // message as it is, so text of a client, of a server that the agent calls, or
 // of the policy export could start a line that the agent did not write, or
 // fill the log. A [Logger] escapes and cuts every argument of a line, whatever
-// its source. The agent gets its logger from [Get] and hands it to the packages
+// its source, and [Get] makes the platform logger do the same with the rest of
+// the line. The agent gets its logger from [Get] and hands it to the packages
 // that log, so a log call needs no escaping of its own.
 package logline
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"io"
-	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -63,8 +64,35 @@ type Destination interface {
 // from outside the agent.
 type Logger struct{ to Destination }
 
-// Get returns the platform logger called name, behind a [Logger].
-func Get(name string) Logger { return New(logging.GetLogger(name)) }
+// Get returns the platform logger called name, behind a [Logger]. From then on
+// every platform logger of the process, those of the libraries included, also
+// escapes and cuts the request, tenant, and channel request IDs of a line, which
+// are headers of the request, and its other fields. A logger that is not behind
+// a [Logger] does so with its whole message. The layout of a line stays that of
+// the platform.
+//
+// Call Get after the init functions of the platform libraries, which set a
+// format of their own, and before another goroutine logs.
+func Get(name string) Logger {
+	to := logging.GetLogger(name)
+	logging.DefaultFormat.SetMessageFormat(lineWith(limitedText))
+	// the arguments are limited one by one, and a [Stack] keeps its lines
+	to.SetMessageFormat(lineWith(func(message string) string { return message }))
+	return New(to)
+}
+
+// lineWith returns a message format in the layout of the platform that writes
+// the message of a line as message returns it.
+func lineWith(message func(string) string) func(*logging.Record, *bytes.Buffer, int, string) (int, error) {
+	return func(r *logging.Record, b *bytes.Buffer, _ int, level string) (int, error) {
+		field := func(key string) string { return limitedText(logging.GetValueOrPlaceholder(r.Ctx, key)) }
+		return fmt.Fprintf(b, "[%s] [%s] [request_id=%s] [tenant_id=%s] [thread=-] [class=%s] [x_channel_request_id=%s] %s",
+			r.Time.Format(logging.TimeFormat), level,
+			field(logging.RequestIdContextName), field(logging.TenantContextName),
+			limitedText(logging.ConstructCallerValueByRecord(r)), field(logging.ChannelRequestIdContextName),
+			logging.JoinStringsWithSpace(limitedText(logging.AssembleDefaultCustomLogFields(r.Ctx)), message(r.Message)))
+	}
+}
 
 // New returns a [Logger] that writes to to.
 func New(to Destination) Logger { return Logger{to} }
@@ -101,7 +129,8 @@ func limited(args []any) []any {
 	out := make([]any, len(args))
 	for i, a := range args {
 		if _, ok := a.(Stack); !ok {
-			a = limitedArg{a}
+			// by pointer, so that %p, which skips Format, prints no text
+			a = &limitedArg{a}
 		}
 		out[i] = a
 	}
@@ -117,60 +146,56 @@ func (a limitedArg) Format(f fmt.State, verb rune) {
 
 // limitedText is s escaped, or, where that takes more than [policyir.MaxText]
 // bytes, its start and its end with " … " between them, at most that many bytes
-// in all. The cut splits no escape sequence.
+// in all. The cut splits no escape sequence of a Go string, of s either.
 func limitedText(s string) string {
-	// escaping shortens no text, so a longer s needs the cut
+	s = escaped(s)
 	if len(s) <= policyir.MaxText {
-		if escaped, all := escapedStart(s, policyir.MaxText); all {
-			return escaped
-		}
+		return s
 	}
 	const gap = " … "
 	keep := (policyir.MaxText - len(gap)) / 2
-	start, _ := escapedStart(s, keep)
-	return start + gap + escapedEnd(s, keep)
-}
-
-// escapedStart escapes the characters from the start of s that take at most n
-// bytes escaped, and reports whether these are all of s.
-func escapedStart(s string, n int) (string, bool) {
-	var b strings.Builder
-	for len(s) > 0 {
-		r, size := utf8.DecodeRuneInString(s)
-		c := escapedRune(r, s[:size])
-		if b.Len()+len(c) > n {
-			return b.String(), false
+	start, end := 0, len(s)
+	for i := 0; i < len(s); i += unit(s[i:]) {
+		if i <= keep {
+			start = i
 		}
-		b.WriteString(c)
-		s = s[size:]
-	}
-	return b.String(), true
-}
-
-// escapedEnd escapes the characters at the end of s that take at most n bytes
-// escaped.
-func escapedEnd(s string, n int) string {
-	var end []string
-	for len(s) > 0 {
-		r, size := utf8.DecodeLastRuneInString(s)
-		c := escapedRune(r, s[len(s)-size:])
-		if n -= len(c); n < 0 {
+		if i >= len(s)-keep {
+			end = i
 			break
 		}
-		end = append(end, c)
-		s = s[:len(s)-size]
 	}
-	slices.Reverse(end)
-	return strings.Join(end, "")
+	return s[:start] + gap + s[end:]
 }
 
-// escapedRune is c, the bytes that r was decoded from, or their escaped form
-// where r is not printable or c is not UTF-8.
-func escapedRune(r rune, c string) string {
-	if strconv.IsPrint(r) && r != utf8.RuneError {
-		return c
+// unit is the length of the escape sequence that s starts with, or else of its
+// first character.
+func unit(s string) int {
+	if s[0] == '\\' {
+		// a sequence may escape a quote of either kind
+		for _, quote := range []byte{'"', '\''} {
+			if _, _, rest, err := strconv.UnquoteChar(s, quote); err == nil {
+				return len(s) - len(rest)
+			}
+		}
 	}
-	// Quote escapes a byte that is not UTF-8, and keeps U+FFFD itself
-	q := strconv.Quote(c)
-	return q[1 : len(q)-1]
+	_, size := utf8.DecodeRuneInString(s)
+	return size
+}
+
+// escaped is s with each character that is not printable, and each byte that is
+// not UTF-8, in the escaped form of a Go string.
+func escaped(s string) string {
+	var b strings.Builder
+	for i, r := range s {
+		switch {
+		case r == utf8.RuneError && !strings.HasPrefix(s[i:], string(utf8.RuneError)):
+			fmt.Fprintf(&b, `\x%02x`, s[i])
+		case strconv.IsPrint(r):
+			b.WriteRune(r)
+		default:
+			q := strconv.QuoteRune(r)
+			b.WriteString(q[1 : len(q)-1])
+		}
+	}
+	return b.String()
 }
