@@ -153,7 +153,8 @@ func (t *lists) answer(kept *map[comparison]bool, k comparison, compute func() (
 // for the input in, nil for an answer nothing keeps; b is nil for MATCH. An
 // answer for the value of a pass lasts as long as what the other value belongs
 // to: with the view of a resource, whose operations read it again, and not at
-// all for an operation or a type, one string that costs a lookup to compare.
+// all for an operation or a type, one string that costs a lookup to compare, or
+// for a value without an owner.
 // The answer of a PIP whose call reads the resource counts as a value of that
 // resource here, so each item that shares it compares it with the passes again.
 // Any other answer lasts as long as the request. The answers a request keeps

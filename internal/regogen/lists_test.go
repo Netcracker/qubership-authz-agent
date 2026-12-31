@@ -574,6 +574,31 @@ func TestItemsThatShareTheAnswerOfAPIPCompareItOnceWithAValueOfTheRequest(t *tes
 	}
 }
 
+func TestTheItemsOfABulkRequestCompareAListOfTheRequestWithEachPassOnce(t *testing.T) {
+	const items, passes = 20, 20
+	condition := "subject.permissionScope.domain CONTAINS ANY subject.roles"
+	m, err := Generate(iterateTree(t, "DENY_UNLESS_PERMIT", condition), table(t), DefaultOptions())
+	if err != nil {
+		t.Fatalf("Generate(%s): %v", condition, err)
+	}
+	var domains []string
+	for i := range passes {
+		domains = append(domains, fmt.Sprintf(`["d%d"]`, i))
+	}
+	b, err := NewBulk(m, Request{Scope: scopeOf(t, domains...),
+		Values: ofUser(map[string]Resolved{`["subj","roles"]`: resolved(t, "VALUE", `["x"]`)})})
+	if err != nil {
+		t.Fatalf("NewBulk: %v", err)
+	}
+	pq, ctx := allowQuery(t, m), regobuiltins.WithCalls(context.Background())
+	for i := range items {
+		evalBulkItem(t, pq, b, ctx, fmt.Sprintf(`{"operation": "read", "type": "doc", "resource": {"id": "%d"}}`, i))
+	}
+	if got := len(b.records.lists.answers); got != passes {
+		t.Errorf("answers of %s kept for the request over %d items and %d passes = %d, want %d", condition, items, passes, got, passes)
+	}
+}
+
 func TestTheOperationsOfOneResourceKeepAnAnswerForAPassOnlyWhereTheResourceIsCompared(t *testing.T) {
 	const operations, passes = 20, 30
 	var ops, domains []string
