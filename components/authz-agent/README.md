@@ -950,7 +950,7 @@ names a new realm or key.
 | Body of that response <!-- ADR-0091 R80 --> | 1 MiB | The load fails, and the keys loaded before stay | `internal/token/keys.maxResponseBytes` |
 | Pause between two attempts to load keys that the agent needs to become ready <!-- ADR-0091 R19 --> | 10 s | The pause starts at 1 s and doubles after each failed attempt up to this value | `internal/token/keys.maxRetryDelay` |
 | Loads that tokens start within a minute, over all the realms of one provider. One realm loads at most once a minute this way <!-- ADR-0091 R33 --> <!-- ADR-0091 R31 --> | 10 | 503 for a token whose key the agent does not hold | `internal/token/keys.maxLoadsPerMinute` |
-| Realms whose keys the agent holds. A realm that never gave a key leaves after a minute <!-- ADR-0091 R34 --> | 1000 | 503 for a token of another realm | `internal/token/keys.defaultMaxRealms` |
+| Realms whose keys the agent holds. A realm that never gave a key leaves after a minute <!-- ADR-0091 R34 --> <!-- ADR-0091 R35 --> | 1000 | 503 for a token of another realm | `internal/token/keys.defaultMaxRealms` |
 | Name of a realm in the `iss` of a token <!-- ADR-0104 R20 --> | 255 bytes | The token is refused with `TOKEN_ISSUER_UNKNOWN`; in `readinessRealms`, the name stops the start | `internal/token/keys.maxRealmNameBytes` |
 | Time a request waits for the keys of one token <!-- ADR-0091 R71 --> | 3 s | 503, while the load goes on for the next request | `internal/token/keys.DefaultReloadWait` |
 
