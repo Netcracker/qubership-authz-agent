@@ -69,8 +69,8 @@ the agent cannot accept gets a 400 with a message instead, or a 413 where the bo
 ### Terms
 
 - **Refusal**: the end of a check request before policy evaluation, with a status and a reason code of R16. A token can
-  be refused without a refusal of the request, as R3 states. The 400 and the 413 of R22 have no reason code, so they are
-  not refusals in this sense.
+  be refused without a refusal of the request, as R3 states. The answers that R22 lists with a status, those of
+  the HTTP server included, have no reason code, so they are not refusals in this sense.
 
 ### Rules
 
@@ -88,17 +88,17 @@ the agent cannot accept gets a 400 with a message instead, or a 413 where the bo
 - **R2** (`handler`). A refusal in step 1 is a 401, or a 503 for `TOKEN_KEYS_UNAVAILABLE`.
 - **R22** (`handler`). The agent checks the parameters and the body of the request after step 1 of R1 and before
   step 2. A request that step 1 refuses gets the refusal of R2 whatever its parameters and its body hold. The exception
-  is a body that item 3 refuses before step 1. A request that passes step 1 and that this rule refuses gets the status
-  of its item, and no later step runs, whatever that step would answer, such as a 503, a 403, or the denial of every
-  resource:
+  is a request that the HTTP server does not receive whole: it takes too long to arrive, its headers or its body are too
+  large, or it is not valid HTTP. The HTTP server answers it before step 1 with 408, 431, 413, or 400, and no step runs.
+  A request that passes step 1 and that this rule refuses gets the status of its item, and no later step runs, whatever
+  that step would answer, such as a 503, a 403, or the denial of every resource:
   1. 400 with a message under ADR-0097 R12, ADR-0097 R13, or ADR-0097 R14, and where legacy answers 400 to the request
      whatever the policies hold, such as a request to `check/filter` without `resourceType`, a body of another route
      with no value in `type`, `operation`, or `operations` (`rp44-088`, `g75-types-bulk`), or a bulk body with two items
      of one `id`;
   2. 400 with a message where the agent cannot decompress the body, whose `Content-Encoding` names a coding such as
      `gzip`;
-  3. 413 where the body, as it arrives or decompressed, is over a limit. A body that the HTTP server refuses for the
-     size in which it arrives gets the 413 before step 1.
+  3. 413 where the body is over a limit once decompressed.
 
   The agent reads no body of a request to `check/filter`. The 400 of ADR-0098 R25 and of ADR-0083 R13 comes from the
   evaluation in step 5, so a request that R5, R18, or R20 answers instead of the evaluation does not get it.
@@ -157,7 +157,7 @@ the agent cannot accept gets a 400 with a message instead, or a 413 where the bo
   of an unverified token.
 - **R17** (`handler`). An audit record or a CEF event names the source of a token only as ADR-0091 R74 allows.
 - **R14** (`handler`). A refusal writes one line in the application log, which has no stack trace and is not an error.
-- **R15** (`handler`). `api/openapi.yaml` drops the body of a 401 and documents the 403, the 413, and the 503.
+- **R15** (`handler`). `api/openapi.yaml` drops the body of a 401 and documents the 403, the 408, the 413, and the 503.
 
 #### The reason codes
 
@@ -196,6 +196,7 @@ The owner decided on 2026-12-26 that the token in `Authorization` comes before t
 a caller whose token it did not verify, and that the body comes before every other step, so a body that R22 refuses gets
 the same answer whatever the user token and the tenant are. The owner decided the same for the parameters on 2026-12-28.
 The 400 of ADR-0098 R25 and ADR-0083 R13 depends on what the evaluation reads, so it belongs to step 5 (R22).
+The HTTP server passes a request on only once it has received it whole, so its own answers come before the token (R22).
 
 The reason of a refusal stays where an operator looks, under the `X-Request-Id` (R9, R10). The `WWW-Authenticate` of a
 401 reveals nothing beyond the status (R8). The rate limit keeps a stream of invented tokens from writing one event per
