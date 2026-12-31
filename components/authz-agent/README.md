@@ -520,8 +520,8 @@ The agent checks the token in `Authorization` before it reads the body: a reques
 the answer of the first row whatever its body and its `Content-Encoding` hold. The exception is a request that the agent
 does not receive whole. It is answered before any token is checked: 408 where it takes over 5 seconds to arrive, 413
 where its body is over 4 MiB on the wire, 431 where its headers are too large, and 400 where it is not valid HTTP
-([Limits](#limits)). A body the agent cannot read gets 400 before the agent checks `Incoming-Token` and the tenant of
-the request.
+([Limits](#limits)). A body the agent cannot read gets 400, and one over 4 MiB once decompressed gets 413, before the
+agent checks `Incoming-Token` and the tenant of the request.
 
 The `debug` log gives the reason code of a refusal, such as `TOKEN_ISSUER_UNKNOWN` where no provider file names the
 issuer, `TOKEN_SUBJECT_INVALID` where `sub` is a number, a boolean, a list, or an object, or `TOKEN_ROLES_INVALID` where
@@ -591,9 +591,9 @@ The userId query parameter is not supported yet. To get the decision for another
 
 This differs from the legacy service, which decides such a request for the user that `userId` names.
 [#397](https://github.com/Netcracker/qubership-authz-agent/issues/397) tracks the support. The answer to a request
-that the agent does not receive whole, the 413 for a body over its limit, the refusal of the token in `Authorization`,
-and the 400 for a body the agent cannot read or a missing `resourceType` come first. A request whose `Incoming-Token` is
-refused, or whose caller may not use the tenant, gets the 400 for `userId`.
+that the agent does not receive whole, the refusal of the token in `Authorization`, the 413 for a body that is over its
+limit once decompressed, and the 400 for a body the agent cannot read or a missing `resourceType` come first. A request
+whose `Incoming-Token` is refused, or whose caller may not use the tenant, gets the 400 for `userId`.
 
 ## The `resourceType` query parameter of `check/filter`
 
@@ -879,6 +879,10 @@ decide counts toward none of them.
 | Time a request takes to arrive, from the opening of the connection or, on a connection kept open, from the first byte of the request, to the end of the body | 5 s | 408 before any token is checked, and the agent closes the connection | `components/authz-agent.requestReadTimeout` |
 | Time a connection stays open between two requests. A client that keeps connections in a pool should drop an idle one sooner, or a request it sends as the agent closes the connection fails | 120 s | The agent closes the connection without an answer | `components/authz-agent.connectionIdleTimeout` |
 | Time a client takes to read an answer, from the moment the agent has it ready | 5 s | The agent closes the connection, and the rest of the answer is lost | `components/authz-agent.responseWriteTimeout` |
+
+The time to read an answer covers the whole answer, so a large one needs a fast reader. A `check/filter` answer has five
+fields for a condition, each up to 1 MiB before JSON escaping. A client has to read an answer that fills all five at
+about 1 MiB per second or faster. A client that is cut off gets a body shorter than its `Content-Length`.
 
 **A value a condition reads.** The three limits bound the record the agent builds of each value it compares, wherever
 the value comes from: the request body, a token claim, a header, the roles of the token, the permissions of the
