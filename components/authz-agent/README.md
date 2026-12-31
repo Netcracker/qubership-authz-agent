@@ -517,9 +517,10 @@ signature, and it is current, with 30 seconds allowed for a difference between t
 | `Incoming-Token` | Missing or empty: the request is decided for the caller. Refused: 200 with every resource denied and no PIP called, unless the caller may not use the tenant | The same 503 |
 
 The agent checks the token in `Authorization` before it reads the body: a request whose token is missing or refused gets
-the answer of the first row whatever its body and its `Content-Encoding` hold. A body over 4 MiB on the wire is the
-exception, and gets 413 before any token is checked. A body the agent cannot read gets 400 before the agent checks
-`Incoming-Token` and the tenant of the request.
+the answer of the first row whatever its body and its `Content-Encoding` hold. Two answers come before any token is
+checked: 413 for a body over 4 MiB on the wire, and 408 for a request that takes over 5 seconds to arrive
+([Limits](#limits)). A body the agent cannot read gets 400 before the agent checks `Incoming-Token` and the tenant of
+the request.
 
 The `debug` log gives the reason code of a refusal, such as `TOKEN_ISSUER_UNKNOWN` where no provider file names the
 issuer, `TOKEN_SUBJECT_INVALID` where `sub` is a number, a boolean, a list, or an object, or `TOKEN_ROLES_INVALID` where
@@ -588,16 +589,16 @@ The userId query parameter is not supported yet. To get the decision for another
 ```
 
 This differs from the legacy service, which decides such a request for the user that `userId` names.
-[#397](https://github.com/Netcracker/qubership-authz-agent/issues/397) tracks the support. The 413 for a body over its
-limit, the refusal of the token in `Authorization`, and the 400 for a body the agent cannot read or a missing
-`resourceType` come first. A request whose `Incoming-Token` is refused, or whose caller may not use the tenant, gets the
-400 for `userId`.
+[#397](https://github.com/Netcracker/qubership-authz-agent/issues/397) tracks the support. The 408 for a request that
+arrives too slowly, the 413 for a body over its limit, the refusal of the token in `Authorization`, and the 400 for a
+body the agent cannot read or a missing `resourceType` come first. A request whose `Incoming-Token` is refused, or whose
+caller may not use the tenant, gets the 400 for `userId`.
 
 ## The `resourceType` query parameter of `check/filter`
 
 `check/filter` needs the `resourceType` query parameter. A request without it is answered 400, and no policy of the
-tenant is evaluated and no source is called for it. Only the 413 for a body over its limit and the
-refusal of the token in `Authorization` come first. The `message` reads:
+tenant is evaluated and no source is called for it. Only the 408 for a request that arrives too slowly,
+the 413 for a body over its limit, and the refusal of the token in `Authorization` come first. The `message` reads:
 
 ```text
 The resourceType query parameter is missing. Send the type of the resources to filter, as in ?resourceType=ORDER.
@@ -849,7 +850,8 @@ rule or of the dialects that the warning names does not log it again; `/health` 
 The agent bounds what one request, one source call, and one pull may cost, and what it writes about them. Of the limits
 in the tables, only the wait for a source has a setting, `AUTHZ_PIP_TIMEOUT`. The limits fall into groups by what they
 protect. The bodies, the limits on a value, and the memory of the answers bound the memory one decision request takes.
-The other limits bound the time of a decision, the shape of what the agent reads, the pull, and the text it writes.
+The other limits bound how long a client holds a connection, the time of a decision, the shape of what the agent reads,
+the pull, and the text it writes.
 
 **A request.** The body bounds the memory of the decoded request: a body of many small objects takes up to about 60
 times its size once decoded. The agent checks the values of all items in a bulk request before deciding any item.
@@ -866,6 +868,16 @@ stays until the operations on that resource are decided, and the answer for the 
 | Decisions one check request asks for | 1000 | 400: [The limit on the items of a request](#the-limit-on-the-items-of-a-request) | `components/authz-agent/internal/legacy.maxItems` |
 | Bytes of the ids of a `bulk/operations` request, each id in UTF-8 counted once for each operation of its item or entry | 1 MiB | 400 before any item is decided: [The limit on the items of a request](#the-limit-on-the-items-of-a-request) | `components/authz-agent/internal/legacy.maxOperationIDBytes` |
 | Items of one request the agent decides at a time | 4 | Further items wait: [How long a request waits for a PIP](#how-long-a-request-waits-for-a-pip) | `components/authz-agent/internal/snapshot.defaultBulkWorkers` |
+
+**A connection.** These limits bound how long a client that stalls holds a connection to either port and its memory. The
+body takes up to 4 MiB as soon as the headers have arrived, before the agent checks a token. The time the agent takes to
+decide counts toward none of them.
+
+| Limit | Value | Over the limit | Constant |
+| --- | --- | --- | --- |
+| Time a request takes to arrive, from the opening of the connection or, on a connection kept open, from the first byte of the request, to the end of the body | 5 s | 408 before any token is checked, and the agent closes the connection | `components/authz-agent.requestReadTimeout` |
+| Time a connection stays open between two requests. A client that keeps connections in a pool should drop an idle one sooner, or a request it sends as the agent closes the connection fails | 120 s | The agent closes the connection without an answer | `components/authz-agent.connectionIdleTimeout` |
+| Time a client takes to read an answer | 130 s | The agent closes the connection, and the rest of the answer is lost | `components/authz-agent.responseWriteTimeout` |
 
 **A value a condition reads.** The three limits bound the record the agent builds of each value it compares, wherever
 the value comes from: the request body, a token claim, a header, the roles of the token, the permissions of the

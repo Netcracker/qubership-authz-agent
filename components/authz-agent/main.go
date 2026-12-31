@@ -60,6 +60,37 @@ var logger logging.Logger
 // The Limits section of components/authz-agent/README.md lists this limit.
 const maxRequestBody = 4 << 20
 
+// requestReadTimeout is how long a request to either surface may take to
+// arrive, its headers and its body together. The server answers a slower one
+// with 408 and closes the connection. The body takes up to [maxRequestBody]
+// of memory from the end of the headers on, before any token is checked. The
+// timeout is shorter than [shutdownTimeout], so a stopping agent does not
+// spend its whole wait on a request that never arrives.
+//
+// The Limits section of components/authz-agent/README.md lists this limit.
+const requestReadTimeout = 5 * time.Second
+
+// connectionIdleTimeout is how long a connection to either surface stays open
+// between two requests. It is longer than the 90 seconds after which
+// [net/http.DefaultTransport] drops an idle connection, so that such a client
+// closes the connection first and sends no request on one the agent is
+// closing.
+//
+// The Limits section of components/authz-agent/README.md lists this limit.
+const connectionIdleTimeout = 120 * time.Second
+
+// responseWriteTimeout is how long a client of either surface may take to
+// read an answer, from the end of the handler on, 130 seconds. The server
+// closes the connection of a slower one.
+//
+// It outlasts an idle connection and the arrival of the next request, because
+// fasthttp starts it only when a handler ends. A 408 or a 413 that a later
+// request on the connection gets before its handler is still written under the
+// deadline of the answer before it.
+//
+// The Limits section of components/authz-agent/README.md lists this limit.
+const responseWriteTimeout = connectionIdleTimeout + requestReadTimeout + 5*time.Second
+
 // internalConfig is the configuration of the server of the internal port.
 // Immutable: strings handed out by the request context must not alias the
 // buffer the server reuses for the next request.
@@ -67,6 +98,9 @@ func internalConfig() fiber.Config {
 	return fiber.Config{
 		Immutable:             true,
 		BodyLimit:             maxRequestBody,
+		ReadTimeout:           requestReadTimeout,
+		IdleTimeout:           connectionIdleTimeout,
+		WriteTimeout:          responseWriteTimeout,
 		DisableStartupMessage: true,
 	}
 }

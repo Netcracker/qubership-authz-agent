@@ -790,6 +790,234 @@ func TestBothPortsAnswerABodyOverMaxRequestBodyWith413(t *testing.T) {
 	}
 }
 
+// connectToPort opens an in-memory connection to a server with cfg, served as
+// one a client opened over TCP, and returns the client's end and a channel
+// that is closed once the server is done with the connection. The client's
+// reads and writes fail after an hour, so a server that never ends a wait
+// fails the test rather than blocking it. Call it in a synctest bubble, after
+// [startServerClocks].
+func connectToPort(t *testing.T, cfg fiber.Config, handler fiber.Handler) (net.Conn, <-chan struct{}) {
+	t.Helper()
+	app := fiber.New(cfg)
+	app.All("/", handler)
+	app.Handler() // completes the routes, as Listener does
+	client, conn := net.Pipe()
+	if err := client.SetDeadline(time.Now().Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	closed := make(chan struct{})
+	go func() {
+		defer close(closed)
+		_ = app.Server().ServeConn(conn)
+	}()
+	t.Cleanup(func() {
+		_ = client.Close()
+		<-closed
+	})
+	return client, closed
+}
+
+// startServerClocks has fiber and fasthttp start the goroutines that keep
+// their clocks, which never end and so cannot start in a synctest bubble.
+func startServerClocks(t *testing.T) {
+	t.Helper()
+	resp, err := fiber.New().Test(httptest.NewRequest(http.MethodGet, "/", nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+}
+
+// waitForClose returns once closed is closed, and fails the test where that
+// takes over an hour.
+func waitForClose(t *testing.T, closed <-chan struct{}) {
+	t.Helper()
+	select {
+	case <-closed:
+	case <-time.After(time.Hour):
+		t.Fatal("the server still holds the connection after an hour")
+	}
+}
+
+// send writes text to conn in full.
+func send(t *testing.T, conn net.Conn, text string) {
+	t.Helper()
+	if _, err := io.WriteString(conn, text); err != nil {
+		t.Fatalf("send %q: %v", text, err)
+	}
+}
+
+// receive reads one answer from r and returns its status and its body.
+func receive(t *testing.T, r *bufio.Reader) (int, string) {
+	t.Helper()
+	resp, err := http.ReadResponse(r, nil)
+	if err != nil {
+		t.Fatalf("read the answer: %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("read the body of the answer: %v", err)
+	}
+	return resp.StatusCode, string(body)
+}
+
+func answerOK(c *fiber.Ctx) error { return c.SendString("ok") }
+
+func TestBothPortsAnswerARequestThatStopsArrivingWith408AfterFiveSeconds(t *testing.T) {
+	startServerClocks(t)
+	for port, cfg := range map[string]fiber.Config{"internal": internalConfig(), "public": publicConfig()} {
+		for _, tc := range []struct {
+			name string
+			send func(t *testing.T, conn net.Conn)
+		}{
+			{"nothing sent", func(*testing.T, net.Conn) {}},
+			{"part of the headers", func(t *testing.T, conn net.Conn) {
+				send(t, conn, "POST / HTTP/1.1\r\nHost: agent\r\n")
+			}},
+			{"the headers of a 4 MiB body", func(t *testing.T, conn net.Conn) {
+				send(t, conn, "POST / HTTP/1.1\r\nHost: agent\r\nContent-Length: 4194304\r\n\r\n")
+			}},
+			{"a byte of the body each second", func(t *testing.T, conn net.Conn) {
+				send(t, conn, "POST / HTTP/1.1\r\nHost: agent\r\nContent-Length: 4194304\r\n\r\n")
+				// the last byte is on its way half a second before the limit
+				time.Sleep(500 * time.Millisecond)
+				for range 4 {
+					send(t, conn, "a")
+					time.Sleep(time.Second)
+				}
+				send(t, conn, "a")
+			}},
+		} {
+			t.Run(port+", "+tc.name, func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					start := time.Now()
+					conn, closed := connectToPort(t, cfg, answerOK)
+					tc.send(t, conn)
+					status, _ := receive(t, bufio.NewReader(conn))
+					if status != http.StatusRequestTimeout {
+						t.Errorf("status = %d, want 408", status)
+					}
+					waitForClose(t, closed)
+					if got := time.Since(start); got != 5*time.Second {
+						t.Errorf("connection closed after %s, want 5s", got)
+					}
+				})
+			})
+		}
+	}
+}
+
+// The second request starts just before the idle time ends, so its 408 is the
+// latest answer that fasthttp writes under the write deadline of the first.
+func TestASecondRequestThatStopsArrivingGets408FiveSecondsAfterItsFirstByte(t *testing.T) {
+	startServerClocks(t)
+	synctest.Test(t, func(t *testing.T) {
+		conn, closed := connectToPort(t, publicConfig(), answerOK)
+		answers := bufio.NewReader(conn)
+		send(t, conn, "GET / HTTP/1.1\r\nHost: agent\r\n\r\n")
+		if status, _ := receive(t, answers); status != http.StatusOK {
+			t.Fatalf("status of the first request = %d, want 200", status)
+		}
+		time.Sleep(2*time.Minute - time.Millisecond)
+		start := time.Now()
+		send(t, conn, "POST / HTTP/1.1\r\nHost: agent\r\nContent-Length: 2\r\n\r\n")
+		if status, _ := receive(t, answers); status != http.StatusRequestTimeout {
+			t.Errorf("status of the second request = %d, want 408", status)
+		}
+		waitForClose(t, closed)
+		if got := time.Since(start); got != 5*time.Second {
+			t.Errorf("connection closed %s after the second request began, want 5s", got)
+		}
+	})
+}
+
+func TestBothPortsServeARequestThatArrivesWithinFiveSeconds(t *testing.T) {
+	startServerClocks(t)
+	for port, cfg := range map[string]fiber.Config{"internal": internalConfig(), "public": publicConfig()} {
+		t.Run(port, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				conn, _ := connectToPort(t, cfg, func(c *fiber.Ctx) error { return c.Send(c.Body()) })
+				send(t, conn, "POST / HTTP/1.1\r\nHost: agent\r\n")
+				time.Sleep(2 * time.Second)
+				send(t, conn, "Content-Length: 2\r\n\r\n[")
+				time.Sleep(3*time.Second - time.Millisecond)
+				send(t, conn, "]")
+				if status, body := receive(t, bufio.NewReader(conn)); status != http.StatusOK || body != "[]" {
+					t.Errorf("answer = %d %q, want 200 \"[]\"", status, body)
+				}
+			})
+		})
+	}
+}
+
+// A bulk request may wait longer for its PIPs than the client may take to
+// send it or to read the answer.
+func TestTheTimeOfTheHandlerCountsTowardNoTimeoutOfTheConnection(t *testing.T) {
+	startServerClocks(t)
+	synctest.Test(t, func(t *testing.T) {
+		conn, _ := connectToPort(t, publicConfig(), func(c *fiber.Ctx) error {
+			time.Sleep(10 * time.Minute)
+			return answerOK(c)
+		})
+		send(t, conn, "GET / HTTP/1.1\r\nHost: agent\r\n\r\n")
+		if status, body := receive(t, bufio.NewReader(conn)); status != http.StatusOK || body != "ok" {
+			t.Errorf("answer = %d %q, want 200 \"ok\"", status, body)
+		}
+	})
+}
+
+func TestBothPortsCloseAConnectionIdleForTwoMinutes(t *testing.T) {
+	startServerClocks(t)
+	for port, cfg := range map[string]fiber.Config{"internal": internalConfig(), "public": publicConfig()} {
+		t.Run(port, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				conn, closed := connectToPort(t, cfg, answerOK)
+				answers := bufio.NewReader(conn)
+				// the second request arrives just before the idle time ends
+				for _, pause := range []time.Duration{0, 2*time.Minute - time.Millisecond} {
+					time.Sleep(pause)
+					send(t, conn, "GET / HTTP/1.1\r\nHost: agent\r\n\r\n")
+					if status, _ := receive(t, answers); status != http.StatusOK {
+						t.Fatalf("status of a request after a pause of %s = %d, want 200", pause, status)
+					}
+				}
+				start := time.Now()
+				if rest, err := io.ReadAll(answers); err != nil || len(rest) != 0 {
+					t.Errorf("read on the idle connection = %q, %v, want its end without an answer", rest, err)
+				}
+				waitForClose(t, closed)
+				if got := time.Since(start); got != 2*time.Minute {
+					t.Errorf("connection closed after %s idle, want 2m0s", got)
+				}
+			})
+		})
+	}
+}
+
+func TestBothPortsCloseTheConnectionOfAClientThatLeavesItsAnswerUnreadFor130Seconds(t *testing.T) {
+	startServerClocks(t)
+	for port, cfg := range map[string]fiber.Config{"internal": internalConfig(), "public": publicConfig()} {
+		t.Run(port, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				conn, closed := connectToPort(t, cfg, answerOK)
+				answers := bufio.NewReader(conn)
+				send(t, conn, "GET / HTTP/1.1\r\nHost: agent\r\n\r\n")
+				time.Sleep(130*time.Second - time.Millisecond)
+				if status, _ := receive(t, answers); status != http.StatusOK {
+					t.Fatalf("status of an answer read just within 130 seconds = %d, want 200", status)
+				}
+				start := time.Now()
+				send(t, conn, "GET / HTTP/1.1\r\nHost: agent\r\n\r\n")
+				waitForClose(t, closed)
+				if got := time.Since(start); got != 130*time.Second {
+					t.Errorf("connection with an unread answer held for %s, want 2m10s", got)
+				}
+			})
+		})
+	}
+}
+
 // publicPort is the public port of a service without policies, and the
 // headers of a request it answers: the token of a service account and a tenant.
 func publicPort(t *testing.T) (*fiber.App, map[string]string) {
