@@ -407,10 +407,10 @@ func (ix *listIndex) has(e element, objects bool) bool {
 const maxLookup = 16
 
 // crowds returns the keys whose elements one element of another list can equal
-// together with e: a number and the strings that spell it, a string and the
-// structures of its text, and the lists of one exact shape.
-func crowds(e jsonvalue.Value) [2]elementKey {
-	files := newList(e).keys(e).files
+// together with an element that is filed by files: a number and the strings that
+// spell it, a string and the structures of its text, and the lists of one exact
+// shape.
+func crowds(files [2]elementKey) [2]elementKey {
 	for i, k := range files {
 		switch k.kind {
 		case keySpelled:
@@ -439,19 +439,39 @@ func crowded(v jsonvalue.Value) (elementKey, bool) {
 		default:
 			crowding++
 		}
+		if crowding == maxLookup-1 {
+			break
+		}
 	}
 	if crowding < maxLookup-1 {
 		return elementKey{}, false
 	}
-	seen, count := map[[2]elementKey]bool{}, map[elementKey]int{}
-	least, over := elementKey{}, false
+	l := newList(v)
+	files := make([][2]elementKey, 0, len(es))
+	count, over := make(map[elementKey]int, len(es)), false
 	for _, e := range es {
-		own := newList(e).keys(e).files
-		if e == nil || seen[own] {
+		own := l.keys(e).files
+		files = append(files, own)
+		for _, k := range crowds(own) {
+			if k.kind != keyNone {
+				count[k]++
+				over = over || 1+count[k] > maxLookup
+			}
+		}
+	}
+	if !over {
+		return elementKey{}, false
+	}
+	// count holds an element once for each time the list repeats it
+	clear(count)
+	seen := map[[2]elementKey]bool{}
+	least, over := elementKey{}, false
+	for _, own := range files {
+		if seen[own] {
 			continue
 		}
 		seen[own] = true
-		for _, k := range crowds(e) {
+		for _, k := range crowds(own) {
 			if k.kind == keyNone {
 				continue
 			}
@@ -467,8 +487,9 @@ func crowded(v jsonvalue.Value) (elementKey, bool) {
 // crowd returns the elements of v that crowd k.
 func crowd(v jsonvalue.Value, k elementKey) []jsonvalue.Value {
 	var out []jsonvalue.Value
+	l := newList(v)
 	for _, e := range asList(v) {
-		if own := crowds(e); slices.Contains(own[:], k) {
+		if own := crowds(l.keys(e).files); slices.Contains(own[:], k) {
 			out = append(out, e)
 		}
 	}
