@@ -219,19 +219,46 @@ func TestAFilterCopiesNoValueAfterItsTextPassesOneMiB(t *testing.T) {
 }
 
 func TestTheCustomPredicateOfPassesThatGiveItEqualValuesIsEncodedOnce(t *testing.T) {
-	filter := func(n int) func() {
-		return filterOverPasses(t, nestedSet(`"policies": [`+onePolicy("p", "DENY_OVERRIDES",
-			`{"ruleId": "r", "target": "true", "effect": "ALLOW", "tenantId": "t1",
-			"sqlPredicate": "a IN (${subject.permissionScope.k})",
-			"customPredicate": {"predicate": "x", "params": {"v": "subject.p"}}}`)+`]`),
-			map[string]fixedAnswer{"p": {http.StatusOK, `["` + strings.Repeat("x", n<<10) + `"]`}}, n)
+	outsideADouble := func(format string, more ...jsonvalue.Value) func(i int) []jsonvalue.Value {
+		return func(i int) []jsonvalue.Value {
+			return append([]jsonvalue.Value{jsonvalue.Number(fmt.Sprintf(format, 400+i))}, more...)
+		}
 	}
-	filter(1)()
-	small, large := measure(filter(128), 1, false), measure(filter(256), 1, false)
-	t.Logf("128 passes and KiB: %d bytes; 256: %d bytes", small.bytes, large.bytes)
-	if large.bytes > 3*small.bytes {
-		t.Errorf("twice the passes and the value allocate %d bytes after %d, more than three times as many",
-			large.bytes, small.bytes)
+	const readsKey = `"customPredicate": {"predicate": "x", "params": {"v": "subject.p", "k": "subject.permissionScope.k"}}`
+	for _, tc := range []struct {
+		name, predicates string
+		key              func(i int) []jsonvalue.Value
+	}{
+		{"a key that only the SQL predicate reads", `"sqlPredicate": "a IN (${subject.permissionScope.k})",
+			"customPredicate": {"predicate": "x", "params": {"v": "subject.p"}}`,
+			func(i int) []jsonvalue.Value { return []jsonvalue.Value{fmt.Sprintf("v%d", i)} }},
+		{"numbers above the range of a double", readsKey, outsideADouble("1e%d")},
+		{"numbers below the range of a double", readsKey, outsideADouble("-1e%d")},
+		{"a number above the range of a double beside a string", readsKey, outsideADouble("1e%d", "a")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			kids := nestedSet(`"policies": [` + onePolicy("p", "DENY_OVERRIDES",
+				`{"ruleId": "r", "target": "true", "effect": "ALLOW", "tenantId": "t1", `+tc.predicates+`}`) + `]`)
+			filter := func(n int) func() {
+				grants := make([]map[string][]jsonvalue.Value, n)
+				for i := range grants {
+					grants[i] = map[string][]jsonvalue.Value{"k": tc.key(i)}
+				}
+				answers := map[string]fixedAnswer{"p": {http.StatusOK, `["` + strings.Repeat("x", n<<10) + `"]`}}
+				return func() {
+					if fa := filterOverGrants(t, kids, answers, grants...); fa.Result != FilterCondition {
+						t.Fatalf("filter over %d passes = %s, want %s", n, fa.Result, FilterCondition)
+					}
+				}
+			}
+			filter(1)()
+			small, large := measure(filter(128), 1, false), measure(filter(256), 1, false)
+			t.Logf("128 passes and KiB: %d bytes; 256: %d bytes", small.bytes, large.bytes)
+			if large.bytes > 3*small.bytes {
+				t.Errorf("twice the passes and the value allocate %d bytes after %d, more than three times as many",
+					large.bytes, small.bytes)
+			}
+		})
 	}
 }
 

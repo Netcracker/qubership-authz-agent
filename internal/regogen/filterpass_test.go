@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/open-policy-agent/opa/v1/rego"
@@ -270,6 +271,47 @@ func TestAPassWithoutTheScopeKeyOfAPredicateDeniesAFilterThatDoesNotWriteIt(t *t
 			got := filterOverGrants(t, kids, nil, map[string][]jsonvalue.Value{"k": {"v"}}, tc.second)
 			if got.Result != tc.want {
 				t.Errorf("filter whose second pass has %s = %s, want %s", tc.name, got.Result, tc.want)
+			}
+		})
+	}
+}
+
+func TestThePassesWhoseParametersTheAnswerWritesAlikeShareTheEntryOfACustomPredicate(t *testing.T) {
+	kids := nestedSet(`"policies": [` + onePolicy("p", "DENY_OVERRIDES", `{"ruleId": "r", "target": "true", "effect": "ALLOW",
+		"tenantId": "t1", "customPredicate": {"predicate": "x", "params":
+		{"j": "subject.permissionScope.j", "k": "subject.permissionScope.k"}}}`) + `]`)
+	pass := func(j, k jsonvalue.Value) map[string][]jsonvalue.Value {
+		return map[string][]jsonvalue.Value{"j": {j}, "k": {k}}
+	}
+	integer := "1" + strings.Repeat("0", 400)
+	for _, tc := range []struct {
+		name          string
+		first, second map[string][]jsonvalue.Value
+		path          string // of the second pass
+		data          string
+	}{
+		{"numbers above the range of a double", pass("a", jsonvalue.Number("1e400")), pass("a", jsonvalue.Number("1e401")), "r",
+			`"r":{"predicate":"x","params":{"j":["a"],"k":["Infinity"]}}`},
+		{"a number above the range of a double and the text Infinity", pass("a", jsonvalue.Number("1e400")), pass("a", "Infinity"), "r",
+			`"r":{"predicate":"x","params":{"j":["a"],"k":["Infinity"]}}`},
+		{"a number above the range of a double and one below", pass("a", jsonvalue.Number("1e400")), pass("a", jsonvalue.Number("-1e400")), "r#2",
+			`"r":{"predicate":"x","params":{"j":["a"],"k":["Infinity"]}},` +
+				`"r#2":{"predicate":"x","params":{"j":["a"],"k":["-Infinity"]}}`},
+		{"a number above the range of a double and an integer as large", pass("a", jsonvalue.Number("1e400")), pass("a", jsonvalue.Number(integer)), "r#2",
+			`"r":{"predicate":"x","params":{"j":["a"],"k":["Infinity"]}},` +
+				`"r#2":{"predicate":"x","params":{"j":["a"],"k":[` + integer + `]}}`},
+		{"two spellings of one number", pass("a", jsonvalue.Number("1.0")), pass("a", jsonvalue.Number("1.00")), "r#2",
+			`"r":{"predicate":"x","params":{"j":["a"],"k":[1.0]}},` +
+				`"r#2":{"predicate":"x","params":{"j":["a"],"k":[1.00]}}`},
+		{"the values of two keys exchanged", pass("a", "b"), pass("b", "a"), "r#2",
+			`"r":{"predicate":"x","params":{"j":["a"],"k":["b"]}},` +
+				`"r#2":{"predicate":"x","params":{"j":["b"],"k":["a"]}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := filterOverGrants(t, kids, nil, tc.first, tc.second)
+			want := `{"logic":{"op":"OR","apply":[{"path":"r"},{"path":"` + tc.path + `"}]},"data":{` + tc.data + `}}`
+			if text := customText(got); got.Result != FilterCondition || text != want {
+				t.Errorf("filter = %s %s, want %s %s", got.Result, text, FilterCondition, want)
 			}
 		})
 	}

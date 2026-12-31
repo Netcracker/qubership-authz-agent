@@ -861,28 +861,28 @@ type customBuilder struct {
 	paths map[customEntry]string
 }
 
-// customEntry identifies an entry of data by what its rule and its parameters
-// read, before the entry is built. The scope keys that only the text of the
-// predicate reads do not count, so the passes that differ in those alone share
-// the entry.
+// customEntry identifies an entry of data by its rule and the values of its
+// parameters, before the entry is built. A difference between passes that the
+// entry does not show, such as in a scope key that only the text of the
+// predicate reads, does not count, so those passes share the entry.
 type customEntry struct {
 	key    string
 	custom *customTemplate
-	// firsts are the values of the scope keys of custom, as
-	// [substituter.firstPasses] gives them.
-	firsts string
+	// params are the values of the parameters that read a scope key, as
+	// [substituter.paramDigests] gives them.
+	params string
 }
 
 // path is the path of t in data, which gets the entry of t where it does not
 // hold it. Rule IDs are unique within one policy, so different predicates with
 // the same ID get #2, #3, etc.
 func (c *customBuilder) path(t *fterm) string {
-	firsts, err := t.sub.firstPasses(t.tmpl.custom.scopeKeys, t.pass)
+	params, err := t.sub.paramDigests(t.tmpl.custom.scopeKeys, t.pass)
 	if err != nil {
 		c.left = -1
 		return ""
 	}
-	id := customEntry{t.key, t.tmpl.custom, firsts}
+	id := customEntry{t.key, t.tmpl.custom, params}
 	if path, ok := c.paths[id]; ok {
 		return path
 	}

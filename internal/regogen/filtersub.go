@@ -181,6 +181,9 @@ type scopedValue struct {
 	// first is the first pass that gives name this value, -1 where
 	// [substituter.firstPass] has not looked for it.
 	first int
+	// param is the digest of the JSON of the value that [substituter.param]
+	// gives, "" where [substituter.paramDigests] has not computed it.
+	param string
 }
 
 type scopedDigest struct {
@@ -350,7 +353,7 @@ func (s *substituter) source(expr string, pass int) (sourceValue, error) {
 		if s.scoped == nil {
 			s.scoped = map[scopedSource]*scopedValue{}
 		}
-		s.scoped[k] = &scopedValue{v, -1}
+		s.scoped[k] = &scopedValue{sourceValue: v, first: -1}
 	default:
 		if s.values == nil {
 			s.values = map[string]sourceValue{}
@@ -540,6 +543,29 @@ func (s *substituter) param(word string, pass int) (jsonvalue.Value, error) {
 		s.params[word] = v
 	}
 	return v, nil
+}
+
+// paramDigests identifies the values that the customPredicate parameters over
+// names, placeholders that read a scope key, have in pass: two passes get one
+// result where the answer writes those values alike.
+func (s *substituter) paramDigests(names []string, pass int) (string, error) {
+	var digests strings.Builder
+	for _, name := range names {
+		if _, err := s.source(name, pass); err != nil {
+			return "", err
+		}
+		v := s.scoped[scopedSource{name, pass}]
+		if v.param == "" {
+			p, err := s.param(name, pass)
+			if err != nil {
+				return "", err
+			}
+			digest := sha256.Sum256([]byte(jsonvalue.Encode(p)))
+			v.param = string(digest[:])
+		}
+		digests.WriteString(v.param)
+	}
+	return digests.String(), nil
 }
 
 func paramValue(sv sourceValue) (jsonvalue.Value, error) {
