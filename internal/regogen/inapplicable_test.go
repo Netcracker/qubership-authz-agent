@@ -22,7 +22,9 @@ import (
 	"maps"
 	"math/rand/v2"
 	"net/http"
+	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -95,11 +97,9 @@ const inappPIPs = `{"pips": [
 		"customMapping": {"subject.id": {"u1": ["p1", "p2"]}}},
 	{"tenantId": "t1", "name": "subject.permissionScope", "pipType": "PERMISSION_SCOPE", "url": "http://s"}]}`
 
-// inappWork counts the expressions OPA evaluates: all of them, those that
-// read a member of the input other than the type and the operation, and those
-// that go over the passes of an iterate. A selection by the type and the
-// operation alone is in the first count only.
-type inappWork struct{ all, reads, passes int }
+// inappWork counts the expressions OPA evaluates: all of them, and those that
+// go over the passes of an iterate.
+type inappWork struct{ all, passes int }
 
 func (*inappWork) Enabled() bool               { return true }
 func (*inappWork) Config() topdown.TraceConfig { return topdown.TraceConfig{} }
@@ -110,18 +110,14 @@ func (w *inappWork) TraceEvent(e topdown.Event) {
 		return
 	}
 	w.all++
-	reads, passes := false, false
+	passes := false
 	ast.WalkRefs(x, func(r ast.Ref) bool {
 		if len(r) < 2 || !r[0].Equal(ast.InputRootDocument) {
 			return false
 		}
 		passes = passes || r[1].Equal(strTerm(memberScopePasses))
-		reads = reads || len(r) == 2 || !inappKeyOperand(r[2])
 		return false
 	})
-	if reads {
-		w.reads++
-	}
 	if passes {
 		w.passes++
 	}
@@ -484,8 +480,11 @@ func (m *inappModule) answerOpt(t *testing.T, mode string, r inappRequest, trace
 // inappChanges names what differs from base, the request without the added
 // policies, in one, the request with one of them, and what differs from one in
 // nine, with nine of them. The answer, the calls, the input, and the memory
-// have to stay as they are without the policy. The reads and the statuses have
-// to be the same for nine policies as for thirteen: nine policies give a rule
+// have to stay as they are without the policy. The expressions that go over the
+// passes and the statuses have to be as many for nine policies as for thirteen.
+// The other expressions may grow with the policies: a comparison of the type
+// that OPA does not index, such as IS SUBSET, is evaluated for each policy, and
+// so is what the same clause tests before it. Nine policies give a rule
 // more clauses than [Options.SharedClauses], [Options.RefFanout], and
 // [Options.AliasClauses] allow, so the module already holds in rules of their
 // own what it would move there for more policies.
@@ -494,8 +493,8 @@ func inappChanges(base, one, nine, thirteen inappSeen) map[string]string {
 	for k, v := range inappDiffer(one, nine) {
 		out[k+" of nine"] = v
 	}
-	if thirteen.work.reads > nine.work.reads {
-		out["reads"] = fmt.Sprintf("%d with thirteen added policies, want %d as with nine", thirteen.work.reads, nine.work.reads)
+	if thirteen.work.passes > nine.work.passes {
+		out["passes"] = fmt.Sprintf("%d with thirteen added policies, want %d as with nine", thirteen.work.passes, nine.work.passes)
 	}
 	if thirteen.statuses > nine.statuses {
 		out["statuses"] = fmt.Sprintf("%d with thirteen added policies, want %d as with nine", thirteen.statuses, nine.statuses)
@@ -847,25 +846,52 @@ type inappExample struct {
 	cases            int
 }
 
-// The cases are drawn with a fixed seed from the places of the excluding
-// target, the policies that apply, and, for the added policy, the operators
-// of the exclusion and the kinds of operands it reads. In the first round the
-// policies read the decision for another operation, for which each of its cases
-// holds a policy. A failure prints the shortest policies that show it.
+// Each seed draws its cases from the places of the excluding target, the
+// policies that apply, and, for the added policy, the operators of the
+// exclusion and the kinds of operands it reads. Two seeds are fixed, with enough
+// rounds to draw an OR of a comparison of the type and one of a claim, and an
+// iterate under IS SUBSET over the type; each run draws one more.
+// REGOGEN_INAPPLICABLE_SEED repeats a seed alone, with more rounds. A failure
+// prints the shortest policies that show it.
 func TestAPolicyTheTypeOrTheOperationExcludesLeavesARequestUnchanged(t *testing.T) {
 	if testing.Short() {
 		t.Skip("a search over many generated policies, which a run without -short makes")
 	}
-	const rounds, workers = 10, 8
+	type run struct {
+		seed   uint64
+		rounds int
+	}
+	runs := []run{{3, 5}, {7, 4}, {rand.Uint64(), 2}}
+	if s := os.Getenv("REGOGEN_INAPPLICABLE_SEED"); s != "" {
+		v, err := strconv.ParseUint(s, 10, 64)
+		if err != nil {
+			t.Fatalf("REGOGEN_INAPPLICABLE_SEED=%q: %v", s, err)
+		}
+		runs = []run{{v, 10}}
+	}
+	exclusions, reads := inappExclusions(t), inappReads(t)
+	for _, r := range runs {
+		t.Run(fmt.Sprintf("REGOGEN_INAPPLICABLE_SEED=%d", r.seed), func(t *testing.T) {
+			inappSearch(t, r.seed, r.rounds, exclusions, reads)
+		})
+	}
+}
+
+// inappSearch compares requests with and without an excluded policy, on the
+// cases that rounds rounds draw from seed. In the first round the policies read
+// the decision for another operation, for which each of its cases holds a
+// policy.
+func inappSearch(t *testing.T, seed uint64, rounds int, exclusions []inappExclusion, reads []string) {
+	t.Helper()
+	const workers = 8
 	type example struct {
 		group   string
 		sets    func(n int) []string
 		request inappRequest
 		reqIdx  int
 	}
-	exclusions, reads := inappExclusions(t), inappReads(t)
 	algorithms := []string{inappDO, inappPO, inappDUP, inappPUD}
-	rnd := rand.New(rand.NewPCG(1, 2))
+	rnd := rand.New(rand.NewPCG(seed, 2))
 	var cases []example
 	for round := range rounds {
 		for _, way := range inappWays {
@@ -874,8 +900,13 @@ func TestAPolicyTheTypeOrTheOperationExcludesLeavesARequestUnchanged(t *testing.
 					continue
 				}
 				e, r := exclusions[rnd.IntN(len(exclusions))], reads[rnd.IntN(len(reads))]
+				// an iterate admits no decision for an operation
+				inIterate := base.iterates || way.group == inappIterateTarget
+				for inIterate && slices.Contains(inappDecisions, r) {
+					r = reads[rnd.IntN(len(reads))]
+				}
 				var other []string
-				if round == 0 && !base.iterates && way.group != inappIterateTarget { // an iterate admits no decision for an operation
+				if round == 0 && !inIterate {
 					other = []string{inappAllow("other", "operation == 'other'", "subject.h CONTAINS 'x'")}
 					r = inappDecisions[len(cases)%len(inappDecisions)]
 				}
