@@ -62,6 +62,7 @@ paths:
         - $ref: '#/components/parameters/AuthorizationTypeHeader'
         - $ref: '#/components/parameters/TenantIdQuery'
         - $ref: '#/components/parameters/TenantHeader'
+        - $ref: '#/components/parameters/UserIdQuery'
       requestBody:
         required: true
         content:
@@ -116,6 +117,7 @@ paths:
         - $ref: '#/components/parameters/AuthorizationTypeHeader'
         - $ref: '#/components/parameters/TenantIdQuery'
         - $ref: '#/components/parameters/TenantHeader'
+        - $ref: '#/components/parameters/UserIdQuery'
       requestBody:
         required: true
         content:
@@ -181,6 +183,7 @@ paths:
         - $ref: '#/components/parameters/AuthorizationTypeHeader'
         - $ref: '#/components/parameters/TenantIdQuery'
         - $ref: '#/components/parameters/TenantHeader'
+        - $ref: '#/components/parameters/UserIdQuery'
       requestBody:
         required: true
         content:
@@ -233,6 +236,7 @@ paths:
         - $ref: '#/components/parameters/AuthorizationTypeHeader'
         - $ref: '#/components/parameters/TenantIdQuery'
         - $ref: '#/components/parameters/TenantHeader'
+        - $ref: '#/components/parameters/UserIdQuery'
       requestBody:
         required: true
         content:
@@ -290,6 +294,7 @@ paths:
         - $ref: '#/components/parameters/AuthorizationTypeHeader'
         - $ref: '#/components/parameters/TenantIdQuery'
         - $ref: '#/components/parameters/TenantHeader'
+        - $ref: '#/components/parameters/UserIdQuery'
         - name: resourceType
           in: query
           required: true
@@ -362,6 +367,7 @@ paths:
         - $ref: '#/components/parameters/AuthorizationTypeHeader'
         - $ref: '#/components/parameters/TenantIdQuery'
         - $ref: '#/components/parameters/TenantHeader'
+        - $ref: '#/components/parameters/UserIdQuery'
         - $ref: '#/components/parameters/ObligationsQuery'
       requestBody:
         required: true
@@ -421,6 +427,7 @@ paths:
         - $ref: '#/components/parameters/AuthorizationTypeHeader'
         - $ref: '#/components/parameters/TenantIdQuery'
         - $ref: '#/components/parameters/TenantHeader'
+        - $ref: '#/components/parameters/UserIdQuery'
         - $ref: '#/components/parameters/ObligationsQuery'
       requestBody:
         required: true
@@ -469,6 +476,7 @@ paths:
         - $ref: '#/components/parameters/AuthorizationTypeHeader'
         - $ref: '#/components/parameters/TenantIdQuery'
         - $ref: '#/components/parameters/TenantHeader'
+        - $ref: '#/components/parameters/UserIdQuery'
         - $ref: '#/components/parameters/ObligationsQuery'
       requestBody:
         required: true
@@ -517,6 +525,7 @@ paths:
         - $ref: '#/components/parameters/AuthorizationTypeHeader'
         - $ref: '#/components/parameters/TenantIdQuery'
         - $ref: '#/components/parameters/TenantHeader'
+        - $ref: '#/components/parameters/UserIdQuery'
         - $ref: '#/components/parameters/ObligationsQuery'
         - name: resourceType
           in: query
@@ -663,6 +672,7 @@ components:
         The agent also answers 400 when it cannot decode the body as
         `Content-Encoding` says. It decodes `gzip`, `deflate` and
         `br`, at most 2 codings, listed in the order they were applied.
+        A non-empty `userId` query parameter is answered 400 too.
 
         Values can come from the JSON body, token claims and headers.
         The agent checks values that a policy target or condition compares.
@@ -707,6 +717,7 @@ components:
         The agent also answers 400 when it cannot decode the body as
         `Content-Encoding` says. It decodes `gzip`, `deflate` and
         `br`, at most 2 codings, listed in the order they were applied.
+        A non-empty `userId` query parameter is answered 400 too.
 
         Values can come from the JSON body, token claims and headers.
         The agent checks values that a policy target or condition compares.
@@ -754,6 +765,7 @@ components:
         The agent also answers 400 when it cannot decode the body as
         `Content-Encoding` says. It decodes `gzip`, `deflate` and
         `br`, at most 2 codings, listed in the order they were applied.
+        A non-empty `userId` query parameter is answered 400 too.
 
         Values can come from the JSON body, token claims and headers.
         The agent checks values that a policy target or condition compares.
@@ -793,7 +805,8 @@ components:
     InvalidFilter:
       description: |
         The agent answers 400 to a request without the `resourceType`
-        parameter, and when a value that a policy compares is over a limit.
+        parameter, to one whose `userId` parameter is not empty, and when a
+        value that a policy compares is over a limit.
 
         Filter requests supply `resourceType` and `operation` in the query.
         Values can also come from token claims and headers.
@@ -835,6 +848,7 @@ components:
         The agent also answers 400 when it cannot decode the body as
         `Content-Encoding` says. It decodes `gzip`, `deflate` and
         `br`, at most 2 codings, listed in the order they were applied.
+        A non-empty `userId` query parameter is answered 400 too.
 
         Values can come from the JSON body, token claims and headers.
         The agent checks values that a policy target or condition compares.
@@ -1002,6 +1016,16 @@ components:
         `tenant-id` claim of a user in `Incoming-Token` nor the `tenant_id`
         query parameter names one. Without any of them the agent's default
         tenant decides.
+      schema:
+        type: string
+    UserIdQuery:
+      name: userId
+      in: query
+      required: false
+      description: |
+        Not supported yet: a request with a non-empty value is answered 400.
+        To get the decision for another user, send that user's token in
+        `Incoming-Token`. An absent or empty `userId` changes nothing.
       schema:
         type: string
     ObligationsQuery:

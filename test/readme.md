@@ -190,7 +190,8 @@ and every catalog entry must appear in this table. Validation tests enforce bidi
 - The non-empty `tenant-id` claim of an accepted, non-M2M `Incoming-Token`, else `tenant_id`, else the `Tenant` header
   selects the tenant whose policies decide; without any of them, the default tenant decides.
 - A caller whose token is not M2M gets `403` with an empty body when the request is for a tenant other than its own.
-- `userId` compatibility path remains isolated and must be covered explicitly if a future handover activates it.
+- A non-empty `userId` query parameter gets `400` on every check, bulk, and filter route, and no policy is evaluated. An
+  absent or empty one changes nothing.
 - Error responses keep the legacy-compatible `{ "message": "..." }` shape where required.
 
 ### 3. Bulk operations, preview and v2 routes
