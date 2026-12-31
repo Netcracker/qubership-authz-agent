@@ -34,26 +34,38 @@ a merged ADR only to move numbers.
 ### In code and READMEs
 
 In code, keep the number of a limit, timeout, or interval in a named constant. A change that implements, alters, or
-documents one in code or service documentation also records its number for each service that uses it:
+documents one in code or service documentation also records its number for each service that uses it. The place depends
+on what sets the number:
 
-- If a startup setting or a chart value controls the limit, timeout, or interval, state its default where that setting
-  is documented. Document a startup setting's default in the configuration section of `components/<service>/README.md`.
-  Where a chart value sets a default, document it in the chart's `values.yaml` and `values.schema.json`.
-- Otherwise, state the number in the `## Limits` table of `components/<service>/README.md`, and add the table if it is
-  missing. If an ADR rule fixes the number, name the rule in an HTML comment in the row: `<!-- ADR-0095 R7 -->`.
+| What sets the number | Where the number goes |
+| --- | --- |
+| A constant alone | A row in the `## Limits` section of the service's README |
+| A startup setting or a chart value, for a limit or timeout of `authz-agent` | The default where the setting is documented, and a row in the `## Limits` section that names the setting |
+| A startup setting or a chart value, in every other case: an interval of `authz-agent`, or any number of another service | The default where the setting is documented, and no row |
 
-The table of a service other than `authz-agent` may be incomplete, and no test has to compare it with the code. Add rows
-only for the limits, timeouts, and intervals that the change touches.
+- The README of a service is `components/<service>/README.md`. Add its `## Limits` section if it is missing.
+- A startup setting is documented in the configuration section of that README. A chart value is documented in the
+  chart's `values.yaml` and `values.schema.json`.
+- An interval is a time between two actions of the service, such as the pause between two pulls or the lead time of a
+  renewal. A timeout bounds how long one action or wait may take.
+- If an ADR rule fixes the number, name the rule in an HTML comment in the row: `<!-- ADR-0095 R7 -->`.
+- A constant of `authz-agent` that no client and no operator meets gets no row. Neither does the largest value that a
+  setting accepts, which the error of the setting states, nor a limit of the call for the M2M token, which the README
+  leaves out.
 
-The `## Limits` section of `components/authz-agent/README.md` lists every limit and timeout of `authz-agent` that a
-client or an operator meets. One that a setting controls has a row there as well as its default where the setting is
-documented. Its row names the constant and its value, and the doc comment of the constant ends with the sentence
-`The Limits section of components/authz-agent/README.md lists this limit.`
+The `## Limits` section of `authz-agent` holds every limit and timeout that these rules ask for, and `go test .` at the
+module root checks it. It may lack an interval, and the section of another service may lack any number: there, add rows
+only for the numbers that the change touches.
 
-`go test .` at the module root fails when these rows and constants disagree. It also fails when a constant of any
-service or package of the root module is named `max…`, `Max…`, or `Default…Timeout` and has neither the sentence nor an
-entry in `notListed` of `limits_test.go`. The entry gives the reason why the section leaves the constant out: it belongs
-to another service, or no client or operator meets it.
+For a row of `authz-agent`, name the constant and its value in the row, and end the doc comment of the constant with the
+sentence `The Limits section of components/authz-agent/README.md lists this limit.` The test fails when a row and its
+constant disagree on the value, and when only one of the row and the sentence is there.
+
+The test also fails when a constant named `max…`, `Max…`, or `Default…Timeout` has neither the sentence nor an entry in
+`notListed` of `limits_test.go`. It reads the constants of every service and package of the root module outside `test/`
+and `tools/`. For a constant that gets no row in the README of `authz-agent`, one of another service included, add the
+entry with the reason. The test does not report a missing row for a constant with another name, such as
+`recordInterval`.
 
 A change that touches only ADRs or other documents under `docs/` leaves code, chart files, and service READMEs
 as they are.
