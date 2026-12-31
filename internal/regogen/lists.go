@@ -448,12 +448,9 @@ func crowded(v jsonvalue.Value) (elementKey, bool) {
 		return elementKey{}, false
 	}
 	l := newList(v)
-	files := make([][2]elementKey, 0, len(es))
 	count, over := make(map[elementKey]int, len(es)), false
 	for _, e := range es {
-		own := l.keys(e).files
-		files = append(files, own)
-		for _, k := range crowds(own) {
+		for _, k := range crowds(l.keys(e).files) {
 			if k.kind != keyNone {
 				count[k]++
 				over = over || 1+count[k] > maxLookup
@@ -467,7 +464,8 @@ func crowded(v jsonvalue.Value) (elementKey, bool) {
 	clear(count)
 	seen := map[[2]elementKey]bool{}
 	least, over := elementKey{}, false
-	for _, own := range files {
+	for _, e := range es {
+		own := l.keys(e).files
 		if seen[own] {
 			continue
 		}
