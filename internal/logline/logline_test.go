@@ -19,8 +19,10 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"authz-agent/internal/policyir"
 )
@@ -110,6 +112,12 @@ func TestLogger_WritesAnArgumentEscapedAndCut(t *testing.T) {
 			strings.Repeat(`\'`, half/2) + " … " + strings.Repeat(`\'`, half/2)},
 		{"backslashes that start no escape sequence at both cuts", "%s", strings.Repeat(`\-`, 3000),
 			strings.Repeat(`\-`, half/2) + `\` + " … " + "-" + strings.Repeat(`\-`, half/2)},
+		{"a run of backslashes that ends with a line break", "%q", strings.Repeat(`\`, 5000) + "\n",
+			`"` + strings.Repeat(`\\`, 1022) + " … " + strings.Repeat(`\\`, 1021) + `\n"`},
+		{"an even run of backslashes", "%s", strings.Repeat(`\`, 5000),
+			strings.Repeat(`\\`, half/2) + " … " + strings.Repeat(`\\`, half/2)},
+		{"an odd run of backslashes", "%s", strings.Repeat(`\`, 5001),
+			strings.Repeat(`\\`, half/2) + " … " + strings.Repeat(`\\`, half/2) + `\`},
 		{"characters of several bytes at both cuts", "%s", strings.Repeat("€", limit),
 			strings.Repeat("€", half/3) + " … " + strings.Repeat("€", half/3)},
 	} {
@@ -124,12 +132,22 @@ func TestLogger_WritesAnArgumentEscapedAndCut(t *testing.T) {
 }
 
 // fmt formats the argument of %p, and one beyond the verbs, on paths of its own.
-func TestLogger_WritesNoRawLineBreakWhereAVerbDoesNotFit(t *testing.T) {
-	for _, format := range []string{"%p", "%T", "%d", "%[3]s", "%*s", "%.*s", "no verb"} {
+func TestLogger_LimitsAnArgumentWhereAVerbDoesNotFit(t *testing.T) {
+	hostile := strings.Repeat("a\n\u0085\xff", 3000)
+	// two arguments, and the text that fmt puts around them
+	const limit = 2*policyir.MaxText + 200
+	for _, format := range []string{"%p", "%T", "%d", "%x", "%[3]s", "%*s", "%.*s", "no verb"} {
 		to := &record{}
-		New(to).Warnf(format, "a\nb", "c\nd")
-		if got := strings.Join(to.lines, ""); got == "" || strings.Contains(got, "\n") {
-			t.Errorf("Warnf(%q) wrote %q, want a line without a line break", format, got)
+		New(to).Warnf(format, hostile, hostile)
+		got := strings.Join(to.lines, "")
+		if len(got) > limit {
+			t.Errorf("Warnf(%q) wrote %d bytes, want at most %d", format, len(got), limit)
+		}
+		if i := strings.IndexFunc(got, func(r rune) bool { return r == utf8.RuneError || !strconv.IsPrint(r) }); i >= 0 {
+			t.Errorf("Warnf(%q) wrote the unprintable character %.8q at byte %d of %.200q", format, got[i:], i, got)
+		}
+		if got == "" {
+			t.Errorf("Warnf(%q) wrote no line", format)
 		}
 	}
 }

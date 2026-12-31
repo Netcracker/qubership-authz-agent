@@ -26,6 +26,8 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"log"
+	"math"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -71,6 +73,10 @@ type Logger struct{ to Destination }
 // a [Logger] does so with its whole message. The layout of a line stays that of
 // the platform.
 //
+// What the packages of the process write through the standard logger of package
+// log, as net/http does, becomes a warning of the returned logger, one line per
+// entry, with the entry as its argument.
+//
 // Call Get after the init functions of the platform libraries, which set a
 // format of their own, and before another goroutine logs.
 func Get(name string) Logger {
@@ -78,7 +84,19 @@ func Get(name string) Logger {
 	logging.DefaultFormat.SetMessageFormat(lineWith(limitedText))
 	// the arguments are limited one by one, and a [Stack] keeps its lines
 	to.SetMessageFormat(lineWith(func(message string) string { return message }))
-	return New(to)
+	l := New(to)
+	// the platform logger writes the time
+	log.SetFlags(0)
+	log.SetOutput(entries{l})
+	return l
+}
+
+// entries is the output of a standard logger: it writes each entry as a warning.
+type entries struct{ to Lines }
+
+func (e entries) Write(entry []byte) (int, error) {
+	e.to.Warnf("%s", strings.TrimSuffix(string(entry), "\n"))
+	return len(entry), nil
 }
 
 // lineWith returns a message format in the layout of the platform that writes
@@ -148,23 +166,51 @@ func (a limitedArg) Format(f fmt.State, verb rune) {
 // bytes, its start and its end with " … " between them, at most that many bytes
 // in all. The cut splits no escape sequence of a Go string, of s either.
 func limitedText(s string) string {
-	s = escaped(s)
-	if len(s) <= policyir.MaxText {
+	if len(s) <= policyir.MaxText && printable(s) {
 		return s
 	}
 	const gap = " … "
-	keep := (policyir.MaxText - len(gap)) / 2
-	start, end := 0, len(s)
-	for i := 0; i < len(s); i += unit(s[i:]) {
-		if i <= keep {
-			start = i
-		}
-		if i >= len(s)-keep {
-			end = i
-			break
+	const keep = (policyir.MaxText - len(gap)) / 2
+	start, all := escaped(s, policyir.MaxText)
+	if all {
+		return start
+	}
+	cut := 0
+	for next := unit(start); next <= keep; next += unit(start[next:]) {
+		cut = next
+	}
+	end, _ := escaped(s[lastBytes(s, keep):], math.MaxInt)
+	from := 0
+	for from < len(end)-keep {
+		from += unit(end[from:])
+	}
+	return start[:cut] + gap + end[from:]
+}
+
+// lastBytes is where to escape s from so that the last n bytes of the result
+// are those of s escaped whole, and so are the units in them.
+func lastBytes(s string, n int) int {
+	// Read from the middle of an escape sequence or of a character, the units
+	// are those of the whole text again once it ends, 9 bytes later at most.
+	i := max(0, len(s)-n-16)
+	// A backslash after an odd number of others ends a sequence, not starts one.
+	backslashes := i - len(strings.TrimRight(s[:i], `\`))
+	return i - backslashes%2
+}
+
+func printable(s string) bool {
+	for i, r := range s {
+		if !strconv.IsPrint(r) || notUTF8(s[i:], r) {
+			return false
 		}
 	}
-	return s[:start] + gap + s[end:]
+	return true
+}
+
+// notUTF8 reports whether r, decoded from the start of s, stands for a byte
+// that is not UTF-8, and not for the replacement character itself.
+func notUTF8(s string, r rune) bool {
+	return r == utf8.RuneError && !strings.HasPrefix(s, string(utf8.RuneError))
 }
 
 // unit is the length of the escape sequence that s starts with, or else of its
@@ -183,12 +229,13 @@ func unit(s string) int {
 }
 
 // escaped is s with each character that is not printable, and each byte that is
-// not UTF-8, in the escaped form of a Go string.
-func escaped(s string) string {
+// not UTF-8, in the escaped form of a Go string. It stops after the character
+// that takes the result over n bytes, and all reports whether none did.
+func escaped(s string, n int) (_ string, all bool) {
 	var b strings.Builder
 	for i, r := range s {
 		switch {
-		case r == utf8.RuneError && !strings.HasPrefix(s[i:], string(utf8.RuneError)):
+		case notUTF8(s[i:], r):
 			fmt.Fprintf(&b, `\x%02x`, s[i])
 		case strconv.IsPrint(r):
 			b.WriteRune(r)
@@ -196,6 +243,9 @@ func escaped(s string) string {
 			q := strconv.QuoteRune(r)
 			b.WriteString(q[1 : len(q)-1])
 		}
+		if b.Len() > n {
+			return b.String(), false
+		}
 	}
-	return b.String()
+	return b.String(), true
 }

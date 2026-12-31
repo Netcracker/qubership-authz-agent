@@ -17,6 +17,7 @@ package authzagent
 import (
 	"go/ast"
 	"go/types"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -40,7 +41,7 @@ var writesItself = map[string]string{
 // to read every file of its packages.
 var tagSets = []string{"", "paritytest,complexity"}
 
-// A package that gets the platform logger, or prints, writes text of a server
+// A package that gets a logger of another package, or prints, writes text of a server
 // or of the policy export with its line breaks and at any length. Where this
 // test fails, take the logger from the caller, or from logline.Get in main.
 func TestTheAgentWritesToItsLogOnlyThroughLogline(t *testing.T) {
@@ -56,14 +57,16 @@ func TestTheAgentWritesToItsLogOnlyThroughLogline(t *testing.T) {
 					name = pkg.PkgPath + "." + f.Name.Name
 				}
 				ast.Inspect(decl, func(n ast.Node) bool {
+					expr, ok := n.(ast.Expr)
+					if !ok {
+						return true
+					}
 					what := ""
-					switch n := n.(type) {
-					case *ast.Ident:
-						what = bypassesLogline(pkg.TypesInfo.ObjectOf(n))
-					case *ast.CallExpr:
-						if isPlatformLogger(pkg.TypesInfo.TypeOf(n)) {
-							what = "a call that returns the platform logger"
-						}
+					if id, ok := expr.(*ast.Ident); ok {
+						what = bypassesLogline(pkg.TypesInfo.ObjectOf(id))
+					}
+					if what == "" && isLogger(pkg.TypesInfo.TypeOf(expr)) {
+						what = "a value of a logging package"
 					}
 					if what == "" {
 						return true
@@ -76,7 +79,7 @@ func TestTheAgentWritesToItsLogOnlyThroughLogline(t *testing.T) {
 					if at := pkg.Fset.Position(n.Pos()).String(); !reported[at+what] {
 						reported[at+what] = true
 						t.Errorf("%s: %s is %s; write the line through a logger of %s",
-							at, types.ExprString(n.(ast.Expr)), what, loglinePackage)
+							at, types.ExprString(expr), what, loglinePackage)
 					}
 					return true
 				})
@@ -90,8 +93,22 @@ func TestTheAgentWritesToItsLogOnlyThroughLogline(t *testing.T) {
 	}
 }
 
-func isPlatformLogger(t types.Type) bool {
-	return t != nil && types.TypeString(t, nil) == loggingPackage+".Logger"
+// loggingPath matches the path of a package that writes log lines of its own,
+// by the name that such a package usually has. A package of the agent is none.
+var loggingPath = regexp.MustCompile(`(^|/)([gks]|std|z|zero)?(log|logr|logrus|logger|logging)(/v[0-9]+)?$|/(funcr|stdr|zap)$`)
+
+func isLogging(pkg *types.Package) bool {
+	return pkg != nil && !strings.HasPrefix(pkg.Path(), "authz-agent/") && loggingPath.MatchString(pkg.Path())
+}
+
+// isLogger reports whether t is a type of a logging package, or a pointer to
+// one.
+func isLogger(t types.Type) bool {
+	if p, ok := types.Unalias(t).(*types.Pointer); ok {
+		t = p.Elem()
+	}
+	named, ok := types.Unalias(t).(*types.Named)
+	return ok && isLogging(named.Obj().Pkg())
 }
 
 // bypassesLogline says how the code that names obj can write to the log
@@ -100,24 +117,21 @@ func bypassesLogline(obj types.Object) string {
 	if obj == nil {
 		return ""
 	}
-	if v, ok := obj.(*types.Var); ok && isPlatformLogger(v.Type()) {
-		return "a value of the platform logger"
-	}
 	if obj.Pkg() == nil {
 		if _, ok := obj.(*types.Builtin); ok && (obj.Name() == "print" || obj.Name() == "println") {
 			return "the builtin that prints to the standard error"
 		}
 		return ""
 	}
+	path := obj.Pkg().Path()
+	if isLogging(obj.Pkg()) && (path != loggingPackage || obj.Name() != "TimeFormat") {
+		return "a part of a logging package"
+	}
 	// a method, and a field, is reached through a value that is reported
 	if obj.Parent() != obj.Pkg().Scope() {
 		return ""
 	}
-	switch path := obj.Pkg().Path(); {
-	case path == loggingPackage && obj.Name() != "TimeFormat":
-		return "a part of the platform logging"
-	case path == "log" || path == "log/slog":
-		return "a part of the standard logging"
+	switch {
 	case path == "os" && (obj.Name() == "Stdout" || obj.Name() == "Stderr"):
 		return "a standard stream"
 	case path == "fmt" && strings.HasPrefix(obj.Name(), "Print"):

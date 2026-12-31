@@ -143,13 +143,18 @@ line instead, with an empty `tenant` where the request names none and the defaul
 request refused path=/access/v1/check/resource tenant=default status=403 reason=CALLER_TENANT_MISMATCH
 ```
 
-Every line of the log, except the one that says why the agent stops, writes an unprintable character of a value it quotes
-escaped, such as a line break as `\n`, and cuts a value that takes more than 4096 bytes: its start and its end remain,
-with ` … ` between them. This covers the headers that start a line about a request, `X-Request-Id` as `request_id`,
-`Tenant` as `tenant_id`, and `X-Channel-Request-Id` as `x_channel_request_id`, and the lines of the platform libraries,
-whose whole message counts as one value. So a request, the answer or the certificate of a server, and the policy export
-cannot start a line of their own in the log or fill it. Only the stack of a panic spans several lines. A line that waited
-5 s for a blocked output is an exception: the platform logger then writes those headers and that message as they are.
+Every line of the log, except the one that says why the agent stops, writes an unprintable character of a value it
+quotes escaped, such as a line break as `\n`, and cuts a value that takes more than 4096 bytes: its start and its end
+remain, with ` … ` between them. This covers the headers that start a line about a request, `X-Request-Id` as
+`request_id`, `Tenant` as `tenant_id`, and `X-Channel-Request-Id` as `x_channel_request_id`, and the lines of the
+platform libraries and of the Go standard library, whose whole message counts as one value. So a request, the answer or
+the certificate of a server, and the policy export cannot start a line of their own in the log or fill it. Only the
+stack of a panic spans several lines.
+
+The log departs from this when the reader of the standard output, such as a log collector, stalls: while one write
+blocks for 5 s, a line that waits behind it is written by the platform logger with those headers and that message as
+they are. An error line dated `0001-01-01T00:00:00.000` with the message `Possibility of deadlock or circular
+dependency. Perhaps, you use wrong custom log format` comes first. A request alone cannot cause this.
 
 A request whose handler panics is answered 500 and counted in `authz_agent_handler_panics_total` on `/prometheus`,
 labeled with the port it came to (`surface`: `internal` or `public`) and the matched route pattern. The first panic

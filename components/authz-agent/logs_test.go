@@ -276,6 +276,27 @@ func TestStart_LogsTheNamesOfACertificateOnOneShortLine(t *testing.T) {
 	}
 }
 
+// net/http writes what arrives on an idle connection through package log.
+func TestStart_LogsUnsolicitedBytesOfTheTokenEndpointOnOneShortLine(t *testing.T) {
+	runAsAgentWithoutRoots()
+	const token = `{"access_token":"client-credentials-token","expires_in":300}`
+	unsolicited := "FORGED\n" + strings.Repeat("\x00", 4000)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		conn, _, err := http.NewResponseController(w).Hijack()
+		if err != nil {
+			t.Errorf("take the connection over: %v", err)
+			return
+		}
+		t.Cleanup(func() { _ = conn.Close() })
+		_, _ = fmt.Fprintf(conn, "HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n%s%s", len(token), token, unsolicited)
+	}))
+	defer srv.Close()
+	line := checkLogOfAgent(t, withTokenEndpoint(t, srv.URL), "on idle HTTP channel", nil)
+	if want := `starting with "FORGED\n\x00`; !strings.Contains(line, want) || !strings.Contains(line, "[WARN]") {
+		t.Errorf("the line of net/http = %q, want a warning that holds %q", line, want)
+	}
+}
+
 func TestStart_LogsTextOfThePolicyExportOnOneShortLine(t *testing.T) {
 	runAsAgentWithoutRoots()
 	const readsPIP = "subject.g == 'x'"

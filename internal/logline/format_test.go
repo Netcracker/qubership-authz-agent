@@ -17,6 +17,7 @@ package logline
 import (
 	"context"
 	"io"
+	"log"
 	"os"
 	"strings"
 	"testing"
@@ -49,7 +50,7 @@ func written(t *testing.T, write func()) string {
 }
 
 // with is a context that holds pairs, each a key and its value.
-func with(t *testing.T, pairs ...string) context.Context {
+func with(t testing.TB, pairs ...string) context.Context {
 	ctx := t.Context()
 	for i := 0; i < len(pairs); i += 2 {
 		ctx = context.WithValue(ctx, pairs[i], pairs[i+1]) //nolint:revive,staticcheck // the platform reads string keys
@@ -112,6 +113,60 @@ func TestGet_LimitsEveryPartOfALine(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := written(t, tc.write); got != tc.want {
 				t.Errorf("the line = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestGet_TakesTheStandardLogger(t *testing.T) {
+	Get("agent")
+	const start = "[WARN] [request_id=-] [tenant_id=-] [thread=-] [class=agent] [x_channel_request_id=-] "
+	x := strings.Repeat("x", 2045)
+	for _, tc := range []struct{ name, entry, want string }{
+		{"an ordinary text", "unsolicited response", "unsolicited response"},
+		{"a text that ends with a line feed", "a\n", "a"},
+		{"unprintable characters", "a\n\u0085\xffb", `a\n\u0085\xffb`},
+		{"a text over the limit", strings.Repeat("x", 20000), x + " … " + x},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := written(t, func() { log.Printf("%s", tc.entry) }); got != start+tc.want+"\n" {
+				t.Errorf("log.Printf wrote %q, want %q", got, start+tc.want+"\n")
+			}
+		})
+	}
+}
+
+// BenchmarkLine writes one line about a request with ordinary IDs, except where
+// the name says otherwise.
+func BenchmarkLine(b *testing.B) {
+	null, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
+	if err != nil {
+		b.Fatal(err)
+	}
+	stdout := os.Stdout
+	os.Stdout = null
+	defer func() {
+		os.Stdout = stdout
+		_ = null.Close()
+	}()
+	agent, library := Get("agent"), logging.GetLogger("library")
+	library.SetLevel(logging.LvlDebug)
+	defer library.SetLevel(logging.LvlInfo)
+	ctx := with(b, logging.RequestIdContextName, "0f8fad5b-d9cb-469f-a165-70867728950e", logging.TenantContextName, "default")
+	long := strings.Repeat("x\n", 1<<19)
+	for _, bc := range []struct {
+		name  string
+		write func()
+	}{
+		{"WarnC of the agent", func() { agent.WarnC(ctx, "request refused path=%s tenant=%s status=%d", "/access/v1", "default", 403) }},
+		{"InfoC of a library", func() { library.InfoC(ctx, "tenant = %s", "default") }},
+		{"DebugC of a library", func() { library.DebugC(ctx, "tenant = %s", "default") }},
+		{"an argument of 1 MiB", func() { agent.WarnC(ctx, "%s", long) }},
+	} {
+		b.Run(bc.name, func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				bc.write()
 			}
 		})
 	}
