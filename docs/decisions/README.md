@@ -38,7 +38,7 @@ A rule names the layer where its check runs, or several layers, in parentheses:
 | `handler` | Each request before policy evaluation, and the responses of the check routes | `components/authz-agent/internal/{legacy,server}`, `api/openapi.yaml` |
 | `startup` | Settings read at start, readiness, and liveness | `components/authz-agent/internal/` packages, `components/authz-agent/main.go` and `config.go`, and the `## Configuration` section of `components/authz-agent/README.md` |
 | `client` | Outgoing calls, the policy pull, and the agent's token | `components/authz-agent/internal/{m2m,pull}`, `internal/tenant`, `internal/token/outbound`, `internal/httpclient`, `internal/regobuiltins`, and the source calls in `internal/regogen` |
-| `policy` | The checks of the caller and of the subject's token, and the input they read | `policies/` |
+| `policy` | The Rego generated for a tenant, which decides its requests, and the input about the subject that it reads | `internal/regogen`, `internal/regobuiltins`, and `components/authz-agent/internal/snapshot/subject.go` |
 | `chart` | The Helm chart and its values schema | `helm-templates/authz-agent` |
 | `image` | The image of the agent and its entrypoint | `build/authz-agent` |
 | `container` | The Compose example, the page for running the agent without Kubernetes, and the links to that page | `deploy/docker`, and the links to `deploy/docker/README.md` in `README.md` and `components/authz-agent/README.md` |

@@ -78,10 +78,11 @@ type Options struct {
 	// with the generated policies of the request's tenant; nil denies every
 	// item as in a tenant without policies, and check/filter answers DENY.
 	Snapshots *snapshot.Registry
-	// DefaultTenant returns the ID of the tenant of a request that names
-	// none by the query parameter tenant_id or the header Tenant, and ""
-	// while the ID is not known. Until it is, a request that needs the
-	// default tenant is refused with 503 ([defaultTenantNotTranslated]).
+	// DefaultTenant returns the ID of the tenant of a request where neither
+	// the tenant-id claim of a user in Incoming-Token, the query parameter
+	// tenant_id, nor the header Tenant names one, and "" while the ID is not
+	// known. Until it is, a request that needs the default tenant is refused
+	// with 503 ([defaultTenantNotTranslated]).
 	// A nil DefaultTenant never knows it.
 	DefaultTenant func() string
 }

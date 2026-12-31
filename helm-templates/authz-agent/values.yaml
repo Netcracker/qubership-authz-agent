@@ -265,10 +265,10 @@ AUTHZ_PAP_CLIENT_SOURCE_URL: ''
 # AUTHZ_PAP_CLIENT_PULL_INTERVAL: seconds between polls.  0 disables the pull.
 AUTHZ_PAP_CLIENT_PULL_INTERVAL: 30
 
-# Display name of the tenant a check request is decided in when it names none
-# in the tenant_id parameter or the Tenant header; tenant-manager at
-# AUTHZ_TENANT_MANAGER_URL resolves it to the tenant ID. The agent does not
-# start with it empty.
+# Display name of the tenant a check request is decided in when neither the
+# tenant-id claim of a user in Incoming-Token, the tenant_id parameter, nor the
+# Tenant header names one; tenant-manager at AUTHZ_TENANT_MANAGER_URL resolves
+# it to the tenant ID. The agent does not start with it empty.
 AUTHZ_DEFAULT_TENANT: default
 
 # Seconds a policy waits for one call of a PIP or of the entitlements service,

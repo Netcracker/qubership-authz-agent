@@ -26,7 +26,8 @@ import (
 
 // leafRails are the two rails of a leaf: the clauses where it is true and the
 // clauses where it is false. A request on neither rail leaves the leaf
-// undefined; threeValued is set when such a request exists.
+// undefined. Such a request may exist when threeValued or noValue is set; see
+// [leafRails.undefined].
 type leafRails struct {
 	t, f        dnf
 	threeValued bool

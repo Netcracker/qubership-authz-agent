@@ -7,8 +7,9 @@ It is aligned with the repository architecture and compatibility contract:
 
 1. The agent serves the check API, and every check route is answered by the Rego module the agent
    generates for the tenant of the request.
-2. The tenant of a request is the one `tenant_id` names, else the one the `Tenant` header names, else the default
-   tenant; a caller whose token is not M2M may name only its own tenant.
+2. The tenant of a request is the one the non-empty `tenant-id` claim of an accepted, non-M2M `Incoming-Token` names,
+   else the one `tenant_id` names, else the one the `Tenant` header names, else the default tenant; a caller whose token
+   is not M2M may ask only about its own tenant.
 3. The check routes take bearer tokens in the `Authorization` and `Incoming-Token` headers, which the agent
    verifies with the keys of the issuer that each token names.
 
@@ -144,7 +145,7 @@ and every catalog entry must appear in this table. Validation tests enforce bidi
 | Decision of the generated policies | `P0` | `ALLOW`/`DENY` per item, multi-resource order preservation, denial reasons, the filter condition, one tenant's policies never deciding another tenant's request | Go tests of `internal/regogen` and `components/authz-agent/internal/snapshot`; `make parity` |
 | Policy language semantics | `P0` | Operator coverage, precedence, parentheses, JSONPath behavior, `has access`, PIP operands | Go tests of `internal/regogen`; `make parity` |
 | Token verification and subject normalization | `P0` | Valid token, expired token, unknown issuer, unknown `kid`, no roles, `realm_access.roles` only, non-realm claim ignored, M2M token, a body that names a subject, `Authorization-Type: anonymous` | Go tests of `internal/token/verify` and `components/authz-agent/internal/server` |
-| Legacy v1 endpoint mapping | `P0` | `/access/v1/check/resource`, `/access/v1/check/resource/bulk`, `/access/v1/check/filter` request mapping, response remapping, stable error shape, `tenant_id` and `Tenant` selecting the tenant, `403` for a caller outside its tenant | Go tests of `components/authz-agent/internal/server` plus runtime checks |
+| Legacy v1 endpoint mapping | `P0` | `/access/v1/check/resource`, `/access/v1/check/resource/bulk`, `/access/v1/check/filter` request mapping, response remapping, stable error shape, the `tenant-id` claim of `Incoming-Token`, `tenant_id`, and `Tenant` selecting the tenant, `403` for a caller outside its tenant | Go tests of `components/authz-agent/internal/server` plus runtime checks |
 | Runtime auth compatibility | `P0` | Keycloak-issued token flow, `Authorization` admission token and `Incoming-Token` subject token, admission `401` mapping, deterministic DENY reasons, policies pulled from the policy source | the kind harness under `test/k8s/` via `make e2e` |
 | Public route wiring | `P1` | Per-route request and response translation, public non-exposure of `/authorize` and `/access/v1/authorize`, malformed body handling, query/header propagation | Runtime stack checks on kind (`test/k8s/`) |
 | Simplified policy compatibility | `P1` | Policies without a condition, explicit-role wildcard targets `ALL/ALL` and `<resourceType>/ALL`, the refusal of `ALL/<operation>`, malformed entries | Go tests of `internal/regogen` |
@@ -183,11 +184,12 @@ and every catalog entry must appear in this table. Validation tests enforce bidi
   with no lone surrogate escape. The message gives the byte offset of the first fault, counted from the
   start of the decoded body. For a fault within a bulk item it also gives the item index. Both start at zero. In `bulk/operations`, the index
   identifies the item or `entries` element even if it asks for several operations.
-- `/access/v1/check/filter` requires no query parameter: without `resourceType` the policies decide an empty type.
+- `/access/v1/check/filter` needs the `resourceType` query parameter: without it the route returns `400`. With an empty
+  value, `?resourceType=`, the policies decide an empty type.
 - Wrong-address variants of implemented compatibility endpoints return `404`.
-- `tenant_id`, else the `Tenant` header, selects the tenant whose policies decide; without either, the default tenant
-  decides.
-- A caller whose token is not M2M and names a tenant other than its own gets `403` with an empty body.
+- The non-empty `tenant-id` claim of an accepted, non-M2M `Incoming-Token`, else `tenant_id`, else the `Tenant` header
+  selects the tenant whose policies decide; without any of them, the default tenant decides.
+- A caller whose token is not M2M gets `403` with an empty body when the request is for a tenant other than its own.
 - `userId` compatibility path remains isolated and must be covered explicitly if a future handover activates it.
 - Error responses keep the legacy-compatible `{ "message": "..." }` shape where required.
 

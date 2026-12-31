@@ -14,12 +14,13 @@
 
 // Package urltext shows a URL of the agent's configuration in a log line or
 // an error without the user name or password it may hold. A log line or an
-// error about the policy source, tenant-manager, or the token endpoint of the
-// client credentials takes the URL from [Text] or [AtText], and an error of a
-// request there from [Error] or [ErrorAt]. The refusal of a URL setting at the
-// start names the setting and the rule the URL breaks, not the URL, and does
-// not use this package. The URLs of PIP calls, the entitlements service's
-// included, are shown by internal/regobuiltins under rules of its own.
+// error about the policy source or the token endpoint of the client
+// credentials takes the URL from [Text] or [AtText], and an error of a request
+// there from [Error] or [ErrorAt]. The refusal of a URL setting at the start
+// names the setting and the rule the URL breaks, not the URL, and does not use
+// this package. Two packages show URLs under rules of their own:
+// internal/tenant the URL of tenant-manager, and internal/regobuiltins the
+// URLs of PIP calls, the entitlements service's included.
 package urltext
 
 import (

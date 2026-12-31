@@ -47,7 +47,7 @@ import (
 // specification's general_value and resolve_pip do under the agent profile and
 // returns the record. The rules of the request and of the response follow the
 // specification's knobs of the agent profile, which the export of the tables
-// does not carry; pipKnobs names each.
+// does not carry; the comment in this file that lists those knobs names each.
 
 // pipSendText is the function every module with a GENERAL or FILTERED PIP
 // carries, after a blank line.

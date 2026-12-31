@@ -32,11 +32,12 @@ import (
 	"authz-agent/internal/token/verify"
 )
 
-// tenantHeader names the tenant of a request that has no query parameter
-// tenant_id.
+// tenantHeader names the tenant of a request where neither the tenant-id claim
+// of a user in Incoming-Token nor the query parameter tenant_id names one.
 const tenantHeader = "Tenant"
 
-// tenantParameter is the query parameter that names the tenant of a request.
+// tenantParameter is the query parameter that names the tenant of a request
+// where the tenant-id claim of a user in Incoming-Token names none.
 const tenantParameter = "tenant_id"
 
 // incomingTokenHeader carries the token of the user a caller asks for.
