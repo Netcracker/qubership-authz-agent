@@ -501,7 +501,7 @@ func (g *gen) check() (*Module, error) {
 			}
 			maybes[i] = d
 		}
-		root := &node{kind: kindSet, id: "tops", alg: policyir.AlgorithmPermitOverrides, tgt: g.constCond(true),
+		root := &node{kind: kindSet, id: g.names.node("tops", nodePlace{}), alg: policyir.AlgorithmPermitOverrides, tgt: g.constCond(true),
 			kids: tops}
 		// maybe reads the failed rail through the rule allow reads it by
 		r := regions{g: g, root: root, read: func(f nodeFlag) (dnf, error) {
@@ -794,7 +794,11 @@ func (g *gen) fresh(p string) string {
 
 // nodeID returns the ID of the node with label, which starts the names of its
 // rules. The node is the one that g.where names.
-func (g *gen) nodeID(label string) string { return g.names.node(g.copyPrefix+label, g.where) }
+func (g *gen) nodeID(label string) string {
+	at := g.here()
+	at.place = ""
+	return g.names.node(g.copyPrefix+label, at)
+}
 
 // tops translates the top-level sets and simplified groups into nodes in the
 // order of their labels.
@@ -873,12 +877,12 @@ func (g *gen) fold(s string) string {
 func (g *gen) simplified(sg *policyir.SimplifiedGroup, label string) (*node, error) {
 	saved := g.where
 	defer func() { g.where = saved }()
-	g.where = whereNow{set: sg.ID}
+	g.where = inSet(sg.ID, label)
 	n := &node{kind: kindSimplified, id: g.nodeID(label)}
 	g.source(label, "", fmt.Sprintf("simplified %q %q, resourceType %q", sg.ID, commentLine(sg.Name), sg.ResourceType))
 	for i, p := range sg.Policies {
 		pl := fmt.Sprintf("%s_p%d", label, i+1)
-		g.where = whereNow{set: sg.ID, policy: p.ID, label: pl}
+		g.where = g.where.inPolicy(p.ID, pl)
 		g.source(pl, label, fmt.Sprintf("simplified policy %q, operation %q, roles %q", p.ID, p.Operation, p.Roles),
 			"condition: "+condText(p.Condition))
 		simpSrc := func(atom string) *exprSrc { return &exprSrc{node: pl, atom: atom} }
@@ -1017,7 +1021,7 @@ func (g *gen) effect(e policyir.Effect) (string, error) {
 func (g *gen) set(s *policyir.PolicySet, label, parent string) (*node, error) {
 	saved := g.where
 	defer func() { g.where = saved }()
-	g.where = whereNow{set: s.ID, label: label}
+	g.where = inSet(s.ID, label)
 	id := g.nodeID(label)
 	g.source(label, parent, nodeHead("set", s.ID, s.Name, string(s.Algorithm)),
 		"target: "+condText(s.Target))
@@ -1052,7 +1056,7 @@ func (g *gen) set(s *policyir.PolicySet, label, parent string) (*node, error) {
 		g.pass = true
 		defer func() { g.pass = saved }()
 		n.tgt = g.constCond(true)
-		n.id = id + "_each"
+		n.id = g.nodeID(label + "_each")
 		it := &node{kind: kindIterate, id: id, alg: g.alg(s.Iterate.Algorithm), tgt: tgt, kids: []*node{n},
 			own: failsWithTheScope, underFailed: g.underFailed}
 		if err := g.setKids(n, s, label); err != nil {
@@ -1121,7 +1125,7 @@ func (g *gen) setKids(n *node, s *policyir.PolicySet, label string) error {
 // policy translates a policy whose node has label, under the set parent.
 func (g *gen) policy(p *policyir.Policy, label, parent string) (*node, error) {
 	set := g.where.set
-	g.where = whereNow{set: set, policy: p.ID, label: label}
+	g.where = g.where.inPolicy(p.ID, label)
 	g.source(label, parent, nodeHead("policy", p.ID, p.Name, string(p.Algorithm)),
 		"target: "+condText(p.Target))
 	reason := ""
@@ -1147,7 +1151,7 @@ func (g *gen) policy(p *policyir.Policy, label, parent string) (*node, error) {
 	n := &node{kind: kindPolicy, id: g.nodeID(label), alg: g.alg(p.Algorithm), tgt: tgt, underFailed: g.underFailed}
 	for j, r := range p.Rules {
 		rl := fmt.Sprintf("%s_r%d", label, j+1)
-		g.where = whereNow{set: set, policy: p.ID, rule: r.ID, label: rl}
+		g.where = g.where.inRule(r.ID, rl)
 		g.source(rl, label, nodeHead("rule", r.ID, r.Name, string(r.Effect)),
 			"target: "+condText(r.Target), "condition: "+condText(r.Condition))
 		rt, err := g.cond(r.Target, spectables.PlaceRuleTarget, "")
@@ -1453,6 +1457,7 @@ func (g *gen) access(a policyir.Access) (leafRails, error) {
 		g.decOrder = append(g.decOrder, name)
 		savedOp, savedDepth, savedCopy, savedUnder := g.fixedOp, g.fixedDepth, g.copyPrefix, g.underFailed
 		op := a.Operation
+		g.names.node(name, nodePlace{op: &op})
 		g.fixedOp, g.fixedDepth, g.copyPrefix, g.underFailed = &op, depth, name+"_", false
 		tops, err := g.tops()
 		g.fixedOp, g.fixedDepth, g.copyPrefix, g.underFailed = savedOp, savedDepth, savedCopy, savedUnder
@@ -2262,8 +2267,12 @@ func (c *cond) failedU() dnf {
 
 // rule adds the rule name with the clauses body, once, and returns name.
 func (g *gen) rule(name string, body dnf) string {
-	if g.define(name, union(body)) && g.pass {
-		g.params[name] = true
+	if g.define(name, union(body)) {
+		if g.pass {
+			g.params[name] = true
+		}
+	} else if g.params[name] != g.pass {
+		g.names.report(name, policyir.Clip("a rule and a function of the pass"))
 	}
 	return name
 }
@@ -2274,7 +2283,7 @@ func (g *gen) rule(name string, body dnf) string {
 func (g *gen) define(name string, body dnf) bool {
 	if has, ok := g.rules[name]; ok {
 		if !sameBody(has, body) {
-			g.names.report(name, "two rules with different clauses")
+			g.names.report(name, policyir.Clip("two rules with different clauses"))
 		}
 		return false
 	}

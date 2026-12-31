@@ -189,30 +189,33 @@ func (g *gen) record(f Failure) int {
 
 // whereText places the condition the generator translates, as
 // [Rejection.Where] describes.
-func (g *gen) whereText() policyir.Text {
-	if g.fixedOp == nil {
-		return g.where.text()
-	}
-	parts := g.where.parts()
-	return policyir.Join(" > ", append(parts, policyir.Textf("(subject allowed %s)", policyir.Quote(*g.fixedOp)))...)
+func (g *gen) whereText() policyir.Text { return g.here().text() }
+
+// nodePlace is the place of a node or a condition in the tree of a tenant, or
+// in the copy of the tree for the operation op, where op is not nil. The zero
+// nodePlace is the tree itself.
+type nodePlace struct {
+	whereNow
+	op *string
 }
 
-// text names the node and the place of w, as [Rejection.Where] describes.
-func (w whereNow) text() policyir.Text { return policyir.Join(" > ", w.parts()...) }
+// here is the place that g translates.
+func (g *gen) here() nodePlace { return nodePlace{g.where, g.fixedOp} }
 
-func (w whereNow) parts() []policyir.Text {
+// text names p, as [Rejection.Where] describes.
+func (p nodePlace) text() policyir.Text {
 	var parts []policyir.Text
-	if w.set != "" {
-		parts = append(parts, policyir.Textf("set %s", policyir.Quote(w.set)))
+	for i, id := range []string{p.set, p.policy, p.rule}[:p.level] {
+		parts = append(parts, policyir.Textf([]string{"set %s", "policy %s", "rule %s"}[i], policyir.Quote(id)))
 	}
-	if w.policy != "" {
-		parts = append(parts, policyir.Textf("policy %s", policyir.Quote(w.policy)))
+	if p.place != "" {
+		parts = append(parts, policyir.Clip(string(p.place)))
 	}
-	if w.rule != "" {
-		parts = append(parts, policyir.Textf("rule %s", policyir.Quote(w.rule)))
+	if p.op != nil {
+		parts = append(parts, policyir.Textf("(subject allowed %s)", policyir.Quote(*p.op)))
 	}
-	if w.place != "" {
-		parts = append(parts, policyir.Clip(string(w.place)))
+	if len(parts) == 0 {
+		return policyir.Clip("the tree of the tenant")
 	}
-	return parts
+	return policyir.Join(" > ", parts...)
 }

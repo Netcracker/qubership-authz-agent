@@ -25,6 +25,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 // fromRegular reads an export of the given policy sets and PIPs, each a JSON
@@ -83,6 +84,58 @@ func TestFromRegularReadsTheExportOfTwoTenants(t *testing.T) {
 	}
 	if got := slices.Sorted(maps.Keys(e.Trees)); !slices.Equal(got, []string{"default", "parity-mt-b"}) {
 		t.Errorf("tenants = %v, want [default parity-mt-b]", got)
+	}
+}
+
+// The names of a generated module are told apart by the characters of an ID, so
+// two texts that differ in a byte outside UTF-8 must not stay two texts.
+func TestEveryTextOfATreeIsValidUTF8(t *testing.T) {
+	const export = `[{"policySetId": "sX", "name": "sX", "status": "ACTIVE", "target": "resourceType == 'X'",
+		"combiningAlgorithm": "DENY_UNLESS_PERMIT", "tenantId": "t1", "policies": [{"policyId": "pX", "name": "pX",
+			"target": "operation == 'X'", "combiningAlgorithm": "DENY_UNLESS_PERMIT", "tenantId": "t1", "rules": [
+			{"ruleId": "rX", "name": "rX", "effect": "ALLOW", "tenantId": "t1", "rsqlPredicate": "a==X",
+				"condition": "subject allowed 'X' on resource AND resource.a IN 'X', 'z'"}]}]}]`
+	for name, invalid := range map[string]string{"a byte": "\x80", "another byte": "\xff", "a cut character": "\xd0",
+		"a surrogate in UTF-8": "\xed\xa0\x80", "an escaped surrogate": `\ud800`} {
+		t.Run(name, func(t *testing.T) {
+			e := fromRegular(t, strings.ReplaceAll(export, "X", invalid), `[]`)
+			replaced := 0
+			var walk func(path string, v reflect.Value)
+			walk = func(path string, v reflect.Value) {
+				switch v.Kind() {
+				case reflect.String:
+					if !utf8.ValidString(v.String()) {
+						t.Errorf("%s = %q, want valid UTF-8", path, v.String())
+					}
+					if strings.Contains(v.String(), "\ufffd") {
+						replaced++
+					}
+				case reflect.Pointer, reflect.Interface:
+					if !v.IsNil() {
+						walk(path, v.Elem())
+					}
+				case reflect.Struct:
+					for i := range v.NumField() {
+						walk(path+"."+v.Type().Field(i).Name, v.Field(i))
+					}
+				case reflect.Slice:
+					for i := range v.Len() {
+						walk(fmt.Sprintf("%s[%d]", path, i), v.Index(i))
+					}
+				case reflect.Map:
+					for _, k := range v.MapKeys() {
+						walk(path+" key", k)
+						walk(fmt.Sprintf("%s[%q]", path, k), v.MapIndex(k))
+					}
+				}
+			}
+			walk("tree", reflect.ValueOf(tree(t, e, "t1")))
+			// the ID and the name of the set, of the policy, and of the rule, the
+			// type, the two operations, the element of the list, and the predicate
+			if replaced < 11 {
+				t.Errorf("%d texts hold U+FFFD, want at least 11", replaced)
+			}
+		})
 	}
 }
 

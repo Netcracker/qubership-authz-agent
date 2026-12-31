@@ -244,17 +244,18 @@ var moduleKinds = map[string]func(*gen) (*Module, error){
 	"filter": func(g *gen) (*Module, error) { return newFilterGen(g).filter() },
 }
 
-// hashedNames returns the names that write hashes for tree.
-func hashedNames(t *testing.T, tree *policyir.Tree, write func(*gen) (*Module, error)) []string {
+// hashedNames returns the names that write hashes for tree, each with the key
+// it is the hash of.
+func hashedNames(t *testing.T, tree *policyir.Tree, opt Options, write func(*gen) (*Module, error)) map[string]string {
 	t.Helper()
-	g, err := newGen(tree, table(t), DefaultOptions())
+	g, err := newGen(tree, table(t), opt)
 	if err != nil {
 		t.Fatalf("newGen: %v", err)
 	}
 	if _, err := write(g); err != nil {
 		t.Fatalf("generation: %v", err)
 	}
-	return slices.Sorted(maps.Keys(g.names.hashes))
+	return g.names.hashes
 }
 
 // Each hashed name of the tree, one that only the writing of the text gives
@@ -263,12 +264,12 @@ func TestABodyWhoseHashedNameIsTakenGetsANameOfItsOwn(t *testing.T) {
 	for kind, write := range moduleKinds {
 		t.Run(kind, func(t *testing.T) {
 			tree := lateNames(t)
-			names := hashedNames(t, tree, write)
+			names := hashedNames(t, tree, DefaultOptions(), write)
 			if len(names) == 0 {
 				t.Fatal("the module hashes no name")
 			}
 			renamed := 0
-			for _, name := range names {
+			for name := range names {
 				g, err := newGen(tree, table(t), DefaultOptions())
 				if err != nil {
 					t.Fatalf("newGen: %v", err)
@@ -288,7 +289,7 @@ func TestABodyWhoseHashedNameIsTakenGetsANameOfItsOwn(t *testing.T) {
 				}
 			}
 			if renamed == 0 {
-				t.Errorf("no module holds the 64 digits of one of the names %v", names)
+				t.Errorf("no module holds the 64 digits of one of the names %v", slices.Sorted(maps.Keys(names)))
 			}
 		})
 	}
@@ -300,7 +301,7 @@ func TestARuleWhoseNameHasOtherClausesFailsTheGeneration(t *testing.T) {
 	for kind, write := range moduleKinds {
 		t.Run(kind, func(t *testing.T) {
 			tree := lateNames(t)
-			for _, name := range hashedNames(t, tree, write) {
+			for name := range hashedNames(t, tree, DefaultOptions(), write) {
 				g, err := newGen(tree, table(t), DefaultOptions())
 				if err != nil {
 					t.Fatalf("newGen: %v", err)
@@ -325,7 +326,7 @@ func TestTwoNodesWithOneIDFailTheGenerationAndAreNamed(t *testing.T) {
 		if err != nil {
 			t.Fatalf("newGen: %v", err)
 		}
-		g.names.node("set_s1", whereNow{set: "a", policy: "p"})
+		g.names.node("set_s1", nodePlace{whereNow: inSet("a", "").inPolicy("p", "")})
 		if _, err := write(g); err == nil || err.Error() != want {
 			t.Errorf("%s: error = %v, want %s", kind, err, want)
 		}
@@ -340,7 +341,7 @@ func TestASimplifiedSetIsNamedInAClashOfItsID(t *testing.T) {
 		if err != nil {
 			t.Fatalf("newGen: %v", err)
 		}
-		g.names.node("set_docs", whereNow{set: "a"})
+		g.names.node("set_docs", nodePlace{whereNow: inSet("a", "")})
 		if _, err := write(g); err == nil || err.Error() != want {
 			t.Errorf("%s: error = %v, want %s", kind, err, want)
 		}
@@ -350,7 +351,7 @@ func TestASimplifiedSetIsNamedInAClashOfItsID(t *testing.T) {
 func TestTheFirstOfTwoClashesIsReported(t *testing.T) {
 	n := newNames()
 	for _, id := range []string{"set_a", "set_a", "set_b", "set_b"} {
-		n.node(id, whereNow{set: id})
+		n.node(id, nodePlace{whereNow: inSet(id, "")})
 	}
 	const want = `the generated module has one name, set_a, for set "set_a" and set "set_a"`
 	if n.clash == nil || n.clash.Error() != want {
@@ -391,6 +392,120 @@ func TestARuleMayBeAddedAgainWithTheSameClausesOnly(t *testing.T) {
 		}
 		if clash := g.names.clash != nil; clash != tc.clash {
 			t.Errorf("%s: clash = %v, want one: %t", name, g.names.clash, tc.clash)
+		}
+	}
+}
+
+// The names of the rules and of the subject groups of the tree are taken here,
+// with their 12 digits and with all 64.
+func TestABodyWhoseLongNameIsTakenFailsTheGeneration(t *testing.T) {
+	for kind, write := range moduleKinds {
+		t.Run(kind, func(t *testing.T) {
+			tree := lateNames(t)
+			tree.Sets = append(tree.Sets, treeOfSets(t, oneRuleSet("s-role", "true",
+				`"condition": "resource.a == 'x' AND subject.roles CONTAINS ANY 'A', 'B'"`)).Sets...)
+			prefixes := map[string]bool{}
+			for name, key := range hashedNames(t, tree, agentOptions(), write) {
+				prefix := name[:strings.LastIndex(name, "_")]
+				prefixes[prefix] = true
+				long := prefix + "_" + sha256Hex(key)
+				g, err := newGen(tree, table(t), agentOptions())
+				if err != nil {
+					t.Fatalf("newGen: %v", err)
+				}
+				g.names.hashes[name], g.names.hashes[long] = "the key of another body", "the key of a third body"
+				_, err = write(g)
+				if want := "the generated module has one name, " + long + ", for two bodies with one SHA-256"; err == nil || err.Error() != want {
+					t.Errorf("error = %v, want %s", err, want)
+				}
+			}
+			if !prefixes["g"] || !prefixes[prefixAnd] {
+				t.Errorf("the module hashes names of %v, want a subject group (g) and a rule (%s)", prefixes, prefixAnd)
+			}
+		})
+	}
+}
+
+// Before the generation starts, each name is taken by a rule whose IDs are
+// longer than a message shows. The set s asks for the decision on the operation A, so the module
+// holds a copy of the tree for A, and the set i is evaluated once per pass.
+func TestAClashNamesThePlacesOfBothNodes(t *testing.T) {
+	long := strings.Repeat("\u0430", 40)
+	tree := treeOfSets(t, oneRuleSet("s", "true", `"condition": "subject allowed 'A' on resource"`),
+		oneRuleSet("", "operation == 'A'", `"condition": "resource.a == 'x'"`),
+		strings.Replace(oneRuleSet("i", "true", `"condition": "subject.permissionScope.domain CONTAINS 'd'"`), `"status"`,
+			`"iterate": {"foreach": "subject.permissionScope", "combiningAlgorithm": "PERMIT_OVERRIDES"}, "status"`, 1))
+	for name, tc := range map[string]struct{ taken, place string }{
+		"a rule":                       {"set_s_p1_r1", `set "s" > policy "p1" > rule "r1"`},
+		"a rule in a copy of the tree": {"dec_A_1_set_s_p1_r1", `set "s" > policy "p1" > rule "r1" > (subject allowed "A")`},
+		"a set with an empty ID":       {"set_", `set ""`},
+		"a policy of such a set":       {"set__p1", `set "" > policy "p1"`},
+		"a set in a pass":              {"set_i_each", `set "i"`},
+		"the copy of the tree":         {"dec_A_1", `(subject allowed "A")`},
+		"the tree":                     {"tops", "the tree of the tenant"},
+	} {
+		g, err := newGen(tree, table(t), agentOptions())
+		if err != nil {
+			t.Fatalf("newGen: %v", err)
+		}
+		g.names.node(tc.taken, nodePlace{whereNow: inSet(long, "").inPolicy(long, "").inRule(long, "")})
+		quoted := `"` + strings.Repeat("\u0430", 32) + `"…`
+		want := fmt.Sprintf("the generated module has one name, %s, for set %s > policy %[2]s > rule %[2]s and %s", tc.taken, quoted, tc.place)
+		if _, err := g.check(); err == nil || err.Error() != want {
+			t.Errorf("%s: error = %v, want %s", name, err, want)
+		}
+	}
+}
+
+func TestAClashNamesTheSecondNodeWholeWhereAllIDsAreLong(t *testing.T) {
+	place := func(letter string) nodePlace {
+		id := strings.Repeat(letter, 100)
+		return nodePlace{whereNow: inSet(id, "").inPolicy(id, "").inRule(id, ""), op: &id}
+	}
+	n := newNames()
+	n.node("x", place("a"))
+	n.node("x", place("b"))
+	b := strings.Repeat("b", 64)
+	want := fmt.Sprintf(` and set "%s"… > policy "%[1]s"… > rule "%[1]s"… > (subject allowed "%[1]s"…)`, b)
+	if n.clash == nil || !strings.HasSuffix(n.clash.Error(), want) {
+		t.Errorf("clash = %v, want it to end with %s", n.clash, want)
+	}
+}
+
+func TestARuleAndAFunctionOfThePassMayNotShareAName(t *testing.T) {
+	for _, first := range []bool{false, true} {
+		g := &gen{names: newNames(), rules: map[string]dnf{}, params: map[string]bool{}}
+		body := dnf{{{cls: clsCheck, text: "x"}}}
+		g.pass = first
+		g.rule("r", body)
+		g.rule("r", body)
+		if g.names.clash != nil {
+			t.Errorf("pass %t: the same rule added again: %v", first, g.names.clash)
+		}
+		g.pass = !first
+		g.rule("r", body)
+		const want = "the generated module has one name, r, for a rule and a function of the pass"
+		if g.names.clash == nil || g.names.clash.Error() != want {
+			t.Errorf("pass %t, then %t: clash = %v, want %s", first, !first, g.names.clash, want)
+		}
+	}
+}
+
+// Reading the export replaces a byte outside UTF-8 with U+FFFD, so the two sets
+// share one ID before a name is given to either of them.
+func TestSetIDsThatDifferInAByteOutsideUTF8DoNotClash(t *testing.T) {
+	// the byte goes into the finished JSON, since [genJSON] replaces it too
+	set := func(id, value string) string {
+		return strings.Replace(oneRuleSet("ID", "true", `"condition": "resource.a == '`+value+`'"`), "ID", id, 1)
+	}
+	tree := treeOfSets(t, set("\x80", "x"), set("\x81", "y"), set("a", "z"))
+	for kind, write := range moduleKinds {
+		g, err := newGen(tree, table(t), agentOptions())
+		if err != nil {
+			t.Fatalf("newGen: %v", err)
+		}
+		if _, err := write(g); err != nil {
+			t.Errorf("%s: %v", kind, err)
 		}
 	}
 }

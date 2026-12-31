@@ -42,20 +42,20 @@ import (
 // [Generate] and [GenerateFilter] return once the text of the module is
 // written, since the writing adds names.
 type names struct {
-	nodes  map[string]whereNow
+	nodes  map[string]nodePlace
 	hashes map[string]string
 	clash  error
 }
 
 func newNames() names {
-	return names{nodes: map[string]whereNow{}, hashes: map[string]string{}}
+	return names{nodes: map[string]nodePlace{}, hashes: map[string]string{}}
 }
 
 // node returns id, the ID of the node at where. It is called once for each
 // node, so an ID it has given before is a clash.
-func (n *names) node(id string, where whereNow) string {
+func (n *names) node(id string, where nodePlace) string {
 	if first, ok := n.nodes[id]; ok {
-		n.report(id, fmt.Sprintf("%s and %s", first.text(), where.text()))
+		n.report(id, policyir.Textf("%s and %s", first.text(), where.text()))
 	} else {
 		n.nodes[id] = where
 	}
@@ -66,22 +66,27 @@ func (n *names) node(id string, where whereNow) string {
 // may read: prefix, _, and the first 12 hex digits of the SHA-256 of key, the
 // text of what it holds. The name depends on the content alone, so an edit
 // elsewhere leaves it as it is. The exception is a key whose 12 digits
-// another key has: it gets all 64 digits.
+// another key has: it gets all 64 digits, and the generation fails where
+// another key has these too ([names.report]).
 func (n *names) hashed(prefix, key string) string {
 	sum := sha256.Sum256([]byte(key))
 	name := prefix + "_" + hex.EncodeToString(sum[:6])
 	if other, ok := n.hashes[name]; ok && other != key {
 		name = prefix + "_" + hex.EncodeToString(sum[:])
+		if other, ok := n.hashes[name]; ok && other != key {
+			n.report(name, policyir.Clip("two bodies with one SHA-256"))
+			return name
+		}
 	}
 	n.hashes[name] = key
 	return name
 }
 
 // report records that holders share name, unless a clash is recorded already.
-func (n *names) report(name, holders string) {
+func (n *names) report(name string, holders policyir.Text) {
 	if n.clash == nil {
 		n.clash = errors.New(policyir.Textf("the generated module has one name, %s, for %s",
-			policyir.Excerpt(name), policyir.Excerpt(holders)).String())
+			policyir.Excerpt(name), holders).String())
 	}
 }
 
@@ -102,6 +107,9 @@ const maxEscaped = 64
 // of the whole ID, so the identifier stays under 140 bytes and two IDs still
 // get two identifiers. After a whole escape, _h opens neither __ nor _x, so a
 // cut identifier is no escape of another ID.
+//
+// The id must be valid UTF-8, as [policyir.Tree] holds it: two bytes outside
+// UTF-8 have one escape.
 func escapeID(id string) string {
 	var b strings.Builder
 	for _, r := range id {

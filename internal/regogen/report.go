@@ -70,10 +70,26 @@ type CellReport struct {
 // translates next.
 type whereNow struct {
 	set, policy, rule string
-	place             spectables.Place
+	// level counts those of set, policy, and rule that name the node, so an
+	// empty ID is told from none.
+	level int
+	place spectables.Place
 	// label is the node label of the innermost node, as comment.go
 	// describes it.
 	label string
+}
+
+// inSet returns the place of the set or the simplified group id with label.
+func inSet(id, label string) whereNow { return whereNow{set: id, level: 1, label: label} }
+
+// inPolicy returns the place of the policy id with label in the set of w.
+func (w whereNow) inPolicy(id, label string) whereNow {
+	return whereNow{set: w.set, policy: id, level: 2, label: label}
+}
+
+// inRule returns the place of the rule id with label in the policy of w.
+func (w whereNow) inRule(id, label string) whereNow {
+	return whereNow{set: w.set, policy: w.policy, rule: id, level: 3, label: label}
 }
 
 // reportLeaf records one comparison when the options ask for a report.

@@ -2919,6 +2919,19 @@ func TestTheModuleWritesASourceOnceAndALabelOncePerRun(t *testing.T) {
 	}
 }
 
+func TestAClauseReadFromThePolicyTargetAloneIsLabeledWithThePolicy(t *testing.T) {
+	m, err := Generate(treeOfSets(t, `{"policySetId": "s", "status": "ACTIVE", "target": "resourceType == 'doc'",
+		"combiningAlgorithm": "DENY_UNLESS_PERMIT", "tenantId": "t1", "policies": [{"policyId": "p1",
+			"target": "operation == 'A'", "combiningAlgorithm": "PERMIT_UNLESS_DENY", "tenantId": "t1", "rules": []}]}`),
+		table(t), DefaultOptions())
+	if err != nil {
+		t.Fatalf("Generate: %v", err)
+	}
+	if want := "\n# set_s_p1\npermit if {"; !strings.Contains(m.Text, want) {
+		t.Errorf("the module does not hold %q; module:\n%s", want, m.Text)
+	}
+}
+
 // A rule that holds a rail of a condition names the condition above it, and
 // its prefix, rail_t_ or rail_f_, says whether it holds where the condition is
 // true or false, so a reader of "not rail_f_<hash>" in a DENY rule learns which

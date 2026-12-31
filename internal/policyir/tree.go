@@ -109,7 +109,8 @@ type CustomPredicate struct {
 }
 
 // Tree is the effective policy configuration of one tenant. [NewTree] builds
-// it.
+// it. Every string of a tree that [FromRegular] reads is valid UTF-8: a byte
+// outside UTF-8 and an unpaired surrogate read as U+FFFD.
 type Tree struct {
 	Simplified []*SimplifiedGroup
 	Sets       []*PolicySet

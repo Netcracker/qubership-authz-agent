@@ -604,7 +604,7 @@ func (fg *filterGen) leaves(key string, prefix dnf, c *cond) [][]leafStatus {
 // the generation fails where a second status takes it ([names.report]).
 func (fg *filterGen) record(key string, d dnf) {
 	if _, ok := fg.t[key]; ok {
-		fg.g.names.report(key, "two statuses of the filter")
+		fg.g.names.report(key, policyir.Clip("two statuses of the filter"))
 		return
 	}
 	fg.order = append(fg.order, key)
