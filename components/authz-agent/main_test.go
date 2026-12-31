@@ -954,16 +954,18 @@ func TestASecondRequestGetsItsAnswerAfterTheLongestPause(t *testing.T) {
 			// body is sent once the server asks for it with 100 Continue
 			body string
 			want int
-			// after is the time from the second request to its answer
+			// after is the time from the second request to its answer, and to
+			// the end of the connection where closes is set
 			after time.Duration
+			closes bool
 		}{
-			{"a body announced with Expect", "Expect: 100-continue\r\nContent-Length: 2\r\n", "[]", http.StatusOK, 0},
-			{"a body over 4 MiB", "Content-Length: 4194305\r\n", "", http.StatusRequestEntityTooLarge, 0},
-			{"a body that never arrives", "Content-Length: 2\r\n", "", http.StatusRequestTimeout, 5 * time.Second},
+			{"a body announced with Expect", "Expect: 100-continue\r\nContent-Length: 2\r\n", "[]", http.StatusOK, 0, false},
+			{"a body over 4 MiB", "Content-Length: 4194305\r\n", "", http.StatusRequestEntityTooLarge, 0, true},
+			{"a body that never arrives", "Content-Length: 2\r\n", "", http.StatusRequestTimeout, 5 * time.Second, true},
 		} {
 			t.Run(port+", "+tc.name, func(t *testing.T) {
 				synctest.Test(t, func(t *testing.T) {
-					conn, _ := connectToPort(t, newServer, answerOK)
+					conn, closed := connectToPort(t, newServer, answerOK)
 					answers := bufio.NewReader(conn)
 					send(t, conn, "GET / HTTP/1.1\r\nHost: agent\r\n\r\n")
 					time.Sleep(5*time.Second - time.Millisecond)
@@ -982,8 +984,11 @@ func TestASecondRequestGetsItsAnswerAfterTheLongestPause(t *testing.T) {
 					if status, _ := receive(t, answers); status != tc.want {
 						t.Errorf("status of the second request = %d, want %d", status, tc.want)
 					}
+					if tc.closes {
+						waitForClose(t, closed)
+					}
 					if got := time.Since(start); got != tc.after {
-						t.Errorf("second request answered after %s, want %s", got, tc.after)
+						t.Errorf("second request ended after %s, want %s", got, tc.after)
 					}
 				})
 			})
@@ -1052,6 +1057,15 @@ func TestTheTimeOfTheHandlerCountsTowardNoTimeoutOfTheConnection(t *testing.T) {
 				})
 				answers := bufio.NewReader(conn)
 				for _, request := range []string{"first", "second"} {
+					// 100 Continue starts the write timeout before the handler
+					send(t, conn, "POST / HTTP/1.1\r\nHost: agent\r\nExpect: 100-continue\r\nContent-Length: 2\r\n\r\n")
+					if status, _ := receive(t, answers); status != http.StatusContinue {
+						t.Fatalf("status before the body of the %s request is sent = %d, want 100", request, status)
+					}
+					send(t, conn, "[]")
+					if status, body := receive(t, answers); status != http.StatusOK || body != "ok" {
+						t.Errorf("answer to the %s request with Expect = %d %q, want 200 \"ok\"", request, status, body)
+					}
 					send(t, conn, "GET / HTTP/1.1\r\nHost: agent\r\n\r\n")
 					if status, body := receive(t, answers); status != http.StatusOK || body != "ok" {
 						t.Errorf("answer to the %s request = %d %q, want 200 \"ok\"", request, status, body)
