@@ -28,6 +28,7 @@ import (
 
 	"github.com/open-policy-agent/opa/v1/rego"
 
+	"authz-agent/internal/logline"
 	"authz-agent/internal/policyir"
 	"authz-agent/internal/regogen"
 	"authz-agent/internal/regogen/spectables"
@@ -79,7 +80,7 @@ func TestAPanicDuringALoadRejectsOnlyThatTenant(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			w := &lockedWarnings{}
-			r := New(Config{Workers: 2}, tab(t), w)
+			r := New(Config{Workers: 2}, tab(t), logline.New(w))
 			load(t, r, ``, set("a", "true"), set("b", "false"))
 			prev, _ := r.Snapshot("a")
 			var calls atomic.Int32
@@ -103,7 +104,7 @@ func TestAPanicDuringALoadRejectsOnlyThatTenant(t *testing.T) {
 					th, th.Rejected, tc.wantStage, tc.wantReason)
 			}
 			if !slices.ContainsFunc(w.all(), func(l string) bool {
-				return strings.Contains(l, "tenant a: a defect in the agent panicked") && strings.Contains(l, "goroutine ")
+				return strings.Contains(l, "tenant a: a defect in the agent panicked") && strings.Contains(l, " [running]:\n")
 			}) {
 				t.Errorf("warnings = %q, want one naming the panic of tenant a with its stack", w.all())
 			}
@@ -129,9 +130,12 @@ func TestAPanicDuringALoadRejectsOnlyThatTenant(t *testing.T) {
 // warn at once.
 type lockedWarnings struct {
 	quiet
+	logline.RequestLines
 	mu    sync.Mutex
 	lines []string
 }
+
+func (*lockedWarnings) Debugf(string, ...any) {}
 
 func (w *lockedWarnings) Warnf(format string, args ...any) {
 	w.mu.Lock()

@@ -28,6 +28,7 @@ import (
 
 	"authz-agent/components/authz-agent/internal/panics"
 	"authz-agent/components/authz-agent/internal/snapshot"
+	"authz-agent/internal/logline"
 )
 
 // LegacyAPIVersion is the body of GET /api-version: the specification
@@ -66,6 +67,8 @@ type Options struct {
 	// the service is ready as long as it answers.
 	Health func() Report
 	// Log receives the diagnostics of the request path; nil discards them.
+	// They hold text of the request as it was sent, which a [logline.Logger]
+	// escapes.
 	Log Logger
 	// PullNow loads the policies from their source and returns once they
 	// are stored. Only a build with the paritytest tag routes a request to
@@ -109,7 +112,6 @@ func Register(app *fiber.App, opts Options) *Server {
 	if opts.Log == nil {
 		opts.Log = discardLogger{}
 	}
-	opts.Log = lineLogger{opts.Log}
 	if opts.DefaultTenant == nil {
 		opts.DefaultTenant = func() string { return "" }
 	}
@@ -207,7 +209,7 @@ func (s *Server) recoverPanic(surface string) fiber.Handler {
 				} else {
 					s.opts.Log.ErrorC(c.UserContext(), "%s %s panicked at %s, answered 500: %v; later panics there "+
 						"are counted in %s{surface=%q,route=%q} and logged at debug without a stack\n%s",
-						c.Method(), c.Path(), p.Site, p.Value, panicsName, surface, route, stackTrace(p.Stack))
+						c.Method(), c.Path(), p.Site, p.Value, panicsName, surface, route, logline.Stack(p.Stack))
 				}
 				err = opaError(c, http.StatusInternalServerError, "internal_error", "internal error")
 			}

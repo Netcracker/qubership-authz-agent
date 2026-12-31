@@ -29,6 +29,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus/testutil"
 
 	"authz-agent/components/authz-agent/internal/snapshot"
+	"authz-agent/internal/logline"
 )
 
 // newApp builds the internal surface.
@@ -159,6 +160,14 @@ func TestRegister_ServesNoDecision(t *testing.T) {
 	}
 }
 
+// escaping is to behind the logger that the agent gives the server.
+func escaping(to Logger) Logger {
+	return logline.New(struct {
+		Logger
+		logline.Lines
+	}{Logger: to})
+}
+
 // levels keeps the level of every line, for a test whose subject is what the
 // request path reports rather than what it answers.
 type levels struct{ lines []string }
@@ -245,7 +254,7 @@ func TestRegister_APanicIsCountedAndItsStackLoggedOncePerSite(t *testing.T) {
 	var elsewhere atomic.Bool
 	reported := &levels{}
 	app := fiber.New(fiber.Config{DisableStartupMessage: true})
-	srv := Register(app, Options{Log: reported, Health: func() Report {
+	srv := Register(app, Options{Log: escaping(reported), Health: func() Report {
 		if elsewhere.Load() {
 			panic("health exploded elsewhere")
 		}

@@ -45,12 +45,13 @@ import (
 	"authz-agent/components/authz-agent/internal/server"
 	"authz-agent/components/authz-agent/internal/snapshot"
 	"authz-agent/internal/httpclient"
+	"authz-agent/internal/logline"
 	"authz-agent/internal/regobuiltins"
 	"authz-agent/internal/regogen"
 	"authz-agent/internal/token/keys"
 )
 
-var logger logging.Logger
+var logger logline.Logger
 
 // maxRequestBody is the largest body of a request to either surface on the
 // wire, 4 MiB (4194304 bytes), and of a request to a public check route after
@@ -159,7 +160,7 @@ func init() {
 	// environment variables.
 	configloader.Init(configloader.EnvPropertySource())
 	serviceloader.Register(1, &security.DummyFiberServerSecurityMiddleware{})
-	logger = logging.GetLogger("authz-agent")
+	logger = logline.Get("authz-agent")
 }
 
 func main() {

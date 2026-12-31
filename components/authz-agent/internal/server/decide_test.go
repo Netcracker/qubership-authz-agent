@@ -195,7 +195,7 @@ func TestATenantOfTheRequestCannotBreakALineOfTheLog(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			reported := &levels{}
-			app := newPublicAppOver(t, parityTokens, Options{Snapshots: reg, Log: reported})
+			app := newPublicAppOver(t, parityTokens, Options{Snapshots: reg, Log: escaping(reported)})
 
 			call(t, app, http.MethodPost, tc.path, doc,
 				map[string]string{"Authorization": "Bearer " + tc.token})
@@ -876,7 +876,7 @@ func TestDecide_AMappedPermissionTooBigToLookUpFailsItsSource(t *testing.T) {
 // other than with a value that is too big.
 func TestFailed_AnErrorOfTheAgentIsAnInternalErrorLoggedAsAnError(t *testing.T) {
 	reported := &levels{}
-	srv := Register(fiber.New(), Options{Log: reported})
+	srv := Register(fiber.New(), Options{Log: escaping(reported)})
 	app := fiber.New(fiber.Config{DisableStartupMessage: true})
 	app.Get("/agent", func(c *fiber.Ctx) error {
 		return srv.failed(c, "decision", "a\nb", errors.New("tenant a: evaluate allow: boom"))

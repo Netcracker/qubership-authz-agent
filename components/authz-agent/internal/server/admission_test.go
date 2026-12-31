@@ -185,7 +185,7 @@ func (b *admissionBench) askAndCheck(t *testing.T, query, want string, check fun
 	for _, r := range checkRoutes {
 		t.Run(r.name, func(t *testing.T) {
 			seen := &observed{path: r.path}
-			b.seen, b.admission.log = seen, lineLogger{seen}
+			b.seen, b.admission.log = seen, escaping(seen)
 			req := httptest.NewRequest(r.method, r.path+query, nil)
 			for _, h := range headers {
 				req.Header.Add(h.name, h.value)

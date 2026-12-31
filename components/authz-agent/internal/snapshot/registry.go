@@ -43,6 +43,7 @@ import (
 	"github.com/open-policy-agent/opa/v1/rego"
 
 	"authz-agent/components/authz-agent/internal/panics"
+	"authz-agent/internal/logline"
 	"authz-agent/internal/policyir"
 	"authz-agent/internal/regobuiltins"
 	"authz-agent/internal/regogen"
@@ -497,7 +498,7 @@ func (r *Registry) build(ctx context.Context, t string, exp *policyir.Export, pr
 		}
 		p := panics.Catch(v)
 		r.log.Warnf("policies: tenant %s: a defect in the agent panicked at stage %s: %v at %s\n%s",
-			t, stage, p.Value, p.Site, p.Stack)
+			t, stage, p.Value, p.Site, logline.Stack(p.Stack))
 		b = build{rejected: b.rejected}
 		b.health.Rejected = &Rejection{At: now(), Stage: stage, Reason: fmt.Sprintf("a defect in the agent: %v", p.Value)}
 	}()

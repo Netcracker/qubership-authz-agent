@@ -348,7 +348,7 @@ func TestLogStop_LeavesTheLoggerLevelUnchanged(t *testing.T) {
 		}
 		for call := 1; call <= 2; call++ {
 			logStop("logStop test line")
-			if got := logger.GetLevel(); got != want {
+			if got := logging.GetLogger("authz-agent").GetLevel(); got != want {
 				t.Errorf("logger level after logStop() call %d at LOG_LEVEL=%s = %v, want %v",
 					call, levelName, got, want)
 			}
@@ -366,7 +366,7 @@ func TestLogStop_LeavesTheLoggerLevelUnchanged(t *testing.T) {
 func TestLogStop_WritesTheLineOfTheLogger(t *testing.T) {
 	if os.Getenv("TEST_LOG_STOP_FORMAT") == "1" {
 		logStop("format %s", "probe")
-		logger.Errorf("format %s", "probe")
+		logging.GetLogger("authz-agent").Errorf("format %s", "probe")
 		return
 	}
 	out := runLogStopChild(t, "TestLogStop_WritesTheLineOfTheLogger",
@@ -392,7 +392,7 @@ func TestLogStop_WritesTheLineOfTheLogger(t *testing.T) {
 func TestLogStop_WritesEveryLineWhileLoggerResetsToFatal(t *testing.T) {
 	const calls = 5000
 	if os.Getenv("TEST_LOG_STOP_RESET_PROBE") == "1" {
-		logger.SetLevel(logging.LvlCrit)
+		logging.GetLogger("authz-agent").SetLevel(logging.LvlCrit)
 		stop := make(chan struct{})
 		var wg sync.WaitGroup
 		wg.Add(1)
@@ -403,7 +403,7 @@ func TestLogStop_WritesEveryLineWhileLoggerResetsToFatal(t *testing.T) {
 				case <-stop:
 					return
 				default:
-					logger.SetLevel(logging.LvlCrit)
+					logging.GetLogger("authz-agent").SetLevel(logging.LvlCrit)
 				}
 			}
 		}()
