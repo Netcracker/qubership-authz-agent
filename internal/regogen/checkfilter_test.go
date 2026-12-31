@@ -233,19 +233,6 @@ type diffSubject struct {
 	mmSubject
 }
 
-// failed names the sources the subject's call failed for, by the
-// prefix a condition reads them with.
-func (s diffSubject) failed() []string {
-	var out []string
-	for name, st := range map[string]string{"subject.g": s.g, "subject.h": s.h, "subject.roles": s.roles} {
-		if st == "ERROR" {
-			out = append(out, name)
-		}
-	}
-	slices.Sort(out)
-	return out
-}
-
 func newDiffSubject(t *testing.T, g, h, roles string) diffSubject {
 	t.Helper()
 	pip := func(v string) Resolved {
@@ -283,9 +270,9 @@ func diffSubjects(t *testing.T) []diffSubject {
 // part over the subject: an atom over the resource reads as true there, which
 // in a condition without negation is the row of R3 for a condition unknown
 // through the resource, unless settled, by the effect of the rule, names it as
-// one that the rule reads as false on every row. The decision for write that
-// subject allowed or subject denied reads keeps the condition of the rule and
-// ignores the predicate ([nestedDecision]).
+// one that the rule reads as false on every row. The decision for an operation
+// other than read, which subject allowed or subject denied reads, keeps the
+// condition of the rule and ignores the predicate ([nestedDecision]).
 func (tr *genTree) folded(settled map[string][]string) *genTree {
 	c, nested := tr.clone(), tr.reads("on resource")
 	c.eachSet(func(s *genSet) {
@@ -298,13 +285,13 @@ func (tr *genTree) folded(settled map[string][]string) *genTree {
 				if r.pred.name == "bad" && r.effect == "DENY" {
 					f = genAtom("true")
 				}
-				write := genAtom("operation == 'write'")
+				other := genAtom("operation != 'read'")
 				if r.cond != nil {
 					f = &genCond{op: "and", l: r.cond.overSubject(settled[r.effect]), r: f}
-					write = &genCond{op: "and", l: write, r: r.cond}
+					other = &genCond{op: "and", l: other, r: r.cond}
 				}
 				if nested {
-					f = &genCond{op: "or", l: &genCond{op: "and", l: genAtom("operation == 'read'"), r: f}, r: write}
+					f = &genCond{op: "or", l: &genCond{op: "and", l: genAtom("operation == 'read'"), r: f}, r: other}
 				}
 				r.cond, r.pred = f, nil
 			}
@@ -426,11 +413,12 @@ func (c diffCheck) allowsTo(t *testing.T, operation string, s diffSubject, r dif
 
 // The relations the comparison checks, by the name a failure shows.
 const (
-	relWider       = "wider"        // the filter admits a row the folded check denies
-	relNarrower    = "narrower"     // the filter leaves out a row that the check and the rules of ADR-0099 allow
-	relUnreadable  = "unreadable"   // the text of the filter is not one the dialect evaluators read
-	relFailureDeny = "failure-deny" // a part that fails as a source is reached, and the filter is not DENY
-	relNullDialect = "null-dialect" // a dialect that a rule declares is null beside USE_FILTER_CONDITION
+	relWider       = "wider"            // the filter admits a row the folded check denies
+	relAboveModel  = "wider-than-model" // the filter admits a row the rules of ADR-0099 leave out
+	relNarrower    = "narrower"         // the filter leaves out a row that the check and the rules of ADR-0099 allow
+	relUnreadable  = "unreadable"       // the text of the filter is not one the dialect evaluators read
+	relFailureDeny = "failure-deny"     // a part that fails as a source is reached, and the filter is not DENY
+	relNullDialect = "null-dialect"     // a dialect that a rule declares is null beside USE_FILTER_CONDITION
 )
 
 // checkFilterViolations asks tr about every subject and returns, by relation,
@@ -438,7 +426,9 @@ const (
 // where tr or its folded copy does not generate.
 //
 // The filter is wider where, in some dialect, its text admits a row on which
-// check/resource of the folded tree denies read.
+// check/resource of the folded tree denies read, and wider than the model where
+// the rules of ADR-0099 do not admit the row ([rowsByRule]). The second holds
+// also where check/resource and check/filter share a defect.
 //
 // The filter is narrower where it leaves out a row that check/resource of the
 // folded tree allows and that the rules of ADR-0099 admit ([rowsByRule]). A
@@ -482,7 +472,11 @@ func checkFilterViolations(t *testing.T, tr *genTree, subjects []diffSubject,
 		for ri, r := range rows {
 			allowed[ri] = check.allows(t, s, r)
 		}
-		found := filterDifferences(t, tr, s, rows, fa, allowed, 0, narrowed)
+		var left ruleCounts
+		found := filterDifferences(t, tr, s, rows, fa, allowed, 0, &left)
+		if len(found) == 0 {
+			narrowed.merge(&left)
+		}
 		if len(found) > 0 && tr.reads("on resource") {
 			for known := knownDefect(1); known <= allKnownDefects; known++ {
 				if len(filterDifferences(t, tr, s, rows, fa, allowed, known, &ruleCounts{})) == 0 {
@@ -541,6 +535,9 @@ func filterDifferences(t *testing.T, tr *genTree, s diffSubject, rows []diffRow,
 			case in && !allowed[ri]:
 				note(relWider, fmt.Sprintf("for %s, %s: check/filter(read) = %s admits it in %s; "+
 					"check/resource(read) of the folded tree denies it", s.name, r.name, filterText(fa, d), d))
+			case in && !want.admitted[ri]:
+				note(relAboveModel, fmt.Sprintf("for %s, %s: check/filter(read) = %s admits it in %s; the rules of "+
+					"ADR-0099 do not, with %v", s.name, r.name, filterText(fa, d), d, slices.Sorted(maps.Keys(want.rules))))
 			case !in && allowed[ri] && !want.admitted[ri] && len(want.rules) > 0:
 				narrowed.add(want.rules)
 			case !in && allowed[ri]:
@@ -737,6 +734,11 @@ func checkFilterNamedTrees() map[string]*genTree {
 			set("r", "operation == 'read'", "DENY_UNLESS_PERMIT", policy("rp", "true", "DENY_UNLESS_PERMIT",
 				rule("r1", "true", "ALLOW", &genCond{op: "or", l: genAtom("subject allowed 'write' on resource"),
 					r: genAtom("subject.h == 'x'")}, nil)))}},
+		"subject allowed over a permit beside a denial under a failed target": {sets: []*genSet{
+			set("w", "operation == 'write'", "DENY_OVERRIDES", policy("wa", "true", "DENY_OVERRIDES",
+				rule("w1", "true", "ALLOW", nil, nil)), denyAll("wd", "subject.g == 'x'")),
+			set("r", "operation == 'read'", "DENY_UNLESS_PERMIT", policy("rp", "true", "DENY_UNLESS_PERMIT",
+				rule("r1", "true", "ALLOW", genAtom("subject allowed 'write' on resource"), nil)))}},
 		"subject denied over a denial beside two failed targets": readUnderWrite(
 			"subject denied 'write' on resource", set("w", "operation == 'write'", "DENY_OVERRIDES",
 				denyAll("wp0", "true"), denyAll("wp1", "subject.g == 'x'"), denyAll("wp2", "subject.h == 'x'"))),

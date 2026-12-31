@@ -24,7 +24,7 @@ import (
 // The request that reads the decision for write has a failed subject.g and a
 // failed permission scope.
 //
-// Each [knownDefect] changes the decision of one row and leaves the others.
+// Each [knownDefect] alone changes the decision of one row and leaves the others.
 func TestTheRowModelReadsTheDecisionForAnotherOperationByADR0098(t *testing.T) {
 	const (
 		permits = "permits"
@@ -65,6 +65,7 @@ func TestTheRowModelReadsTheDecisionForAnotherOperationByADR0098(t *testing.T) {
 	changed := map[knownDefect]map[string]string{
 		failedTargetNeverPermits:            {"a failed target decides": denies},
 		twoFailedTargetsLeaveADenialUnknown: {"two failed targets of denials beside a denial": unknown},
+		allKnownDefects:                     {"a failed target decides": denies, "two failed targets of denials beside a denial": unknown},
 	}
 	for _, tc := range []struct {
 		name, want, rule string
@@ -82,6 +83,15 @@ func TestTheRowModelReadsTheDecisionForAnotherOperationByADR0098(t *testing.T) {
 			policy("subject.g == 'x'", "DENY_UNLESS_PERMIT", rule("true", "ALLOW", "true")))},
 		{"a failed target or the resource decides", unknown, "R2", write("DENY_UNLESS_PERMIT",
 			policy("subject.g == 'x' OR resource.d == 'y'", "DENY_UNLESS_PERMIT", rule("true", "ALLOW", "true")))},
+		{"a failed target or a decision at level 6 decides", unknown, "R2", write("DENY_UNLESS_PERMIT",
+			policy("subject.g == 'x' OR subject allowed 'write' on resource", "DENY_UNLESS_PERMIT",
+				rule("true", "ALLOW", "true")))},
+		{"a decision at level 6 under a failed target decides", unknown, "R2", write("DENY_UNLESS_PERMIT",
+			policy("subject.g == 'x'", "DENY_UNLESS_PERMIT",
+				rule("true", "ALLOW", "subject denied 'write' on resource")))},
+		{"an isolated policy under a failed target decides", unknown, "R2", write("DENY_UNLESS_PERMIT",
+			&genPolicy{id: "iso", target: "subject.g == 'x'", alg: "DENY_UNLESS_PERMIT", isolated: true,
+				rules: []*genRule{rule("true", "ALLOW", "true")}})},
 		{"a failed target of a denial that a permit overrides", permits, "R2", write("PERMIT_OVERRIDES", allow,
 			policy("subject.g == 'x'", "DENY_UNLESS_PERMIT", rule("true", "DENY", "true")))},
 		{"a failed target of a denial that overrides", unknown, "R2", write("DENY_OVERRIDES", allow,
@@ -93,6 +103,10 @@ func TestTheRowModelReadsTheDecisionForAnotherOperationByADR0098(t *testing.T) {
 			policy("true", "DENY_OVERRIDES", rule("true", "DENY", "true")),
 			policy("subject.g == 'x'", "DENY_OVERRIDES", rule("true", "DENY", "true")),
 			policy("subject.g == 'y'", "DENY_OVERRIDES", rule("true", "DENY", "true")))},
+		{"two failed targets beside a denial, one above no rule that applies", denies, "R2", write("DENY_OVERRIDES",
+			policy("true", "DENY_OVERRIDES", rule("true", "DENY", "true")),
+			policy("subject.g == 'x'", "DENY_OVERRIDES", rule("true", "DENY", "true")),
+			policy("subject.g == 'y'", "DENY_OVERRIDES", rule("false", "DENY", "true")))},
 		{"the resource decides", unknown, "item 3 of the unknown values", write("DENY_UNLESS_PERMIT",
 			policy("true", "DENY_UNLESS_PERMIT", rule("true", "ALLOW", "resource.d == 'y'")))},
 		{"the resource decides nothing", permits, "R2", write("DENY_UNLESS_PERMIT", allow,
@@ -107,7 +121,8 @@ func TestTheRowModelReadsTheDecisionForAnotherOperationByADR0098(t *testing.T) {
 			s := newDiffSubject(t, "ERROR", "x", "x")
 			s.name += " failed scope"
 			s.scope = &Scope{Failed: true}
-			for _, known := range []knownDefect{0, failedTargetNeverPermits, twoFailedTargetsLeaveADenialUnknown} {
+			for _, known := range []knownDefect{0, failedTargetNeverPermits, twoFailedTargetsLeaveADenialUnknown,
+				allKnownDefects} {
 				decision, by := tc.want, tc.rule+" of ADR-0098"
 				if d, ok := changed[known][tc.name]; ok {
 					decision, by = d, "the known defect "+knownDefects[known]

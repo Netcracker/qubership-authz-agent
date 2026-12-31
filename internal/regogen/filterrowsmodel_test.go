@@ -92,6 +92,18 @@ func (c *ruleCounts) add(rules map[string]bool) {
 	}
 }
 
+// merge adds the counts of o, which no other goroutine uses.
+func (c *ruleCounts) merge(o *ruleCounts) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.n == nil {
+		c.n = map[string]int{}
+	}
+	for rule, n := range o.n {
+		c.n[rule] += n
+	}
+}
+
 // valueSet is the set of values a comparison or a condition can have on the
 // rows, in the logic of ADR-0098 R1.
 type valueSet uint8
@@ -582,7 +594,8 @@ type knownDefect uint8
 
 const (
 	// failedTargetNeverPermits is F863 of the round 10 review of PR 205: a node
-	// whose target is unknown only through a failed source never permits, so a
+	// whose target is unknown only through a failed source never permits, unless
+	// another unknown value but the resource is in the target or below it, so a
 	// decision that depends on it is a denial, where item 4 of the unknown values
 	// of ADR-0098 makes it unknown. The filter can then admit rows that ADR-0098 R2
 	// denies.
@@ -628,11 +641,14 @@ type nestedDecision struct {
 	// vetoed is set where ADR-0098 R11 or R23 denies the resource, on some row
 	// or on each.
 	vetoed bool
-	// failedTargets counts the targets that a failed source leaves unknown, and
-	// failedDenial is set where a node under one of them can deny. Both are
-	// counted for a [knownDefect] alone.
+	// failedTargets counts the targets that a failed source leaves unknown above
+	// a node that can permit or deny, and failedDenial is set where such a node can
+	// deny. undecided is set where a node evaluated so far depends on an unknown
+	// value that is neither a failed source nor the resource. The three are for a
+	// [knownDefect] alone.
 	failedTargets int
 	failedDenial  bool
+	undecided     bool
 }
 
 // condition is [rowModel.condition] for the operation of d.
@@ -661,19 +677,26 @@ func (d *nestedDecision) under(target string, pass int, body func() outcomes) ou
 	case canHold:
 		return body()
 	}
+	before := d.undecided
+	d.undecided = false
 	out := body()
 	if d.m.known != 0 {
 		// a comparison in a target is unknown for each reason alike; in a
 		// condition, the same comparison over a failed source can be failed
-		failed := d.condition(target, false, pass)
-		if failed&canBeFailed != 0 {
+		var alternatives valueSet
+		for _, group := range strings.Split(target, " OR ") {
+			alternatives |= d.condition(group, false, pass)
+		}
+		d.undecided = d.undecided || alternatives&canBeOther != 0
+		if alternatives&canBeFailed != 0 && out != canNotApply {
 			d.failedTargets++
 			d.failedDenial = d.failedDenial || out&canDeny != 0
 		}
-		if d.m.known&failedTargetNeverPermits != 0 && value == canBeOther && failed == canBeFailed {
+		if d.m.known&failedTargetNeverPermits != 0 && alternatives&^canFail == canBeFailed && !d.undecided {
 			out &^= canPermit
 		}
 	}
+	d.undecided = d.undecided || before
 	return out | canNotApply
 }
 
@@ -687,6 +710,7 @@ func (d *nestedDecision) sets(sets []*genSet, pass int) []outcomes {
 			over, alg := iterateOf(d.m.t, s.iterate)
 			switch {
 			case over != "subject.permissionScope" || alg == "":
+				d.undecided = true
 				return anyOutcome
 			case d.m.s.scope == nil || d.m.s.scope.Failed:
 				d.vetoed = true
@@ -707,6 +731,7 @@ func (d *nestedDecision) children(s *genSet, pass int) outcomes {
 	for _, p := range s.policies {
 		kids = append(kids, d.under(p.target, pass, func() outcomes {
 			if p.isolated {
+				d.undecided = true
 				return anyOutcome
 			}
 			var rules []outcomes
@@ -728,10 +753,11 @@ func (d *nestedDecision) rule(r *genRule, pass int) outcomes {
 	if cond&canBeFailed != 0 {
 		d.vetoed = true
 	}
-	switch {
-	case cond == canFail:
+	d.undecided = d.undecided || cond&canBeOther != 0
+	switch cond {
+	case canFail:
 		return canNotApply
-	case cond == canHold:
+	case canHold:
 		return effect
 	}
 	return effect | canNotApply
