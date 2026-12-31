@@ -15,7 +15,6 @@
 package regogen
 
 import (
-	"encoding/json"
 	"fmt"
 	"regexp"
 	"slices"
@@ -93,11 +92,6 @@ func isListClass(cl spectables.Class) bool {
 // element, or an object.
 func isStructure(cl spectables.Class) bool {
 	return cl == spectables.ClassNullElement || cl == spectables.ClassNested || cl == spectables.ClassObject
-}
-
-func lit(s string) string {
-	b, _ := json.Marshal(s)
-	return string(b)
 }
 
 func setLit(keys []string) string {

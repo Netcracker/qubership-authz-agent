@@ -666,7 +666,7 @@ func literalList(a *ast.Array) *list {
 // list is the side s as an argument of nc.list.compare.
 func (b *tb) list(s *side) string {
 	if s.ref == nil {
-		return jsonvalue.Encode(asList(s.lit.value))
+		return litJSON(asList(s.lit.value))
 	}
 	b.use(s, fieldList)
 	return s.field(fieldList)

@@ -58,7 +58,7 @@ type test struct {
 // Group is a subject group: a conjunction of factors, each a disjunction of
 // clauses of tests. The module reads it as "g_<hash>" in
 // input.subject_groups, where <hash> is the first 12 hex digits of the SHA-256
-// of its factors.
+// of its factors, or all 64 ([names.hashed]).
 type Group struct {
 	Factors [][][]*test
 	// factorIDs numbers each factor among the factors of the module's
@@ -128,7 +128,7 @@ func (c *cond) group(factors ...dnf) dnf {
 	key := strings.Join(keys, "\x02")
 	id, ok := g.groupIDs[key]
 	if !ok {
-		id = g.hashed("g", key)
+		id = g.names.hashed("g", key)
 		g.groupIDs[key] = id
 		var grp Group
 		for _, x := range fs {

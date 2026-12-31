@@ -49,8 +49,8 @@ const scopeFailed = "input." + memberScopeFailed
 // of their negation, as a reference to a rule: a rule keeps the pass variable
 // out of the clause that reads it.
 func (g *gen) anyPass(n *node, f nodeFlag, negate bool) (dnf, error) {
-	name := n.id + "_any_" + f.String()
-	if b, ok := g.anyBodies[name]; !ok || b.forFailedDenial && !g.forFailedDenial {
+	name, key := n.id+"_any_"+f.String(), anyKey{n, f}
+	if b, ok := g.anyBodies[key]; !ok || b.forFailedDenial && !g.forFailedDenial {
 		saved := g.pass
 		g.pass = true
 		d, err := g.flag(n.kids[0], f)
@@ -75,15 +75,15 @@ func (g *gen) anyPass(n *node, f nodeFlag, negate bool) (dnf, error) {
 			}
 		}
 		g.rule(name, body)
-		g.anyBodies[name] = anyBody{body, g.forFailedDenial}
+		g.anyBodies[key] = anyBody{body, g.forFailedDenial}
 	}
 	if negate {
-		if g.anyBodies[name].isFalse() {
+		if g.anyBodies[key].isFalse() {
 			return dnfTrue, nil
 		}
 		return dnf{{{cls: clsCheck, text: "not " + name, rule: name}}}, nil
 	}
-	if g.anyBodies[name].isFalse() {
+	if g.anyBodies[key].isFalse() {
 		return dnfFalse, nil
 	}
 	return dnf{{{cls: clsCheck, text: name, rule: name}}}, nil

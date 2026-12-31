@@ -74,9 +74,9 @@ func setLabel(id string) string {
 }
 
 // fullLabel returns set_ and the ID as [escapeID] writes it. No short label
-// of a UUID is a full label: in an escaped ID every _ is doubled, opens a
-// _<hex code>_ that a _ closes, or opens the _h of the digest, so it never
-// holds the one lone _ of set_<8 hex digits>_<4 hex digits>.
+// of a UUID is a full label: in an escaped ID a _ is doubled, opens an
+// _x<hex code>_, or opens the _h of the digest, so none is followed by the hex
+// digit that follows the second _ of set_<8 hex digits>_<4 hex digits>.
 func fullLabel(id string) string { return "set_" + escapeID(id) }
 
 // setLabels gives the top-level sets and simplified groups of one tree their
@@ -125,36 +125,6 @@ func (s *setLabels) label(id string) string {
 		l = fmt.Sprintf("%s_dup%d", l, k)
 	}
 	return l
-}
-
-// maxEscaped is the most bytes of an escaped ID that [escapeID] keeps.
-const maxEscaped = 64
-
-// escapeID writes id as an identifier: letters and digits as they are, _ as
-// __, and any other character as _ and its hex code and _, which reads back
-// to the ID. Where that takes more than 64 bytes, escapeID keeps the
-// characters whose escapes fit in 64 bytes and appends _h and the hex SHA-256
-// of the whole ID, so the identifier stays under 140 bytes and two IDs still
-// get two identifiers. After a whole escape, _h opens neither __ nor a
-// _<hex code>_, so a cut identifier is no escape of another ID.
-func escapeID(id string) string {
-	var b strings.Builder
-	for _, r := range id {
-		n := b.Len()
-		switch {
-		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9':
-			b.WriteRune(r)
-		case r == '_':
-			b.WriteString("__")
-		default:
-			fmt.Fprintf(&b, "_%x_", r)
-		}
-		if b.Len() > maxEscaped {
-			sum := sha256.Sum256([]byte(id))
-			return b.String()[:n] + "_h" + hex.EncodeToString(sum[:])
-		}
-	}
-	return b.String()
 }
 
 // source records the lines that describe the node with label to a reader of
@@ -246,9 +216,9 @@ func clauseNodes(c clause) []string {
 // labelsAbove returns the labels of the nodes above the node with label l:
 // what precedes each _ that a step sK, pK, or rK follows. Of two full labels
 // ([fullLabel]), the one whose ID the other's extends is not above it: the _
-// after the shorter label is doubled, opens a _<hex code>_, whose first
-// character is a hex digit, or opens the _h of the digest, and so is never
-// followed by s, p, or r.
+// after the shorter label is doubled, opens an _x<hex code>_, or opens the _h
+// of the digest, and so is never followed by s, p, or r. The _ that closes an
+// escape may be, and what precedes it is no label.
 func labelsAbove(l string) []string {
 	var out []string
 	for i := 0; i+2 < len(l); i++ {
@@ -308,16 +278,6 @@ func clauseComment(c clause) string {
 	return line + strings.Join(parts, "; ")
 }
 
-// commentLine makes s fit on one comment line.
-func commentLine(s string) string {
-	return strings.Map(func(r rune) rune {
-		if r < ' ' || r == 0x7f || r == '\u2028' || r == '\u2029' {
-			return ' '
-		}
-		return r
-	}, s)
-}
-
 // legend opens a module: what the names and the fields of the input mean.
 const legend = `# Generated from the policies of one tenant; the comments name the policy
 # each line came from.
@@ -325,7 +285,7 @@ const legend = `# Generated from the policies of one tenant; the comments name t
 # A node label names a policy set by set_, the first 8 hex digits of its
 # UUID, and 4 hex digits of the SHA-256 of the UUID; an ID that is not a UUID
 # follows set_ with _ doubled and any character but a letter or a digit as
-# _<hex code>_; past 64 bytes of that, the label ends in _h and the hex
+# _x<hex code>_; past 64 bytes of that, the label ends in _h and the hex
 # SHA-256 of the whole ID. Then _sK names the K-th nested set, _pK the K-th
 # policy, and _rK the K-th rule in it; _dupK marks the K-th set of a repeated
 # ID, and _each the set an iterate evaluates once per pass. A comment block with the
@@ -386,8 +346,8 @@ const legend = `# Generated from the policies of one tenant; the comments name t
 # and rail_f_<hash> the clauses where a condition is true and where it is
 # false (a rule reads them negated), and g_<hash> in input.subject_groups a
 # subject group; <hash> is the first 12 hex digits of the SHA-256 of what they
-# hold, so any node may read them. <rule>__body holds the clauses of a long
-# rule.
+# hold, or all 64 where another name has those 12, so any node may read them.
+# <rule>__body holds the clauses of a long rule.
 #
 # input.<field>[<operand>] is a field of the value record of an operand,
 # keyed by the operand as a policy writes it: state, class, key, value_key,

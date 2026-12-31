@@ -16,8 +16,6 @@ package regogen
 
 import (
 	"cmp"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"maps"
@@ -323,7 +321,7 @@ type gen struct {
 	order     []string
 	memo      map[string]string
 	counters  map[string]int
-	anyBodies map[string]anyBody
+	anyBodies map[anyKey]anyBody
 	condMemo  map[string]*cond
 	// outsides holds [gen.outside] of each reference, in a pass and out of one.
 	outsides map[outsideKey]outsideRead
@@ -353,10 +351,7 @@ type gen struct {
 	// another operation reads: the decision's name and _; empty in the tree
 	// itself.
 	copyPrefix string
-	// hashedKeys maps each name hashed gave to its key; collision is the
-	// first name two keys share.
-	hashedKeys map[string]string
-	collision  error
+	names      names
 	// light holds the rules that are not a node's or a product's: condition
 	// rails and decisions for another operation.
 	light map[string]bool
@@ -459,6 +454,11 @@ func Generate(tree *policyir.Tree, tab *spectables.Table, opt Options) (*Module,
 	if err != nil {
 		return &Module{Stats: g.stats}, err
 	}
+	return g.check()
+}
+
+// check returns the module that [Generate] describes.
+func (g *gen) check() (*Module, error) {
 	tops, err := g.tops()
 	if err != nil {
 		return &Module{Stats: g.stats}, err
@@ -523,14 +523,14 @@ func Generate(tree *policyir.Tree, tab *spectables.Table, opt Options) (*Module,
 		}
 		maybe = union(append(maybes, deny, permit)...)
 	}
-	if g.collision != nil {
-		return &Module{Stats: g.stats}, g.collision
-	}
 	m := g.newModule()
 	if g.opt.Decision {
 		m.DecisionText, g.stats.DecisionClauses = g.module(g.opt.Package+"_decision", allow, maybe, true)
 	}
 	m.Text, g.stats.Clauses = g.module(g.opt.Package, allow, nil, false)
+	if g.names.clash != nil {
+		return &Module{Stats: g.stats}, g.names.clash
+	}
 	g.selectReads(m, tops)
 	m.shared = g.sharedPassesOf(m)
 	g.stats.Bytes = len(m.Text)
@@ -550,13 +550,13 @@ func Generate(tree *policyir.Tree, tab *spectables.Table, opt Options) (*Module,
 func newGen(tree *policyir.Tree, tab *spectables.Table, opt Options) (*gen, error) {
 	g := &gen{taken: map[*policyir.Condition][]dnf{}, targets: map[*policyir.Condition][][]leafRails{},
 		groupUses: map[groupOwner]map[string]bool{}, operands: map[*policyir.Condition][]*side{}, tab: tab, tree: tree, opt: opt, refs: map[string]*Ref{}, vars: map[string]string{}, rules: map[string]dnf{}, classes: map[string]int{}, bounds: map[boundKey]ruleBound{}, passFrees: map[boundKey]dnf{}, factors: map[string]bool{}, elements: map[string][]string{},
-		memo: map[string]string{}, counters: map[string]int{}, anyBodies: map[string]anyBody{},
+		memo: map[string]string{}, counters: map[string]int{}, anyBodies: map[anyKey]anyBody{},
 		condMemo: map[string]*cond{}, outsides: map[outsideKey]outsideRead{}, applies: map[*node]dnf{}, read: map[*policyir.Condition]bool{}, decNames: map[string]string{}, unevaluated: map[string]bool{}, asks: map[*policyir.Condition]map[string]map[string]bool{}, decRoots: map[string]*node{},
 		groups: map[string]Group{}, groupIDs: map[string]string{}, factorIDs: map[string]int{},
 		params: map[string]bool{}, uncertainMemo: map[*node]bool{}, failsMemo: map[*node]bool{},
 		unknownMemo: map[*node]bool{}, failedDenialMemo: map[*node]bool{},
 		sources: map[string]nodeSource{}, shared: map[string]bool{}, ruleHeads: map[string][]string{}, light: map[string]bool{},
-		hashedKeys: map[string]string{}}
+		names: newNames()}
 	g.stats.NoTemplate = map[string]int{}
 	g.locals = prepareLocalSources(tree.PIPs)
 	rej := &RejectedError{}
@@ -785,20 +785,6 @@ func (g *gen) plan(decl *policyir.PIP) *callPlan {
 	return p
 }
 
-// hashed returns the name of a rule or a group that any node of the tenant
-// may read: prefix, _, and the first 12 hex digits of the SHA-256 of key, the
-// text of what it holds. The name depends on the content alone, so an edit
-// elsewhere leaves it as it is. Two keys with one name fail the generation.
-func (g *gen) hashed(prefix, key string) string {
-	sum := sha256.Sum256([]byte(key))
-	name := prefix + "_" + hex.EncodeToString(sum[:6])
-	if other, ok := g.hashedKeys[name]; ok && other != key && g.collision == nil {
-		g.collision = fmt.Errorf("two different bodies share the name %s", name)
-	}
-	g.hashedKeys[name] = key
-	return name
-}
-
 func (g *gen) fresh(p string) string {
 	g.counters[p]++
 	return fmt.Sprintf("%s%d", p, g.counters[p])
@@ -807,8 +793,8 @@ func (g *gen) fresh(p string) string {
 // -- tree -------------------------------------------------------------------
 
 // nodeID returns the ID of the node with label, which starts the names of its
-// rules.
-func (g *gen) nodeID(label string) string { return g.copyPrefix + label }
+// rules. The node is the one that g.where names.
+func (g *gen) nodeID(label string) string { return g.names.node(g.copyPrefix+label, g.where) }
 
 // tops translates the top-level sets and simplified groups into nodes in the
 // order of their labels.
@@ -885,9 +871,10 @@ func (g *gen) fold(s string) string {
 
 // simplified translates a simplified group whose node has label.
 func (g *gen) simplified(sg *policyir.SimplifiedGroup, label string) (*node, error) {
-	n := &node{kind: kindSimplified, id: g.nodeID(label)}
 	saved := g.where
 	defer func() { g.where = saved }()
+	g.where = whereNow{set: sg.ID}
+	n := &node{kind: kindSimplified, id: g.nodeID(label)}
 	g.source(label, "", fmt.Sprintf("simplified %q %q, resourceType %q", sg.ID, commentLine(sg.Name), sg.ResourceType))
 	for i, p := range sg.Policies {
 		pl := fmt.Sprintf("%s_p%d", label, i+1)
@@ -1028,10 +1015,10 @@ func (g *gen) effect(e policyir.Effect) (string, error) {
 // set translates a policy set whose node has label, under the node parent,
 // empty for a top-level set.
 func (g *gen) set(s *policyir.PolicySet, label, parent string) (*node, error) {
-	id := g.nodeID(label)
 	saved := g.where
 	defer func() { g.where = saved }()
 	g.where = whereNow{set: s.ID, label: label}
+	id := g.nodeID(label)
 	g.source(label, parent, nodeHead("set", s.ID, s.Name, string(s.Algorithm)),
 		"target: "+condText(s.Target))
 	reason := s.AlwaysFails
@@ -1608,11 +1595,9 @@ func (g *gen) manyFailedTargets(n *node) dnf {
 		body       dnf
 		elements   []string
 	}{{among, " contains %s", candidates, of}, {target, "(%s)", body, elements}} {
-		if _, ok := g.rules[s.name]; ok {
+		if !g.define(s.name, s.body) {
 			continue
 		}
-		g.rules[s.name] = s.body
-		g.order = append(g.order, s.name)
 		for _, e := range s.elements {
 			g.elements[s.name] = append(g.elements[s.name], fmt.Sprintf(s.head, e))
 		}
@@ -2275,15 +2260,27 @@ func (c *cond) failedU() dnf {
 
 // -- rules --------------------------------------------------------------------
 
+// rule adds the rule name with the clauses body, once, and returns name.
 func (g *gen) rule(name string, body dnf) string {
-	if _, ok := g.rules[name]; !ok {
-		g.rules[name] = union(body)
-		g.order = append(g.order, name)
-		if g.pass {
-			g.params[name] = true
-		}
+	if g.define(name, union(body)) && g.pass {
+		g.params[name] = true
 	}
 	return name
+}
+
+// define gives the rule name the clauses body and reports whether the rule is
+// new. A rule that has other clauses keeps them, and the generation fails
+// ([names.report]).
+func (g *gen) define(name string, body dnf) bool {
+	if has, ok := g.rules[name]; ok {
+		if !sameBody(has, body) {
+			g.names.report(name, "two rules with different clauses")
+		}
+		return false
+	}
+	g.rules[name] = body
+	g.order = append(g.order, name)
+	return true
 }
 
 // call is the text that reads rule name: name, or name(p) for a function of
@@ -2337,7 +2334,7 @@ func (g *gen) refRule(d dnf, prefix string, negate bool) dnf {
 	name, ok := g.memo[k]
 	if !ok {
 		if hashedPrefix(prefix) {
-			name = g.rule(g.hashed(prefix, k), d)
+			name = g.rule(g.names.hashed(prefix, k), d)
 		} else {
 			name = g.rule(g.fresh(prefix), d)
 		}
@@ -2749,6 +2746,12 @@ type anyBody struct {
 	forFailedDenial bool
 }
 
+// anyKey is what an [anyBody] is of: a node, and the flag of its children.
+type anyKey struct {
+	n *node
+	f nodeFlag
+}
+
 // anyKid returns the clauses of "some child of n has flag f",
 // inlined when positive in the flat form, or a reference to its rule; for an
 // iterate node, whose children are its passes, always a reference (anyPass).
@@ -2756,8 +2759,8 @@ func (g *gen) anyKid(n *node, f nodeFlag, negate bool) (dnf, error) {
 	if n.kind == kindIterate {
 		return g.anyPass(n, f, negate)
 	}
-	name := n.id + "_any_" + f.String()
-	if b, ok := g.anyBodies[name]; !ok || b.forFailedDenial && !g.forFailedDenial {
+	name, key := n.id+"_any_"+f.String(), anyKey{n, f}
+	if b, ok := g.anyBodies[key]; !ok || b.forFailedDenial && !g.forFailedDenial {
 		ds := make([]dnf, len(n.kids))
 		for i, k := range n.kids {
 			d, err := g.flag(k, f)
@@ -2768,9 +2771,9 @@ func (g *gen) anyKid(n *node, f nodeFlag, negate bool) (dnf, error) {
 		}
 		body := union(ds...)
 		g.rule(name, body)
-		g.anyBodies[name] = anyBody{body, g.forFailedDenial}
+		g.anyBodies[key] = anyBody{body, g.forFailedDenial}
 	}
-	body := g.anyBodies[name].dnf
+	body := g.anyBodies[key].dnf
 	ref := dnf{{{cls: clsCheck, text: g.call(name), rule: name}}}
 	if negate {
 		if body.isFalse() {

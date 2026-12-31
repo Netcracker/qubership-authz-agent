@@ -190,21 +190,29 @@ func (g *gen) record(f Failure) int {
 // whereText places the condition the generator translates, as
 // [Rejection.Where] describes.
 func (g *gen) whereText() policyir.Text {
+	if g.fixedOp == nil {
+		return g.where.text()
+	}
+	parts := g.where.parts()
+	return policyir.Join(" > ", append(parts, policyir.Textf("(subject allowed %s)", policyir.Quote(*g.fixedOp)))...)
+}
+
+// text names the node and the place of w, as [Rejection.Where] describes.
+func (w whereNow) text() policyir.Text { return policyir.Join(" > ", w.parts()...) }
+
+func (w whereNow) parts() []policyir.Text {
 	var parts []policyir.Text
-	if g.where.set != "" {
-		parts = append(parts, policyir.Textf("set %s", policyir.Quote(g.where.set)))
+	if w.set != "" {
+		parts = append(parts, policyir.Textf("set %s", policyir.Quote(w.set)))
 	}
-	if g.where.policy != "" {
-		parts = append(parts, policyir.Textf("policy %s", policyir.Quote(g.where.policy)))
+	if w.policy != "" {
+		parts = append(parts, policyir.Textf("policy %s", policyir.Quote(w.policy)))
 	}
-	if g.where.rule != "" {
-		parts = append(parts, policyir.Textf("rule %s", policyir.Quote(g.where.rule)))
+	if w.rule != "" {
+		parts = append(parts, policyir.Textf("rule %s", policyir.Quote(w.rule)))
 	}
-	if g.where.place != "" {
-		parts = append(parts, policyir.Clip(string(g.where.place)))
+	if w.place != "" {
+		parts = append(parts, policyir.Clip(string(w.place)))
 	}
-	if g.fixedOp != nil {
-		parts = append(parts, policyir.Textf("(subject allowed %s)", policyir.Quote(*g.fixedOp)))
-	}
-	return policyir.Join(" > ", parts...)
+	return parts
 }

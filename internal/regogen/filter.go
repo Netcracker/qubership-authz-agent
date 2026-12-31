@@ -120,9 +120,20 @@ func GenerateFilter(tree *policyir.Tree, tab *spectables.Table, opt Options) (*M
 	if err != nil {
 		return &Module{Stats: g.stats}, err
 	}
+	return newFilterGen(g).filter()
+}
+
+// newFilterGen returns a generator of the filter that takes the tree and the
+// options from g.
+func newFilterGen(g *gen) *filterGen {
 	g.filter = true
-	fg := &filterGen{g: g, t: map[string]dnf{}, nf: map[string]dnf{}}
-	fg.templates = templates{}
+	return &filterGen{g: g, t: map[string]dnf{}, nf: map[string]dnf{}, templates: templates{}}
+}
+
+// filter returns the module that [GenerateFilter] describes.
+func (fg *filterGen) filter() (*Module, error) {
+	g := fg.g
+	tree, opt := g.tree, g.opt
 	plan := &filterPlan{approx: opt.FirstApproximation}
 	labels := newSetLabels(tree)
 	var tops []*node
@@ -145,15 +156,15 @@ func GenerateFilter(tree *policyir.Tree, tab *spectables.Table, opt Options) (*M
 	if err := g.decisions(); err != nil {
 		return nil, err
 	}
-	if g.collision != nil {
-		return &Module{Stats: g.stats}, g.collision
-	}
 	plan.perPass = fg.passKeys()
 	for _, n := range plan.tops {
 		readsPassBelow(n, plan.perPass)
 	}
 	m := g.newModule()
 	m.Text = fg.module(opt.Package, plan.perPass)
+	if g.names.clash != nil {
+		return &Module{Stats: g.stats}, g.names.clash
+	}
 	g.selectReads(m, tops)
 	g.stats.Bytes = len(m.Text)
 	m.Stats = g.stats
@@ -589,8 +600,13 @@ func (fg *filterGen) leaves(key string, prefix dnf, c *cond) [][]leafStatus {
 	return out
 }
 
-// record adds key with the clauses d to the true set.
+// record adds key with the clauses d to the true set. A key is recorded once:
+// the generation fails where a second status takes it ([names.report]).
 func (fg *filterGen) record(key string, d dnf) {
+	if _, ok := fg.t[key]; ok {
+		fg.g.names.report(key, "two statuses of the filter")
+		return
+	}
 	fg.order = append(fg.order, key)
 	fg.t[key] = d
 	if fg.g.pass {

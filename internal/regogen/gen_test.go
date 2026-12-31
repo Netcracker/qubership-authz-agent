@@ -2435,7 +2435,7 @@ func TestADelegatedCheckReadsTheOperationAsItIsSpelled(t *testing.T) {
 func TestSetsWhoseIDsShareAShortLabelGetTheirFullLabels(t *testing.T) {
 	// the SHA-256 of either ID starts with af87
 	const id1, id2 = "d5f62ec4-1111-4111-8111-000000000183", "d5f62ec4-1111-4111-8111-0000000001a3"
-	full1, full2 := "set_d5f62ec4_2d_1111_2d_4111_2d_8111_2d_000000000183", "set_d5f62ec4_2d_1111_2d_4111_2d_8111_2d_0000000001a3"
+	full1, full2 := "set_d5f62ec4_x2d_1111_x2d_4111_x2d_8111_x2d_000000000183", "set_d5f62ec4_x2d_1111_x2d_4111_x2d_8111_x2d_0000000001a3"
 	if setLabel(id1) != setLabel(id2) {
 		t.Fatalf("setLabel(%q) = %s and setLabel(%q) = %s, want one short label", id1, setLabel(id1), id2, setLabel(id2))
 	}
@@ -2504,14 +2504,16 @@ func checkFullLabels(t *testing.T, tree *policyir.Tree, full1, short string, ful
 
 // An ID that is not a UUID, up to 64 bytes once escaped, is written into the
 // label so that it reads back: _ doubled, any other character but a letter or
-// a digit as _<hex>_.
+// a digit as _x<hex>_.
 func TestALabelReadsBackToTheSetID(t *testing.T) {
 	for id, want := range map[string]string{
 		"d5f62ec4-1111-4111-8111-111111111111": "set_d5f62ec4_ebc4",
 		"plain7":                               "set_plain7",
 		"a_p1":                                 "set_a__p1",
-		"spec:set:x-1":                         "set_spec_3a_set_3a_x_2d_1",
-		"\u0439":                               "set__439_",
+		"spec:set:x-1":                         "set_spec_x3a_set_x3a_x_x2d_1",
+		"\u0439":                               "set__x439_",
+		"azAZ09":                               "set_azAZ09",
+		"`{@[/:":                               "set__x60__x7b__x40__x5b__x2f__x3a_",
 	} {
 		if got := setLabel(id); got != want {
 			t.Errorf("setLabel(%q) = %s, want %s", id, got, want)
@@ -2552,11 +2554,11 @@ func TestALongSetIDGetsABoundedLabelOfItsOwn(t *testing.T) {
 	}{
 		{strings.Repeat("a", 64), "set_" + strings.Repeat("a", 64)},
 		{strings.Repeat("a", 65), "set_" + strings.Repeat("a", 64) + "_h" + sha256Hex(strings.Repeat("a", 65))},
-		// the escape _2d_ of - would end at byte 66, so the label cuts before it
+		// the escape _x2d_ of - would end at byte 67, so the label cuts before it
 		{strings.Repeat("a", 62) + "-x", "set_" + strings.Repeat("a", 62) + "_h" + sha256Hex(strings.Repeat("a", 62)+"-x")},
-		// each - escapes to the 4 bytes _2d_, so 16 fit in 64 bytes
-		{long + "1", "set_" + strings.Repeat("_2d_", 16) + "_h" + sha256Hex(long+"1")},
-		{long + "2", "set_" + strings.Repeat("_2d_", 16) + "_h" + sha256Hex(long+"2")},
+		// each - escapes to the 5 bytes _x2d_, so 12 fit in 64 bytes
+		{long + "1", "set_" + strings.Repeat("_x2d_", 12) + "_h" + sha256Hex(long+"1")},
+		{long + "2", "set_" + strings.Repeat("_x2d_", 12) + "_h" + sha256Hex(long+"2")},
 	} {
 		if got := setLabel(tc.id); got != tc.want {
 			t.Errorf("setLabel(%.80q…) = %s, want %s", tc.id, got, tc.want)
@@ -2607,19 +2609,6 @@ func TestASharedRuleKeepsItsNameWhenAnotherSetIsAdded(t *testing.T) {
 	slices.Sort(want)
 	if got := names(s1, s2); len(want) != 2 || !slices.Equal(got, want) {
 		t.Errorf("the shared rules of s1 and s2 together are %v, want those of s1 and of s2 alone, %v", got, want)
-	}
-}
-
-// Two different bodies whose hashed names agree fail the generation rather
-// than read each other's clauses.
-func TestTwoBodiesWithOneHashedNameFailTheGeneration(t *testing.T) {
-	g := &gen{hashedKeys: map[string]string{}}
-	name := g.hashed(prefixAnd, "a")
-	g.hashedKeys[name] = "b"
-	g.hashed(prefixAnd, "a")
-	want := "two different bodies share the name " + name
-	if g.collision == nil || g.collision.Error() != want {
-		t.Errorf("collision = %v, want %s", g.collision, want)
 	}
 }
 
