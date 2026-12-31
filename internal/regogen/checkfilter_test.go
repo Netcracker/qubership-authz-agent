@@ -407,16 +407,7 @@ func checksOf(t *testing.T, tr *genTree, settled map[string][]string) ([]diffChe
 		if err != nil {
 			return nil, false
 		}
-		c := diffCheck{m: m, pq: prepareAllow(t, m)}
-		if tr.reads("on resource") {
-			opt := DefaultOptions()
-			opt.AccessDepth--
-			if m, err = Generate(ft, table(t), opt); err != nil {
-				return nil, false
-			}
-			c.accessed = &diffCheck{m: m, pq: prepareAllow(t, m)}
-		}
-		checks = append(checks, c)
+		checks = append(checks, diffCheck{m: m, pq: prepareAllow(t, m)})
 	}
 	return checks, true
 }
@@ -425,11 +416,6 @@ func checksOf(t *testing.T, tr *genTree, settled map[string][]string) ([]diffChe
 type diffCheck struct {
 	m  *Module
 	pq rego.PreparedEvalQuery
-	// accessed gives an operation the decision that subject allowed or subject
-	// denied reads for it in m: one level deeper, which differs from the
-	// decision of m where the decision depends on itself. It is nil where the
-	// tree has no such condition.
-	accessed *diffCheck
 }
 
 func (c diffCheck) allows(t *testing.T, s diffSubject, r diffRow) bool {
@@ -511,7 +497,7 @@ func checkFilterViolations(t *testing.T, tr *genTree, subjects []diffSubject,
 			}
 		}
 		dialects := append(slices.Clone(filterDialects), dialectCustom)
-		wants := rowsByDialect(t, tr, checks, s, rows, dialects)
+		wants := rowsByDialect(t, tr, s, rows, dialects)
 		denied := fa.Result == FilterDeny && mayBeDenied(wants)
 		for i, d := range dialects {
 			want := wants[i]
@@ -700,6 +686,13 @@ func checkFilterNamedTrees() map[string]*genTree {
 			`{"foreach": "subject.roles", "combiningAlgorithm": "DENY_UNLESS_PERMIT"}`),
 		"an iterate over the permission scope without an algorithm beside a set that allows": iterateBeside(
 			`{"foreach": "subject.permissionScope"}`),
+		"subject allowed over a decision that no failed source changes, beside a denial only RSQL writes": {sets: []*genSet{
+			writeWhere(doc, "operation == 'write'", "true"),
+			set("r", "operation == 'read'", "DENY_UNLESS_PERMIT",
+				policy("rp", "true", "DENY_OVERRIDES",
+					rule("r1", "true", "ALLOW", genAtom("subject allowed 'write' on resource"), bNotY),
+					rule("r2", "true", "DENY", nil, &diffMixed[0])),
+				policy("q", "true", "DENY_UNLESS_PERMIT", rule("r3", "true", "ALLOW", nil, &diffMixed[0])))}},
 		"subject allowed over a decision that reads a failed source beside a set that allows": {sets: []*genSet{
 			set("w", "operation == 'write'", "DENY_UNLESS_PERMIT", policy("wp", "true", "DENY_UNLESS_PERMIT",
 				rule("w1", "true", "ALLOW", genAtom("subject.g == 'x'"), nil))),
@@ -770,42 +763,47 @@ func TestTheFilterAdmitsTheRowsTheCheckAllows(t *testing.T) {
 	}
 }
 
-// checkFilterRandomTrees is how many trees a run of
-// [TestTheFilterAdmitsTheRowsTheCheckAllowsOnTreesOfARandomSeed] draws of each
-// kind, those of [treeGen.tree] and those of [layered]: a few seconds of work.
-const checkFilterRandomTrees = 48
-
 // The relation of [TestTheFilterAdmitsTheRowsTheCheckAllows] holds on the
-// trees of a seed that each run draws anew, so that the runs together search
-// trees the corpus of seed 1 does not hold. REGOGEN_CHECKFILTER_SEED repeats
-// the trees of a seed, and REGOGEN_CHECKFILTER_TREES sets how many of each kind
-// are drawn. A difference fails the run, with its seed and its shrunk tree.
-func TestTheFilterAdmitsTheRowsTheCheckAllowsOnTreesOfARandomSeed(t *testing.T) {
+// trees of other seeds than 1. Each fixed seed draws trees up to one in which a
+// failed source leaves the decision for another operation as it is; the fourth
+// seed is drawn anew by each run, so that the runs together search trees no
+// fixed seed draws. REGOGEN_CHECKFILTER_SEED repeats a seed alone, and
+// REGOGEN_CHECKFILTER_TREES sets how many trees each seed draws of a kind.
+func TestTheFilterAdmitsTheRowsTheCheckAllowsOnTreesOfOtherSeeds(t *testing.T) {
 	if testing.Short() {
 		t.Skip("draws trees for seconds")
 	}
-	seed := rand.Uint64()
+	// generated counts the trees of [treeGen.tree], layered those of [layered].
+	type run struct {
+		seed               uint64
+		generated, layered int
+	}
+	runs := []run{{67, 36, 0}, {14631211377717528290, 5, 0}, {6213361548877212280, 33, 0}, {rand.Uint64(), 24, 24}}
 	if s := os.Getenv("REGOGEN_CHECKFILTER_SEED"); s != "" {
 		v, err := strconv.ParseUint(s, 10, 64)
 		if err != nil {
 			t.Fatalf("REGOGEN_CHECKFILTER_SEED=%q: %v", s, err)
 		}
-		seed = v
+		runs = []run{{v, 48, 48}}
 	}
-	trees := checkFilterRandomTrees
 	if s := os.Getenv("REGOGEN_CHECKFILTER_TREES"); s != "" {
 		v, err := strconv.Atoi(s)
 		if err != nil {
 			t.Fatalf("REGOGEN_CHECKFILTER_TREES=%q: %v", s, err)
 		}
-		trees = v
+		for i := range runs {
+			runs[i].generated, runs[i].layered = v, v
+		}
 	}
-	t.Logf("REGOGEN_CHECKFILTER_SEED=%d repeats this run", seed)
-	cases := append(generatedCheckFilterCases(seed, trees), layeredCheckFilterCases(seed, trees)...)
-	found := checkFilterCases(t, cases, diffSubjects(t), &ruleCounts{},
-		func(checkFilterCase, string) bool { return true })
-	for _, key := range slices.Sorted(maps.Keys(found)) {
-		t.Errorf("REGOGEN_CHECKFILTER_SEED=%d %s: %s", seed, key, found[key])
+	for _, r := range runs {
+		t.Run(fmt.Sprintf("REGOGEN_CHECKFILTER_SEED=%d", r.seed), func(t *testing.T) {
+			cases := append(generatedCheckFilterCases(r.seed, r.generated), layeredCheckFilterCases(r.seed, r.layered)...)
+			found := checkFilterCases(t, cases, diffSubjects(t), &ruleCounts{},
+				func(checkFilterCase, string) bool { return true })
+			for _, key := range slices.Sorted(maps.Keys(found)) {
+				t.Errorf("REGOGEN_CHECKFILTER_SEED=%d %s: %s", r.seed, key, found[key])
+			}
+		})
 	}
 }
 

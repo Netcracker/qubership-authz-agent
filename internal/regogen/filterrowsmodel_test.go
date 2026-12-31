@@ -17,6 +17,7 @@ package regogen
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"math/bits"
 	"slices"
 	"strings"
@@ -48,9 +49,10 @@ type ruledRows struct {
 	// declared is set where a rule that ADR-0099 R5 counts has a predicate in
 	// the dialect.
 	declared bool
-	// text is set where the allowed rows have a text in the dialect, whether or
-	// not it selects a row, or are every row.
-	text bool
+	// denies is set where a rule that ADR-0099 R5 counts has a predicate in the
+	// dialect and the allowed rows have no text in it, so the whole answer is
+	// DENY.
+	denies bool
 }
 
 // The rules of ADR-0099 (filter) and ADR-0098 (values) that leave out of a
@@ -139,16 +141,15 @@ func combineValues(v, w, absorbing valueSet) valueSet {
 // of the permission scope, or -1 outside an iterate over it.
 type rowModel struct {
 	t       *testing.T
-	checks  []diffCheck
+	tr      *genTree
 	s       diffSubject
 	rows    []diffRow
 	dialect policyir.Dialect
-	// resource reports that the tree compares an attribute of the resource.
-	resource bool
-	// unknownWrite reports that the decision for write can be unknown with no
-	// failed source ([unknownWrite]).
-	unknownWrite bool
-	out          *ruledRows
+	// predicates makes the predicate of a rule restrict it also in the
+	// decision that subject allowed or subject denied reads
+	// ([nestedDecision]).
+	predicates bool
+	out        *ruledRows
 	// denyAll is set where the answer is DENY whatever the algorithms give.
 	denyAll bool
 }
@@ -205,19 +206,40 @@ func (m *rowModel) deny(rule, what string) nodeRows {
 }
 
 // rowsByRule returns the rows of ADR-0099 for the subject s of tr in dialect.
-// checks are check/resource of the folded readings of tr ([checksOf]).
-func rowsByRule(t *testing.T, tr *genTree, checks []diffCheck, s diffSubject, rows []diffRow,
-	dialect policyir.Dialect) ruledRows {
+// ADR-0099 does not say whether a predicate restricts its rule in a decision
+// for another operation ([genTree.folded]), so for a tree that reads such a
+// decision the result demands of the filter only what both readings do.
+func rowsByRule(t *testing.T, tr *genTree, s diffSubject, rows []diffRow, dialect policyir.Dialect) ruledRows {
+	t.Helper()
+	out := rowsOfReading(t, tr, s, rows, dialect, false)
+	if !tr.reads("on resource") {
+		return out
+	}
+	other := rowsOfReading(t, tr, s, rows, dialect, true)
+	for i := range out.admitted {
+		out.admitted[i] = out.admitted[i] && other.admitted[i]
+	}
+	maps.Copy(out.rules, other.rules)
+	if other.unread == "" {
+		out.unread = ""
+	}
+	out.declared, out.denies = out.declared && other.declared, out.denies || other.denies
+	return out
+}
+
+// rowsOfReading is [rowsByRule] for one reading of the predicates in the
+// decision for another operation ([rowModel]).
+func rowsOfReading(t *testing.T, tr *genTree, s diffSubject, rows []diffRow, dialect policyir.Dialect,
+	predicates bool) ruledRows {
 	t.Helper()
 	out := ruledRows{rules: map[string]bool{}}
-	m := &rowModel{t: t, checks: checks, s: s, rows: rows, dialect: dialect, resource: tr.reads("resource."),
-		unknownWrite: unknownWrite(tr.sets), out: &out}
+	m := &rowModel{t: t, tr: tr, s: s, rows: rows, dialect: dialect, predicates: predicates, out: &out}
 	var sets []nodeRows
 	for _, set := range tr.sets {
 		sets = append(sets, m.set(set, -1, false))
 	}
 	allowed := m.combine("DENY_UNLESS_PERMIT", sets).a
-	out.admitted, out.text = allowed[:len(rows)], allowed[m.best()]
+	out.admitted, out.denies = allowed[:len(rows)], out.declared && !allowed[m.best()]
 	if m.denyAll {
 		clear(out.admitted)
 	}
@@ -225,7 +247,7 @@ func rowsByRule(t *testing.T, tr *genTree, checks []diffCheck, s diffSubject, ro
 }
 
 // rowsByDialect returns [rowsByRule] for each of dialects.
-func rowsByDialect(t *testing.T, tr *genTree, checks []diffCheck, s diffSubject, rows []diffRow,
+func rowsByDialect(t *testing.T, tr *genTree, s diffSubject, rows []diffRow,
 	dialects []policyir.Dialect) []ruledRows {
 	t.Helper()
 	out := make([]ruledRows, len(dialects))
@@ -235,31 +257,15 @@ func rowsByDialect(t *testing.T, tr *genTree, checks []diffCheck, s diffSubject,
 			out[i] = out[0]
 			continue
 		}
-		out[i] = rowsByRule(t, tr, checks, s, rows, d)
+		out[i] = rowsByRule(t, tr, s, rows, d)
 	}
 	return out
 }
 
-// mayBeDenied reports whether R5 of ADR-0099 makes the whole answer DENY: a
-// dialect that a rule declares has no text.
+// mayBeDenied reports whether R5 of ADR-0099 makes the whole answer DENY for
+// one of the dialects.
 func mayBeDenied(byDialect []ruledRows) bool {
-	return slices.ContainsFunc(byDialect, func(r ruledRows) bool { return r.declared && !r.text })
-}
-
-// unknownWrite reports whether sets hold a part that can leave the decision for
-// write unknown and that no target of it or above it limits to read: an
-// isolated policy, or a rule that reads the decision for write, which then
-// depends on itself down to the level that is not evaluated (ADR-0098 R32).
-func unknownWrite(sets []*genSet) bool {
-	const readOnly = "operation == 'read'"
-	return slices.ContainsFunc(sets, func(s *genSet) bool {
-		return s.target != readOnly && (unknownWrite(s.nested) ||
-			slices.ContainsFunc(s.policies, func(p *genPolicy) bool {
-				return p.target != readOnly && (p.isolated || slices.ContainsFunc(p.rules, func(r *genRule) bool {
-					return r.target != readOnly && strings.Contains(r.cond.text(), "on resource")
-				}))
-			}))
-	})
+	return slices.ContainsFunc(byDialect, func(r ruledRows) bool { return r.denies })
 }
 
 // combine is the table of ADR-0099 R2.
@@ -353,8 +359,6 @@ func (m *rowModel) rule(r *genRule, simplified bool, pass int, below bool) nodeR
 	cond := m.condition(r.cond.text(), false, pass)
 	unread := r.pred != nil && r.pred.name == diffBad.name
 	switch {
-	case cond&canBeFailed != 0 && !m.failsWhateverAccess(r.cond.text(), pass):
-		return m.deny(ruleR11, "")
 	case cond&canBeFailed != 0:
 		return m.deny(ruleR11, "the failed condition of rule "+r.id)
 	case unread && !below:
@@ -454,25 +458,6 @@ func (m *rowModel) condition(text string, target bool, pass int) valueSet {
 	return m.conditionOn(text, func(atom string) valueSet { return m.onRows(atom, target, pass) })
 }
 
-// failsWhateverAccess reports whether a failed source can leave the condition
-// text unknown both where the decisions it reads for another operation allow
-// and where they deny. [rowModel.access] gives such a decision as unknown
-// beside any failed source, also where no failed source can change it.
-func (m *rowModel) failsWhateverAccess(text string, pass int) bool {
-	for _, access := range []valueSet{canHold, canFail} {
-		v := m.conditionOn(text, func(atom string) valueSet {
-			if strings.Contains(atom, "on resource") {
-				return access
-			}
-			return m.onRows(atom, false, pass)
-		})
-		if v&canBeFailed == 0 {
-			return false
-		}
-	}
-	return true
-}
-
 func (m *rowModel) conditionOn(text string, value func(atom string) valueSet) valueSet {
 	if text == "" {
 		return canHold
@@ -518,7 +503,7 @@ func (m *rowModel) onRows(atom string, target bool, pass int) valueSet {
 	case atom == "false", strings.HasPrefix(atom, "operation == "):
 		return canFail
 	case strings.Contains(atom, "on resource"):
-		return m.access(atom)
+		return m.access(atom, 1)
 	case !readsRow(atom):
 		return m.probe(atom, target, pass, diffRows[0])
 	}
@@ -566,33 +551,185 @@ func (m *rowModel) onRows(atom string, target bool, pass int) valueSet {
 	return res
 }
 
-// access is the value of subject allowed or subject denied 'write' on
-// resource: what check/resource reads for write ([diffCheck.accessed]) where
-// that is the same on every row, and unknown otherwise. It is unknown as well
-// beside a failed source, and where check/resource denies write and a part of
-// the tree can leave the decision for write unknown: check/resource denies both
-// a decision that is DENY and one that is unknown.
-func (m *rowModel) access(atom string) valueSet {
-	if m.resource || len(m.s.failed()) > 0 {
+// access is the value of subject allowed or subject denied 'OP' on resource
+// for a decision at level (ADR-0098 R32). By item 4 of the unknown values of
+// ADR-0098 it is unknown only where the decision for OP depends on an unknown
+// value, where ADR-0098 R11 or R23 denies the resource, and below the deepest
+// level the agent evaluates.
+func (m *rowModel) access(atom string, level int) valueSet {
+	const deepest = 5
+	op, denied := accessOperation(m.t, atom)
+	if level > deepest {
 		return canBeOther
 	}
-	var allowed, denied bool
-	for _, c := range m.checks {
-		for _, row := range m.rows {
-			if c.accessed.allowsTo(m.t, "write", m.s, row) {
-				allowed = true
-			} else {
-				denied = true
-			}
-		}
-	}
-	switch {
-	case denied && (allowed || m.unknownWrite):
+	d := &nestedDecision{m: m, operation: op, level: level}
+	switch out := d.nodes("PERMIT_OVERRIDES", d.sets(m.tr.sets, -1)); {
+	case d.vetoed, out&canPermit != 0 && out != canPermit:
 		return canBeOther
-	case allowed == strings.HasPrefix(atom, "subject allowed"):
+	case (out == canPermit) != denied:
 		return canHold
 	}
 	return canFail
+}
+
+// accessOperation returns the operation of a comparison subject allowed or
+// subject denied, and whether it is the latter.
+func accessOperation(t *testing.T, atom string) (operation string, denied bool) {
+	t.Helper()
+	parts := strings.Split(atom, "'")
+	if len(parts) != 3 {
+		t.Fatalf("no operation in the comparison %q", atom)
+	}
+	return parts[1], strings.HasPrefix(atom, "subject denied")
+}
+
+// outcomes is the set of decisions a node can give when each unknown value
+// takes every value it could (ADR-0098 R2).
+type outcomes uint8
+
+const (
+	canPermit outcomes = 1 << iota
+	canDeny
+	canNotApply
+
+	anyOutcome = canPermit | canDeny | canNotApply
+)
+
+// nestedDecision evaluates, during check/filter, the decision for operation
+// that a condition reads. The attributes of the resource are unknown in it, and
+// a comparison with an unknown value is unknown whatever the other comparisons
+// are (ADR-0098 R1), so the outcomes of two nodes are independent.
+type nestedDecision struct {
+	m         *rowModel
+	operation string
+	level     int
+	// vetoed is set where ADR-0098 R11 or R23 denies the resource, on some row
+	// or on each.
+	vetoed bool
+}
+
+// condition is [rowModel.condition] for the operation of d.
+func (d *nestedDecision) condition(text string, target bool, pass int) valueSet {
+	return d.m.conditionOn(text, func(atom string) valueSet {
+		switch {
+		case strings.HasPrefix(atom, "operation == "):
+			if atom == "operation == '"+d.operation+"'" {
+				return canHold
+			}
+			return canFail
+		case strings.Contains(atom, "on resource"):
+			return d.m.access(atom, d.level+1)
+		}
+		return d.m.onRows(atom, target, pass)
+	})
+}
+
+// under gives the outcomes of a node with target, where body gives those of
+// the node as if the target held.
+func (d *nestedDecision) under(target string, pass int, body func() outcomes) outcomes {
+	switch d.condition(target, true, pass) {
+	case canFail:
+		return canNotApply
+	case canHold:
+		return body()
+	}
+	return body() | canNotApply
+}
+
+func (d *nestedDecision) sets(sets []*genSet, pass int) []outcomes {
+	var out []outcomes
+	for _, s := range sets {
+		out = append(out, d.under(s.target, pass, func() outcomes {
+			if s.iterate == "" {
+				return d.children(s, pass)
+			}
+			over, alg := iterateOf(d.m.t, s.iterate)
+			switch {
+			case over != "subject.permissionScope" || alg == "":
+				return anyOutcome
+			case d.m.s.scope == nil || d.m.s.scope.Failed:
+				d.vetoed = true
+				return anyOutcome
+			}
+			var passes []outcomes
+			for i := range d.m.s.scope.Passes {
+				passes = append(passes, d.children(s, i))
+			}
+			return d.nodes(alg, passes)
+		}))
+	}
+	return out
+}
+
+func (d *nestedDecision) children(s *genSet, pass int) outcomes {
+	kids := d.sets(s.nested, pass)
+	for _, p := range s.policies {
+		kids = append(kids, d.under(p.target, pass, func() outcomes {
+			if p.isolated {
+				return anyOutcome
+			}
+			var rules []outcomes
+			for _, r := range p.rules {
+				rules = append(rules, d.under(r.target, pass, func() outcomes { return d.rule(r, pass) }))
+			}
+			return d.nodes(p.alg, rules)
+		}))
+	}
+	return d.nodes(s.alg, kids)
+}
+
+func (d *nestedDecision) rule(r *genRule, pass int) outcomes {
+	effect := canPermit
+	if r.effect == "DENY" {
+		effect = canDeny
+	}
+	cond := d.condition(r.cond.text(), false, pass)
+	if cond&canBeFailed != 0 {
+		d.vetoed = true
+	}
+	switch {
+	case cond == canFail:
+		return canNotApply
+	case cond == canHold && (r.pred == nil || !d.m.predicates):
+		return effect
+	}
+	return effect | canNotApply
+}
+
+// nodes gives the outcomes of a node with the algorithm alg over children with
+// the outcomes kids.
+func (d *nestedDecision) nodes(alg string, kids []outcomes) outcomes {
+	type seen struct{ permit, deny bool }
+	reached := map[seen]bool{{}: true}
+	for _, kid := range kids {
+		next := map[seen]bool{}
+		for s := range reached {
+			if kid&canPermit != 0 {
+				next[seen{true, s.deny}] = true
+			}
+			if kid&canDeny != 0 {
+				next[seen{s.permit, true}] = true
+			}
+			if kid&canNotApply != 0 {
+				next[s] = true
+			}
+		}
+		reached = next
+	}
+	var out outcomes
+	for s := range reached {
+		switch {
+		case s.deny && (alg == "DENY_OVERRIDES" || alg == "PERMIT_UNLESS_DENY"):
+			out |= canDeny
+		case s.permit || alg == "PERMIT_UNLESS_DENY":
+			out |= canPermit
+		case s.deny || alg == "DENY_UNLESS_PERMIT":
+			out |= canDeny
+		default:
+			out |= canNotApply
+		}
+	}
+	return out
 }
 
 // iterateOf is the list an iterate walks and its combining algorithm.
