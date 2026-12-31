@@ -113,9 +113,9 @@ func isPublic(app *fiber.App) bool {
 }
 
 // operation returns the operation of the spec for method and path, and the
-// parameters it declares, path-level ones included, as "in:name" with the
-// name in lower case; header:authorization is among them where the
-// operation requires security. ok is false where the spec has no such
+// parameters it declares, path-level ones included, as "in:name", with the
+// name of a header in lower case; header:authorization is among them where
+// the operation requires security. ok is false where the spec has no such
 // operation.
 func (d *specDocument) operation(t *testing.T, method, path string) (op specOperation, declared map[string]bool, ok bool) {
 	t.Helper()
@@ -143,7 +143,10 @@ func (d *specDocument) operation(t *testing.T, method, path string) (op specOper
 		if p.Ref != "" {
 			p = d.Components.Parameters[strings.TrimPrefix(p.Ref, "#/components/parameters/")]
 		}
-		declared[p.In+":"+strings.ToLower(p.Name)] = true
+		if p.In == "header" {
+			p.Name = strings.ToLower(p.Name)
+		}
+		declared[p.In+":"+p.Name] = true
 	}
 	security := d.Security
 	if op.Security != nil {
@@ -174,7 +177,7 @@ func checkAgainstSpec(t *testing.T, app *fiber.App, req *http.Request, status in
 	prefix := req.Method + " " + req.URL.Path + ": "
 	var found []string
 	for name := range req.URL.Query() {
-		if !declared["query:"+strings.ToLower(name)] {
+		if !declared["query:"+name] {
 			found = append(found, prefix+"query "+name)
 		}
 	}
@@ -290,8 +293,7 @@ func refOf(t *testing.T, n yaml.Node) string {
 }
 
 // TestSpecConformance_BadRequestExamples sends the input behind every
-// documented 400: the body of a check, and the query of a filter, which reads
-// no body. The position of a JSON error depends on the envelope.
+// documented 400. The position of a JSON error depends on the envelope.
 func TestSpecConformance_BadRequestExamples(t *testing.T) {
 	d := loadSpec(t)
 	checks := newPublicApp(t)
@@ -315,12 +317,12 @@ func TestSpecConformance_BadRequestExamples(t *testing.T) {
 			t.Fatal(err)
 		}
 		app, inputs := checks, badRequestInputs(path)
-		filter := strings.HasSuffix(path, "/filter")
-		if filter {
+		if strings.HasSuffix(path, "/filter") {
 			app = filters
-			inputs = map[string]string{
-				"claim_too_big":         "?tenant_id=a&resourceType=doc&operation=read",
-				"missing_resource_type": "?tenant_id=a&operation=read",
+			inputs = map[string]checkInput{
+				"claim_too_big":         {params: "tenant_id=a&resourceType=doc&operation=read"},
+				"missing_resource_type": {params: "tenant_id=a&operation=read"},
+				"user_id":               {params: "tenant_id=a&resourceType=doc&operation=read&userId=u2"},
 			}
 		}
 		examples := r.Content["application/json"].Examples
@@ -342,20 +344,16 @@ func TestSpecConformance_BadRequestExamples(t *testing.T) {
 			if err := node.Decode(&example); err != nil {
 				t.Fatal(err)
 			}
-			requestPath, requestBody := path, input
-			if filter {
-				requestPath, requestBody = path+input, "{}"
-			}
-			code, body, _ := call(t, app, http.MethodPost, requestPath, requestBody, admin)
+			code, body, _ := call(t, app, http.MethodPost, path+"?"+input.params, input.body, admin)
 			var got map[string]string
 			if code != http.StatusBadRequest || json.Unmarshal([]byte(body), &got) != nil || !maps.Equal(got, example.Value) {
-				t.Errorf("%s example %s with %q returned %d %s, want 400 %v", path, name, input, code, body, example.Value)
+				t.Errorf("%s example %s with %+v returned %d %s, want 400 %v", path, name, input, code, body, example.Value)
 			}
 		}
 	}
 }
 
-func badRequestInputs(path string) map[string]string {
+func badRequestInputs(path string) map[string]checkInput {
 	wrap := func(item string) string {
 		switch {
 		case strings.Contains(path, "/v2/check/resource/bulk"):
@@ -366,17 +364,18 @@ func badRequestInputs(path string) map[string]string {
 			return item
 		}
 	}
-	inputs := map[string]string{
-		"bad_request":  "",
-		"unreadable":   `{"a":`,
-		"repeated_key": wrap(`{"a":1,"a":2}`),
-		"invalid_text": wrap(`{"a":"\ud800"}`),
+	inputs := map[string]checkInput{
+		"bad_request":  {},
+		"unreadable":   {body: `{"a":`},
+		"repeated_key": {body: wrap(`{"a":1,"a":2}`)},
+		"invalid_text": {body: wrap(`{"a":"\ud800"}`)},
+		"user_id":      {params: "userId=u2", body: wellFormed[path].body},
 	}
 	if strings.HasSuffix(path, "/bulk") {
 		const item = `{"type":"doc","operation":"read","id":"a"}`
-		inputs["duplicate_id"] = wrap(item + "," + item)
+		inputs["duplicate_id"] = checkInput{body: wrap(item + "," + item)}
 	} else {
-		inputs["empty_field"] = wrap("{}")
+		inputs["empty_field"] = checkInput{body: wrap("{}")}
 	}
 	return inputs
 }

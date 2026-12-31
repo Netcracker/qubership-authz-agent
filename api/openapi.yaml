@@ -647,6 +647,9 @@ components:
     MissingResourceType:
       summary: A filter request without the resourceType parameter.
       value: { "message": "The resourceType query parameter is missing. Send the type of the resources to filter, as in ?resourceType=ORDER." }
+    UserIdNotSupported:
+      summary: A request whose only fault is a userId parameter that is not empty.
+      value: { "message": "The userId query parameter is not supported yet. To get the decision for another user, send that user's token in the Incoming-Token header." }
     MissingType:
       summary: A required field is absent, null, or empty.
       value: { "message": "The request 'type' cannot be empty" }
@@ -709,6 +712,8 @@ components:
               $ref: '#/components/examples/BadRequest'
             empty_field:
               $ref: '#/components/examples/MissingType'
+            user_id:
+              $ref: '#/components/examples/UserIdNotSupported'
     InvalidBulk:
       description: |
         The body is empty, contains only whitespace, or has invalid JSON,
@@ -754,6 +759,8 @@ components:
               $ref: '#/components/examples/BadRequest'
             duplicate_id:
               $ref: '#/components/examples/DuplicateID'
+            user_id:
+              $ref: '#/components/examples/UserIdNotSupported'
     InvalidOperations:
       description: |
         The body is empty, contains only whitespace, or has invalid JSON,
@@ -802,6 +809,8 @@ components:
               $ref: '#/components/examples/BadRequest'
             empty_field:
               $ref: '#/components/examples/MissingType'
+            user_id:
+              $ref: '#/components/examples/UserIdNotSupported'
     InvalidFilter:
       description: |
         The agent answers 400 to a request without the `resourceType`
@@ -837,6 +846,8 @@ components:
               $ref: '#/components/examples/ClaimTooBig'
             missing_resource_type:
               $ref: '#/components/examples/MissingResourceType'
+            user_id:
+              $ref: '#/components/examples/UserIdNotSupported'
     InvalidOperationsV2:
       description: |
         The body is empty, contains only whitespace, or has invalid JSON,
@@ -885,6 +896,8 @@ components:
               $ref: '#/components/examples/BadRequest'
             empty_field:
               $ref: '#/components/examples/MissingType'
+            user_id:
+              $ref: '#/components/examples/UserIdNotSupported'
     RequestTimeout:
       description: |
         The request, its headers and its body together, took more than 5

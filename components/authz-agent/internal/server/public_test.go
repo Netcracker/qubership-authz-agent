@@ -390,8 +390,6 @@ func TestPublic_Filter(t *testing.T) {
 		{"a body is ignored", "/access/v1/check/filter?resourceType=ORDER&operation=READ", `{"type":"DOC","operation":"DELETE"}`, 200, useFilter},
 		{"v1 without a resourceType is refused", "/access/v1/check/filter?operation=READ", "", 400, resourceTypeMissing},
 		{"v2 without a resourceType is refused", "/access/v2/check/filter?operation=READ", "", 400, resourceTypeMissing},
-		{"a resourceType in another case is missing", "/access/v1/check/filter?resourcetype=ORDER&operation=READ", "", 400,
-			resourceTypeMissing},
 		{"a resourceType without an equals sign is denied", "/access/v1/check/filter?resourceType&operation=READ", "", 200, denied},
 		{"an empty resourceType is denied", "/access/v2/check/filter?resourceType=&operation=READ", "", 200, denied},
 	}
@@ -402,6 +400,14 @@ func TestPublic_Filter(t *testing.T) {
 				t.Errorf("POST %s = %d %s, want %d %s", tc.path, code, body, tc.status, tc.want)
 			}
 		})
+	}
+}
+
+func TestPublicFilter_AResourceTypeInAnotherCaseIsMissing(t *testing.T) {
+	const path = "/access/v1/check/filter?resourcetype=ORDER&operation=READ"
+	code, body, _ := callUndeclared(t, newPublicApp(t), http.MethodPost, path, "", admin)
+	if code != http.StatusBadRequest || body != resourceTypeMissing {
+		t.Errorf("POST %s = %d %s, want 400 %s", path, code, body, resourceTypeMissing)
 	}
 }
 
@@ -531,7 +537,7 @@ func TestPublic_EveryCheckRouteRefusesAUserID(t *testing.T) {
 			if strings.Contains(tc.path, "?") {
 				path = tc.path + "&userId=u2"
 			}
-			code, body, contentType := callUndeclared(t, app, http.MethodPost, path, tc.body, admin)
+			code, body, contentType := call(t, app, http.MethodPost, path, tc.body, admin)
 			if code != http.StatusBadRequest || body != userIDRefused || contentType != fiber.MIMEApplicationJSON {
 				t.Errorf("POST %s = %d %s (%s), want 400 %s (%s)",
 					path, code, body, contentType, userIDRefused, fiber.MIMEApplicationJSON)
@@ -555,7 +561,6 @@ func TestPublic_OnlyANonEmptyUserIDRefusesARequest(t *testing.T) {
 		{"absent", "", 200, `true`},
 		{"empty", "?userId=", 200, `true`},
 		{"empty twice", "?userId=&userId=", 200, `true`},
-		{"a name in another case", "?userid=u2", 200, `true`},
 		{"a value", "?userId=u2", 400, userIDRefused},
 		{"a value after an empty one", "?userId=&userId=u2", 400, userIDRefused},
 		{"a value before an empty one", "?userId=u2&userId=", 400, userIDRefused},
@@ -563,12 +568,19 @@ func TestPublic_OnlyANonEmptyUserIDRefusesARequest(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			path := "/access/v1/check/resource" + tc.query
-			code, body, _ := callUndeclared(t, app, http.MethodPost, path, `{"type":"ORDER","operation":"READ"}`, admin)
+			code, body, _ := call(t, app, http.MethodPost, path, `{"type":"ORDER","operation":"READ"}`, admin)
 			if code != tc.status || body != tc.want {
 				t.Errorf("POST %s = %d %s, want %d %s", path, code, body, tc.status, tc.want)
 			}
 		})
 	}
+	t.Run("a name in another case", func(t *testing.T) {
+		const path = "/access/v1/check/resource?userid=u2"
+		code, body, _ := callUndeclared(t, app, http.MethodPost, path, `{"type":"ORDER","operation":"READ"}`, admin)
+		if code != 200 || body != `true` {
+			t.Errorf("POST %s = %d %s, want 200 true", path, code, body)
+		}
+	})
 }
 
 func TestPublic_AFaultOfTheRequestIsReportedBeforeItsUserID(t *testing.T) {
@@ -580,7 +592,7 @@ func TestPublic_AFaultOfTheRequestIsReportedBeforeItsUserID(t *testing.T) {
 		{"a filter without a resourceType", "/access/v1/check/filter?userId=u2", "", resourceTypeMissing},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			code, body, _ := callUndeclared(t, app, http.MethodPost, tc.path, tc.body, admin)
+			code, body, _ := call(t, app, http.MethodPost, tc.path, tc.body, admin)
 			if code != http.StatusBadRequest || !strings.HasPrefix(body, tc.want) {
 				t.Errorf("POST %s %s = %d %s, want 400 and a body that starts with %s", tc.path, tc.body, code, body, tc.want)
 			}
@@ -588,26 +600,30 @@ func TestPublic_AFaultOfTheRequestIsReportedBeforeItsUserID(t *testing.T) {
 	}
 }
 
+// checkInput is what a request to a check route adds to its path: the query,
+// without the question mark, and the body.
+type checkInput struct{ params, body string }
+
+// wellFormed holds, for each check route, a request that the agent decides.
+var wellFormed = map[string]checkInput{
+	"/access/v1/check/resource":                  {body: `{"type":"ORDER","operation":"READ"}`},
+	"/access/v2/check/resource":                  {body: `{"type":"ORDER","operation":"READ"}`},
+	"/access/v1/check/resource/bulk":             {body: `[{"id":"a","type":"ORDER","operation":"READ"}]`},
+	"/access/v1/check/resource/bulk/operations":  {body: `[{"id":"a","type":"ORDER","operations":["READ"]}]`},
+	"/preview/v1/check/resource/bulk/operations": {body: `[{"id":"a","type":"ORDER","operations":["READ"]}]`},
+	"/access/v2/check/resource/bulk/operations":  {body: `{"type":"ORDER","entries":[{"id":"a","operations":["READ"]}]}`},
+	"/preview/v2/check/resource/bulk/operations": {body: `{"type":"ORDER","entries":[{"id":"a","operations":["READ"]}]}`},
+	"/access/v1/check/filter":                    {params: "resourceType=ORDER"},
+	"/access/v2/check/filter":                    {params: "resourceType=ORDER"},
+}
+
 // The routes come from the registration, so a new check route fails here until
 // it has a request in wellFormed.
 func TestPublic_AMalformedRequestIsRefusedRightAfterTheTokenInAuthorization(t *testing.T) {
-	type query struct{ params, body string }
-	const v1ops, v2ops = `[{"id":"a","type":"ORDER","operations":["READ"]}]`, `{"type":"ORDER","entries":[{"id":"a","operations":["READ"]}]}`
-	wellFormed := map[string]query{
-		"/access/v1/check/resource":                  {body: `{"type":"ORDER","operation":"READ"}`},
-		"/access/v2/check/resource":                  {body: `{"type":"ORDER","operation":"READ"}`},
-		"/access/v1/check/resource/bulk":             {body: `[{"id":"a","type":"ORDER","operation":"READ"}]`},
-		"/access/v1/check/resource/bulk/operations":  {body: v1ops},
-		"/preview/v1/check/resource/bulk/operations": {body: v1ops},
-		"/access/v2/check/resource/bulk/operations":  {body: v2ops},
-		"/preview/v2/check/resource/bulk/operations": {body: v2ops},
-		"/access/v1/check/filter":                    {params: "resourceType=ORDER"},
-		"/access/v2/check/filter":                    {params: "resourceType=ORDER"},
-	}
 	withoutToken := map[string]bool{"/": true, "/api-version": true, "/health": true}
 	type request struct {
 		name string
-		query
+		checkInput
 		refusal string // the start of the body of the 400, "" for a well-formed request
 	}
 	senders := []struct {
@@ -653,12 +669,12 @@ func TestPublic_AMalformedRequestIsRefusedRightAfterTheTokenInAuthorization(t *t
 			}
 			requests := []request{
 				{"well-formed", good, ""},
-				{"a userId", query{good.params + "&userId=u2", good.body}, userIDRefused},
+				{"a userId", checkInput{good.params + "&userId=u2", good.body}, userIDRefused},
 			}
 			if good.body == "" {
-				requests = append(requests, request{"no resourceType", query{"operation=READ", ""}, resourceTypeMissing})
+				requests = append(requests, request{"no resourceType", checkInput{"operation=READ", ""}, resourceTypeMissing})
 			} else {
-				requests = append(requests, request{"a body that does not parse", query{"", `{"type":`}, `{"message":`})
+				requests = append(requests, request{"a body that does not parse", checkInput{"", `{"type":`}, `{"message":`})
 			}
 			for _, req := range requests {
 				t.Run(sender.name+path+"/"+req.name, func(t *testing.T) {
@@ -666,7 +682,7 @@ func TestPublic_AMalformedRequestIsRefusedRightAfterTheTokenInAuthorization(t *t
 					if req.refusal != "" && !sender.refusedFirst {
 						want = 400
 					}
-					code, body, _ := callUndeclared(t, app, http.MethodPost, path+"?"+req.params, req.body, headers)
+					code, body, _ := call(t, app, http.MethodPost, path+"?"+req.params, req.body, headers)
 					if code != want {
 						t.Errorf("POST %s?%s %s = %d %s, want %d", path, req.params, req.body, code, body, want)
 					}
