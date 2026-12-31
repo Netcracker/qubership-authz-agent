@@ -257,12 +257,6 @@ func (b *records) first(k string) bool {
 	return true
 }
 
-// itemOperand reports whether each item of a bulk request resolves r from
-// its own body.
-func itemOperand(r *Ref) bool {
-	return r.Kind == spectables.KindOperation || r.Kind == spectables.KindResourceType || resourceOperand(r)
-}
-
 // perItem reports whether the items of a bulk request may give r different
 // values.
 func perItem(r *Ref) bool { return ownerOf(r) != ofRequest }

@@ -574,28 +574,37 @@ func TestItemsThatShareTheAnswerOfAPIPCompareItOnceWithAValueOfTheRequest(t *tes
 	}
 }
 
-func TestTheItemsOfABulkRequestCompareAListOfTheRequestWithEachPassOnce(t *testing.T) {
+func TestTheItemsOfABulkRequestCompareTheListsOfEachPassOnce(t *testing.T) {
 	const items, passes = 20, 20
-	condition := "subject.permissionScope.domain CONTAINS ANY subject.roles"
-	m, err := Generate(iterateTree(t, "DENY_UNLESS_PERMIT", condition), table(t), DefaultOptions())
-	if err != nil {
-		t.Fatalf("Generate(%s): %v", condition, err)
-	}
-	var domains []string
-	for i := range passes {
-		domains = append(domains, fmt.Sprintf(`["d%d"]`, i))
-	}
-	b, err := NewBulk(m, Request{Scope: scopeOf(t, domains...),
-		Values: ofUser(map[string]Resolved{`["subj","roles"]`: resolved(t, "VALUE", `["x"]`)})})
-	if err != nil {
-		t.Fatalf("NewBulk: %v", err)
-	}
-	pq, ctx := allowQuery(t, m), regobuiltins.WithCalls(context.Background())
-	for i := range items {
-		evalBulkItem(t, pq, b, ctx, fmt.Sprintf(`{"operation": "read", "type": "doc", "resource": {"id": "%d"}}`, i))
-	}
-	if got := len(b.records.lists.answers); got != passes {
-		t.Errorf("answers of %s kept for the request over %d items and %d passes = %d, want %d", condition, items, passes, got, passes)
+	for _, condition := range []string{
+		"subject.permissionScope.k CONTAINS ANY subject.roles",
+		"subject.permissionScope.k CONTAINS ANY subject.permissionScope.m",
+	} {
+		t.Run(condition, func(t *testing.T) {
+			m, err := Generate(iterateTree(t, "DENY_UNLESS_PERMIT", condition), table(t), DefaultOptions())
+			if err != nil {
+				t.Fatalf("Generate(%s): %v", condition, err)
+			}
+			scope := &Scope{}
+			for i := range passes {
+				scope.Passes = append(scope.Passes, map[string]Resolved{
+					`["subj","permissionScope.k"]`: resolved(t, "VALUE", fmt.Sprintf(`["k%d"]`, i)),
+					`["subj","permissionScope.m"]`: resolved(t, "VALUE", fmt.Sprintf(`["m%d"]`, i)),
+				})
+			}
+			b, err := NewBulk(m, Request{Scope: scope,
+				Values: ofUser(map[string]Resolved{`["subj","roles"]`: resolved(t, "VALUE", `["x"]`)})})
+			if err != nil {
+				t.Fatalf("NewBulk: %v", err)
+			}
+			pq, ctx := allowQuery(t, m), regobuiltins.WithCalls(context.Background())
+			for i := range items {
+				evalBulkItem(t, pq, b, ctx, fmt.Sprintf(`{"operation": "read", "type": "doc", "resource": {"id": "%d"}}`, i))
+			}
+			if got := len(b.records.lists.answers); got != passes {
+				t.Errorf("answers kept for the request over %d items and %d passes = %d, want %d", items, passes, got, passes)
+			}
+		})
 	}
 }
 

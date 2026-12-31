@@ -279,6 +279,11 @@ func inappLoad(t *testing.T, sets []string) *inappModule {
 
 func inappLoadWith(t *testing.T, pips string, sets []string) *inappModule {
 	t.Helper()
+	return inappLoadOpt(t, pips, sets, agentOptions())
+}
+
+func inappLoadOpt(t *testing.T, pips string, sets []string, opt Options) *inappModule {
+	t.Helper()
 	exp, err := policyir.FromRegular([]byte(`{"policySets": [`+strings.Join(sets, ",\n")+`]}`), []byte(pips))
 	if err != nil {
 		t.Fatalf("FromRegular: %v\n%s", err, strings.Join(sets, "\n"))
@@ -287,7 +292,6 @@ func inappLoadWith(t *testing.T, pips string, sets []string) *inappModule {
 	if tree == nil {
 		t.Fatalf("no tree: %v\n%s", exp.Failed["t1"], strings.Join(sets, "\n"))
 	}
-	opt := agentOptions()
 	check, err := Generate(tree, table(t), opt)
 	if err != nil {
 		t.Fatalf("Generate: %v\n%s", err, strings.Join(sets, "\n"))
@@ -304,6 +308,9 @@ type inappRequest struct {
 	answer   string // the answer of each PIP, and "" for ["x"]
 	scope    string // the values of k in the first pass, and "" for one value
 	mayFail  bool   // an evaluation that fails is an answer, not a failure of the test
+	// kubernetes marks the claims as those of a Kubernetes token, the only one
+	// that names a service account.
+	kubernetes bool
 }
 
 func inappItem(t *testing.T, operation, resource string) Body {
@@ -362,7 +369,9 @@ func (m *inappModule) answerOpt(t *testing.T, mode string, r inappRequest, trace
 	view := mod.ForEntries(entries)
 	req := Request{Tenant: "t1", Claims: mustDecode(t, r.claims).(*jsonvalue.Object),
 		Headers: map[string]string{"x-h": "hh"}, Entitlements: "http://s"}
-	SubjectOf(tokenOf(req.Claims)).Apply(&req)
+	tok := tokenOf(req.Claims)
+	tok.Kubernetes = r.kubernetes
+	SubjectOf(tok).Apply(&req)
 	view.ResolveSubject(&req)
 	req.LoadScope = func() *Scope {
 		s := view.ReadScope(ctx, &req)
@@ -1168,6 +1177,36 @@ func TestAPolicyForAServiceAppliesByTheTokenAndTheOperation(t *testing.T) {
 
 // The ids are 16 spellings of the number 0, which the index of IS SUBSET
 // refuses and CONTAINS compares as texts.
+func TestAConditionOnTheServiceAccountDecidesAlikeWithAndWithoutSubjectGroups(t *testing.T) {
+	ungrouped := agentOptions()
+	ungrouped.Groups = false
+	conditions := slices.DeleteFunc(inappReads(t), func(c string) bool { return !strings.HasPrefix(c, "subject.serviceAccount ") })
+	if len(conditions) == 0 {
+		t.Fatal("inappReads has no condition on subject.serviceAccount")
+	}
+	grouped := 0
+	for _, condition := range conditions {
+		sets := []string{inappAllow("s1", "true", condition)}
+		with, without := inappLoad(t, sets), inappLoadOpt(t, inappPIPs, sets, ungrouped)
+		if len(with.check.Groups) > 0 {
+			grouped++
+		}
+		for _, account := range []string{"x", "y", "z", ""} {
+			r := inappRequest{kubernetes: account != "", claims: `{"sub": "u1", "kubernetes.io": {"serviceaccount": {"name": "` + account + `"}}}`,
+				items: []Body{inappItem(t, "read", `{"a": "x"}`), inappItem(t, "read", `{"a": "z"}`)}}
+			for _, mode := range []string{inappCheck, inappBulk, inappFilter} {
+				got, want := with.answer(t, mode, r).answers, without.answer(t, mode, r).answers
+				if !slices.Equal(got, want) {
+					t.Errorf("%s of %s for the service account %q = %q, want %q as without subject groups", mode, condition, account, got, want)
+				}
+			}
+		}
+	}
+	if grouped == 0 {
+		t.Error("no condition on subject.serviceAccount joins a subject group")
+	}
+}
+
 func TestAnIndexRefusedForOneItemOfABulkRequestDecidesNoOtherItem(t *testing.T) {
 	const entitled = "subject.entitledResources.of('doc').as('owner')"
 	ids := make([]string, 16)

@@ -1103,23 +1103,15 @@ func kindOf(s *side) spectables.Kind {
 	return s.kind
 }
 
-// sideSubjectOnly reports whether a side reads only what Go projects from the
-// subject before Eval: a literal, or a subject attribute that is not a network
-// PIP.
+// sideSubjectOnly reports whether a side reads only what Go projects before
+// Eval and every item of a bulk request shares ([ownerOf]): a literal, or a
+// value of the request that no source on the network gives. [EvalGroups]
+// answers for all the items of the request at once.
 func sideSubjectOnly(s *side) bool {
 	if s.ref == nil {
 		return s.fixed == ""
 	}
-	if s.ref.Network {
-		return false
-	}
-	switch s.ref.Kind {
-	case spectables.KindSubjID, spectables.KindSubjName, spectables.KindSubjType, spectables.KindSubjRoles,
-		spectables.KindSubjScopes, spectables.KindSubjPermissions, spectables.KindPIPToken,
-		spectables.KindPIPHeader, spectables.KindPIPMapping:
-		return true
-	}
-	return false
+	return !s.ref.Network && ownerOf(s.ref) == ofRequest
 }
 
 // cellTemplate returns the rows the module gets for the value-dependent cell

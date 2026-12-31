@@ -415,7 +415,7 @@ func TestTheRecordOfAnAnswerIsKeyedByItsBodyOnlyForAStatus200Body(t *testing.T) 
 	}
 	ok := resp(`"status_code": 200`)
 	fields := fieldsKnown | fieldBit(fieldElementKeys)
-	g := Read{Ref: &Ref{pipPath: "$.g"}, read: fields}
+	g := Read{Ref: &Ref{Kind: spectables.KindPIPGeneral, pipPath: "$.g"}, read: fields}
 
 	k1, text := recordKey("nc.pip.record", ok, g)
 	if text != body {
@@ -431,11 +431,11 @@ func TestTheRecordOfAnAnswerIsKeyedByItsBodyOnlyForAStatus200Body(t *testing.T) 
 		read   Read
 		byBody bool
 	}{
-		{"another path of the answer", "nc.pip.record", `"status_code": 200`, Read{Ref: &Ref{pipPath: "$.h"}, read: fields}, true},
+		{"another path of the answer", "nc.pip.record", `"status_code": 200`, Read{Ref: &Ref{Kind: spectables.KindPIPGeneral, pipPath: "$.h"}, read: fields}, true},
 		{"other fields", "nc.pip.record", `"status_code": 200`, Read{Ref: g.Ref, read: fields | fieldBit(fieldList)}, true},
 		{"the segments of a MATCH", "nc.pip.record", `"status_code": 200`, Read{Ref: g.Ref, read: fields | fieldBit(fieldSegments)}, true},
 		{"a value that differs between the items", "nc.pip.record", `"status_code": 200`,
-			Read{Ref: &Ref{pipPath: "$.g", Pass: true}, read: fields}, true},
+			Read{Ref: &Ref{Kind: spectables.KindSubjPermissionScope, pipPath: "$.g", Pass: true}, read: fields}, true},
 		{"another builtin", "nc.ent.record", `"status_code": 200`, g, true},
 		{"status 500", "nc.pip.record", `"status_code": 500`, g, false},
 		{"an error member", "nc.pip.record", `"status_code": 200, "error": {"code": "x"}`, g, false},
