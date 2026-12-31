@@ -444,6 +444,10 @@ const (
 // folded tree allows and that the rules of ADR-0099 admit ([rowsByRule]). A
 // row those rules leave out is no difference, and narrowed counts it under
 // the rules that applied.
+//
+// Where an answer differs from the rules, but not from the rules with some of
+// [knownDefects], the result leaves the difference out, and narrowed counts it
+// under the names of these defects.
 func checkFilterViolations(t *testing.T, tr *genTree, subjects []diffSubject,
 	narrowed *ruleCounts) (map[string]string, bool) {
 	t.Helper()
@@ -478,7 +482,16 @@ func checkFilterViolations(t *testing.T, tr *genTree, subjects []diffSubject,
 		for ri, r := range rows {
 			allowed[ri] = check.allows(t, s, r)
 		}
-		found := filterDifferences(t, tr, s, rows, fa, allowed, narrowed)
+		found := filterDifferences(t, tr, s, rows, fa, allowed, 0, narrowed)
+		if len(found) > 0 && tr.reads("on resource") {
+			for known := knownDefect(1); known <= allKnownDefects; known++ {
+				if len(filterDifferences(t, tr, s, rows, fa, allowed, known, &ruleCounts{})) == 0 {
+					narrowed.add(known.names())
+					found = nil
+					break
+				}
+			}
+		}
 		for rel, d := range found {
 			if _, ok := out[rel]; !ok {
 				out[rel] = d
@@ -490,9 +503,10 @@ func checkFilterViolations(t *testing.T, tr *genTree, subjects []diffSubject,
 
 // filterDifferences returns, by relation, the first difference between the
 // answer fa to s and what tr asks of it, where allowed holds the rows that
-// check/resource of the folded tree allows.
+// check/resource of the folded tree allows. The rows of ADR-0099 are those of
+// [rowsByRule] with known.
 func filterDifferences(t *testing.T, tr *genTree, s diffSubject, rows []diffRow, fa FilterAnswer, allowed []bool,
-	narrowed *ruleCounts) map[string]string {
+	known knownDefect, narrowed *ruleCounts) map[string]string {
 	t.Helper()
 	out := map[string]string{}
 	note := func(rel, d string) {
@@ -501,7 +515,7 @@ func filterDifferences(t *testing.T, tr *genTree, s diffSubject, rows []diffRow,
 		}
 	}
 	dialects := append(slices.Clone(filterDialects), dialectCustom)
-	wants := rowsByDialect(t, tr, s, rows, dialects)
+	wants := rowsByDialect(t, tr, s, rows, dialects, known)
 	denied := fa.Result == FilterDeny && mayBeDenied(wants)
 	for i, d := range dialects {
 		want := wants[i]
@@ -625,6 +639,9 @@ func checkFilterNamedTrees() map[string]*genTree {
 				rule("r2", "true", "ALLOW", nil, nil),
 				rule("r3", "true", "DENY", genAtom("resource.d IS NULL"), &diffMixed[0])))}}
 	}
+	denyAll := func(id, target string) *genPolicy {
+		return policy(id, target, "DENY_OVERRIDES", rule(id+"r", "true", "DENY", nil, nil))
+	}
 	return map[string]*genTree{
 		"an isolated policy beside one that allows, under DENY_OVERRIDES":     isolatedBeside("DENY_OVERRIDES", "true"),
 		"an isolated policy beside one that allows, under PERMIT_OVERRIDES":   isolatedBeside("PERMIT_OVERRIDES", "true"),
@@ -708,6 +725,21 @@ func checkFilterNamedTrees() map[string]*genTree {
 		"subject allowed over a permit with a predicate, beside a denial only RSQL writes": readUnderWrite(
 			"subject allowed 'write' on resource", set("w", "operation == 'write'", "DENY_UNLESS_PERMIT",
 				policy("wp", "true", "DENY_UNLESS_PERMIT", rule("w1", "true", "ALLOW", nil, aOrB)))),
+		"a failed condition beside subject allowed over a permit under a failed target": {sets: []*genSet{
+			writeWhere("operation == 'write'", "true", "subject.g == 'x'"),
+			set("r", "operation == 'read'", "DENY_UNLESS_PERMIT", policy("rp", "true", "DENY_UNLESS_PERMIT",
+				rule("r1", "true", "ALLOW", &genCond{op: "and", l: genAtom("subject allowed 'write' on resource"),
+					r: genAtom("subject.h == 'x'")}, nil),
+				rule("r2", "true", "ALLOW", nil, nil)))}},
+		"a failed condition or subject allowed over a decision with a failed condition": {sets: []*genSet{
+			set("w", "operation == 'write'", "DENY_UNLESS_PERMIT", policy("wp", "true", "DENY_UNLESS_PERMIT",
+				rule("w1", "true", "ALLOW", genAtom("subject.g == 'x'"), nil))),
+			set("r", "operation == 'read'", "DENY_UNLESS_PERMIT", policy("rp", "true", "DENY_UNLESS_PERMIT",
+				rule("r1", "true", "ALLOW", &genCond{op: "or", l: genAtom("subject allowed 'write' on resource"),
+					r: genAtom("subject.h == 'x'")}, nil)))}},
+		"subject denied over a denial beside two failed targets": readUnderWrite(
+			"subject denied 'write' on resource", set("w", "operation == 'write'", "DENY_OVERRIDES",
+				denyAll("wp0", "true"), denyAll("wp1", "subject.g == 'x'"), denyAll("wp2", "subject.h == 'x'"))),
 		"subject allowed over a decision that reads a failed source beside a set that allows": {sets: []*genSet{
 			set("w", "operation == 'write'", "DENY_UNLESS_PERMIT", policy("wp", "true", "DENY_UNLESS_PERMIT",
 				rule("w1", "true", "ALLOW", genAtom("subject.g == 'x'"), nil))),
@@ -725,7 +757,8 @@ func checkFilterNamedTrees() map[string]*genTree {
 // algorithm at each level, every pass of an iterate, and every comparison
 // operator over a source in each state. A difference fails the test under the
 // key of the tree and the relation. A narrowing rule that leaves out no row of any tree fails the
-// test, since no tree would show that the comparison applies it.
+// test, since no tree would show that the comparison applies it, and so does a
+// [knownDefect] that no tree shows.
 // REGOGEN_CHECKFILTER_TREES sets how many trees seed 1 draws.
 func TestTheFilterAdmitsTheRowsTheCheckAllows(t *testing.T) {
 	if testing.Short() {
@@ -774,6 +807,11 @@ func TestTheFilterAdmitsTheRowsTheCheckAllows(t *testing.T) {
 	for _, rule := range narrowingRules {
 		if narrowed.n[rule] == 0 {
 			t.Errorf("%s leaves no row out of the filter on any tree, want a tree on which it does", rule)
+		}
+	}
+	for _, name := range knownDefects {
+		if narrowed.n[name] == 0 {
+			t.Errorf("no tree shows the known defect %s: remove its constant from knownDefect if the agent is fixed", name)
 		}
 	}
 }

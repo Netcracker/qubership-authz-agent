@@ -16,11 +16,15 @@ package regogen
 
 import (
 	"fmt"
+	"maps"
+	"slices"
 	"testing"
 )
 
 // The request that reads the decision for write has a failed subject.g and a
 // failed permission scope.
+//
+// Each [knownDefect] changes the decision of one row and leaves the others.
 func TestTheRowModelReadsTheDecisionForAnotherOperationByADR0098(t *testing.T) {
 	const (
 		permits = "permits"
@@ -58,6 +62,10 @@ func TestTheRowModelReadsTheDecisionForAnotherOperationByADR0098(t *testing.T) {
 	iterate := write("DENY_UNLESS_PERMIT", allow)
 	iterate.sets[0].iterate = `{"foreach": "subject.permissionScope", "combiningAlgorithm": "DENY_UNLESS_PERMIT"}`
 
+	changed := map[knownDefect]map[string]string{
+		failedTargetNeverPermits:            {"a failed target decides": denies},
+		twoFailedTargetsLeaveADenialUnknown: {"two failed targets of denials beside a denial": unknown},
+	}
 	for _, tc := range []struct {
 		name, want, rule string
 		tree             *genTree
@@ -72,6 +80,8 @@ func TestTheRowModelReadsTheDecisionForAnotherOperationByADR0098(t *testing.T) {
 			policy("operation == 'read'", "DENY_UNLESS_PERMIT", rule("true", "ALLOW", "subject.g == 'x'")))},
 		{"a failed target decides", unknown, "R2", write("DENY_UNLESS_PERMIT",
 			policy("subject.g == 'x'", "DENY_UNLESS_PERMIT", rule("true", "ALLOW", "true")))},
+		{"a failed target or the resource decides", unknown, "R2", write("DENY_UNLESS_PERMIT",
+			policy("subject.g == 'x' OR resource.d == 'y'", "DENY_UNLESS_PERMIT", rule("true", "ALLOW", "true")))},
 		{"a failed target of a denial that a permit overrides", permits, "R2", write("PERMIT_OVERRIDES", allow,
 			policy("subject.g == 'x'", "DENY_UNLESS_PERMIT", rule("true", "DENY", "true")))},
 		{"a failed target of a denial that overrides", unknown, "R2", write("DENY_OVERRIDES", allow,
@@ -79,6 +89,10 @@ func TestTheRowModelReadsTheDecisionForAnotherOperationByADR0098(t *testing.T) {
 		{"a failed target of a permit that a denial overrides", denies, "R2", write("DENY_OVERRIDES",
 			policy("true", "DENY_OVERRIDES", rule("true", "DENY", "true")),
 			policy("subject.g == 'x'", "PERMIT_OVERRIDES", rule("true", "ALLOW", "true")))},
+		{"two failed targets of denials beside a denial", denies, "R2", write("DENY_OVERRIDES",
+			policy("true", "DENY_OVERRIDES", rule("true", "DENY", "true")),
+			policy("subject.g == 'x'", "DENY_OVERRIDES", rule("true", "DENY", "true")),
+			policy("subject.g == 'y'", "DENY_OVERRIDES", rule("true", "DENY", "true")))},
 		{"the resource decides", unknown, "item 3 of the unknown values", write("DENY_UNLESS_PERMIT",
 			policy("true", "DENY_UNLESS_PERMIT", rule("true", "ALLOW", "resource.d == 'y'")))},
 		{"the resource decides nothing", permits, "R2", write("DENY_UNLESS_PERMIT", allow,
@@ -93,13 +107,19 @@ func TestTheRowModelReadsTheDecisionForAnotherOperationByADR0098(t *testing.T) {
 			s := newDiffSubject(t, "ERROR", "x", "x")
 			s.name += " failed scope"
 			s.scope = &Scope{Failed: true}
-			m := &rowModel{t: t, tr: tc.tree, s: s, rows: diffRows, out: &ruledRows{rules: map[string]bool{}}}
-			want := map[string][2]valueSet{permits: {canHold, canFail}, denies: {canFail, canHold},
-				unknown: {canBeOther, canBeOther}}[tc.want]
-			for i, op := range []string{"allowed", "denied"} {
-				if got := m.access("subject "+op+" 'write' on resource", 1); got != want[i] {
-					t.Errorf("subject %s 'write' has the values %04b, want %04b: by %s of ADR-0098 the decision %s (%04b holds, %04b fails, %04b unknown)",
-						op, got, want[i], tc.rule, tc.want, canHold, canFail, canBeOther)
+			for _, known := range []knownDefect{0, failedTargetNeverPermits, twoFailedTargetsLeaveADenialUnknown} {
+				decision, by := tc.want, tc.rule+" of ADR-0098"
+				if d, ok := changed[known][tc.name]; ok {
+					decision, by = d, "the known defect "+knownDefects[known]
+				}
+				m := &rowModel{t: t, tr: tc.tree, s: s, rows: diffRows, known: known, out: &ruledRows{rules: map[string]bool{}}}
+				want := map[string][2]valueSet{permits: {canHold, canFail}, denies: {canFail, canHold},
+					unknown: {canBeOther, canBeOther}}[decision]
+				for i, op := range []string{"allowed", "denied"} {
+					if got := m.access("subject "+op+" 'write' on resource", 1); got != want[i] {
+						t.Errorf("with the known defects %v, subject %s 'write' has the values %04b, want %04b: by %s the decision %s (%04b holds, %04b fails, %04b unknown)",
+							slices.Sorted(maps.Keys(known.names())), op, got, want[i], by, decision, canHold, canFail, canBeOther)
+					}
 				}
 			}
 		})

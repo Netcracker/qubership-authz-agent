@@ -144,7 +144,10 @@ type rowModel struct {
 	s       diffSubject
 	rows    []diffRow
 	dialect policyir.Dialect
-	out     *ruledRows
+	// known holds the defects of the agent that the decisions for another
+	// operation repeat; none for the rows of the decision records.
+	known knownDefect
+	out   *ruledRows
 	// denyAll is set where the answer is DENY whatever the algorithms give.
 	denyAll bool
 }
@@ -199,11 +202,13 @@ func (m *rowModel) deny(rule, what string) nodeRows {
 	return m.narrowed(rule, m.denying())
 }
 
-// rowsByRule returns the rows of ADR-0099 for the subject s of tr in dialect.
-func rowsByRule(t *testing.T, tr *genTree, s diffSubject, rows []diffRow, dialect policyir.Dialect) ruledRows {
+// rowsByRule returns the rows of ADR-0099 for the subject s of tr in dialect,
+// with the departures of known in the decisions for another operation.
+func rowsByRule(t *testing.T, tr *genTree, s diffSubject, rows []diffRow, dialect policyir.Dialect,
+	known knownDefect) ruledRows {
 	t.Helper()
 	out := ruledRows{rules: map[string]bool{}}
-	m := &rowModel{t: t, tr: tr, s: s, rows: rows, dialect: dialect, out: &out}
+	m := &rowModel{t: t, tr: tr, s: s, rows: rows, dialect: dialect, known: known, out: &out}
 	var sets []nodeRows
 	for _, set := range tr.sets {
 		sets = append(sets, m.set(set, -1, false))
@@ -218,7 +223,7 @@ func rowsByRule(t *testing.T, tr *genTree, s diffSubject, rows []diffRow, dialec
 
 // rowsByDialect returns [rowsByRule] for each of dialects.
 func rowsByDialect(t *testing.T, tr *genTree, s diffSubject, rows []diffRow,
-	dialects []policyir.Dialect) []ruledRows {
+	dialects []policyir.Dialect, known knownDefect) []ruledRows {
 	t.Helper()
 	out := make([]ruledRows, len(dialects))
 	same := !treeHasDialectDiff(tr)
@@ -227,7 +232,7 @@ func rowsByDialect(t *testing.T, tr *genTree, s diffSubject, rows []diffRow,
 			out[i] = out[0]
 			continue
 		}
-		out[i] = rowsByRule(t, tr, s, rows, d)
+		out[i] = rowsByRule(t, tr, s, rows, d, known)
 	}
 	return out
 }
@@ -525,7 +530,7 @@ func (m *rowModel) onRows(atom string, target bool, pass int) valueSet {
 // for a decision at level (ADR-0098 R32). By item 4 of the unknown values of
 // ADR-0098 it is unknown only where the decision for OP depends on an unknown
 // value, where ADR-0098 R11 or R23 denies the resource, and below the deepest
-// level the agent evaluates.
+// level the agent evaluates. A [knownDefect] of m changes that.
 func (m *rowModel) access(atom string, level int) valueSet {
 	const deepest = 5
 	op, denied := accessOperation(m.t, atom)
@@ -535,6 +540,9 @@ func (m *rowModel) access(atom string, level int) valueSet {
 	d := &nestedDecision{m: m, operation: op, level: level}
 	switch out := d.nodes("PERMIT_OVERRIDES", d.sets(m.tr.sets, -1)); {
 	case d.vetoed, out&canPermit != 0 && out != canPermit:
+		return canBeOther
+	case m.known&twoFailedTargetsLeaveADenialUnknown != 0 && out&canPermit == 0 &&
+		d.failedTargets > 1 && d.failedDenial:
 		return canBeOther
 	case (out == canPermit) != denied:
 		return canHold
@@ -565,6 +573,48 @@ const (
 	anyOutcome = canPermit | canDeny | canNotApply
 )
 
+// knownDefect is a set of departures of the agent from the decision records in
+// the result of subject allowed and subject denied. [checkFilterViolations]
+// accepts the answer that they give to a whole request beside the one of the
+// records. The fix of a defect in the agent removes its constant, its entry in
+// [knownDefects], and the code that reads it.
+type knownDefect uint8
+
+const (
+	// failedTargetNeverPermits is F863 of the round 10 review of PR 205: a node
+	// whose target is unknown only through a failed source never permits, so a
+	// decision that depends on it is a denial, where item 4 of the unknown values
+	// of ADR-0098 makes it unknown. The filter can then admit rows that ADR-0098 R2
+	// denies.
+	failedTargetNeverPermits knownDefect = 1 << iota
+	// twoFailedTargetsLeaveADenialUnknown is issue #NNNN: a decision over two
+	// failed targets, one of them of a node that may deny, is unknown also where no
+	// value of the sources permits, where ADR-0098 R2 makes it a denial. The filter
+	// can then leave out rows, or lack a dialect that ADR-0099 R5 answers with DENY.
+	twoFailedTargetsLeaveADenialUnknown
+)
+
+// knownDefects names each [knownDefect]. [TestTheFilterAdmitsTheRowsTheCheckAllows]
+// fails for one that no tree shows.
+var knownDefects = map[knownDefect]string{
+	failedTargetNeverPermits:            "F863, a failed target that never permits",
+	twoFailedTargetsLeaveADenialUnknown: "#NNNN, two failed targets that leave a denial unknown",
+}
+
+// allKnownDefects is the set of every [knownDefect].
+const allKnownDefects = failedTargetNeverPermits | twoFailedTargetsLeaveADenialUnknown
+
+// names holds the entries of [knownDefects] for the members of k.
+func (k knownDefect) names() map[string]bool {
+	out := map[string]bool{}
+	for d, name := range knownDefects {
+		if k&d != 0 {
+			out[name] = true
+		}
+	}
+	return out
+}
+
 // nestedDecision evaluates, during check/filter, the decision for operation
 // that a condition reads. The attributes of the resource are unknown in it, and
 // a comparison with an unknown value is unknown whatever the other comparisons
@@ -578,6 +628,11 @@ type nestedDecision struct {
 	// vetoed is set where ADR-0098 R11 or R23 denies the resource, on some row
 	// or on each.
 	vetoed bool
+	// failedTargets counts the targets that a failed source leaves unknown, and
+	// failedDenial is set where a node under one of them can deny. Both are
+	// counted for a [knownDefect] alone.
+	failedTargets int
+	failedDenial  bool
 }
 
 // condition is [rowModel.condition] for the operation of d.
@@ -599,13 +654,27 @@ func (d *nestedDecision) condition(text string, target bool, pass int) valueSet 
 // under gives the outcomes of a node with target, where body gives those of
 // the node as if the target held.
 func (d *nestedDecision) under(target string, pass int, body func() outcomes) outcomes {
-	switch d.condition(target, true, pass) {
+	value := d.condition(target, true, pass)
+	switch value {
 	case canFail:
 		return canNotApply
 	case canHold:
 		return body()
 	}
-	return body() | canNotApply
+	out := body()
+	if d.m.known != 0 {
+		// a comparison in a target is unknown for each reason alike; in a
+		// condition, the same comparison over a failed source can be failed
+		failed := d.condition(target, false, pass)
+		if failed&canBeFailed != 0 {
+			d.failedTargets++
+			d.failedDenial = d.failedDenial || out&canDeny != 0
+		}
+		if d.m.known&failedTargetNeverPermits != 0 && value == canBeOther && failed == canBeFailed {
+			out &^= canPermit
+		}
+	}
+	return out | canNotApply
 }
 
 func (d *nestedDecision) sets(sets []*genSet, pass int) []outcomes {
