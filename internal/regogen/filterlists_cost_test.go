@@ -268,3 +268,36 @@ func TestRSQLMayBeOrAllocatesNothing(t *testing.T) {
 		t.Errorf("rsqlMayBeOr over a list and a nest of groups made %v allocations, want none", allocs)
 	}
 }
+
+// A pass gives each key either no value or a null alone, which the answer both
+// writes as an empty list, so no two passes read the same values.
+func TestTheCustomPredicateOfPassesWhoseKeysHaveNoValueIsEncodedOnce(t *testing.T) {
+	const keys = 8
+	params := `"v": "subject.p"`
+	for k := range keys {
+		params += fmt.Sprintf(`, "k%d": "subject.permissionScope.k%[1]d"`, k)
+	}
+	kids := nestedSet(`"policies": [` + onePolicy("p", "DENY_OVERRIDES", `{"ruleId": "r", "target": "true", "effect": "ALLOW",
+		"tenantId": "t1", "customPredicate": {"predicate": "x", "params": {`+params+`}}}`) + `]`)
+	filter := func(n int) func() {
+		grants := make([]map[string][]jsonvalue.Value, n)
+		for i := range grants {
+			grants[i] = map[string][]jsonvalue.Value{}
+			for k := range keys {
+				grants[i][fmt.Sprintf("k%d", k)] = make([]jsonvalue.Value, i>>k&1)
+			}
+		}
+		answers := map[string]fixedAnswer{"p": {http.StatusOK, `["` + strings.Repeat("x", n<<10) + `"]`}}
+		return func() {
+			if fa := filterOverGrants(t, kids, answers, grants...); fa.Result != FilterCondition {
+				t.Fatalf("filter over %d passes = %s, want %s", n, fa.Result, FilterCondition)
+			}
+		}
+	}
+	filter(1)()
+	small, large := measure(filter(1<<(keys-1)), 1, false), measure(filter(1<<keys), 1, false)
+	if large.bytes > 3*small.bytes {
+		t.Errorf("twice the passes and the value allocate %d bytes after %d, more than three times as many",
+			large.bytes, small.bytes)
+	}
+}

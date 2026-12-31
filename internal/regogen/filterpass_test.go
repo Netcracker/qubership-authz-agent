@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -300,6 +301,8 @@ func TestThePassesWhoseParametersTheAnswerWritesAlikeShareTheEntryOfACustomPredi
 		{"a number above the range of a double and an integer as large", pass("a", jsonvalue.Number("1e400")), pass("a", jsonvalue.Number(integer)), "r#2",
 			`"r":{"predicate":"x","params":{"j":["a"],"k":["Infinity"]}},` +
 				`"r#2":{"predicate":"x","params":{"j":["a"],"k":[` + integer + `]}}`},
+		{"no value and a null alone", map[string][]jsonvalue.Value{"j": {"a"}, "k": {}}, pass("a", nil), "r",
+			`"r":{"predicate":"x","params":{"j":["a"],"k":[]}}`},
 		{"two spellings of one number", pass("a", jsonvalue.Number("1.0")), pass("a", jsonvalue.Number("1.00")), "r#2",
 			`"r":{"predicate":"x","params":{"j":["a"],"k":[1.0]}},` +
 				`"r#2":{"predicate":"x","params":{"j":["a"],"k":[1.00]}}`},
@@ -314,5 +317,36 @@ func TestThePassesWhoseParametersTheAnswerWritesAlikeShareTheEntryOfACustomPredi
 				t.Errorf("filter = %s %s, want %s %s", got.Result, text, FilterCondition, want)
 			}
 		})
+	}
+}
+
+func TestACustomPredicateParameterHoldsTheAnswerOfAPIP(t *testing.T) {
+	kids := nestedSet(`"policies": [` + onePolicy("p", "DENY_OVERRIDES", `{"ruleId": "r", "target": "true", "effect": "ALLOW",
+		"tenantId": "t1", "customPredicate": {"predicate": "x", "params": {"v": "subject.p"}}}`) + `]`)
+	for _, tc := range []struct{ name, body, want string }{
+		{"a list, ordered by text", `["c", "a", "b"]`, `["a","b","c"]`},
+		{"a number as the whole body, whose placeholder stays", `5`, `"subject.p"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := filterOverGrants(t, kids, map[string]fixedAnswer{"p": {http.StatusOK, tc.body}}, nil)
+			want := `{"logic":{"path":"r"},"data":{"r":{"predicate":"x","params":{"v":` + tc.want + `}}}}`
+			if text := customText(got); got.Result != FilterCondition || text != want {
+				t.Errorf("filter with the PIP body %s = %s %s, want %s %s", tc.body, got.Result, text, FilterCondition, want)
+			}
+		})
+	}
+}
+
+func TestACustomPredicateParameterLeavesTheValuesOfThePermissionScopeAsTheyWere(t *testing.T) {
+	kids := nestedSet(`"policies": [` + onePolicy("p", "DENY_OVERRIDES", `{"ruleId": "r", "target": "true", "effect": "ALLOW",
+		"tenantId": "t1", "customPredicate": {"predicate": "x", "params": {"k": "subject.permissionScope.k"}}}`) + `]`)
+	grant := map[string][]jsonvalue.Value{"k": {jsonvalue.Number("1e400"), jsonvalue.Number("-1e400")}}
+	got := filterOverGrants(t, kids, nil, grant)
+	const want = `{"logic":{"path":"r"},"data":{"r":{"predicate":"x","params":{"k":["Infinity","-Infinity"]}}}}`
+	if text := customText(got); got.Result != FilterCondition || text != want {
+		t.Errorf("filter = %s %s, want %s %s", got.Result, text, FilterCondition, want)
+	}
+	if want := []jsonvalue.Value{jsonvalue.Number("1e400"), jsonvalue.Number("-1e400")}; !reflect.DeepEqual(grant["k"], want) {
+		t.Errorf("the grant holds %v after the filter, want %v", grant["k"], want)
 	}
 }

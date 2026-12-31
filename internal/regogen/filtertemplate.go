@@ -15,8 +15,6 @@
 package regogen
 
 import (
-	"slices"
-
 	"authz-agent/internal/jsonvalue"
 	"authz-agent/internal/policyir"
 )
@@ -53,8 +51,6 @@ type dialectTemplate struct {
 type customTemplate struct {
 	predicate string
 	params    []customParam
-	// scopeKeys are the placeholders of params that read the pass of an iterate.
-	scopeKeys []string
 }
 
 // customParam is a parameter of a customPredicate: the placeholder word, or the
@@ -123,9 +119,6 @@ func parseTemplate(p policyir.Predicates) *predTemplate {
 			}
 			if name := x.Placeholder(); name != "" {
 				read(name)
-				if readsScopeKey(name) && !slices.Contains(t.custom.scopeKeys, name) {
-					t.custom.scopeKeys = append(t.custom.scopeKeys, name)
-				}
 			}
 			t.custom.params = append(t.custom.params, customParam{name, x.Placeholder(), x.Value()})
 		}

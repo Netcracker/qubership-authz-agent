@@ -859,6 +859,9 @@ type customBuilder struct {
 	names pathNames
 	data  *jsonvalue.Object
 	paths map[customEntry]string
+	// params and ids are the buffers of [customBuilder.read].
+	params []jsonvalue.Value
+	ids    []byte
 }
 
 // customEntry identifies an entry of data by its rule and the values of its
@@ -868,29 +871,23 @@ type customBuilder struct {
 type customEntry struct {
 	key    string
 	custom *customTemplate
-	// params are the values of the parameters that read a scope key, as
-	// [substituter.paramDigests] gives them.
-	params string
+	// ids are the numbers of the values of the parameters that read a scope
+	// key, as [substituter.valueID] gives them.
+	ids string
 }
 
 // path is the path of t in data, which gets the entry of t where it does not
 // hold it. Rule IDs are unique within one policy, so different predicates with
 // the same ID get #2, #3, etc.
 func (c *customBuilder) path(t *fterm) string {
-	params, err := t.sub.paramDigests(t.tmpl.custom.scopeKeys, t.pass)
-	if err != nil {
+	if err := c.read(t); err != nil {
 		c.left = -1
 		return ""
 	}
-	id := customEntry{t.key, t.tmpl.custom, params}
-	if path, ok := c.paths[id]; ok {
+	if path, ok := c.paths[customEntry{t.key, t.tmpl.custom, string(c.ids)}]; ok {
 		return path
 	}
-	entry, err := t.customObject()
-	if err != nil {
-		c.left = -1
-		return ""
-	}
+	entry := t.tmpl.custom.object(c.params)
 	limit := c.left
 	if _, taken := c.names.paths[t.key]; taken {
 		// An existing path may already hold this entry.
@@ -902,7 +899,7 @@ func (c *customBuilder) path(t *fterm) string {
 		return ""
 	}
 	path := c.names.name(t.key, body)
-	c.paths[id] = path
+	c.paths[customEntry{t.key, t.tmpl.custom, string(c.ids)}] = path
 	if _, ok := c.data.Get(path); ok {
 		return path
 	}
@@ -964,23 +961,42 @@ func (c *customBuilder) logic(x *fexpr) jsonvalue.Value {
 	return opObject(op, parts)
 }
 
-// customObject is the customPredicate of t as an entry of the data of
-// customFilterCondition.
-func (t *fterm) customObject() (*jsonvalue.Object, error) {
-	o, params := jsonvalue.NewObject(), jsonvalue.NewObject()
-	o.Set("predicate", t.tmpl.custom.predicate)
+// read reads the parameters of t: params gets their values, in the order of the
+// template, and ids the numbers of those that the pass decides.
+func (c *customBuilder) read(t *fterm) error {
+	c.params, c.ids = c.params[:0], c.ids[:0]
 	for _, p := range t.tmpl.custom.params {
 		v := p.v
-		if p.word != "" {
-			var err error
-			if v, err = t.sub.param(p.word, t.pass); err != nil {
-				return nil, err
+		var err error
+		switch {
+		case p.word == "":
+		case readsScopeKey(p.word):
+			var sv *scopedValue
+			if sv, err = t.sub.scopedParam(p.word, t.pass); err == nil {
+				v = sv.json()
+				c.ids = appendID(c.ids, t.sub.valueID(p.word, sv))
 			}
+		default:
+			v, err = t.sub.param(p.word, t.pass)
 		}
-		params.Set(p.name, v)
+		if err != nil {
+			return err
+		}
+		c.params = append(c.params, v)
+	}
+	return nil
+}
+
+// object is the customPredicate c, whose parameters have the values vals, as an
+// entry of the data of customFilterCondition.
+func (c *customTemplate) object(vals []jsonvalue.Value) *jsonvalue.Object {
+	o, params := jsonvalue.NewObject(), jsonvalue.NewObject()
+	o.Set("predicate", c.predicate)
+	for i, p := range c.params {
+		params.Set(p.name, vals[i])
 	}
 	o.Set("params", params)
-	return o, nil
+	return o
 }
 
 // pathNames are the paths of the customPredicates of one answer in the data

@@ -146,9 +146,9 @@ type substituter struct {
 	// one.
 	values map[string]sourceValue
 	scoped map[scopedSource]*scopedValue
-	// firsts holds, for each placeholder and digest of its value, the first
-	// pass that gives it.
-	firsts map[scopedDigest]int
+	// ids numbers the different values of each placeholder in scoped, by their
+	// digest.
+	ids map[scopedDigest]int
 	// Substitutions that read no pass are shared even in a predicate that
 	// also reads a permission scope key.
 	texts  map[placeholderKey]string
@@ -178,12 +178,13 @@ type scopedSource struct {
 
 type scopedValue struct {
 	sourceValue
-	// first is the first pass that gives name this value, -1 where
-	// [substituter.firstPass] has not looked for it.
-	first int
-	// param is the digest of the JSON of the value that [substituter.param]
-	// gives, "" where [substituter.paramDigests] has not computed it.
-	param string
+	// id is the number that [substituter.valueID] gives the value, 0 before
+	// it does.
+	id int
+	// param is the value as a customPredicate parameter holds it, this value
+	// itself where the two are alike, and nil before
+	// [substituter.scopedParam] reads it.
+	param *scopedValue
 }
 
 type scopedDigest struct {
@@ -192,10 +193,10 @@ type scopedDigest struct {
 }
 
 // passValues are the values of the scope keys of a template in a pass, as
-// [substituter.firstPasses] gives them.
+// [substituter.valueIDs] gives them.
 type passValues struct {
-	tmpl   *predTemplate
-	firsts string
+	tmpl *predTemplate
+	ids  string
 }
 
 type placeholderKey struct {
@@ -226,11 +227,11 @@ func (s *substituter) passOf(t *predTemplate, pass int) int {
 	if len(t.scopeKeys) == 0 {
 		return -1
 	}
-	firsts, err := s.firstPasses(t.scopeKeys, pass)
+	ids, err := s.valueIDs(t.scopeKeys, pass)
 	if err != nil {
 		return pass
 	}
-	k := passValues{t, firsts}
+	k := passValues{t, ids}
 	first, ok := s.passes[k]
 	if !ok {
 		if s.passes == nil {
@@ -241,43 +242,44 @@ func (s *substituter) passOf(t *predTemplate, pass int) int {
 	return first
 }
 
-// firstPasses identifies the values pass gives the placeholders names: for each
-// name, the first pass that gives it the same value.
-func (s *substituter) firstPasses(names []string, pass int) (string, error) {
-	var firsts []byte
+// valueIDs identifies the values pass gives the placeholders names, which read
+// a scope key.
+func (s *substituter) valueIDs(names []string, pass int) (string, error) {
+	var ids []byte
 	for _, name := range names {
-		n, err := s.firstPass(name, pass)
-		if err != nil {
+		if _, err := s.source(name, pass); err != nil {
 			return "", err
 		}
-		firsts = append(strconv.AppendInt(firsts, int64(n), 10), ' ')
+		ids = appendID(ids, s.valueID(name, s.scoped[scopedSource{name, pass}]))
 	}
-	return string(firsts), nil
+	return string(ids), nil
 }
 
-// firstPass is the first pass that gives the placeholder name, which reads a
-// scope key, the value pass does.
-func (s *substituter) firstPass(name string, pass int) (int, error) {
-	if _, err := s.source(name, pass); err != nil {
-		return 0, err
-	}
-	v := s.scoped[scopedSource{name, pass}]
-	if v.first < 0 {
+func appendID(ids []byte, id int) []byte {
+	return append(strconv.AppendInt(ids, int64(id), 10), ' ')
+}
+
+// valueID is the number of the value v of the placeholder name: one number for
+// equal values, whether a pass gives them or a customPredicate parameter holds
+// them.
+func (s *substituter) valueID(name string, v *scopedValue) int {
+	if v.id == 0 {
 		parts := []jsonvalue.Value{strconv.Itoa(int(v.kind)), v.text}
 		if v.list != nil {
 			parts = append(parts, v.list.vals)
 		}
 		k := scopedDigest{name, sha256.Sum256([]byte(jsonvalue.Encode(parts)))}
-		first, ok := s.firsts[k]
+		id, ok := s.ids[k]
 		if !ok {
-			if s.firsts == nil {
-				s.firsts = map[scopedDigest]int{}
+			if s.ids == nil {
+				s.ids = map[scopedDigest]int{}
 			}
-			first, s.firsts[k] = pass, pass
+			id = len(s.ids) + 1
+			s.ids[k] = id
 		}
-		v.first = first
+		v.id = id
 	}
-	return v.first, nil
+	return v.id
 }
 
 // check resolves the sources that the predicate t reads in pass and writes
@@ -353,7 +355,7 @@ func (s *substituter) source(expr string, pass int) (sourceValue, error) {
 		if s.scoped == nil {
 			s.scoped = map[scopedSource]*scopedValue{}
 		}
-		s.scoped[k] = &scopedValue{sourceValue: v, first: -1}
+		s.scoped[k] = &scopedValue{sourceValue: v}
 	default:
 		if s.values == nil {
 			s.values = map[string]sourceValue{}
@@ -523,7 +525,7 @@ func (s *substituter) callGeneral(decl *policyir.PIP, expr string) (sourceValue,
 }
 
 // param is the value of a customPredicate parameter that reads the placeholder
-// word.
+// word, which reads no scope key.
 func (s *substituter) param(word string, pass int) (jsonvalue.Value, error) {
 	if got, ok := s.params[word]; ok {
 		return got, nil
@@ -532,65 +534,77 @@ func (s *substituter) param(word string, pass int) (jsonvalue.Value, error) {
 	if err != nil {
 		return nil, err
 	}
-	v, err := paramValue(sv)
-	if err != nil {
-		return nil, err
-	}
-	if !readsScopeKey(word) {
-		if s.params == nil {
-			s.params = map[string]jsonvalue.Value{}
+	if sv.list != nil {
+		if _, err := sv.list.items(); err != nil {
+			return nil, err
 		}
-		s.params[word] = v
 	}
+	if s.params == nil {
+		s.params = map[string]jsonvalue.Value{}
+	}
+	form, _ := paramForm(sv)
+	v := form.json()
+	s.params[word] = v
 	return v, nil
 }
 
-// paramDigests identifies the values that the customPredicate parameters over
-// names, placeholders that read a scope key, have in pass: two passes get one
-// result where the answer writes those values alike.
-func (s *substituter) paramDigests(names []string, pass int) (string, error) {
-	var digests strings.Builder
-	for _, name := range names {
-		if _, err := s.source(name, pass); err != nil {
-			return "", err
-		}
-		v := s.scoped[scopedSource{name, pass}]
-		if v.param == "" {
-			p, err := s.param(name, pass)
-			if err != nil {
-				return "", err
-			}
-			digest := sha256.Sum256([]byte(jsonvalue.Encode(p)))
-			v.param = string(digest[:])
-		}
-		digests.WriteString(v.param)
-	}
-	return digests.String(), nil
-}
-
-func paramValue(sv sourceValue) (jsonvalue.Value, error) {
-	switch sv.kind {
-	case valScalar, valKeep:
-		return sv.text, nil
-	case valEmpty:
-		return []jsonvalue.Value{}, nil
-	}
-	items, err := sv.list.items()
-	if err != nil {
+// scopedParam is the value of a customPredicate parameter that reads the
+// placeholder word, which reads a scope key, in pass.
+func (s *substituter) scopedParam(word string, pass int) (*scopedValue, error) {
+	if _, err := s.source(word, pass); err != nil {
 		return nil, err
 	}
-	items = slices.Clone(items)
+	v := s.scoped[scopedSource{word, pass}]
+	if v.param == nil {
+		v.param = v
+		if form, changed := paramForm(v.sourceValue); changed {
+			v.param = &scopedValue{sourceValue: form}
+		}
+	}
+	return v.param, nil
+}
+
+// paramForm is sv as a customPredicate parameter holds it, and whether that
+// differs from sv. Two values that the answer writes alike have one form. A
+// number beyond the range of a double goes in as the text Java's Double gives
+// it (custom_param_infinite=TEXT); an integer is read as a BigInteger, which
+// has no such limit.
+func paramForm(sv sourceValue) (form sourceValue, changed bool) {
+	switch {
+	case sv.kind == valKeep:
+		return sourceValue{kind: valScalar, text: sv.text}, true
+	case sv.list == nil:
+		return sv, false
+	case len(sv.list.vals) == 0:
+		return sourceValue{kind: valEmpty}, true
+	}
+	items := sv.list.vals
 	for i, x := range items {
-		// a number beyond the range of a double goes in as the text Java's
-		// Double gives it (custom_param_infinite=TEXT); an integer is read
-		// as a BigInteger, which has no such limit
 		if n, ok := x.(jsonvalue.Number); ok && strings.ContainsAny(string(n), ".eE") {
 			if f, err := strconv.ParseFloat(string(n), 64); err != nil && math.IsInf(f, 0) {
+				if !changed {
+					items, changed = slices.Clone(items), true
+				}
 				items[i] = jsonvalue.DoubleText(f)
 			}
 		}
 	}
-	return items, nil
+	if !changed {
+		return sv, false
+	}
+	return sourceValue{kind: sv.kind, list: &itemList{vals: items}}, true
+}
+
+// json is the value of a [paramForm] in the answer. The caller must not modify
+// it.
+func (v sourceValue) json() jsonvalue.Value {
+	switch v.kind {
+	case valScalar:
+		return v.text
+	case valEmpty:
+		return []jsonvalue.Value{}
+	}
+	return v.list.vals
 }
 
 // renderValue is the text of v in dialect d.
