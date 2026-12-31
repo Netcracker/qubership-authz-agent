@@ -22,9 +22,6 @@ text that several fields hold is one term, not a copy per field. Read through ev
 short strings keeps over 20 times the list's bytes in heap, and a copy per field multiplies that.
 `TestTheFieldsOfARecordHoldEachTextInOneTerm` fails when a field builds its own term for a text another one holds.
 
-The Limits section of `components/authz-agent/README.md` lists every limit a client or an operator meets. A new limit is a named constant whose doc comment ends with the sentence `The Limits section of components/authz-agent/README.md lists this limit.`, and a row in one of the tables in that section names the constant and its value. `go test .` at the module root fails when the two disagree.
-It also fails when a constant named `max…`, `Max…`, or `Default…Timeout` has neither the sentence nor an entry with its reason in `notListed` of `limits_test.go`.
-
 A test that measures how that cost grows with the size of the input builds only under `//go:build unix && complexity`.
 `make complexity-tests` runs it, and `go test ./...` leaves it out.
 
@@ -43,7 +40,8 @@ disagreement as a defect, and do not add code that guards against it beyond ADR-
 that the agent itself negates, substitutes, or combines wrongly is a defect.
 
 When adding, changing, documenting, or reviewing a limit, timeout, or interval that a service applies in its own code,
-read [Numeric limits and timeouts](docs/AGENTS.md#numeric-limits-and-timeouts).
+read [Numeric limits and timeouts](docs/AGENTS.md#numeric-limits-and-timeouts). It says where the number is documented
+and which constants `go test .` at the module root checks.
 
 Six known limits stay out of a review. The `failures` list of `/health` cuts each id to 64 bytes, so two sets whose ids
 share their first 64 bytes show as one entry; a `policySetId` in the export is a 36-character UUID, so only ids legacy

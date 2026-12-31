@@ -42,6 +42,18 @@ documents one in code or service documentation also records its number for each 
 - Otherwise, state the number in the `## Limits` table of `components/<service>/README.md`, and add the table if it is
   missing. If an ADR rule fixes the number, name the rule in an HTML comment in the row: `<!-- ADR-0095 R7 -->`.
 
-The table may be incomplete. Add rows only for the limits, timeouts, and intervals that the change touches. No test has
-to compare the table with the code. A change that touches only ADRs or other documents under `docs/` leaves code, chart
-files, and service READMEs as they are.
+The table of a service other than `authz-agent` may be incomplete, and no test has to compare it with the code. Add rows
+only for the limits, timeouts, and intervals that the change touches.
+
+The `## Limits` section of `components/authz-agent/README.md` lists every limit and timeout of `authz-agent` that a
+client or an operator meets. One that a setting controls has a row there as well as its default where the setting is
+documented. Its row names the constant and its value, and the doc comment of the constant ends with the sentence
+`The Limits section of components/authz-agent/README.md lists this limit.`
+
+`go test .` at the module root fails when these rows and constants disagree. It also fails when a constant of any
+service or package of the root module is named `max…`, `Max…`, or `Default…Timeout` and has neither the sentence nor an
+entry in `notListed` of `limits_test.go`. The entry gives the reason why the section leaves the constant out: it belongs
+to another service, or no client or operator meets it.
+
+A change that touches only ADRs or other documents under `docs/` leaves code, chart files, and service READMEs
+as they are.
