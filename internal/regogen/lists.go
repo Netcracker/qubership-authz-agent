@@ -28,7 +28,6 @@ import (
 
 	"authz-agent/internal/jsonvalue"
 	"authz-agent/internal/legacyvalue"
-	"authz-agent/internal/regogen/spectables"
 )
 
 // list is a value read as a list, as nc.list.compare compares it. Its index
@@ -38,9 +37,7 @@ type list struct {
 	// literal is set for a list of the module, whose numbers have the value
 	// of their own text.
 	literal bool
-	// owner is what the value belongs to in a bulk request. It is ofRequest
-	// for the value of a pass too, which pass marks.
-	owner owner
+	owner   owner
 	// pass is the JSON text of the value of a pass, empty for any other.
 	pass string
 	// number is the number [lists.term] has given the list, nil before.
@@ -50,26 +47,6 @@ type list struct {
 	ix   *listIndex
 	eq   sync.Once
 	raw  []int32
-}
-
-// owner tells how many items of a bulk request read one value.
-type owner uint8
-
-const (
-	ofRequest   owner = iota // every item
-	ofResource               // the operations of one resource
-	ofOperation              // one operation of a resource
-)
-
-// ownerOf returns the owner of the values of r.
-func ownerOf(r *Ref) owner {
-	switch {
-	case r.Pass || !perItem(r):
-		return ofRequest
-	case r.Kind == spectables.KindOperation || r.Kind == spectables.KindResourceType:
-		return ofOperation
-	}
-	return ofResource
 }
 
 func newList(v jsonvalue.Value) *list { return &list{v: v} }
@@ -177,16 +154,22 @@ func (t *lists) answer(kept *map[comparison]bool, k comparison, compute func() (
 // answer for the value of a pass lasts as long as what the other value belongs
 // to: with the view of a resource, whose operations read it again, and not at
 // all for an operation or a type, one string that costs a lookup to compare.
+// The answer of a PIP whose call reads the resource counts as a value of that
+// resource here, so each item that shares it compares it with the passes again.
 // Any other answer lasts as long as the request. The answers a request keeps
 // therefore grow with the sum of its items and passes.
 func (t *lists) answersOf(in *Input, a, b *list) *map[comparison]bool {
-	if in.view == nil || b == nil || a.pass == "" && b.pass == "" {
+	if in.view == nil || b == nil || a.owner != ofPass && b.owner != ofPass {
 		return &t.answers
 	}
-	switch max(a.owner, b.owner) {
-	case ofOperation:
+	other := a.owner
+	if other == ofPass {
+		other = b.owner
+	}
+	switch other {
+	case ofOperation, ofType:
 		return nil
-	case ofResource:
+	case ofResource, ofAnswer:
 		return &in.view.compared
 	}
 	return &t.answers

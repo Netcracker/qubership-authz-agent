@@ -273,6 +273,57 @@ func perItem(r *Ref) bool {
 	return itemOperand(r) || r.Path != "" || r.Pass || r.pip != nil && r.plan.readsResource
 }
 
+// owner is the part of a request that a value belongs to. Two places of the
+// request that lie in the same part read the same value there.
+type owner uint8
+
+const (
+	ofRequest   owner = iota // the whole request
+	ofAnswer                 // one answer of a PIP whose call reads the resource, for every item that sends the same call
+	ofResource               // one resource
+	ofType                   // one resource type
+	ofOperation              // one operation
+	ofPass                   // one pass of the permission scope
+)
+
+// ownerOf returns the owner of the values of r. Whatever depends on which parts
+// of a request share a value asks it, rather than the kind of r.
+func ownerOf(r *Ref) owner {
+	switch {
+	case r.Pass:
+		return ofPass
+	case r.Kind == spectables.KindOperation:
+		return ofOperation
+	case r.Kind == spectables.KindResourceType:
+		return ofType
+	case !perItem(r):
+		return ofRequest
+	case r.pip != nil:
+		return ofAnswer
+	}
+	return ofResource
+}
+
+// changesUnder reports whether the value of r can differ between two places of
+// a request at which the value of l is the same. The operands decide it, not
+// the items, the operations, or the passes that a request has (ADR-0083 R13).
+// A resource fixes its other values, its type, and the answers of the calls
+// that send it. Such an answer fixes none of these: items with different
+// resources can send the same call.
+func changesUnder(l, r *Ref) bool {
+	if l == r {
+		return false
+	}
+	of, under := ownerOf(r), ownerOf(l)
+	switch of {
+	case ofRequest:
+		return false
+	case ofOperation, ofPass:
+		return under != of
+	}
+	return under != ofResource
+}
+
 // PrepareBulk checks every operation of entries before loading the shared
 // permission scope, and returns one item per operation, in the order of the
 // entries. req holds the resolved value of each operand the module reads that

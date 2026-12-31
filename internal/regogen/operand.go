@@ -169,6 +169,10 @@ type side struct {
 	// an operand over the resource ([gen.rowSide]), and the answers of a PIP
 	// that check/filter does not call ([side.readings]).
 	row bool
+	// limited is set on the left side of a comparison whose right side can
+	// change while the value of this one stays the same ([changesUnder]). A
+	// list there has the limit of ADR-0083 R13 under IS SUBSET ([maxLookup]).
+	limited bool
 }
 
 func (s *side) isPattern() bool { return s.kind == spectables.KindPattern }

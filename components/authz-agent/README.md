@@ -1023,11 +1023,13 @@ The source of the list decides the answer:
 | A token claim or a header, read through a TOKEN PIP, a HEADER PIP, or a built-in subject attribute | A value that changes with the item, the operation, or the pass | 400 |
 | A value of the resource | The operation or a pass | 400 |
 | A pass of the permission scope | A value that changes with the item, or the operation | The permission scope fails for the request |
-| The answer of a PIP whose call sends the resource | The operation or a pass | The PIP fails for the resources that this answer belongs to |
+| The answer of a PIP whose call sends the resource | A value that changes with the item, the operation, or the pass | The PIP fails for the resources that this answer belongs to |
 | A permission of the MAPPING tables, an entitlement, or the answer of another GENERAL or FILTERED PIP | A value that changes with the item, the operation, or the pass | The source fails for the resources whose policies make this comparison |
 
-A list has no such limit against a literal, against a value that changes only together with it, such as another value of
-the same resource, on the right of `IS SUBSET`, and under any other operator.
+A list has no such limit against a literal, against a value that changes only together with it, on the right of
+`IS SUBSET`, and under any other operator. A value of the resource changes together with the other values of the same
+resource and with the answers of the PIPs whose calls send it. Such an answer on the left has the limit against a value
+of the same resource too, because the calls of other items can get the same answer.
 
 The 400 answers `check/resource` in each version and bulk form, where it refuses the whole request, and `check/filter`,
 where a condition can compare a token claim or a header with the resource, the operation, the resource type, or a pass.

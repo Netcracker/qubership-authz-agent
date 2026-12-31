@@ -19,6 +19,7 @@ import (
 	"errors"
 	"fmt"
 	"math/rand/v2"
+	"net/http"
 	"slices"
 	"strings"
 	"testing"
@@ -495,6 +496,30 @@ func TestABulkRequestKeepsNoAnswerForAnItemAndAPass(t *testing.T) {
 	}
 	if got := len(b.records.lists.answers); got > items+passes {
 		t.Errorf("answers kept for %d items and %d passes = %d, want at most %d", items, passes, got, items+passes)
+	}
+}
+
+func TestItemsThatShareTheAnswerOfAPIPCompareItOnceWithAValueOfTheRequest(t *testing.T) {
+	const items = 20
+	condition := "subject.g CONTAINS ANY subject.roles"
+	m, err := Generate(tenantWithSetAndPIPs(t, "DENY_UNLESS_PERMIT", "ALLOW", condition,
+		`{"name": "subject.g", "pipType": "GENERAL", "url": "http://g", "requestAttributes": {"k": "${resource.k}"}}`),
+		table(t), agentOptions())
+	if err != nil {
+		t.Fatalf("Generate(%s): %v", condition, err)
+	}
+	b, err := NewBulk(m, Request{Values: ofUser(map[string]Resolved{`["subj","roles"]`: resolved(t, "VALUE", `["x"]`)})})
+	if err != nil {
+		t.Fatalf("NewBulk: %v", err)
+	}
+	answers := &hostAnswers{answers: map[string]fixedAnswer{"g": {http.StatusOK, `["x", "y"]`}}, hits: map[string]int{}}
+	h := &regobuiltins.HTTP{Transport: answers, Token: own}
+	pq, ctx := allowQuery(t, m), h.Context(regobuiltins.WithCalls(context.Background()))
+	for i := range items {
+		evalBulkItem(t, pq, b, ctx, fmt.Sprintf(`{"operation": "read", "type": "doc", "resource": {"id": "%d", "k": "same"}}`, i))
+	}
+	if got := len(b.records.lists.answers); got != 1 {
+		t.Errorf("answers of %s kept for the request over %d items = %d, want 1", condition, items, got)
 	}
 }
 

@@ -95,7 +95,7 @@ func TestTheFilterPreparesTheFieldsItsComparisonsRead(t *testing.T) {
 		leaf, operands := operandsRead(t, condition, true)
 		for _, s := range operands {
 			want := fieldsInText(s, leaf.t, leaf.f, leaf.failed)
-			if want != 0 && marked[s.ref.Key] {
+			if marked[s.ref.Key] {
 				want |= fieldBit(fieldSubsetLeft)
 				marks++
 			}

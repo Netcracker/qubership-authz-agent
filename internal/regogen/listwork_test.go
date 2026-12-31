@@ -19,6 +19,7 @@ package regogen
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"runtime"
 	"strings"
 	"testing"
@@ -172,6 +173,46 @@ func TestTheWorkOfComparingAListWithTheShortOnesOfTheItemsGrowsWithTheRequest(t 
 			small, large := perByte(t, condition, 10), perByte(t, condition, 40)
 			if small == 0 || large > 1.5*small {
 				t.Errorf("steps per byte of the request with 40 items = %.2f, want at most 1.5 times the %.2f with 10", large, small)
+			}
+		})
+	}
+}
+
+func TestACrowdedAnswerThatItemsShareIsComparedWithNoneOfThem(t *testing.T) {
+	const items = 50
+	for _, condition := range []string{"subject.g IS SUBSET resource.a", "subject.g IS NOT SUBSET resource.a", "subject.g IS SUBSET subject.h"} {
+		t.Run(condition, func(t *testing.T) {
+			m, err := Generate(tenantWithSetAndPIPs(t, "DENY_UNLESS_PERMIT", "ALLOW", condition,
+				`{"name": "subject.g", "pipType": "GENERAL", "url": "http://g", "requestAttributes": {"k": "${resource.k}"}},
+				{"name": "subject.h", "pipType": "GENERAL", "url": "http://h", "requestAttributes": {"id": "${resource.id}"}}`),
+				table(t), agentOptions())
+			if err != nil {
+				t.Fatalf("Generate: %v", err)
+			}
+			pq := allowQuery(t, m)
+			steps := func(spellings int) int64 {
+				answers := &hostAnswers{answers: map[string]fixedAnswer{"g": {http.StatusOK, crowdedOf(spellings, asItIs)},
+					"h": {http.StatusOK, `[0]`}}, hits: map[string]int{}}
+				h := &regobuiltins.HTTP{Transport: answers, Token: own}
+				b, err := NewBulk(m, Request{Values: ofUser(nil)})
+				if err != nil {
+					t.Fatalf("NewBulk: %v", err)
+				}
+				ctx := h.Context(regobuiltins.WithCalls(context.Background()))
+				listSteps.Store(0)
+				for i := range items {
+					evalBulkItem(t, pq, b, ctx, fmt.Sprintf(`{"operation": "read", "type": "doc", "resource": {"id": "%d", "k": "same", "a": [0]}}`, i))
+				}
+				if got := answers.hits["g"]; got != 1 {
+					t.Errorf("calls of subject.g for %d items that send the same = %d, want 1", items, got)
+				}
+				return listSteps.Load()
+			}
+			if got := steps(maxLookup - 1); got == 0 {
+				t.Errorf("steps of comparing %d spellings of one number with %d items = 0, want some", maxLookup-1, items)
+			}
+			if got := steps(1200); got != 0 {
+				t.Errorf("steps of comparing 1200 spellings of one number with %d items = %d, want 0", items, got)
 			}
 		})
 	}

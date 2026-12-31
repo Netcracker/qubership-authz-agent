@@ -287,7 +287,10 @@ func readsScope(o policyir.Operand) bool {
 	return ok && s.Attr == policyir.SubjectPermissionScope
 }
 
-// sides builds the operands of a comparison; R is nil for a unary operator.
+// sides builds the operands of a comparison; R is nil for a unary operator. It
+// sets [side.limited] from the operands of the condition, so that check/filter,
+// which replaces or copies a side later, limits the lists that check/resource
+// limits.
 func (g *gen) sides(c policyir.Compare) (L, R *side, err error) {
 	build := func(o policyir.Operand, name string) (*side, error) {
 		if res, ok := o.(policyir.Resource); ok && g.filter {
@@ -298,8 +301,11 @@ func (g *gen) sides(c policyir.Compare) (L, R *side, err error) {
 	if L, err = build(c.Left, "left"); err != nil || c.Right == nil {
 		return L, nil, err
 	}
-	R, err = build(c.Right, "right")
-	return L, R, err
+	if R, err = build(c.Right, "right"); err != nil {
+		return nil, nil, err
+	}
+	L.limited = L.ref != nil && R.ref != nil && changesUnder(L.ref, R.ref)
+	return L, R, nil
 }
 
 // rightPoints are the points of the right side, one empty point for a unary
@@ -530,10 +536,10 @@ func (s *side) unread() *side {
 // useOf tracks the fields of s that the rails ds, which are built over the copy
 // of it that [side.unread] returned, read. An expression that does not list the
 // fields it reads counts as one that reads every field the copy has read. The
-// mark of a list on the left of IS SUBSET, which no expression reads, comes
-// with any field, since it decides whether the list has a record at all.
+// mark of a list on the left of IS SUBSET, which no expression reads, is kept
+// whatever they read, since it decides whether the list has a record at all.
 func (s *side) useOf(of *side, ds ...dnf) {
-	var read fieldSet
+	read := of.read & fieldBit(fieldSubsetLeft)
 	for _, d := range ds {
 		for _, c := range d {
 			for _, e := range c {
@@ -546,9 +552,6 @@ func (s *side) useOf(of *side, ds ...dnf) {
 				}
 			}
 		}
-	}
-	if read != 0 {
-		read |= of.read & fieldBit(fieldSubsetLeft)
 	}
 	s.read |= read
 	s.ref.read |= read

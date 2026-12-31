@@ -261,9 +261,7 @@ func scopeOf(t *testing.T, texts ...string) *Scope {
 	return s
 }
 
-// The left of IS SUBSET is refused only where one value of it is compared
-// with several values of the right.
-func TestACrowdedListIsReadWhereItsOwnResourceAloneComparesIt(t *testing.T) {
+func TestACrowdedAnswerIsRefusedAlsoWhereOneItemComparesItWithItsOwnResource(t *testing.T) {
 	sixteen := tooBigSpellings(asItIs)
 	const body = `{"operation": "read", "type": "doc", "resource": {"a": "r1", "b": [0]}}`
 	for _, tc := range []struct {
@@ -275,11 +273,11 @@ func TestACrowdedListIsReadWhereItsOwnResourceAloneComparesIt(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			b, pq, h := echoBulk(t, "subject.g IS SUBSET resource.b", func(string) string { return sixteen })
 			h.Log = regobuiltins.NewPIPLog(nil)
-			if !tc.eval(t, pq, b, requestContext(h), body) {
-				t.Errorf("allow over 16 spellings of 0 IS SUBSET [0] = false, want true")
+			if tc.eval(t, pq, b, requestContext(h), body) {
+				t.Errorf("allow over 16 spellings of 0 IS SUBSET [0] = true, want false: another item can get the same answer (ADR-0083 R13)")
 			}
-			if got := refusedCount(t, h.Log, "t1", "subject.g", regobuiltins.RefusedIndex); got != 0 {
-				t.Errorf("authz_agent_pip_answers_refused_total{reason=%q} = %v, want 0", regobuiltins.RefusedIndex, got)
+			if got := refusedCount(t, h.Log, "t1", "subject.g", regobuiltins.RefusedIndex); got != 1 {
+				t.Errorf("authz_agent_pip_answers_refused_total{reason=%q} = %v, want 1", regobuiltins.RefusedIndex, got)
 			}
 		})
 	}

@@ -23,8 +23,7 @@ import (
 // (ADR-0083 R7).
 func subsetTemplate(L, R *side, b *tb) (tpl, bool) {
 	c := pairCls(L, R)
-	// the value on the left is compared with every value the right takes
-	if L.ref != nil && R.varies() != "" && R.varies() != L.varies() {
+	if L.limited {
 		b.use(L, fieldSubsetLeft)
 	}
 	t, f := b.compare(compareSubset, L, R, c)
@@ -49,19 +48,4 @@ func (b *tb) onlyNulls(list, other *side) dnf {
 	}
 	b.use(list, fieldList)
 	return dnf{conj(list.bind(), clause{list.check(fieldList, regoCompare(compareEq, "%s", "[null]"), vfact(list), nil)})}
-}
-
-// varies names what the value of the side may differ between in one request:
-// the items of a bulk request, the operations of an item, the passes of the
-// scope, or "" for nothing.
-func (s *side) varies() string {
-	switch {
-	case s.ref == nil || !perItem(s.ref):
-		return ""
-	case s.ref.Pass:
-		return "pass"
-	case s.ref.Kind == spectables.KindOperation:
-		return "operation"
-	}
-	return "item"
 }
