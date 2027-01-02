@@ -1380,3 +1380,48 @@ func TestASetForAnotherOperationLeavesARequestOverSubjectDeniedUnchanged(t *test
 		})
 	}
 }
+
+// No pass of the permission scope meets the condition of r1, so subject.g in the
+// target of the iterate set is not called, although the set applies to 'write'.
+func TestAPolicyForAnotherOperationInAnIterateLeavesARequestOverSubjectDeniedUnchanged(t *testing.T) {
+	load := func(policies ...string) *inappModule {
+		return inappLoad(t, []string{inappAllow("s1", "operation == 'read'", "subject denied 'write' on resource"),
+			inappIterate(inappSet("s2", "operation == 'write' AND subject.g == 'x'", inappDO, policies...))})
+	}
+	write := inappPolicy("p1", "true", inappDO, inappRule("r1", "true", "subject.permissionScope.k == 'zz'", "ALLOW"))
+	other := inappPolicy("p2", "subject.permissionScope.k IS SUBSET subject.h AND operation == 'other'", inappDO,
+		inappRule("r2", "true", "subject.h == 'x'", "ALLOW"))
+	base, with := load(write), load(write, other)
+	r := inappRequest{claims: inappClaims, items: []Body{inappItem(t, "read", `{"a": "x"}`), inappItem(t, "read", `{"a": "z"}`)}}
+	calls := map[string]int{"/api/v1/permission-scope/user/u1/policies": 1}
+	for _, mode := range inappModes {
+		want, got := base.answer(t, mode, r), with.answer(t, mode, r)
+		if !maps.Equal(want.calls, calls) {
+			t.Errorf("%s without the policy: calls %v, want %v", mode, want.calls, calls)
+		}
+		for what, d := range inappDiffer(want, got) {
+			t.Errorf("%s: %s: %s", mode, what, d)
+		}
+		if got.statuses != want.statuses {
+			t.Errorf("%s: the module answers %d statuses, want %d as without the policy", mode, got.statuses, want.statuses)
+		}
+	}
+}
+
+func TestSubjectDeniedHasARuleForFailedValuesOnlyWhereItsOperationReadsAPIP(t *testing.T) {
+	const rule = "dec_write_1_onFailedRail"
+	for _, tc := range []struct {
+		operation string
+		want      bool
+	}{{"write", true}, {"other", false}} {
+		t.Run("a PIP in a condition for "+tc.operation, func(t *testing.T) {
+			m := inappLoad(t, []string{inappAllow("s1", "operation == 'read'", "subject denied 'write' on resource"),
+				inappAllow("s2", "operation == '"+tc.operation+"'", "subject.g == 'x'")})
+			for name, text := range map[string]string{"check": m.check.Text, "filter": m.filterModule(t).Text} {
+				if got := strings.Contains(text, rule); got != tc.want {
+					t.Errorf("the %s module contains %s: %t, want %t", name, rule, got, tc.want)
+				}
+			}
+		})
+	}
+}
