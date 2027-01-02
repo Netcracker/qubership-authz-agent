@@ -43,18 +43,24 @@ When adding, changing, documenting, or reviewing a limit, timeout, or interval t
 read [Numeric limits and timeouts](docs/AGENTS.md#numeric-limits-and-timeouts). It says where the number is documented
 and which constants `go test .` at the module root checks.
 
-Six known limits stay out of a review. The `failures` list of `/health` cuts each id to 64 bytes, so two sets whose ids
-share their first 64 bytes show as one entry; a `policySetId` in the export is a 36-character UUID, so only ids legacy
-never writes can collide. The same merging by the text cut to 64 bytes holds for the other failures of that list, such
-as two undeclared PIPs whose names share their first 64 bytes. A fault of a mapping table is the exception: where the
-cut shortens the name of its MAPPING PIP or its key, a SHA-256 suffix of the whole follows, longer where two faults
+Eight known limits stay out of a review. The `failures` list of `/health` cuts each id to 64 bytes, so two sets whose
+ids share their first 64 bytes show as one entry; a `policySetId` in the export is a 36-character UUID, so only ids
+legacy never writes can collide. The same merging by the text cut to 64 bytes holds for the other failures of that list,
+such as two undeclared PIPs whose names share their first 64 bytes. A fault of a mapping table is the exception: where
+the cut shortens the name of its MAPPING PIP or its key, a SHA-256 suffix of the whole follows, longer where two faults
 would still read the same, so two such faults do not merge. A bulk request whose iterate over the permission scope
 compares the pass with the item's resource costs its items times the passes: with one bulk worker, 50 items and 32
 passes take about 15 ms and miss the target of ADR-0115 R1. An index of the passes by value would remove that cost
 (#421). A bulk request costs its items times the different resource attributes that the applicable policies compare with
 a literal, with an attribute of the subject, or with each other: with one bulk worker, 50 items and 100 policy sets that
 each compare another attribute with `subject.id` take up to 65 ms, and 100 policies such as `resource.a1 == resource.b1`
-take about 70 ms.
+take about 70 ms. A check over policies that each compare another pair of resource attributes with `<`, `<=`, `>`, or
+`>=` costs the square of the number of those policies: 400 of them for one resource type take about 22 ms (#527). A bulk
+request does again for every item, or for every operation of an item, work on a value that the items share: it walks the
+passes of an iterate whose rules also test the operation, the type, or an attribute of the item, encodes the roles that
+a PIP request sends, hashes a long list of the resource, and compares a PIP answer that the items share with each pass.
+With one bulk worker, 50 items and 32 passes take 17 to 20 ms, and 50 items that send 1200 roles to a PIP take up to 19
+ms (#595).
 
 The other three concern a policy set with an iterate. A bulk request searches the passes also for the items whose
 operation or resource type rules the set out, when the target of the set reads a PIP: once per different combination of
