@@ -177,7 +177,7 @@ func TestTheNamesOfDifferentNodesDiffer(t *testing.T) {
 		}
 	}
 	for _, op := range texts {
-		for _, part := range []string{"_1_unknown", "_1_surePermit", "_2_surePermit", "_1_set_1", "_1_set_1_p1", "_2_set_1"} {
+		for _, part := range []string{"_1_mayPermitAnyValue", "_1_surePermit", "_2_surePermit", "_1_set_1", "_1_set_1_p1", "_2_set_1"} {
 			add("dec_"+escapeID(op)+part, fmt.Sprintf("the copy for %q, %s", op, part))
 		}
 	}

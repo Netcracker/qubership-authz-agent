@@ -16,11 +16,26 @@ type nodeFlag struct {
 	hi bool
 	// out is the outcome the flag holds for.
 	out outcome
-	// skipFailed reads each target over a failed source as false, so that a
-	// node under one does not apply, where the plain flag reads it as ADR-0099
-	// R10 does.
-	skipFailed bool
+	// targets is how the flag reads a target that is unknown on the request.
+	targets targetReading
 }
+
+// targetReading is how a [nodeFlag] reads a target that is unknown through a
+// failed source.
+type targetReading uint8
+
+const (
+	// failedByR10 reads the target as ADR-0099 R10 does: the node denies where
+	// it can deny, and is not applicable elsewhere.
+	failedByR10 targetReading = iota
+	// failedAsFalse reads the target as false, so the node does not apply.
+	failedAsFalse
+	// failedAsAny reads the target as either true or false, whatever the
+	// other targets are, as every other unknown target. Only a flag of the hi
+	// bound has this reading: with it the two bounds enclose the decision for
+	// every value of each unknown value (ADR-0098 R2).
+	failedAsAny
+)
 
 // outcome is what a [nodeFlag] holds for.
 type outcome uint8
@@ -51,16 +66,22 @@ var (
 	sureDeny = nodeFlag{hi: true, out: outDeny}
 	// surePermitSkipFailed is surePermit with each target over a failed
 	// source read as false.
-	surePermitSkipFailed = nodeFlag{out: outPermit, skipFailed: true}
+	surePermitSkipFailed = nodeFlag{out: outPermit, targets: failedAsFalse}
 	// mayDenySkipFailed is mayDeny with each target over a failed source read
 	// as false.
-	mayDenySkipFailed = nodeFlag{out: outDeny, skipFailed: true}
+	mayDenySkipFailed = nodeFlag{out: outDeny, targets: failedAsFalse}
 	// mayPermitSkipFailed is mayPermit with each target over a failed source
 	// read as false.
-	mayPermitSkipFailed = nodeFlag{hi: true, out: outPermit, skipFailed: true}
+	mayPermitSkipFailed = nodeFlag{hi: true, out: outPermit, targets: failedAsFalse}
 	// sureDenySkipFailed is sureDeny with each target over a failed source
 	// read as false.
-	sureDenySkipFailed = nodeFlag{hi: true, out: outDeny, skipFailed: true}
+	sureDenySkipFailed = nodeFlag{hi: true, out: outDeny, targets: failedAsFalse}
+	// mayPermitAnyValue holds where the node permits for some value of the
+	// unknown values at and below it, failed or not.
+	mayPermitAnyValue = nodeFlag{hi: true, out: outPermit, targets: failedAsAny}
+	// sureDenyAnyValue holds where the node denies for every value of the
+	// unknown values at and below it, failed or not.
+	sureDenyAnyValue = nodeFlag{hi: true, out: outDeny, targets: failedAsAny}
 	// onFailedRail holds where the node, or a node below it, applies and has
 	// a failed value, or where a rule at or below it applies with a condition
 	// unknown through a failed value: the node denies the resource over a
@@ -81,6 +102,8 @@ var flagNames = map[nodeFlag]string{
 	mayDenySkipFailed:    "mayDenySkipFailed",
 	mayPermitSkipFailed:  "mayPermitSkipFailed",
 	sureDenySkipFailed:   "sureDenySkipFailed",
+	mayPermitAnyValue:    "mayPermitAnyValue",
+	sureDenyAnyValue:     "sureDenyAnyValue",
 	onFailedRail:         "onFailedRail",
 	dependsOnUnknown:     "dependsOnUnknown",
 }
@@ -90,19 +113,24 @@ func (f nodeFlag) String() string {
 	if s, ok := flagNames[f]; ok {
 		return s
 	}
-	return fmt.Sprintf("flag(%t,%d,%t)", f.hi, f.out, f.skipFailed)
+	return fmt.Sprintf("flag(%t,%d,%d)", f.hi, f.out, f.targets)
 }
 
-// lo returns the flag of the lo bound for the outcome of f.
+// lo returns the flag of the lo bound for the outcome of f. The lo bound has no
+// reading failedAsAny: reading a target by ADR-0099 R10 already gives the
+// least permit and the greatest denial of its values.
 func (f nodeFlag) lo() nodeFlag {
 	f.hi = false
+	if f.targets == failedAsAny {
+		f.targets = failedByR10
+	}
 	return f
 }
 
 // plain returns f with each target over a failed source read as ADR-0099
 // R10 reads it.
 func (f nodeFlag) plain() nodeFlag {
-	f.skipFailed = false
+	f.targets = failedByR10
 	return f
 }
 

@@ -413,6 +413,7 @@ type gen struct {
 	failsMemo        map[*node]bool
 	unknownMemo      map[*node]bool
 	failedDenialMemo map[*node]bool
+	openTargetMemo   map[*node]bool
 	denyMemo         map[denyKey]dnf
 	flagItemMemo     map[flagItemKey]bool
 	// textReads memoizes [gen.readsOf] by the text of an expression, and
@@ -554,7 +555,7 @@ func newGen(tree *policyir.Tree, tab *spectables.Table, opt Options) (*gen, erro
 		condMemo: map[string]*cond{}, outsides: map[outsideKey]outsideRead{}, applies: map[*node]dnf{}, read: map[*policyir.Condition]bool{}, decNames: map[string]string{}, unevaluated: map[string]bool{}, asks: map[*policyir.Condition]map[string]map[string]bool{}, decRoots: map[string]*node{},
 		groups: map[string]Group{}, groupIDs: map[string]string{}, factorIDs: map[string]int{},
 		params: map[string]bool{}, uncertainMemo: map[*node]bool{}, failsMemo: map[*node]bool{},
-		unknownMemo: map[*node]bool{}, failedDenialMemo: map[*node]bool{},
+		unknownMemo: map[*node]bool{}, failedDenialMemo: map[*node]bool{}, openTargetMemo: map[*node]bool{},
 		sources: map[string]nodeSource{}, shared: map[string]bool{}, ruleHeads: map[string][]string{}, light: map[string]bool{},
 		names: newNames()}
 	g.stats.NoTemplate = map[string]int{}
@@ -571,24 +572,18 @@ func newGen(tree *policyir.Tree, tab *spectables.Table, opt Options) (*gen, erro
 	return g, nil
 }
 
-// regions are where the decision of a root is unknown, for a root that is
-// a PERMIT_OVERRIDES set with a true target over the top-level nodes of the
-// tree or of a copy of it for subject allowed or denied. read gives a flag of
-// the root. Each target over a failed source is read in two cases, as
+// regions are where the decision of the request itself is unknown, so that its
+// denial names a source ([Options.Decision]). The root is a PERMIT_OVERRIDES
+// set with a true target over the top-level nodes of the tree, and read gives
+// a flag of it. Each target over a failed source is read in two cases, as
 // ADR-0099 R10 reads it and as false; the decision is unknown where the two
 // cases give different outcomes, or where a node or a rule over a failed
-// value applies (ADR-0098 R4).
+// value applies (ADR-0098 R4). subject allowed and subject denied read
+// mayPermitAnyValue instead ([gen.access]).
 type regions struct {
 	g    *gen
 	root *node
 	read func(nodeFlag) (dnf, error)
-}
-
-// decided reports whether [regions.permit] is false whatever the request:
-// no value at or below the root may fail, and no target over a failed source
-// is on a node that may deny.
-func (r regions) decided() bool {
-	return !r.g.fails(r.root) && !r.g.failedDenialBelow(r.root)
 }
 
 // permit returns where the root may permit in a case of [regions]: where it
@@ -634,34 +629,24 @@ func (r regions) deny() (dnf, error) {
 	return r.g.product(lo, r.g.refRule(known, prefixAnd, true)), nil
 }
 
-// decRegions builds only the flags the decision for another operation
-// reads. As in [Generate], a permit or a failure at the root is one
-// at any child. The root has no target of its own to make it unknown.
-func (g *gen) decRegions(name string) regions {
-	root := g.decRoots[name]
-	return regions{g: g, root: root, read: func(f nodeFlag) (dnf, error) {
-		rule := g.decFlag(name, f)
-		if rule == "" {
-			return dnfFalse, nil
-		}
-		body, err := g.anyKid(root, f, false)
-		if err != nil {
-			return nil, err
-		}
-		return ruleRef(g.rule(rule, body), false), nil
-	}}
+// decBody returns the clauses of flag f of the decision for another operation
+// name: some top-level node of its copy of the tree has f. The root has no
+// target of its own, and as in [gen.check], a permit or a failure of any
+// top-level node is one of the root.
+func (g *gen) decBody(name string, f nodeFlag) (dnf, error) {
+	return g.anyKid(g.decRoots[name], f, false)
 }
 
 // decFlag returns the rule that flag f of the copy name
 // reads, or "" where f is false whatever the request: onFailedRail where no
-// value of the copy may fail. mayPermit of a copy no unknown value reaches is
-// its surePermit.
+// value of the copy may fail. mayPermitAnyValue of a copy no unknown value
+// reaches is its surePermit.
 func (g *gen) decFlag(name string, f nodeFlag) string {
 	root := g.decRoots[name]
 	switch {
 	case f == onFailedRail && !g.fails(root):
 		return ""
-	case f == mayPermit && !g.uncertain(root):
+	case f == mayPermitAnyValue && !g.mayDiffer(root, f.targets):
 		f = surePermit
 	}
 	rule := name + "_" + f.String()
@@ -682,23 +667,17 @@ func ruleRef(r string, neg bool) dnf {
 // operation that a subject allowed or denied leaf reads.
 func (g *gen) decisions() error {
 	for _, name := range g.decOrder {
-		r := g.decRegions(name)
-		if _, err := r.read(surePermit); err != nil {
-			return err
-		}
-		if g.uncertain(r.root) {
-			if _, err := r.read(mayPermit); err != nil {
+		for _, f := range []nodeFlag{surePermit, mayPermitAnyValue, onFailedRail} {
+			rule := g.decFlag(name, f)
+			if rule == "" || f != surePermit && rule == g.decFlag(name, surePermit) {
+				continue
+			}
+			body, err := g.decBody(name, f)
+			if err != nil {
 				return err
 			}
+			g.rule(rule, body)
 		}
-		if r.decided() {
-			continue
-		}
-		body, err := r.permit()
-		if err != nil {
-			return err
-		}
-		g.rule(name+"_unknown", body)
 	}
 	return nil
 }
@@ -1453,7 +1432,6 @@ func (g *gen) access(a policyir.Access) (leafRails, error) {
 	if !ok {
 		name = fmt.Sprintf("dec_%s_%d", escapeID(a.Operation), depth)
 		g.decNames[key] = name
-		g.light[name+"_unknown"] = true
 		g.decOrder = append(g.decOrder, name)
 		savedOp, savedDepth, savedCopy, savedUnder := g.fixedOp, g.fixedDepth, g.copyPrefix, g.underFailed
 		op := a.Operation
@@ -1468,31 +1446,21 @@ func (g *gen) access(a policyir.Access) (leafRails, error) {
 			tgt: g.constCond(true), kids: tops}
 		g.stats.AccessCopies++
 	}
-	r := g.decRegions(name)
-	flag := func(f nodeFlag) string { return g.decFlag(name, f) }
-	// the leaf is false where the decision cannot be permit in either case
-	// of [regions], true where it is permit for sure and not on the failed
-	// rail, and unknown elsewhere. A decision that is a denial in one case
-	// and not applicable in the other gives subject allowed false and
-	// subject denied true in both. Where the decision is on the failed rail,
-	// the leaf is an unknown value of item 4 of ADR-0098, and not a failed
-	// one: R2 alone decides a resource that depends on it.
-	mays := []string{flag(mayPermit)}
-	three := g.uncertain(r.root)
-	if !r.decided() {
-		mays, three = append(mays, name+"_unknown"), true
+	// The leaf is true where the decision is permit for every value of the
+	// unknown values, false where it is permit for none, and unknown elsewhere
+	// (ADR-0098 R2). A denial and a decision that is not applicable both give
+	// subject allowed false and subject denied true. Where the decision is on
+	// the failed rail, the leaf is an unknown value of item 4 of ADR-0098, and
+	// not a failed one: R2 alone decides a resource that depends on it.
+	sure, may, failed := g.decFlag(name, surePermit), g.decFlag(name, mayPermitAnyValue), g.decFlag(name, onFailedRail)
+	three := may != sure || failed != ""
+	l := leafRails{t: ruleRef(sure, false), f: ruleRef(may, true), threeValued: three, undecided: three}
+	if may != sure {
+		l.unknown = g.product(ruleRef(sure, true), ruleRef(may, false))
 	}
-	sure := ruleRef(flag(surePermit), false)
-	l := leafRails{t: sure, f: dnfTrue, threeValued: three, undecided: three}
-	if failed := flag(onFailedRail); failed != "" {
-		l.t = g.product(sure, ruleRef(failed, true))
-		l.unknown = ruleRef(failed, false)
-	}
-	for _, m := range mays {
-		l.f = g.product(l.f, ruleRef(m, true))
-		if three {
-			l.unknown = union(l.unknown, g.product(ruleRef(flag(surePermit), true), ruleRef(m, false)))
-		}
+	if failed != "" {
+		l.t, l.f = g.product(l.t, ruleRef(failed, true)), g.product(l.f, ruleRef(failed, true))
+		l.unknown = union(ruleRef(failed, false), l.unknown)
 	}
 	if a.Denied {
 		// denied: deny is true, permit false, and not applicable is
@@ -1545,10 +1513,10 @@ func (g *gen) unknownBelow(n *node) bool {
 // two. The bounds read each such target in two cases, as ADR-0099 R10 reads
 // it and as false, and all of them in the same case; where several are
 // unknown, the decision of a case where some hold and others do not is not
-// read, so the decision and subject allowed and denied over it are unknown
-// there. A node that does not deny on the request is not applicable in both
-// cases, so where no such target of a node that may deny is unknown, the two
-// cases are one. A caller reads it only where [gen.failedDenialBelow] holds.
+// read, so the decision is unknown there. A node that does not deny on the
+// request is not applicable in both cases, so where no such target of a node
+// that may deny is unknown, the two cases are one. A caller reads it only where
+// [gen.failedDenialBelow] holds.
 //
 // The region searches the candidates: the targets that the indexed expressions
 // of their clauses leave, a set that asks no source and that a target of
@@ -1855,7 +1823,8 @@ func (n *node) failedDenial() bool {
 	return n.tgt != nil && n.tgt.fails && n.kind != kindSimplified && (n.kind != kindRule || n.effect == "DENY")
 }
 
-// uncertain reports whether the lo and hi bounds of n can differ: n or a node
+// uncertain reports whether the lo and hi bounds of n can differ where a target
+// over a failed source is read by ADR-0099 R10 or as false: n or a node
 // below it may be unknown by itself ([node.own]), a rule condition at or
 // below n is three-valued, a target at or below n may be unknown without a
 // failure ([readsUndecided]), or, in check/filter, a target at or below n
@@ -1877,6 +1846,25 @@ func (g *gen) uncertain(n *node) bool {
 	return u
 }
 
+// mayDiffer reports whether the hi bound of n with the reading r of the
+// targets can differ from its lo bound: where n is [gen.uncertain] and, for
+// failedAsAny, where a target at or below n that some request meets may be
+// unknown.
+func (g *gen) mayDiffer(n *node, r targetReading) bool {
+	return g.uncertain(n) || r == failedAsAny && g.openTarget(n)
+}
+
+// openTarget reports whether a target at or below n may be unknown, and neither
+// it nor a target of n above it is false for every request.
+func (g *gen) openTarget(n *node) bool {
+	if o, ok := g.openTargetMemo[n]; ok {
+		return o
+	}
+	o := n.tgt != nil && !n.tgt.neverHolds() && (n.tgt.undefined || slices.ContainsFunc(n.kids, g.openTarget))
+	g.openTargetMemo[n] = o
+	return o
+}
+
 // readsUndecided reports whether condition or target c may be an unknown value
 // with no source that failed: c reads subject allowed or denied over a
 // decision that may be unknown (item 4 of ADR-0098), or a PIP that
@@ -1891,9 +1879,14 @@ func (g *gen) rowTarget(t *cond) bool {
 	return g.filter && t != nil && anyLeaf(t, func(l leafRails) bool { return l.row })
 }
 
-// targetRail returns where target t lets its node have flag f. A target
-// that is not false lets the node deny and one that is true lets it permit,
-// so a target undefined over a failed source takes the permit away from
+// targetRail returns where target t lets its node have flag f.
+//
+// A flag that reads each unknown target as either value (failedAsAny) has one
+// rule: the node may permit where the target is not false, and denies for sure
+// only where the target is true. The rest describes the other flags.
+//
+// A target that is not false lets the node deny and one that is true lets it
+// permit, so a target undefined over a failed source takes the permit away from
 // every permit flag, except from mayPermit of a node whose value may depend
 // on an unknown value that did not fail, where [gen.flagBody] adds the
 // permit through it (dependsOnUnknown). Such a target lets the node deny
@@ -1917,7 +1910,7 @@ func (g *gen) rowTarget(t *cond) bool {
 // unknown through a failed source (ADR-0099 R10), and sureDenySkipFailed
 // only where it is true.
 func (g *gen) targetRail(t *cond, f nodeFlag) dnf {
-	if f.hi && g.rowTarget(t) {
+	if f.hi && (f.targets == failedAsAny || g.rowTarget(t)) {
 		if f.out == outPermit {
 			return t.notF()
 		}
@@ -1935,7 +1928,7 @@ func (g *gen) targetRail(t *cond, f nodeFlag) dnf {
 	if f.out == outPermit {
 		return t.T()
 	}
-	if f.out == outDeny && f.skipFailed && t.fails {
+	if f.out == outDeny && f.targets == failedAsFalse && t.fails {
 		return t.notFalse(failedFalse)
 	}
 	return t.notF()
@@ -2503,6 +2496,10 @@ var sequentialFactors = 16
 // denial that may not hold as well: under DENY_OVERRIDES or
 // PERMIT_UNLESS_DENY that denial decides whether the parent permits.
 //
+// The AnyValue flags bound the value of n over every value of each unknown
+// value at and below it: [gen.targetRail] reads an unknown target as either
+// true or false, so they need no dependsOnUnknown.
+//
 // The SkipFailed flags read each target over a failed source as false where
 // it is unknown through the failure: a node combines its children's
 // SkipFailed flags as the plain flags combine. Where n may deny and
@@ -2513,16 +2510,16 @@ var sequentialFactors = 16
 // Elsewhere it is mayPermit, dependsOnUnknown included, also where the only
 // such target is an ALLOW rule's.
 //
-// The hi bound of a node no unknown value reaches (uncertain) is its lo
+// The hi bound of a node no unknown value reaches ([gen.mayDiffer]) is its lo
 // bound, and reads the same clauses.
 func (g *gen) flag(n *node, f nodeFlag) (dnf, error) {
 	if f == onFailedRail && !g.fails(n) || f == dependsOnUnknown && !g.unknownBelow(n) {
 		return dnfFalse, nil
 	}
-	if f.skipFailed && !g.failedDenialBelow(n) {
+	if f.targets == failedAsFalse && !g.failedDenialBelow(n) {
 		return g.flag(n, f.plain())
 	}
-	if f.hi && f != dependsOnUnknown && !g.uncertain(n) {
+	if f.hi && f != dependsOnUnknown && !g.mayDiffer(n, f.targets) {
 		return g.flag(n, f.lo())
 	}
 	if !g.opt.Flat && n.kind != kindRule {
@@ -2552,6 +2549,8 @@ func (g *gen) flagBody(n *node, f nodeFlag) (dnf, error) {
 			switch f {
 			case surePermit:
 				return g.ruleRail(t.T(), c.T()), nil
+			case mayPermitAnyValue:
+				return g.ruleRail(g.targetRail(t, f), c.notF()), nil
 			case mayPermit:
 				// as for a set, mayPermit includes the permit
 				// through an unknown decision under a target over a failed
@@ -2698,8 +2697,8 @@ func (g *gen) flagBody(n *node, f nodeFlag) (dnf, error) {
 
 // flagIn returns the part of flag f of a set, a policy, or an iterate n
 // under its own target: where its children combine to f by its algorithm,
-// and, for mayDeny, mayPermit, and their SkipFailed forms, where n is
-// unknown by itself.
+// and, for the flags of a denial or a permit that may be, where n is unknown
+// by itself.
 func (g *gen) flagIn(n *node, f nodeFlag) (dnf, error) {
 	in := dnfFalse
 	if runs := n.runs(); !runs.isFalse() {
@@ -2712,7 +2711,8 @@ func (g *gen) flagIn(n *node, f nodeFlag) (dnf, error) {
 		}
 		in = prod(runs, inner)
 	}
-	if f == mayDeny || f == mayDenySkipFailed || f == mayPermit || f == mayPermitSkipFailed {
+	// a permit of the hi bound or a denial of the lo bound is one that may be
+	if f.hi == (f.out == outPermit) {
 		in = union(in, n.failsAt())
 	}
 	return in, nil

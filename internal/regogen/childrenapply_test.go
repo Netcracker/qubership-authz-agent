@@ -31,7 +31,8 @@ const (
 // childBase holds a set that denies every request and one that denies where
 // its failed target holds, so read is denied whatever the failed source would
 // answer, and ask, which asks whether read is denied, is allowed. A second
-// target that is unknown leaves read, and ask with it, undecided.
+// target that is unknown leaves the decision for read unknown, and ask with it
+// where read may be permitted.
 func childBase() []string {
 	denies := func(id, target string) string {
 		return inappSet(id, target, inappDUP, inappPolicy("p"+id, "true", inappDUP, inappRule("r"+id, "true", "false", "ALLOW")))
@@ -95,21 +96,25 @@ func TestATargetOverChildrenThatCannotApplyLeavesARequestUnchanged(t *testing.T)
 	}
 }
 
+// The ask of childBase reads whether read is denied. A set that only denies
+// permits read for no value of its failed target, so ask is allowed beside it
+// (ADR-0098 R2).
 func TestAFailedTargetThatMayDecideLeavesTheDecisionUnknown(t *testing.T) {
 	r := inappRequest{claims: inappClaims, items: []Body{inappItem(t, "read", `{"a": "x"}`), inappItem(t, "ask", `{"a": "x"}`)}}
 	for _, place := range childPlaces {
-		for _, tc := range []struct{ name, excluding, alg string }{
-			{"a child applies", "operation == 'read'", inappDO},
-			{"the algorithm denies without a child", "operation == 'write'", inappDUP},
-			{"the algorithm permits without a child", "operation == 'write'", inappPUD},
+		for _, tc := range []struct{ name, excluding, alg, ask string }{
+			{"a child applies", "operation == 'read'", inappDO, "unknown, sources []"},
+			{"the algorithm denies without a child", "operation == 'write'", inappDUP, "allow"},
+			{"the algorithm permits without a child", "operation == 'write'", inappPUD, "unknown, sources []"},
 		} {
 			t.Run(place.name+", "+tc.name, func(t *testing.T) {
 				m := inappLoad(t, append(childBase(), place.build(childFailing, tc.excluding, tc.alg)))
 				for _, mode := range []string{inappCheck, inappBulk, inappOperations} {
 					got := m.answer(t, mode, r).answers
+					want := []string{"unknown, sources []", tc.ask}
 					for i, answer := range got[:len(got)-1] {
-						if want := `unknown, sources []`; answer != want {
-							t.Errorf("%s: the answer to %s = %s, want %s", mode, r.items[i].Operation, answer, want)
+						if answer != want[i] {
+							t.Errorf("%s: the answer to %s = %s, want %s", mode, r.items[i].Operation, answer, want[i])
 						}
 					}
 				}
@@ -299,27 +304,24 @@ func TestAWritePolicyLeavesTheTargetsOfReadOutOfTheInput(t *testing.T) {
 	}
 }
 
-// The missing PIP leaves one DENY target unknown. If resource.a does
-// not settle the ALLOW target, the failure of subject.bad leaves a second
-// target unknown and the agent must refuse ask.
-func TestASecondFailedTargetLeavesSubjectDeniedUnknown(t *testing.T) {
+// A policy that denies read under DENY_OVERRIDES leaves no value of the missing
+// PIP and of the failed subject.bad that permits it, so subject denied is true
+// (ADR-0098 R2). Their values change nothing, so the agent calls neither.
+func TestSubjectDeniedOverACertainDenialIsTrueBesideTwoFailedTargets(t *testing.T) {
 	deny := inappSet("s2", "operation == 'read'", inappDO, inappPolicy("p2", "true", inappDO,
 		inappRule("r2", "subject.missing == 'x'", "true", "DENY")))
 	read := inappSet("s4", "true", inappDO, childReadPolicy(),
 		inappPolicy("deny", "operation == 'read'", inappDO, inappRule("always", "true", "true", "DENY")))
 	m := inappLoad(t, []string{deny, childBase()[2], read})
-	for _, tc := range []struct {
-		a, want string
-		calls   int
-	}{{"x", "unknown, sources []", 1}, {"q", "allow", 0}} {
-		r := inappRequest{claims: inappClaims, items: []Body{inappItem(t, "ask", `{"a":"`+tc.a+`"}`)}}
+	for _, a := range []string{"x", "q"} {
+		r := inappRequest{claims: inappClaims, items: []Body{inappItem(t, "ask", `{"a":"`+a+`"}`)}}
 		for _, mode := range []string{inappCheck, inappBulk, inappOperations} {
 			got := m.answer(t, mode, r)
-			if got.answers[0] != tc.want {
-				t.Errorf("%s asking whether read is denied with a=%q = %s, want %s", mode, tc.a, got.answers[0], tc.want)
+			if got.answers[0] != "allow" {
+				t.Errorf("%s asking whether read is denied with a=%q = %s, want allow", mode, a, got.answers[0])
 			}
-			if calls := got.calls["/bad"]; calls != tc.calls {
-				t.Errorf("%s with a=%q called subject.bad %d times, want %d", mode, tc.a, calls, tc.calls)
+			if calls := got.calls["/bad"]; calls != 0 {
+				t.Errorf("%s with a=%q called subject.bad %d times, want 0", mode, a, calls)
 			}
 		}
 	}

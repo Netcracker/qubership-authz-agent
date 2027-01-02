@@ -5160,9 +5160,9 @@ func TestContainsAnyOfAPIPAndTheResourceIndexesThePIP(t *testing.T) {
 	}
 }
 
-// hiBoundRule matches a rule of the hi bound of a node, mayPermit or
-// sureDeny, and not the same bound with failed targets read as false.
-var hiBoundRule = regexp.MustCompile(`_(mayPermit|sureDeny)(_|\b)`)
+// hiBoundRule matches a rule of the hi bound of a node, and not the same bound
+// with failed targets read as false.
+var hiBoundRule = regexp.MustCompile(`_(mayPermit|sureDeny)(AnyValue)?(_|\b)`)
 
 // JSONPathRecord returns the record of path over the resource doc, nil for a
 // request without one, with every field.

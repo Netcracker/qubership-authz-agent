@@ -92,18 +92,6 @@ func (c *ruleCounts) add(rules map[string]bool) {
 	}
 }
 
-// merge adds the counts of o, which no other goroutine uses.
-func (c *ruleCounts) merge(o *ruleCounts) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.n == nil {
-		c.n = map[string]int{}
-	}
-	for rule, n := range o.n {
-		c.n[rule] += n
-	}
-}
-
 // valueSet is the set of values a comparison or a condition can have on the
 // rows, in the logic of ADR-0098 R1.
 type valueSet uint8
@@ -156,10 +144,7 @@ type rowModel struct {
 	s       diffSubject
 	rows    []diffRow
 	dialect policyir.Dialect
-	// known holds the defects of the agent that the decisions for another
-	// operation repeat; none for the rows of the decision records.
-	known knownDefect
-	out   *ruledRows
+	out     *ruledRows
 	// denyAll is set where the answer is DENY whatever the algorithms give.
 	denyAll bool
 }
@@ -214,13 +199,11 @@ func (m *rowModel) deny(rule, what string) nodeRows {
 	return m.narrowed(rule, m.denying())
 }
 
-// rowsByRule returns the rows of ADR-0099 for the subject s of tr in dialect,
-// with the departures of known in the decisions for another operation.
-func rowsByRule(t *testing.T, tr *genTree, s diffSubject, rows []diffRow, dialect policyir.Dialect,
-	known knownDefect) ruledRows {
+// rowsByRule returns the rows of ADR-0099 for the subject s of tr in dialect.
+func rowsByRule(t *testing.T, tr *genTree, s diffSubject, rows []diffRow, dialect policyir.Dialect) ruledRows {
 	t.Helper()
 	out := ruledRows{rules: map[string]bool{}}
-	m := &rowModel{t: t, tr: tr, s: s, rows: rows, dialect: dialect, known: known, out: &out}
+	m := &rowModel{t: t, tr: tr, s: s, rows: rows, dialect: dialect, out: &out}
 	var sets []nodeRows
 	for _, set := range tr.sets {
 		sets = append(sets, m.set(set, -1, false))
@@ -235,7 +218,7 @@ func rowsByRule(t *testing.T, tr *genTree, s diffSubject, rows []diffRow, dialec
 
 // rowsByDialect returns [rowsByRule] for each of dialects.
 func rowsByDialect(t *testing.T, tr *genTree, s diffSubject, rows []diffRow,
-	dialects []policyir.Dialect, known knownDefect) []ruledRows {
+	dialects []policyir.Dialect) []ruledRows {
 	t.Helper()
 	out := make([]ruledRows, len(dialects))
 	same := !treeHasDialectDiff(tr)
@@ -244,7 +227,7 @@ func rowsByDialect(t *testing.T, tr *genTree, s diffSubject, rows []diffRow,
 			out[i] = out[0]
 			continue
 		}
-		out[i] = rowsByRule(t, tr, s, rows, d, known)
+		out[i] = rowsByRule(t, tr, s, rows, d)
 	}
 	return out
 }
@@ -542,7 +525,7 @@ func (m *rowModel) onRows(atom string, target bool, pass int) valueSet {
 // for a decision at level (ADR-0098 R32). By item 4 of the unknown values of
 // ADR-0098 it is unknown only where the decision for OP depends on an unknown
 // value, where ADR-0098 R11 or R23 denies the resource, and below the deepest
-// level the agent evaluates. A [knownDefect] of m changes that.
+// level the agent evaluates.
 func (m *rowModel) access(atom string, level int) valueSet {
 	const deepest = 5
 	op, denied := accessOperation(m.t, atom)
@@ -552,9 +535,6 @@ func (m *rowModel) access(atom string, level int) valueSet {
 	d := &nestedDecision{m: m, operation: op, level: level}
 	switch out := d.nodes("PERMIT_OVERRIDES", d.sets(m.tr.sets, -1)); {
 	case d.vetoed, out&canPermit != 0 && out != canPermit:
-		return canBeOther
-	case m.known&twoFailedTargetsLeaveADenialUnknown != 0 && out&canPermit == 0 &&
-		d.failedTargets > 1 && d.failedDenial:
 		return canBeOther
 	case (out == canPermit) != denied:
 		return canHold
@@ -585,49 +565,6 @@ const (
 	anyOutcome = canPermit | canDeny | canNotApply
 )
 
-// knownDefect is a set of departures of the agent from the decision records in
-// the result of subject allowed and subject denied. [checkFilterViolations]
-// accepts the answer that they give to a whole request beside the one of the
-// records. The fix of a defect in the agent removes its constant, its entry in
-// [knownDefects], and the code that reads it.
-type knownDefect uint8
-
-const (
-	// failedTargetNeverPermits is issue #594: a node
-	// whose target is unknown only through a failed source never permits, unless
-	// another unknown value but the resource is in the target or below it, so a
-	// decision that depends on it is a denial, where item 4 of the unknown values
-	// of ADR-0098 makes it unknown. The filter can then admit rows that ADR-0098 R2
-	// denies.
-	failedTargetNeverPermits knownDefect = 1 << iota
-	// twoFailedTargetsLeaveADenialUnknown is issue #611: a decision over two
-	// failed targets, one of them of a node that may deny, is unknown also where no
-	// value of the sources permits, where ADR-0098 R2 makes it a denial. The filter
-	// can then leave out rows, or lack a dialect that ADR-0099 R5 answers with DENY.
-	twoFailedTargetsLeaveADenialUnknown
-)
-
-// knownDefects names each [knownDefect]. [TestTheFilterAdmitsTheRowsTheCheckAllows]
-// fails for one that no tree shows.
-var knownDefects = map[knownDefect]string{
-	failedTargetNeverPermits:            "#594, a failed target that never permits",
-	twoFailedTargetsLeaveADenialUnknown: "#611, two failed targets that leave a denial unknown",
-}
-
-// allKnownDefects is the set of every [knownDefect].
-const allKnownDefects = failedTargetNeverPermits | twoFailedTargetsLeaveADenialUnknown
-
-// names holds the entries of [knownDefects] for the members of k.
-func (k knownDefect) names() map[string]bool {
-	out := map[string]bool{}
-	for d, name := range knownDefects {
-		if k&d != 0 {
-			out[name] = true
-		}
-	}
-	return out
-}
-
 // nestedDecision evaluates, during check/filter, the decision for operation
 // that a condition reads. The attributes of the resource are unknown in it, and
 // a comparison with an unknown value is unknown whatever the other comparisons
@@ -641,14 +578,6 @@ type nestedDecision struct {
 	// vetoed is set where ADR-0098 R11 or R23 denies the resource, on some row
 	// or on each.
 	vetoed bool
-	// failedTargets counts the targets that a failed source leaves unknown above
-	// a node that can permit or deny, and failedDenial is set where such a node can
-	// deny. undecided is set where a node evaluated so far depends on an unknown
-	// value that is neither a failed source nor the resource. The three are for a
-	// [knownDefect] alone.
-	failedTargets int
-	failedDenial  bool
-	undecided     bool
 }
 
 // condition is [rowModel.condition] for the operation of d.
@@ -677,27 +606,7 @@ func (d *nestedDecision) under(target string, pass int, body func() outcomes) ou
 	case canHold:
 		return body()
 	}
-	before := d.undecided
-	d.undecided = false
-	out := body()
-	if d.m.known != 0 {
-		// a comparison in a target is unknown for each reason alike; in a
-		// condition, the same comparison over a failed source can be failed
-		var alternatives valueSet
-		for _, group := range strings.Split(target, " OR ") {
-			alternatives |= d.condition(group, false, pass)
-		}
-		d.undecided = d.undecided || alternatives&canBeOther != 0
-		if alternatives&canBeFailed != 0 && out != canNotApply {
-			d.failedTargets++
-			d.failedDenial = d.failedDenial || out&canDeny != 0
-		}
-		if d.m.known&failedTargetNeverPermits != 0 && alternatives&^canFail == canBeFailed && !d.undecided {
-			out &^= canPermit
-		}
-	}
-	d.undecided = d.undecided || before
-	return out | canNotApply
+	return body() | canNotApply
 }
 
 func (d *nestedDecision) sets(sets []*genSet, pass int) []outcomes {
@@ -710,7 +619,6 @@ func (d *nestedDecision) sets(sets []*genSet, pass int) []outcomes {
 			over, alg := iterateOf(d.m.t, s.iterate)
 			switch {
 			case over != "subject.permissionScope" || alg == "":
-				d.undecided = true
 				return anyOutcome
 			case d.m.s.scope == nil || d.m.s.scope.Failed:
 				d.vetoed = true
@@ -731,7 +639,6 @@ func (d *nestedDecision) children(s *genSet, pass int) outcomes {
 	for _, p := range s.policies {
 		kids = append(kids, d.under(p.target, pass, func() outcomes {
 			if p.isolated {
-				d.undecided = true
 				return anyOutcome
 			}
 			var rules []outcomes
@@ -753,7 +660,6 @@ func (d *nestedDecision) rule(r *genRule, pass int) outcomes {
 	if cond&canBeFailed != 0 {
 		d.vetoed = true
 	}
-	d.undecided = d.undecided || cond&canBeOther != 0
 	switch cond {
 	case canFail:
 		return canNotApply

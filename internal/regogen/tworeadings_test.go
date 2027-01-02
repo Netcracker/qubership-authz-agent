@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"maps"
 	"math/rand/v2"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -71,11 +72,13 @@ func combine(alg string, outs []string) string {
 	return r[3]
 }
 
-// twoReadings evaluates a tree under a reading of its unknown targets: a
-// target in read is read as ADR-0099 R10 reads an unknown target, which
-// denies where some reading of the unknown targets below it denies and is
-// not applicable otherwise; any other unknown target is read as false.
-// passes are the domains of the passes of an iterate.
+// twoReadings evaluates the decision of a request, and not one that subject
+// allowed or denied reads ([twoReadingsNode.everyOutcome]), under a reading
+// of the unknown targets of its tree: a target in read is read as ADR-0099
+// R10 reads an unknown target, which denies where some reading of the
+// unknown targets below it denies and is not applicable otherwise; any other
+// unknown target is read as false. passes are the domains of the passes of
+// an iterate.
 type twoReadings struct {
 	read   map[*twoReadingsNode]bool
 	passes []string
@@ -135,6 +138,61 @@ func (e *twoReadings) inner(n *twoReadingsNode) string {
 	}
 	e.pass = ""
 	return combine(n.iterate, outs)
+}
+
+// everyOutcome returns the decisions, among permit, deny, and na, that n gives
+// when each unknown target at and below it is either true or false, whatever the
+// others are and in each pass on its own (ADR-0098 R2). pass is the
+// domain of the pass n is in, "" outside one, and passes are the domains of the
+// passes of an iterate.
+func (n *twoReadingsNode) everyOutcome(passes []string, pass string) map[string]bool {
+	if n.tgt == "F" || n.tgt == "P" && pass != "a" {
+		return map[string]bool{"na": true}
+	}
+	out := map[string]bool{}
+	if n.tgt != "T" {
+		out["na"] = true
+	}
+	kids := func(pass string) map[string]bool {
+		var of []map[string]bool
+		for _, k := range n.kids {
+			of = append(of, k.everyOutcome(passes, pass))
+		}
+		return combineEvery(n.alg, of)
+	}
+	switch {
+	case n.kind == "rule":
+		out[map[string]string{"ALLOW": "permit", "DENY": "deny"}[n.effect]] = true
+	case n.iterate == "":
+		maps.Copy(out, kids(pass))
+	default:
+		var of []map[string]bool
+		for _, p := range passes {
+			of = append(of, kids(p))
+		}
+		maps.Copy(out, combineEvery(n.iterate, of))
+	}
+	return out
+}
+
+// combineEvery returns the decisions [combine] gives over each choice of one
+// decision from every set of of.
+func combineEvery(alg string, of []map[string]bool) map[string]bool {
+	chosen := [][]string{nil}
+	for _, outs := range of {
+		var next [][]string
+		for _, c := range chosen {
+			for o := range outs {
+				next = append(next, append(slices.Clone(c), o))
+			}
+		}
+		chosen = next
+	}
+	out := map[string]bool{}
+	for _, c := range chosen {
+		out[combine(alg, c)] = true
+	}
+	return out
 }
 
 // unknownBelow appends the nodes of unknown targets at n and below it, or
@@ -287,13 +345,13 @@ func twoReadingsWant(tops []*twoReadingsNode, passes []string) (allow bool, want
 }
 
 type twoReadingsCase struct {
-	i           int
-	sets        []string
-	src         railSource
-	allow       bool
-	want        string
-	unknowns    int
-	exactPermit bool
+	i     int
+	sets  []string
+	src   railSource
+	allow bool
+	want  string
+	// exact is set where the decision is unknown only where want is.
+	exact bool
 }
 
 // runTwoReadingsCases compares the answer of each tree with its allow and
@@ -302,10 +360,9 @@ type twoReadingsCase struct {
 // Every other tree reads where a condition is not false as the negation of a
 // rule (Options.negateNotF), so the rails of the leaves and the negation are
 // compared through the same answer. With several unknown targets the decision
-// may be unknown where one reading of them all would settle it: the generator
-// reads the cases where some of them hold and others do not as unknown, so the
-// decision may be unknown where want is deny, and, with exactPermit unset, also
-// where want is permit.
+// of the request may be unknown where one reading of them all would settle it:
+// the generator reads the cases where some of them hold and others do not as
+// unknown, so without exact the decision may be unknown where want is deny.
 func runTwoReadingsCases(t *testing.T, cases []twoReadingsCase) {
 	t.Helper()
 	const batchSize = 50
@@ -369,7 +426,7 @@ func runTwoReadingsCases(t *testing.T, cases []twoReadingsCase) {
 							got = fmt.Sprint(dec)
 						}
 					}
-					if c.unknowns > 1 && got == "unknown" && (c.want == "deny" || c.want == "permit" && !c.exactPermit) {
+					if !c.exact && got == "unknown" && c.want == "deny" {
 						continue
 					}
 					if gotAllow != c.allow || got != c.want {
@@ -409,7 +466,7 @@ func TestAFailedTargetDecidesAsItsTwoReadingsDo(t *testing.T) {
 		for _, s := range tops {
 			sets = append(sets, s.jsonFor(typ))
 		}
-		cases = append(cases, twoReadingsCase{i, sets, src, allow, want, unknowns, true})
+		cases = append(cases, twoReadingsCase{i, sets, src, allow, want, unknowns < 2})
 	}
 	runTwoReadingsCases(t, cases)
 }
@@ -436,18 +493,18 @@ func TestAFailedTargetThatReadsThePassDecidesAsItsTwoReadingsDo(t *testing.T) {
 		for _, s := range tops {
 			sets = append(sets, s.jsonFor(typ))
 		}
-		cases = append(cases, twoReadingsCase{i, sets, railSource{"g failed", "ERROR", false, "a,b"}, allow, want, unknowns, true})
+		cases = append(cases, twoReadingsCase{i, sets, railSource{"g failed", "ERROR", false, "a,b"}, allow, want, unknowns < 2})
 	}
 	runTwoReadingsCases(t, cases)
 }
 
 // subject allowed or denied over the write decision of a random tree with a
-// target over the failed subject.g, read through a rule of the read
-// decision, is permit or deny where every reading of the write decision's
-// unknown targets gives write the same permit or not, and unknown where two
-// readings differ. Half the trees put an iterate of two passes on the first
-// top-level set, with a target in it that reads the pass.
-func TestSubjectAllowedOverAFailedTargetDecidesAsItsTwoReadingsDo(t *testing.T) {
+// target over the failed subject.g, read through a rule of the read decision,
+// is permit or deny where the write decision is a permit for every value of
+// its unknown targets or for none, and unknown elsewhere. Half the trees put an
+// iterate of two passes on the first top-level set, with a target in it that
+// reads the pass.
+func TestSubjectAllowedOverAFailedTargetIsKnownWhereEveryOutcomeAgrees(t *testing.T) {
 	if testing.Short() {
 		t.Skip("a search over many generated policies, which a run without -short makes")
 	}
@@ -467,29 +524,18 @@ func TestSubjectAllowedOverAFailedTargetDecidesAsItsTwoReadingsDo(t *testing.T) 
 			inner[r.IntN(len(inner))].tgt = "P"
 		}
 		root := &twoReadingsNode{kind: "set", tgt: "T", alg: "PERMIT_OVERRIDES", kids: tops}
-		var us []*twoReadingsNode
-		root.unknownBelow(&us, false)
-		permits, readings := 0, 1<<len(us)
-		for m := range readings {
-			e := &twoReadings{read: map[*twoReadingsNode]bool{}, passes: passes}
-			for i, u := range us {
-				e.read[u] = m>>i&1 == 1
-			}
-			if e.eval(root) == "permit" {
-				permits++
-			}
-		}
+		outs := root.everyOutcome(passes, "")
 		denied := r.IntN(2) == 0
 		leaf := "subject allowed 'write' on resource"
 		if denied {
 			leaf = "subject denied 'write' on resource"
 		}
 		want := "unknown"
-		switch permits {
-		case readings:
-			want = map[bool]string{false: "permit", true: "deny"}[denied]
-		case 0:
+		switch {
+		case !outs["permit"]:
 			want = map[bool]string{false: "deny", true: "permit"}[denied]
+		case len(outs) == 1:
+			want = map[bool]string{false: "permit", true: "deny"}[denied]
 		}
 		var ws []string
 		for _, s := range tops {
@@ -498,8 +544,7 @@ func TestSubjectAllowedOverAFailedTargetDecidesAsItsTwoReadingsDo(t *testing.T) 
 		typ := fmt.Sprintf("t%d", i)
 		sets := []string{railSet(fmt.Sprintf("t%d_w", i), fmt.Sprintf("resourceType == '%s' AND operation == 'write'", typ), "PERMIT_OVERRIDES", "", nil, ws...),
 			railSet(fmt.Sprintf("t%d_r", i), fmt.Sprintf("resourceType == '%s' AND operation == 'read'", typ), "DENY_UNLESS_PERMIT", "", []string{railStrictPolicy(fmt.Sprintf("t%d_rp", i), "true", leaf)})}
-		cases = append(cases, twoReadingsCase{i, sets, railSource{"g failed", "ERROR", false, "a,b"}, want == "permit", want,
-			len(us), false})
+		cases = append(cases, twoReadingsCase{i, sets, railSource{"g failed", "ERROR", false, "a,b"}, want == "permit", want, true})
 	}
 	runTwoReadingsCases(t, cases)
 }

@@ -306,7 +306,9 @@ const legend = `# Generated from the policies of one tenant; the comments name t
 # it permits for sure, mayPermit where it may permit, mayDeny where it may
 # deny, sureDeny where it denies for sure; each of them with SkipFailed
 # appended, such as mayPermitSkipFailed, reads each target over a failed
-# source as false.
+# source as false. mayPermitAnyValue and sureDenyAnyValue read each unknown
+# target as either true or false: the node permits for some value of the
+# unknown values, or denies for every one.
 # <node>_onFailedRail_<suffix> holds where failed holds at or below the node,
 # and <node>_dependsOnUnknown_<suffix> where the value of the node, a permit
 # or a denial, may depend on a set or a policy the agent never executes, on
@@ -321,14 +323,10 @@ const legend = `# Generated from the policies of one tenant; the comments name t
 # shared_passes: the bulk request decides the rule once for all its items.
 # dec_<operation>_<depth>_<flag> is that flag of the decision for another
 # operation (subject allowed or denied), read from a copy of the tree whose
-# nodes are named dec_<operation>_<depth>_<label>;
-# dec_<operation>_<depth>_unknown holds where that decision may permit in a
-# case of a target over a failed source: it is on the failed rail, or, where
-# such a target is on a node that may deny on the request, the decision may
-# permit once each such target is false, or two or more such targets are
-# unknown under targets that are not false, or one target below an iterate
-# is unknown in two or more passes. Whether the decision permits is unknown
-# where this rule holds and dec_<operation>_<depth>_surePermit does not.
+# nodes are named dec_<operation>_<depth>_<label>.
+# subject allowed is true where dec_<operation>_<depth>_surePermit holds and
+# the decision is not on the failed rail, false where neither its
+# mayPermitAnyValue nor its failed rail holds, and unknown elsewhere.
 # <node>_failed_target(i) holds where one of the targets at or below the node
 # that read a failed source is unknown through it under targets that are not
 # false; targets unknown under the same clauses share the number i.

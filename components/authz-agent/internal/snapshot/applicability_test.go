@@ -253,7 +253,7 @@ func TestSubjectDeniedIsDecidedBesideASetForAnotherOperation(t *testing.T) {
 	}{
 		{"a rule for write under DENY_OVERRIDES", other("write", "DENY_OVERRIDES"), true, regogen.FilterAllow},
 		{"a rule for read under DENY_OVERRIDES", other("read", "DENY_OVERRIDES"), false, regogen.FilterDeny},
-		{"a rule for write under DENY_UNLESS_PERMIT", other("write", "DENY_UNLESS_PERMIT"), false, regogen.FilterDeny},
+		{"a rule for write under DENY_UNLESS_PERMIT", other("write", "DENY_UNLESS_PERMIT"), true, regogen.FilterAllow},
 	} {
 		for _, sets := range [][]string{
 			append(slices.Clone(deniesAnUnknownTarget), ask, tc.set),
