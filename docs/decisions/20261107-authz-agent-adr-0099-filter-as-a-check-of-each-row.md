@@ -135,7 +135,8 @@ predicate of each rule as its condition on the row, and narrow that set where a 
 - **R10** (`translate`). In `check/resource`, a rule, a policy, or a set whose target is an unknown target on the
   resource gives DENY if it is a node that can deny, and is not applicable otherwise. ADR-0098 R11 and ADR-0098 R23 are
   the exceptions: a resource that one of them denies stays denied, whatever this rule gives the node and whatever its
-  siblings allow.
+  siblings allow. Neither this rule nor R9 decides what `subject allowed` or `subject denied` gives over a nested
+  decision with an unknown target: ADR-0098 R33 does.
 - **R4** (`translate`). The children of the root are the top-level policy sets of the tenant, and the root combines them
   as `PERMIT_OVERRIDES` does, as in legacy (`two-external-ids-allow-and-deny`, `t16-02`). A row on which the tree is not
   applicable is denied. The answer is `DENY` when the allowed rows of the root are no rows, `ALLOW` when they are all
