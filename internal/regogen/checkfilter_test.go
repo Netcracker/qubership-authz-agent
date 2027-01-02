@@ -769,6 +769,7 @@ func TestTheFilterAdmitsTheRowsTheCheckAllows(t *testing.T) {
 		{"generated", generatedCheckFilterCases(1, trees), diffSubjects(t)},
 		{"pairs", checkFilterPairs(), []diffSubject{newDiffSubject(t, "x", "x", "x")}},
 		{"layered", layeredCheckFilterCases(1, 5*trees), diffSubjects(t)},
+		{"linked", linkedCheckFilterCases(1, trees), diffSubjects(t)},
 		{"scope", scopeCheckFilterCases(), scopeSubjects(t)},
 		{"scope of nested sets", nestedScopeCheckFilterCases(), scopeSubjects(t)},
 		{"empty policies", emptyPolicyCheckFilterCases(), diffSubjects(t)},
@@ -911,6 +912,18 @@ func generatedCheckFilterCases(seed uint64, n int) []checkFilterCase {
 		cases = append(cases, checkFilterCase{fmt.Sprintf("generated/%d", i), g.tree(), false})
 	}
 	isolate(seed, cases)
+	return cases
+}
+
+// linkedCheckFilterCases draws n trees with the targets of [genLinkedTargets]
+// from seed, keyed linked/<i>.
+func linkedCheckFilterCases(seed uint64, n int) []checkFilterCase {
+	g := newTreeGen(seed)
+	g.preds, g.targets = diffPredicates, genLinkedTargets
+	var cases []checkFilterCase
+	for i := range n {
+		cases = append(cases, checkFilterCase{key: fmt.Sprintf("linked/%d", i), tree: g.tree()})
+	}
 	return cases
 }
 

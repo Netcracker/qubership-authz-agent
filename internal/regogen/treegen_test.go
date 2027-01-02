@@ -135,19 +135,29 @@ var (
 	genAlgorithms = []string{"DENY_OVERRIDES", "PERMIT_OVERRIDES", "DENY_UNLESS_PERMIT", "PERMIT_UNLESS_DENY"}
 	genTargets    = []string{"true", "true", "operation == 'read'", "operation == 'write'", "subject.g == 'x'",
 		"resource.d == 'y'"}
+	// genLinkedTargets holds pairs of comparisons that no value makes both true,
+	// so a decision for write can have one result for every value while its
+	// targets, each on its own, allow another. Two more targets read that
+	// decision.
+	genLinkedTargets = []string{"true", "operation == 'read'", "operation == 'write'", "resource.d == 'y'",
+		"resource.d != 'y'", "subject.g == 'x'", "subject.g != 'x'",
+		"operation == 'read' AND subject allowed 'write' on resource",
+		"operation == 'read' AND subject denied 'write' on resource"}
 	genRoleTargets      = []string{"subject.roles CONTAINS ANY 'x'", "subject.roles CONTAINS ANY 'x','y'"}
 	genOperationTargets = []string{"operation == 'read'", "operation == 'write'", "true"}
 )
 
 // treeGen draws trees from a seeded source; ids are unique within one tree.
-// preds, where set, replaces [genPredicates], and subjectOnly keeps the
-// resource out of every condition and target. Their zero values draw the
-// trees the seeds of [TestAnAnswerDoesNotDependOnTheOrderIdsOrInertPartsOfTheTree]
+// preds, where set, replaces [genPredicates], targets replaces [genTargets],
+// and subjectOnly keeps the resource out of every condition and, where targets
+// is not set, out of every target. Their zero values draw the trees the seeds
+// of [TestAnAnswerDoesNotDependOnTheOrderIdsOrInertPartsOfTheTree]
 // name.
 type treeGen struct {
 	rnd         *rand.Rand
 	id          int
 	preds       []genPredicate
+	targets     []string
 	subjectOnly bool
 }
 
@@ -196,6 +206,9 @@ func (g *treeGen) pred() *genPredicate {
 
 // target draws a target of a rule, a policy, or a nested set.
 func (g *treeGen) target() string {
+	if g.targets != nil {
+		return pick(g, g.targets)
+	}
 	if g.subjectOnly {
 		return pick(g, genTargets[:len(genTargets)-1])
 	}

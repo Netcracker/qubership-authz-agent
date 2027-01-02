@@ -23,6 +23,7 @@ import (
 	"testing"
 
 	"authz-agent/internal/policyir"
+	"authz-agent/internal/regogen/refusalcases"
 )
 
 // An iterate whose permission scope failed has a failed value of ADR-0098,
@@ -1237,29 +1238,50 @@ func TestSubjectAllowedAndDeniedOverADecisionWithAnUnknownTargetAreUnknown(t *te
 	}
 }
 
-// For the subject of the test, no resource and no answer of a PIP makes both
-// targets above the only rule for write true, so no resource may be written.
-func TestSubjectDeniedOverTwoTargetsThatNeverHoldTogetherIsUnknownOnlyWhereBothAreUnknown(t *testing.T) {
+// For the subject of the test, no resource and no answer of a PIP allows write.
+// The permission scope has two passes: k holds v1 in one and v2 in the other.
+func TestSubjectDeniedOverADecisionThatNoValueAllowsIsUnknownWhereSomeCombinationAllows(t *testing.T) {
 	t.Parallel()
-	const why = "; by ADR-0098 R33 subject denied is unknown where both targets are, and true where one is false"
-	for _, tc := range []struct {
-		name, setTarget, policyTarget string
-		filter                        string
-		check                         string
-	}{
-		{"both targets read one attribute of the resource", "resource.status == 'draft'", "resource.status != 'draft'",
-			FilterDeny, "allow"},
-		{"one target reads an attribute of the resource and the other is false", "resource.status == 'draft'",
-			"subject.id == 'nobody'", FilterAllow, "allow"},
-		{"both targets read one PIP that failed", "subject.bad == 'x'", "subject.bad == 'y'",
-			FilterDeny, "unknown, sources []"},
-		{"both targets read one PIP that answered", "subject.h == 'x'", "subject.h == 'y'", FilterAllow, "allow"},
+	const why = "; by ADR-0098 R33 subject denied is unknown where some combination of the unknown targets and " +
+		"conditions allows write, and true where none does"
+	nested := func(setTarget, policyTarget, condition string) string {
+		return inappSet("w", "operation == 'write' AND "+setTarget, inappDUP,
+			inappPolicy("wp", policyTarget, inappDUP, inappRule("wr", "true", condition, "ALLOW")))
+	}
+	twoRules := func(allow, deny string) string {
+		return inappSet("w", "operation == 'write'", inappDUP, inappPolicy("wp", "true", inappDO,
+			inappRule("wa", "true", allow, "ALLOW"), inappRule("wd", "true", deny, "DENY")))
+	}
+	everyPass := func(target, condition string) string {
+		return inappIterate(inappSet("w", "operation == 'write'", inappDUP,
+			inappPolicy("wp", target, inappDUP, inappRule("wr", "true", condition, "ALLOW"))))
+	}
+	for _, tc := range []struct{ name, write, filter, check string }{
+		{"two targets read one attribute of the resource",
+			nested("resource.status == 'draft'", "resource.status != 'draft'", "true"), FilterDeny, "allow"},
+		{"a target and a condition read one attribute of the resource",
+			nested("resource.status == 'draft'", "true", "resource.status != 'draft'"), FilterDeny, "allow"},
+		{"the conditions of two rules read one attribute of the resource",
+			twoRules("resource.status == 'draft'", "resource.status == 'draft'"), FilterDeny, "allow"},
+		{"the conditions of two rules read one attribute of the resource, and the ALLOW rule is false",
+			twoRules("resource.status == 'draft' AND subject.id == 'nobody'", "resource.status == 'draft'"),
+			FilterAllow, "allow"},
+		{"a condition reads one attribute of the resource in two passes",
+			everyPass("true", "subject.permissionScope.k CONTAINS resource.status"), FilterDeny, "allow"},
+		{"a target reads one attribute of the resource in two passes",
+			everyPass("subject.permissionScope.k CONTAINS resource.status", "true"), FilterDeny, "allow"},
+		{"a condition reads one attribute of the resource in two passes, and is false in one",
+			everyPass("true", "resource.status == 'draft' AND subject.permissionScope.k CONTAINS 'v1'"), FilterAllow, "allow"},
+		{"one target reads an attribute of the resource and the other is false",
+			nested("resource.status == 'draft'", "subject.id == 'nobody'", "true"), FilterAllow, "allow"},
+		{"two targets read one PIP that failed",
+			nested("subject.bad == 'x'", "subject.bad == 'y'", "true"), FilterDeny, "unknown, sources []"},
+		{"two targets read one PIP that answered",
+			nested("subject.h == 'x'", "subject.h == 'y'", "true"), FilterAllow, "allow"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			m := inappLoad(t, []string{
-				inappSet("w", "operation == 'write' AND "+tc.setTarget, inappDUP, inappPolicy("wp", tc.policyTarget, inappDUP,
-					inappRule("wr", "true", "true", "ALLOW"))),
+			m := inappLoad(t, []string{tc.write,
 				inappAllow("r", "operation == 'read'", "subject denied 'write' on resource")})
 			ask := func(mode, resource string) string {
 				return m.answer(t, mode, inappRequest{claims: inappClaims,
@@ -1268,10 +1290,46 @@ func TestSubjectDeniedOverTwoTargetsThatNeverHoldTogetherIsUnknownOnlyWhereBothA
 			if got, want := ask(inappFilter, `{}`), fmt.Sprintf("{Result:%s ", tc.filter); !strings.HasPrefix(got, want) {
 				t.Errorf("check/filter for read = %s, want %s...}%s", got, want, why)
 			}
-			for _, resource := range []string{`{"status": "draft"}`, `{"status": "final"}`, `{}`} {
+			for _, resource := range []string{`{"status": "draft"}`, `{"status": "v1"}`, `{}`} {
 				if got := ask(inappCheck, resource); got != tc.check {
 					t.Errorf("check/resource for read of %s = %s, want %s%s", resource, got, tc.check, why)
 				}
+			}
+		})
+	}
+}
+
+// check/filter does not call subject.p, whose call takes the id of the resource
+// (ADR-0098 R31), and does not evaluate a path over the resource.
+func TestAFilterAdmitsARowThatTheCheckDeniesForAValueTheFilterDoesNotRead(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ name, url, condition, resource, check string }{
+		{"a PIP that fails", "http://s/bad", "subject.p == 'v'", `{"id": "1"}`, "unknown, sources []"},
+		{"a PIP that answers", "http://s/p", "subject.p == 'v'", `{"id": "1"}`, "allow"},
+		{"CONTAINS over an attribute of the resource that is null", "http://s/p", "resource.a CONTAINS 'v'",
+			`{"a": null}`, "unknown, sources []"},
+		{"CONTAINS over an attribute of the resource that has a value", "http://s/p", "resource.a CONTAINS 'v'",
+			`{"a": ["w"]}`, "allow"},
+		{"a path over the work limit", "http://s/p", "resource..secret == 'v'", refusalcases.Resource,
+			"unknown, sources []"},
+		{"a path within the work limit", "http://s/p", "resource..secret == 'v'", `{"secret": "w"}`, "allow"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pip := fmt.Sprintf(`{"pips": [{"tenantId": "t1", "name": "subject.p", "pipType": "GENERAL", "url": %q,
+				"requestAttributes": {"id": "${resource.id}"}}]}`, tc.url)
+			m := inappLoadWith(t, pip, []string{inappAllow("all", "operation == 'read'", "true"),
+				inappAllow("one", "operation == 'read'", tc.condition)})
+			ask := func(mode, resource string) string {
+				return m.answer(t, mode, inappRequest{claims: inappClaims,
+					items: []Body{inappItem(t, "read", resource)}}).answers[0]
+			}
+			if got, want := ask(inappFilter, `{}`), "{Result:ALLOW "; !strings.HasPrefix(got, want) {
+				t.Errorf("check/filter for read = %s, want %s...}; ADR-0099 R1 accepts that it admits rows whose "+
+					"check fails on a value the filter does not read", got, want)
+			}
+			if got := ask(inappCheck, tc.resource); got != tc.check {
+				t.Errorf("check/resource for read = %s, want %s", got, tc.check)
 			}
 		})
 	}
