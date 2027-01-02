@@ -76,3 +76,14 @@ func TestCustomFilterConditionCombinesTheCustomPredicatesAsTheirRules(t *testing
 		})
 	}
 }
+
+func TestACustomPredicateKeepsItsLiteralParametersBesideAValueOfTheSubject(t *testing.T) {
+	got, _ := filterCalls(t, docSet("s", "DENY_OVERRIDES", "", []string{onePolicy("p", "DENY_OVERRIDES",
+		`{"ruleId": "r", "target": "true", "effect": "ALLOW", "tenantId": "t1", "customPredicate": {"predicate": "x",
+		"params": {"off": false, "on": true, "user": "subject.id", "word": "resource"}}}`)}), `{"pips": []}`, "doc", "read", nil)
+	const want = `{"logic":{"path":"r"},"data":{"r":{"predicate":"x",` +
+		`"params":{"off":false,"on":true,"user":"u1","word":"resource"}}}}`
+	if text := customText(got); got.Result != FilterCondition || text != want {
+		t.Errorf("filter = %s %s, want %s %s", got.Result, text, FilterCondition, want)
+	}
+}

@@ -301,3 +301,27 @@ func TestTheCustomPredicateOfPassesWhoseKeysHaveNoValueIsEncodedOnce(t *testing.
 			large.bytes, small.bytes)
 	}
 }
+
+func TestFindingTheEntryThatAPassSharesAllocatesNothing(t *testing.T) {
+	custom := &policyir.CustomPredicate{Predicate: "x", Params: map[string]policyir.Param{}}
+	for name, text := range map[string]string{"on": `true`, "a": `"subject.permissionScope.a"`, "b": `"subject.permissionScope.b"`} {
+		p, err := policyir.NewParam(text)
+		if err != nil {
+			t.Fatalf("NewParam(%s): %v", text, err)
+		}
+		custom.Params[name] = p
+	}
+	grant := map[string][]jsonvalue.Value{"a": {"v"}, "b": {"w"}}
+	s := &substituter{m: &Module{}, req: &Request{Scope: &Scope{grants: []map[string][]jsonvalue.Value{grant}}}}
+	x := s.term(parseTemplate(policyir.Predicates{Custom: custom}), "r", 0)
+	c := &customBuilder{
+		left: maxFilterBytes, names: pathNames{paths: map[string]string{}},
+		data: jsonvalue.NewObject(), paths: map[customEntry]string{},
+	}
+	if path := c.path(x.term); path != "r" || c.left < 0 {
+		t.Fatalf("path of the first pass = %q with %d bytes left, want r", path, c.left)
+	}
+	if allocs := testing.AllocsPerRun(10, func() { c.path(x.term) }); allocs != 0 {
+		t.Errorf("path made %v allocations for an entry that the data holds, want none", allocs)
+	}
+}
