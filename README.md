@@ -223,6 +223,8 @@ The test fails on an answer that differs from Jayway's unless `internal/jsonpath
 bash test/scripts/test-chart-render.sh
 # The agent against its chart, with the helm on PATH
 go test -count=1 -tags charttest -run TestChart ./components/authz-agent/
+# Kind vs Docker Compose stand parity (needs helm and docker compose)
+go test -count=1 -tags charttest -run TestDockerStandParity ./test/standparity/
 ```
 
 ### Private CA in the agent image

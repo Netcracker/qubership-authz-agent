@@ -3,7 +3,7 @@
 # harness Deployments instead, and they share one namespace with the chart, so
 # the plain Service names below resolve.
 #
-# test/scripts/test-docker-stand-parity.sh compares the rendered authz-agent
+# TestDockerStandParity in test/standparity compares the rendered authz-agent
 # env and the file of the provider identity-provider against
 # test/docker/compose.yaml and test/docker/authz/providers/identity-provider.json
 # in CI.

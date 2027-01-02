@@ -15,8 +15,10 @@ install them by hand. CI runs the same targets one step at a time, and
 The Docker stand of the `docker-e2e-*` targets shares the runtime suite environment variables in
 [`test/runtime-suite.env`](../runtime-suite.env) (passed to `authz-test-stand` through `--set-file suite.envFile` and
 to `runtime-suite` through `env_file`), and its Keycloak imports every realm file of `authn/` as it is. The `chart` CI
-job runs `test/scripts/test-docker-stand-parity.sh` to keep `test/docker/compose.yaml` and
-`test/docker/authz/providers/identity-provider.json` in step with the `authz-agent` chart rendered from `values.yaml`.
+job runs `go test -count=1 -tags charttest -run TestDockerStandParity ./test/standparity/` to keep
+`test/docker/compose.yaml` and `test/docker/authz/providers/identity-provider.json` in step with the `authz-agent` chart
+rendered from `values.yaml`, the variables that `policy-admin-values.yaml` changes in the `authz-policy-admin` chart,
+and the `runtime-suite` Job rendered from `test-stand-values.yaml`.
 
 The test stand runs the public Keycloak image, `quay.io/keycloak/keycloak`, in
 dev mode. The chart puts the realm files into a ConfigMap, and Keycloak imports
