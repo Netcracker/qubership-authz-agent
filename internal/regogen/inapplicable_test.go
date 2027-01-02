@@ -1344,18 +1344,30 @@ func TestAPolicyForAnotherOperationLeavesTheOrderOfTheSources(t *testing.T) {
 	}
 }
 
-func TestASetForAnotherOperationOverAPIPLeavesARequestOverSubjectDeniedUnchanged(t *testing.T) {
+func TestASetForAnotherOperationLeavesARequestOverSubjectDeniedUnchanged(t *testing.T) {
 	sets := []string{inappAllow("s1", "operation == 'write' AND subject.id == 'u2'", "true"),
 		inappAllow("s2", "operation == 'read'", "subject denied 'write' on resource")}
 	r := inappRequest{claims: inappClaims, items: []Body{inappItem(t, "read", `{"a": "x"}`)}}
 	base := inappLoad(t, sets)
-	for _, tc := range []struct{ name, policyTarget, ruleTarget string }{
-		{"in the target of a policy", "subject.g == 'x'", "true"},
-		{"in the target of a rule", "true", "subject.g == 'x'"},
+	const other = "operation == 'other'"
+	allow := func(target, condition string) string { return inappRule("r3", target, condition, "ALLOW") }
+	set := func(target, policyTarget, rule string) string {
+		return inappSet("s3", target, inappDO, inappPolicy("p3", policyTarget, inappDUP, rule))
+	}
+	for _, tc := range []struct{ name, set string }{
+		{"a PIP in the target of a policy", set(other, "subject.g == 'x'", allow("true", "true"))},
+		{"a PIP in the target of a rule", set(other, "true", allow("subject.g == 'x'", "true"))},
+		{"a PIP in the condition of a rule", set(other, "true", allow("true", "subject.g == 'x'"))},
+		{"the resource in the target of a policy", set(other, "resource.a == 'x'", allow("true", "true"))},
+		{"the resource in the target of the set", set(other+" AND resource.a == 'x'", "true", allow("true", "true"))},
+		{"the operation in the target of a policy", set("true", other+" AND resource.a == 'x'", allow("true", "subject.g == 'x'"))},
+		{"the operation in the target of a rule", inappSet("s3", "true", inappDO, inappPolicy("p3", "true", inappDO,
+			allow(other+" AND resource.a == 'x'", "subject.g == 'x'")))},
+		{"a policy without a readable condition", set(other, "true", `{"ruleId": "r3", "tenantId": "t1", "condition": " ", "effect": "ALLOW"}`)},
+		{"an iterate", inappIterate(set(other, "true", allow("true", "true")))},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			with := inappLoad(t, append(slices.Clone(sets), inappSet("s3", "operation == 'other'", inappDUP,
-				inappPolicy("p3", tc.policyTarget, inappDUP, inappRule("r3", tc.ruleTarget, "true", "ALLOW")))))
+			with := inappLoad(t, append(slices.Clone(sets), tc.set))
 			for _, mode := range inappModes {
 				want, got := base.answer(t, mode, r), with.answer(t, mode, r)
 				for what, d := range inappDiffer(want, got) {

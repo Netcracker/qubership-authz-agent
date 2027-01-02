@@ -226,9 +226,9 @@ type node struct {
 	// or [failsWithTheScope], nil for a node whose decision its children give.
 	own *ownFailure
 	// underFailed is set where the target of the node or of a node above it
-	// may read a failed source. There [gen.unknownBelow] counts the node
-	// where its target or condition [readsUndecided], and dependsOnUnknown
-	// carries that unknown value up.
+	// may read a failed source. There [gen.unknownBelow] counts the node,
+	// unless [anyNode] skips it, where its target or condition
+	// [readsUndecided], and dependsOnUnknown carries that unknown value up.
 	underFailed bool
 	// failing is the [Failure.Part] of an isolated set or policy, empty for
 	// any other node.
@@ -1470,39 +1470,43 @@ func (g *gen) access(a policyir.Access) (leafRails, error) {
 	return l, nil
 }
 
-// fails reports whether n or a node below it may have a failed value by
-// itself ([node.failedAt]), or a rule condition at or below n reads a value
-// that may fail ([cond.fails]).
-func (g *gen) fails(n *node) bool {
-	if f, ok := g.failsMemo[n]; ok {
-		return f
+// anyNode reports whether has holds for n or a node below it, apart from the
+// nodes at and below a target that is false for every request: such a node is
+// not applicable, whatever the values it reads. memo holds the results of anyNode for has.
+func anyNode(n *node, memo map[*node]bool, has func(*node) bool) bool {
+	if found, ok := memo[n]; ok {
+		return found
 	}
-	f := n.own != nil && n.own.failed
-	switch n.kind {
-	case kindRule:
-		f = f || n.cond.fails
-	case kindSimplified:
-		f = f || slices.ContainsFunc(n.simp, func(k simpKid) bool { return k.c.fails })
-	default:
-		f = f || slices.ContainsFunc(n.kids, g.fails)
-	}
-	g.failsMemo[n] = f
-	return f
+	found := (n.tgt == nil || !n.tgt.neverHolds()) &&
+		(has(n) || slices.ContainsFunc(n.kids, func(k *node) bool { return anyNode(k, memo, has) }))
+	memo[n] = found
+	return found
 }
 
-// unknownBelow reports whether n or a node below it has a decision unknown by
-// itself and not failed, or, under a target that may read a failed source
-// ([node.underFailed]), a target or a rule condition that [readsUndecided],
-// so that dependsOnUnknown of n can hold. Where no such target is at or above a
+// anyCondition reports whether has holds for a condition that n itself reads:
+// that of a rule, or one of a simplified group.
+func (n *node) anyCondition(has func(*cond) bool) bool {
+	return n.kind == kindRule && has(n.cond) || slices.ContainsFunc(n.simp, func(k simpKid) bool { return has(k.c) })
+}
+
+// fails reports whether n or a node below it may have a failed value by itself
+// ([node.failedAt]) or has a rule condition that reads a value that may fail
+// ([cond.fails]), leaving out the nodes that [anyNode] skips.
+func (g *gen) fails(n *node) bool {
+	return anyNode(n, g.failsMemo, func(n *node) bool {
+		return n.own != nil && n.own.failed || n.anyCondition(func(c *cond) bool { return c.fails })
+	})
+}
+
+// unknownBelow reports whether n or a node below it, leaving out the nodes that
+// [anyNode] skips, has a decision unknown by itself and not failed, or, under a
+// target that may read a failed source ([node.underFailed]), a target or a rule
+// condition that [readsUndecided], so that dependsOnUnknown of n can hold. Where no such target is at or above a
 // node, its mayPermit already reads that target or condition as not false.
 func (g *gen) unknownBelow(n *node) bool {
-	if u, ok := g.unknownMemo[n]; ok {
-		return u
-	}
-	u := n.own != nil && !n.own.failed || n.underFailed && n.undecided() ||
-		slices.ContainsFunc(n.kids, g.unknownBelow)
-	g.unknownMemo[n] = u
-	return u
+	return anyNode(n, g.unknownMemo, func(n *node) bool {
+		return n.own != nil && !n.own.failed || n.underFailed && n.undecided()
+	})
 }
 
 // manyFailedTargets returns where two or more nodes at or below n have a
@@ -1806,16 +1810,12 @@ type denyKey struct {
 	pass bool
 }
 
-// failedDenialBelow reports whether n or a node below it is a set, a policy,
-// an iterate, or a DENY rule whose target reads a failed source. Elsewhere
+// failedDenialBelow reports whether n or a node below it, leaving out the nodes
+// that [anyNode] skips, is a set, a policy, an iterate, or a DENY rule whose
+// target reads a failed source. Elsewhere
 // each SkipFailed flag of n is its plain flag.
 func (g *gen) failedDenialBelow(n *node) bool {
-	if u, ok := g.failedDenialMemo[n]; ok {
-		return u
-	}
-	u := n.failedDenial() || slices.ContainsFunc(n.kids, g.failedDenialBelow)
-	g.failedDenialMemo[n] = u
-	return u
+	return anyNode(n, g.failedDenialMemo, (*node).failedDenial)
 }
 
 // failedDenial reports whether n may deny under a target over a failed source.
@@ -1824,45 +1824,25 @@ func (n *node) failedDenial() bool {
 }
 
 // uncertain reports whether the lo and hi bounds of n can differ where a target
-// over a failed source is read by ADR-0099 R10 or as false: n or a node
-// below it may be unknown by itself ([node.own]), a rule condition at or
-// below n is three-valued, a target at or below n may be unknown without a
-// failure ([readsUndecided]), or, in check/filter, a target at or below n
-// reads the resource ([gen.targetRail]).
+// over a failed source is read by ADR-0099 R10 or as false: n or a node below
+// it, leaving out the nodes that [anyNode] skips, may be unknown by itself
+// ([node.own]), or has a rule condition that is three-valued, a target that may
+// be unknown without a failure ([readsUndecided]), or, in check/filter, a target
+// that reads the resource ([gen.targetRail]).
 func (g *gen) uncertain(n *node) bool {
-	if u, ok := g.uncertainMemo[n]; ok {
-		return u
-	}
-	u := n.own != nil || g.rowTarget(n.tgt) || readsUndecided(n.tgt)
-	switch n.kind {
-	case kindRule:
-		u = u || n.cond.three
-	case kindSimplified:
-		u = u || slices.ContainsFunc(n.simp, func(k simpKid) bool { return k.c.three })
-	default:
-		u = u || slices.ContainsFunc(n.kids, g.uncertain)
-	}
-	g.uncertainMemo[n] = u
-	return u
+	return anyNode(n, g.uncertainMemo, func(n *node) bool {
+		return n.own != nil || g.rowTarget(n.tgt) || readsUndecided(n.tgt) ||
+			n.anyCondition(func(c *cond) bool { return c.three })
+	})
 }
 
 // mayDiffer reports whether the hi bound of n with the reading r of the
 // targets can differ from its lo bound: where n is [gen.uncertain] and, for
-// failedAsAny, where a target at or below n that some request meets may be
-// unknown.
+// failedAsAny, where the target of n or of a node below it may be unknown,
+// leaving out the nodes that [anyNode] skips.
 func (g *gen) mayDiffer(n *node, r targetReading) bool {
-	return g.uncertain(n) || r == failedAsAny && g.openTarget(n)
-}
-
-// openTarget reports whether a target at or below n may be unknown, and neither
-// it nor a target of n above it is false for every request.
-func (g *gen) openTarget(n *node) bool {
-	if o, ok := g.openTargetMemo[n]; ok {
-		return o
-	}
-	o := n.tgt != nil && !n.tgt.neverHolds() && (n.tgt.undefined || slices.ContainsFunc(n.kids, g.openTarget))
-	g.openTargetMemo[n] = o
-	return o
+	return g.uncertain(n) || r == failedAsAny &&
+		anyNode(n, g.openTargetMemo, func(n *node) bool { return n.tgt != nil && n.tgt.undefined })
 }
 
 // readsUndecided reports whether condition or target c may be an unknown value
