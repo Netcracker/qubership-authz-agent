@@ -1237,6 +1237,46 @@ func TestSubjectAllowedAndDeniedOverADecisionWithAnUnknownTargetAreUnknown(t *te
 	}
 }
 
+// For the subject of the test, no resource and no answer of a PIP makes both
+// targets above the only rule for write true, so no resource may be written.
+func TestSubjectDeniedOverTwoTargetsThatNeverHoldTogetherIsUnknownOnlyWhereBothAreUnknown(t *testing.T) {
+	t.Parallel()
+	const why = "; by ADR-0098 R33 subject denied is unknown where both targets are, and true where one is false"
+	for _, tc := range []struct {
+		name, setTarget, policyTarget string
+		filter                        string
+		check                         string
+	}{
+		{"both targets read one attribute of the resource", "resource.status == 'draft'", "resource.status != 'draft'",
+			FilterDeny, "allow"},
+		{"one target reads an attribute of the resource and the other is false", "resource.status == 'draft'",
+			"subject.id == 'nobody'", FilterAllow, "allow"},
+		{"both targets read one PIP that failed", "subject.bad == 'x'", "subject.bad == 'y'",
+			FilterDeny, "unknown, sources []"},
+		{"both targets read one PIP that answered", "subject.h == 'x'", "subject.h == 'y'", FilterAllow, "allow"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			m := inappLoad(t, []string{
+				inappSet("w", "operation == 'write' AND "+tc.setTarget, inappDUP, inappPolicy("wp", tc.policyTarget, inappDUP,
+					inappRule("wr", "true", "true", "ALLOW"))),
+				inappAllow("r", "operation == 'read'", "subject denied 'write' on resource")})
+			ask := func(mode, resource string) string {
+				return m.answer(t, mode, inappRequest{claims: inappClaims,
+					items: []Body{inappItem(t, "read", resource)}}).answers[0]
+			}
+			if got, want := ask(inappFilter, `{}`), fmt.Sprintf("{Result:%s ", tc.filter); !strings.HasPrefix(got, want) {
+				t.Errorf("check/filter for read = %s, want %s...}%s", got, want, why)
+			}
+			for _, resource := range []string{`{"status": "draft"}`, `{"status": "final"}`, `{}`} {
+				if got := ask(inappCheck, resource); got != tc.check {
+					t.Errorf("check/resource for read of %s = %s, want %s%s", resource, got, tc.check, why)
+				}
+			}
+		})
+	}
+}
+
 // A target that is the disjunction of a comparison over a failed PIP and
 // subject allowed over a decision with a node the agent never evaluates may be
 // true whatever the failed value is: the node may permit. So the decision
