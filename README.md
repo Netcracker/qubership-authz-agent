@@ -93,7 +93,6 @@ verified from a clean clone on public images.
 ### Prerequisites
 
 - Go 1.24+
-- [OPA CLI](https://www.openpolicyagent.org/docs/latest/#1-download-opa) (for Rego tests; `mise install` installs the version `mise.toml` pins)
 - Docker, `kind`, and `kubectl` (for the integration and parity suites on kind)
 - Docker Compose (for the load suite, and for the runtime suite under Docker)
 - `helm` 3.19 or later, or 4.x (for the chart render test, and to install the test stand and run the suites on kind); see
@@ -103,7 +102,7 @@ verified from a clean clone on public images.
 ### Unit tests — Go
 
 ```sh
-# Root module (four binaries + shared packages): 249 tests
+# Root module (four binaries + shared packages)
 go test -count=1 ./...
 
 # Parity replay module
@@ -123,6 +122,15 @@ cd test/suitecheck && go test -count=1 ./...
 
 # Report module of make mutation-diff
 cd tools/mutationreport && go test -count=1 ./...
+```
+
+### Complexity tests — Go
+
+The tests that check that the cost of a request, or of compiling a tenant's policies, grows linearly in the size of its
+input build only under the `complexity` tag, so `go test ./...` leaves them out. They take over a minute:
+
+```sh
+make complexity-tests
 ```
 
 ### Mutation testing of a change
@@ -208,13 +216,6 @@ make test-jayway JAYWAY_SUITE_CALLS=/tmp/jayway-calls
 ```
 
 The test fails on an answer that differs from Jayway's unless `internal/jsonpath/jayway_test.go` lists the difference.
-
-### Unit tests — Rego
-
-```sh
-# 352 policy tests
-opa test policies/
-```
 
 ### Chart render
 

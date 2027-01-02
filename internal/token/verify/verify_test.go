@@ -16,7 +16,13 @@ package verify
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/rsa"
+	"crypto/sha256"
+	"crypto/x509"
+	"encoding/base64"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"reflect"
@@ -265,7 +271,6 @@ func TestToken_IsM2MFollowsTheLevelTheRolesAndTheProvider(t *testing.T) {
 		{"level that is an array", realm, map[string]any{"level": []string{"m2m"}}, false},
 		{"the role among others", realm, roles("offline_access", "ROLE_M2M"), true},
 		{"the role beside a value that is not a string", realm, roles(1, "ROLE_M2M"), true},
-		{"the role inside an array", realm, roles([]any{"ROLE_M2M"}), false},
 		{"the role in lower case", realm, roles("role_m2m"), false},
 		{"a longer role that starts with it", realm, roles("ROLE_M2M_ADMIN"), false},
 		{"the role beside the level of a user", realm, map[string]any{"level": "user", "realm_access": map[string]any{"roles": []string{"ROLE_M2M"}}}, true},
@@ -274,8 +279,7 @@ func TestToken_IsM2MFollowsTheLevelTheRolesAndTheProvider(t *testing.T) {
 		{"level m2m beside the role", realm, map[string]any{"level": "m2m", "realm_access": map[string]any{"roles": []string{"ROLE_M2M"}}}, true},
 		{"no roles in the array", realm, roles([]any{}...), false},
 		{"roles that are null", realm, roles(), false},
-		{"roles that are a string", realm, map[string]any{"realm_access": map[string]any{"roles": "ROLE_M2M"}}, false},
-		{"realm_access that is not an object", realm, map[string]any{"realm_access": "ROLE_M2M"}, false},
+		{"realm_access that is null", realm, map[string]any{"realm_access": nil}, false},
 		{"the role at the top level", realm, map[string]any{"roles": []string{"ROLE_M2M"}}, false},
 		{"service account sub on a realm token", realm, map[string]any{"sub": serviceAccountSub}, false},
 		{"single identity-provider token with level m2m", single, map[string]any{"level": "m2m"}, true},
@@ -293,7 +297,20 @@ func TestToken_IsM2MFollowsTheLevelTheRolesAndTheProvider(t *testing.T) {
 			if got := tok.IsM2M(); got != tt.want {
 				t.Errorf("IsM2M() = %t, want %t", got, tt.want)
 			}
+			// The payload does not tell a Kubernetes token from another one.
+			want := tt.want && tt.source.Provider.ID != keys.KubernetesID
+			if got := NamesM2M(tok.Payload()); got != want {
+				t.Errorf("NamesM2M(%s) = %t, want %t", tok.Payload(), got, want)
+			}
 		})
+	}
+}
+
+func TestNamesM2M_IsFalseForAPayloadThatIsNotOneObject(t *testing.T) {
+	for _, payload := range []string{``, `null`, `"m2m"`, `["ROLE_M2M"]`, `{"level": "m2m"`, `{"level": "m2m"} {}`} {
+		if NamesM2M([]byte(payload)) {
+			t.Errorf("NamesM2M(%q) = true, want false", payload)
+		}
 	}
 }
 
@@ -355,12 +372,12 @@ func TestToken_StandardHoldsEachClaimAsThePayloadCarriesIt(t *testing.T) {
 			},
 		},
 		{
-			"roles that is a string",
-			`"realm_access":{"roles":"admin"},`,
-			Standard{Roles: json.RawMessage(`"admin"`)},
+			"roles that is null",
+			`"realm_access":{"roles":null},`,
+			Standard{Roles: json.RawMessage(`null`)},
 		},
 		{"no claim present", ``, Standard{}},
-		{"realm_access that is an array", `"realm_access":["admin"],`, Standard{}},
+		{"realm_access that is null", `"realm_access":null,`, Standard{}},
 		{"realm_access without roles", `"realm_access":{"role":"admin"},`, Standard{}},
 	}
 	for _, tt := range tests {
@@ -571,6 +588,8 @@ func TestVerify_RefusesAHeaderThatNamesNoUsableKey(t *testing.T) {
 		{"kid that is null", unsigned(t, map[string]any{"alg": "ES256", "kid": nil}, claims), CodeKIDMissing},
 		{"empty kid", unsigned(t, map[string]any{"alg": "ES256", "kid": ""}, claims), CodeKIDMissing},
 		{"unknown kid", unsigned(t, map[string]any{"alg": "ES256", "kid": "k2"}, claims), CodeKIDUnknown},
+		{"alg none without a kid", unsigned(t, map[string]any{"alg": "none"}, claims), CodeAlgNotAllowed},
+		{"alg RSFOO, which only starts like an RSA one", unsigned(t, map[string]any{"alg": "RSFOO", "kid": "k1"}, claims), CodeAlgNotAllowed},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -580,6 +599,169 @@ func TestVerify_RefusesAHeaderThatNamesNoUsableKey(t *testing.T) {
 				t.Errorf("Verify() error = %v, want code %s", err, tt.want)
 			}
 		})
+	}
+}
+
+// The HMAC secret of each token is a published form of the key that its iss and
+// kid select, so the signature verifies for a verifier that takes the alg from
+// the token and the secret from the JWKS.
+func TestVerify_RefusesHS256SignedWithThePublicKey(t *testing.T) {
+	s := newRSASigner(t, jwa.RS256(), "k1", providerOf("realm"))
+	der, err := x509.MarshalPKIXPublicKey(s.private.(*rsa.PrivateKey).Public())
+	if err != nil {
+		t.Fatal(err)
+	}
+	published, err := json.Marshal(s.key.JWK)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tests := []struct {
+		name   string
+		secret []byte
+	}{
+		{"PEM", pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der})},
+		{"DER", der},
+		{"JWK", published},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			signed := segment(t, map[string]any{"alg": "HS256", "kid": "k1"}) + "." + segment(t, claimsAt(start, nil))
+			mac := hmac.New(sha256.New, tt.secret)
+			mac.Write([]byte(signed))
+			v, _ := newVerifier(newFakeKeys(s))
+			_, err := v.Verify(t.Context(), signed+"."+base64.RawURLEncoding.EncodeToString(mac.Sum(nil)))
+			if codeOf(err) != CodeAlgNotAllowed {
+				t.Errorf("Verify() error = %v, want code %s", err, CodeAlgNotAllowed)
+			}
+		})
+	}
+}
+
+// Both keys belong to one issuer, as while a provider rotates its keys.
+func TestVerify_AcceptsATokenOfEachKIDOfItsSource(t *testing.T) {
+	first, second := newSigner(t, "k1", providerOf("realm")), newSigner(t, "k2", providerOf("realm"))
+	v, _ := newVerifier(newFakeKeys(first, second))
+	for _, s := range []*signer{first, second} {
+		tok, err := v.Verify(t.Context(), s.sign(t, claimsAt(start, nil)))
+		if err != nil {
+			t.Errorf("Verify() of a token of %s: %v", s.key.ID, err)
+			continue
+		}
+		if got := tok.KeyID(); got != s.key.ID {
+			t.Errorf("KeyID() of a token of %s = %q", s.key.ID, got)
+		}
+	}
+}
+
+// Each row is the text of the claim sub, or "" for a token without it.
+func TestVerify_RefusesASubThatIsNoStringAndNoNull(t *testing.T) {
+	s := newSigner(t, "k1", providerOf("realm"))
+	tests := []struct {
+		name string
+		sub  string
+		// detail is the detail of the refusal, or "" for a token that verifies.
+		detail string
+	}{
+		{"a number", `5`, "claim sub is a number, not a string"},
+		{"a boolean", `false`, "claim sub is a boolean, not a string"},
+		{"a list", `["user-1"]`, "claim sub is a list, not a string"},
+		{"an empty list", `[]`, "claim sub is a list, not a string"},
+		{"an object", `{"id": "user-1"}`, "claim sub is an object, not a string"},
+		{"a string", `"user-1"`, ""},
+		{"an empty string", `""`, ""},
+		{"null", `null`, ""},
+		{"no sub", "", ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			claims := claimsAt(start, map[string]any{"sub": nil})
+			if tt.sub != "" {
+				claims["sub"] = json.RawMessage(tt.sub)
+			}
+			v, _ := newVerifier(newFakeKeys(s))
+			_, err := v.Verify(t.Context(), s.sign(t, claims))
+			if tt.detail == "" {
+				if err != nil {
+					t.Errorf("Verify() of sub %s: %v", tt.sub, err)
+				}
+				return
+			}
+			var refused *Error
+			if !errors.As(err, &refused) {
+				t.Fatalf("Verify() of sub %s: error = %v, want an *Error", tt.sub, err)
+			}
+			if want := (Error{Code: CodeSubjectInvalid, Detail: tt.detail, ProviderID: "realm"}); *refused != want {
+				t.Errorf("Verify() of sub %s: error = %+v, want %+v", tt.sub, *refused, want)
+			}
+		})
+	}
+}
+
+// Each row is the text of the claim realm_access, or "" for a token without it.
+func TestVerify_RefusesRolesThatAreNoFlatListInAnObject(t *testing.T) {
+	s := newSigner(t, "k1", providerOf("realm"))
+	const what = "claim realm_access.roles "
+	tests := []struct {
+		name        string
+		realmAccess string
+		// detail is the detail of the refusal, or "" for a token that verifies.
+		detail string
+	}{
+		{"a string", `{"roles": "admin"}`, what + "is a string, not a list of roles"},
+		{"an empty string", `{"roles": ""}`, what + "is a string, not a list of roles"},
+		{"a number", `{"roles": 5}`, what + "is a number, not a list of roles"},
+		{"a boolean", `{"roles": false}`, what + "is a boolean, not a list of roles"},
+		{"an object", `{"roles": {"0": "admin"}}`, what + "is an object, not a list of roles"},
+		{"a null after a role", `{"roles": ["admin", null]}`, what + "holds null at index 1, and a list of roles holds no null, list, or object"},
+		{"a list in the list", `{"roles": [["admin"]]}`, what + "holds a list at index 0, and a list of roles holds no null, list, or object"},
+		{"an object in the list", `{"roles": [{}, "admin"]}`, what + "holds an object at index 0, and a list of roles holds no null, list, or object"},
+		{"a list of strings", `{"roles": ["admin", "user"]}`, ""},
+		{"an empty list", `{"roles": []}`, ""},
+		{"a number and a boolean in the list", `{"roles": ["admin", 5, true]}`, ""},
+		{"roles that are null", `{"roles": null}`, ""},
+		{"no roles", `{}`, ""},
+		{"realm_access that is a string", `"admin"`, "claim realm_access is a string, not an object"},
+		{"realm_access that is an empty string", `""`, "claim realm_access is a string, not an object"},
+		{"realm_access that is a number", `0`, "claim realm_access is a number, not an object"},
+		{"realm_access that is a boolean", `false`, "claim realm_access is a boolean, not an object"},
+		{"realm_access that is a list of roles", `["admin"]`, "claim realm_access is a list, not an object"},
+		{"realm_access that is an empty list", `[]`, "claim realm_access is a list, not an object"},
+		{"realm_access that is null", `null`, ""},
+		{"no realm_access", "", ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			claims := claimsAt(start, nil)
+			if tt.realmAccess != "" {
+				claims["realm_access"] = json.RawMessage(tt.realmAccess)
+			}
+			v, _ := newVerifier(newFakeKeys(s))
+			_, err := v.Verify(t.Context(), s.sign(t, claims))
+			if tt.detail == "" {
+				if err != nil {
+					t.Errorf("Verify() of realm_access %s: %v", tt.realmAccess, err)
+				}
+				return
+			}
+			var refused *Error
+			if !errors.As(err, &refused) {
+				t.Fatalf("Verify() of realm_access %s: error = %v, want an *Error", tt.realmAccess, err)
+			}
+			if want := (Error{Code: CodeRolesInvalid, Detail: tt.detail, ProviderID: "realm"}); *refused != want {
+				t.Errorf("Verify() of realm_access %s: error = %+v, want %+v", tt.realmAccess, *refused, want)
+			}
+		})
+	}
+}
+
+func TestVerify_RefusesTheSameTokenForItsRolesEachTime(t *testing.T) {
+	s := newSigner(t, "k1", providerOf("realm"))
+	v, _ := newVerifier(newFakeKeys(s))
+	raw := s.sign(t, claimsAt(start, map[string]any{"realm_access": map[string]any{"roles": "admin"}}))
+	for _, call := range []string{"first", "second"} {
+		if _, err := v.Verify(t.Context(), raw); codeOf(err) != CodeRolesInvalid {
+			t.Errorf("Verify(), %s call: error = %v, want code %s", call, err, CodeRolesInvalid)
+		}
 	}
 }
 
@@ -987,6 +1169,7 @@ func TestVerify_RefusesAKubernetesTokenWhoseSubLacksTheServiceAccountPrefix(t *t
 		{"the prefix in another case", kubernetes, "System:ServiceAccount:ns:app", CodeSubjectInvalid},
 		{"the prefix cut short", kubernetes, "system:serviceaccoun", CodeSubjectInvalid},
 		{"sub that is a number", kubernetes, 5, CodeSubjectInvalid},
+		{"sub that is null", kubernetes, json.RawMessage("null"), CodeSubjectInvalid},
 		{"no sub", kubernetes, nil, CodeSubjectInvalid},
 		{"another name in a token of identity-provider", providerOf(keys.IdentityProviderID), "user-1", ""},
 	}
@@ -1010,8 +1193,8 @@ func TestVerify_NamesWhyItRefusesTheSubOfAKubernetesToken(t *testing.T) {
 		want string
 	}{
 		{"no sub", nil, `token has no sub claim, and provider "kubernetes" issues only service account tokens, whose sub starts with system:serviceaccount:`},
-		{"sub that is a number", 5, `claim sub is not a string, and provider "kubernetes" issues only service account tokens, whose sub starts with system:serviceaccount:`},
-		{"sub that is null", json.RawMessage("null"), `claim sub is not a string, and provider "kubernetes" issues only service account tokens, whose sub starts with system:serviceaccount:`},
+		{"sub that is a number", 5, "claim sub is a number, not a string"},
+		{"sub that is null", json.RawMessage("null"), `claim sub is null, and provider "kubernetes" issues only service account tokens, whose sub starts with system:serviceaccount:`},
 		{"sub without the prefix", "user-1", `sub "user-1" does not start with system:serviceaccount:, and provider "kubernetes" issues only service account tokens`},
 	}
 	for _, tt := range tests {

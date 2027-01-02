@@ -83,7 +83,8 @@ func isYAML11Bool(s string) bool {
 
 // extractK8sEnv finds the single workload of kind in yamlDoc (initContainers
 // are not compared) and returns its container environment normalized to the
-// values kubelet passes.
+// values kubelet passes. A variable taken from a field of the Pod has no value
+// before the Pod exists, so its entry is the text [fieldRefValue] returns.
 func extractK8sEnv(yamlDoc []byte, kind string) (map[string]string, error) {
 	dec := yaml.NewDecoder(bytes.NewReader(yamlDoc))
 	var workloads []k8sWorkload
@@ -125,6 +126,10 @@ func extractK8sEnv(yamlDoc []byte, kind string) (map[string]string, error) {
 			return nil, fmt.Errorf("%s container %q defines duplicate env variable %q", kind, c.Name, entry.Name)
 		}
 		if entry.ValueFrom.Kind != 0 {
+			if path := fieldRefPath(&entry.ValueFrom); path != "" && entry.Value.Kind == 0 {
+				env[entry.Name] = fieldRefValue(path)
+				continue
+			}
 			return nil, fmt.Errorf("%s env variable %q uses unsupported valueFrom", kind, entry.Name)
 		}
 		if entry.Value.Kind != yaml.ScalarNode || entry.Value.Tag != "!!str" ||
@@ -138,6 +143,24 @@ func extractK8sEnv(yamlDoc []byte, kind string) (map[string]string, error) {
 		env[entry.Name] = val
 	}
 	return env, nil
+}
+
+// fieldRefPath returns the fieldPath of a valueFrom that holds only a fieldRef,
+// and an empty string for any other source.
+func fieldRefPath(valueFrom *yaml.Node) string {
+	var source map[string]struct {
+		FieldPath string `yaml:"fieldPath"`
+	}
+	if err := valueFrom.Decode(&source); err != nil || len(source) != 1 {
+		return ""
+	}
+	return source["fieldRef"].FieldPath
+}
+
+// fieldRefValue returns the text that stands for the value of the Pod field at
+// path in a compared environment.
+func fieldRefValue(path string) string {
+	return "fieldRef:" + path
 }
 
 // expandK8sEnvValue normalizes raw to the value kubelet passes to a container
@@ -349,6 +372,7 @@ spec:
             - {name: PATH, value: /etc/secret/username}
             - {name: QUOTED_YES, value: "yes"}
             - {name: ESCAPED, value: "pa$$word"}
+            - {name: NAMESPACE, valueFrom: {fieldRef: {fieldPath: metadata.namespace}}}
 `
 		got, err := extractK8sEnv([]byte(doc), "Job")
 		if err != nil {
@@ -359,6 +383,7 @@ spec:
 			"PATH":       "/etc/secret/username",
 			"QUOTED_YES": "yes",
 			"ESCAPED":    "pa$word",
+			"NAMESPACE":  "fieldRef:metadata.namespace",
 		}
 		if !maps.Equal(got, want) {
 			t.Errorf("extractK8sEnv() = %v, want %v", got, want)
@@ -372,7 +397,9 @@ spec:
 			wantVar  string
 		}{
 			{name: "duplicate name", envItems: "            - {name: DUP, value: \"a\"}\n            - {name: DUP, value: \"b\"}\n", wantVar: "DUP"},
-			{name: "valueFrom", envItems: "            - name: SECRET_TOKEN\n              value: \"\"\n              valueFrom: {secretKeyRef: {name: creds, key: pw}}\n", wantVar: "SECRET_TOKEN"},
+			{name: "valueFrom a Secret", envItems: "            - name: FROM_SECRET\n              valueFrom: {secretKeyRef: {name: creds, key: pw}}\n", wantVar: "FROM_SECRET"},
+			{name: "value beside fieldRef", envItems: "            - name: TWO_SOURCES\n              value: \"\"\n              valueFrom: {fieldRef: {fieldPath: metadata.namespace}}\n", wantVar: "TWO_SOURCES"},
+			{name: "value beside valueFrom a Secret", envItems: "            - name: SECRET_TOKEN\n              value: \"\"\n              valueFrom: {secretKeyRef: {name: creds, key: pw}}\n", wantVar: "SECRET_TOKEN"},
 			{name: "missing value", envItems: "            - {name: BARE}\n", wantVar: "BARE"},
 			{name: "integer value", envItems: "            - {name: PORT, value: 8080}\n", wantVar: "PORT"},
 			{name: "unquoted YAML 1.1 bool", envItems: "            - {name: FLAG, value: yes}\n", wantVar: "FLAG"},

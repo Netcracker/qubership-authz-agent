@@ -43,11 +43,10 @@ services:
       - ALL
     security_opt:
       - no-new-privileges:true
-    # The start period covers the start of the agent: it fetches the keys of
-    # every provider before it opens its ports, up to 30 seconds per provider
-    # with the timeout and the attempts of agent.env, and /ready then waits for
-    # the first pull. Raise it for several providers, a longer timeout, or
-    # more attempts.
+    # The start period covers what /ready waits for: the keys of each realm in
+    # readinessRealms, the first pull, and, with AUTHZ_TENANT_MANAGER_URL set,
+    # the ID of the default tenant. The agent retries each of them until it
+    # succeeds.
     healthcheck:
       test: ["CMD", "curl", "--silent", "--show-error", "--fail-with-body", "http://127.0.0.1:8181/ready"]
       interval: 10s

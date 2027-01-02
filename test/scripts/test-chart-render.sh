@@ -14,12 +14,14 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# Chart-render assertions for the trusted-provider constructor.
-#
-# The constructor is the one piece of this feature with no unit test behind it:
-# what it produces is a rendered ConfigMap, and the only way to be sure a plain
-# `helm install` points the agent at the platform IdP is to render it and look.
+# Chart-render assertions: what the charts of the agent and of the policy admin
+# stub render from their values. TestChart_BuildsProviderFilesThatTheAgentReads
+# in components/authz-agent checks the content of the provider files.
 set -euo pipefail
+
+# A command that fails outside a check, such as a render assigned to a variable,
+# ends the run. Without this line the run ends with no FAIL line and no summary.
+trap 'echo "FAIL: line ${LINENO} exited with status $?, so no check after it ran: ${BASH_COMMAND}" >&2' ERR
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 CHART_DIR="${ROOT_DIR}/helm-templates/authz-agent"
@@ -33,7 +35,7 @@ STUB_CHART_DIR="${ROOT_DIR}/helm-templates/authz-policy-admin"
 # the renders that go without it.
 SIZING="$(mktemp)"
 sentinel="$(mktemp)"
-trap 'rm -f "${SIZING}" "${sentinel}"' EXIT
+trap 'rm -f "${SIZING}" "${sentinel}" "${tricky_values:-}"' EXIT
 printf 'CPU_REQUEST: 350m\nCPU_LIMIT: 400m\nMEMORY_REQUEST: 364Mi\nMEMORY_LIMIT: 700Mi\n' >"${SIZING}"
 
 require_cmd() {
@@ -55,23 +57,6 @@ fail() {
 
 pass() {
   echo "ok: $*"
-}
-
-# Renders the chart and extracts the trusted-providers document as JSON.
-providers_json() {
-  helm template t "${CHART_DIR}" -f "${SIZING}" "$@" \
-    | yq_providers
-}
-
-# The rendered ConfigMap embeds the document as a literal block. Pull it out
-# without a YAML dependency: the block is the only thing between the
-# `trusted-providers.json: |-` marker and the next unindented key.
-yq_providers() {
-  awk '
-    /^  trusted-providers\.json: \|-$/ {capture=1; next}
-    capture && /^    / {sub(/^    /, ""); print; next}
-    capture {capture=0}
-  '
 }
 
 # The documents the checks below read, each rendered on its own with
@@ -319,152 +304,73 @@ env_value() {
   env_value_of "${CHART_DIR}" "${name}" "$@"
 }
 
-# ── Default install: the platform convention, not an empty list ──────────
-
-default_providers="$(providers_json)"
-
-if [[ "$(jq -r '.providers | length' <<<"${default_providers}")" == "4" ]]; then
-  pass "a default install generates one provider per platform realm"
-else
-  fail "expected 4 generated providers, got: ${default_providers}"
-fi
-
-if [[ "$(jq -r '.providers[0].issuer' <<<"${default_providers}")" == "http://identity-provider:8080/auth/realms/cloud-common" ]]; then
-  pass "the issuer is composed as <IDENTITY_PROVIDER_URL>/auth/realms/<realm>"
-else
-  fail "unexpected composed issuer: $(jq -c '.providers[0]' <<<"${default_providers}")"
-fi
-
-if [[ "$(jq -r '[.providers[] | select(.required == true) | .id] | join(",")' <<<"${default_providers}")" == "cloud-common" ]]; then
-  pass "cloud-common alone is required; the other realms may be absent"
-else
-  fail "expected only cloud-common to be required: ${default_providers}"
-fi
-
-# A generated entry that carried audiences would reject every token minted for
-# a different client, which is not what "trust this realm" is meant to mean.
-if [[ "$(jq -r '[.providers[] | select(has("audiences"))] | length' <<<"${default_providers}")" == "0" ]]; then
-  pass "generated entries carry no audiences, so aud is not checked for them"
-else
-  fail "generated entries must not set audiences: ${default_providers}"
-fi
-
-# No entry may carry the removed field — pap-client rejects the file outright.
-if [[ "$(jq -r '[.providers[] | select(has("algorithms"))] | length' <<<"${default_providers}")" == "0" ]]; then
-  pass "no generated entry carries the removed 'algorithms' field"
-else
-  fail "'algorithms' was removed from the schema: ${default_providers}"
-fi
-
-if [[ "$(env_value AUTHZ_JWKS_BOOTSTRAP_REQUIRED)" == "false" ]]; then
-  pass "a generated list forces the permissive bootstrap threshold"
-else
-  fail "expected AUTHZ_JWKS_BOOTSTRAP_REQUIRED=false for a generated list"
-fi
-
-# ── Overridden realm list and base URL ───────────────────────────────────
-
-overridden="$(providers_json \
-  --set-json 'AUTHZ_IDP_REALMS=["cloud-common","tenant-a"]' \
-  --set IDENTITY_PROVIDER_URL=https://identity-provider:8443)"
-
-expected='https://identity-provider:8443/auth/realms/tenant-a'
-if [[ "$(jq -r '.providers[1].issuer' <<<"${overridden}")" == "${expected}" ]]; then
-  pass "the realm list and base URL are both overridable"
-else
-  fail "expected ${expected}, got: ${overridden}"
-fi
+# ── The addresses the agent is given ─────────────────────────────────────
 
 # A trailing slash on the base URL must not produce a doubled separator.
-slashed="$(providers_json \
-  --set-json 'AUTHZ_IDP_REALMS=["cloud-common"]' \
-  --set IDENTITY_PROVIDER_URL=http://identity-provider:8080/)"
-
-if [[ "$(jq -r '.providers[0].issuer' <<<"${slashed}")" == "http://identity-provider:8080/auth/realms/cloud-common" ]]; then
-  pass "a trailing slash on IDENTITY_PROVIDER_URL is absorbed"
+slashed_token_url="$(env_value AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL --set IDENTITY_PROVIDER_URL=http://identity-provider:8080/)"
+if [[ "${slashed_token_url}" == "http://identity-provider:8080/auth/realms/cloud-common/protocol/openid-connect/token" ]]; then
+  pass "a trailing slash on IDENTITY_PROVIDER_URL is absorbed in the token URL"
 else
-  fail "trailing slash leaked into the issuer: ${slashed}"
+  fail "trailing slash leaked into AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL: ${slashed_token_url}"
 fi
-
-# ── An explicit list wins outright ───────────────────────────────────────
-
-explicit="$(providers_json \
-  --set-json 'AUTHZ_TRUSTED_PROVIDERS=[{"id":"kc","jwksUri":"http://kc:8080/certs","audiences":["app"],"required":true}]')"
-
-if [[ "$(jq -r '.providers | length' <<<"${explicit}")" == "1" && "$(jq -r '.providers[0].jwksUri' <<<"${explicit}")" == "http://kc:8080/certs" ]]; then
-  pass "an explicit AUTHZ_TRUSTED_PROVIDERS replaces the generated list"
-else
-  fail "explicit providers were not used verbatim: ${explicit}"
-fi
-
-# Probed with `false` rather than the default `true`: values.yaml already
-# defaults this to true, so asserting `true` would also pass if the helper
-# hard-coded it and proved nothing.
-if [[ "$(env_value AUTHZ_JWKS_BOOTSTRAP_REQUIRED \
-  --set-json 'AUTHZ_TRUSTED_PROVIDERS=[{"id":"kc","jwksUri":"http://kc:8080/certs"}]' \
-  --set AUTHZ_JWKS_BOOTSTRAP_REQUIRED=false)" == "false" ]]; then
-  pass "an explicit list keeps the operator's bootstrap threshold"
-else
-  fail "expected the configured AUTHZ_JWKS_BOOTSTRAP_REQUIRED to survive"
-fi
-
-# ── Realm resolution is wired and disable-able ───────────────────────────
 
 if [[ "$(env_value AUTHZ_TENANT_MANAGER_URL)" == "http://tenant-manager:8080" ]]; then
-  pass "the agent is pointed at tenant-manager for realm display-name resolution"
+  pass "the agent is pointed at tenant-manager for the lookup of the default tenant"
 else
   fail "expected AUTHZ_TENANT_MANAGER_URL to default to the in-namespace tenant-manager"
 fi
 
-# A namespace without tenant-manager must be able to turn resolution off, and an
-# empty value is how pap-client is told to skip it entirely.
+# A namespace without tenant-manager must be able to turn the lookup off, and an
+# empty value is how the agent is told to skip it.
 if [[ -z "$(env_value AUTHZ_TENANT_MANAGER_URL --set AUTHZ_TENANT_MANAGER_URL=)" ]]; then
-  pass "realm resolution can be disabled by emptying AUTHZ_TENANT_MANAGER_URL"
+  pass "the lookup of the default tenant can be turned off by emptying AUTHZ_TENANT_MANAGER_URL"
 else
   fail "expected an empty AUTHZ_TENANT_MANAGER_URL to render empty"
 fi
 
-# ── Emptying the realm list means no providers, and says so ──────────────
+# ── The decision settings reach the container ────────────────────────────
 
-emptied="$(providers_json --set-json 'AUTHZ_IDP_REALMS=[]')"
-
-if [[ "$(jq -r '.providers | length' <<<"${emptied}")" == "0" ]]; then
-  pass "an empty AUTHZ_IDP_REALMS generates no providers (documented in values.yaml)"
+decision_defaults="tenant=$(env_value AUTHZ_DEFAULT_TENANT) timeout=$(env_value AUTHZ_PIP_TIMEOUT)"
+if [[ "${decision_defaults}" == "tenant=default timeout=2" ]]; then
+  pass "the agent decides in the tenant default and waits 2 seconds for a PIP call unless told otherwise"
 else
-  fail "expected no providers for an empty realm list: ${emptied}"
+  fail "the default tenant and PIP timeout render ${decision_defaults}, expected tenant=default timeout=2"
 fi
-
-# ── The schema rejects a half-filled entry ───────────────────────────────
-
-if helm template t "${CHART_DIR}" -f "${SIZING}" \
-  --set-json 'AUTHZ_TRUSTED_PROVIDERS=[{"id":"kc","issuer":"http://kc:8080/realms/x","jwksUri":"http://kc:8080/certs"}]' \
-  >/dev/null 2>&1; then
-  fail "an entry setting both issuer and jwksUri must be rejected by the schema"
+decision_set="tenant=$(env_value AUTHZ_DEFAULT_TENANT --set AUTHZ_DEFAULT_TENANT=acme) timeout=$(env_value AUTHZ_PIP_TIMEOUT --set AUTHZ_PIP_TIMEOUT=5)"
+if [[ "${decision_set}" == "tenant=acme timeout=5" ]]; then
+  pass "AUTHZ_DEFAULT_TENANT and AUTHZ_PIP_TIMEOUT from the values reach the agent"
 else
-  pass "an entry setting both issuer and jwksUri is rejected at render time"
+  fail "AUTHZ_DEFAULT_TENANT=acme and AUTHZ_PIP_TIMEOUT=5 render ${decision_set}, expected tenant=acme timeout=5"
 fi
-
-if helm template t "${CHART_DIR}" -f "${SIZING}" \
-  --set-json 'AUTHZ_TRUSTED_PROVIDERS=[{"id":"kc","issuer":"http://kc:8080/realms/x","algorithms":["RS256"]}]' \
-  >/dev/null 2>&1; then
-  fail "an entry carrying the removed 'algorithms' field must be rejected"
+# Helm reads a number in a values file as a float and prints a large one with an
+# exponent, which the agent refuses as seconds.
+large_numbers="$(for name in AUTHZ_PIP_TIMEOUT AUTHZ_PAP_CLIENT_PULL_INTERVAL; do
+  printf '%s=%s ' "${name}" "$(env_value "${name}" --set-json "${name}=1000000")"
+done)"
+if [[ "${large_numbers}" != *e+* && "$(grep -o '=1000000 ' <<<"${large_numbers}" | wc -l | tr -d ' ')" == 2 ]]; then
+  pass "a seven-digit number of seconds renders as digits"
 else
-  pass "an entry carrying the removed 'algorithms' field is rejected at render time"
+  fail "the value 1000000 renders as ${large_numbers}, expected each of them as 1000000"
 fi
-
-# A realm name becomes a provider id, so it inherits the id character set; and
-# two identical realms would collapse into one slot of the published byId map.
-if helm template t "${CHART_DIR}" -f "${SIZING}" --set-json 'AUTHZ_IDP_REALMS=["has space"]' >/dev/null 2>&1; then
-  fail "a realm name outside the provider-id character set must be rejected"
-else
-  pass "a realm name outside the provider-id character set is rejected"
-fi
-
-if helm template t "${CHART_DIR}" -f "${SIZING}" --set-json 'AUTHZ_IDP_REALMS=["cpq","cpq"]' >/dev/null 2>&1; then
-  fail "a duplicated realm must be rejected — it would collapse in the byId index"
-else
-  pass "a duplicated realm is rejected"
-fi
+# Where the schema is skipped, a value that is not a whole number fails the
+# render naming the key, instead of becoming 0, which turns the pull off.
+for name in AUTHZ_PIP_TIMEOUT AUTHZ_PAP_CLIENT_PULL_INTERVAL; do
+  if ! rendered="$(helm template t "${CHART_DIR}" -f "${SIZING}" --set-json "${name}=null" --show-only templates/deployment.yaml 2>&1)"; then
+    fail "${name}=null should leave the variable unset, and the render fails: $(head -3 <<<"${rendered}")"
+  elif grep -q "name: ${name}$" <<<"${rendered}"; then
+    fail "${name}=null should leave the variable unset"
+  else
+    pass "${name}=null leaves the variable unset"
+  fi
+  for bad in '"30s"' '1.5'; do
+    refused="$(helm template t "${CHART_DIR}" -f "${SIZING}" --skip-schema-validation --set-json "${name}=${bad}" --show-only templates/deployment.yaml 2>&1 || true)"
+    if [[ "${refused}" == *"${name} must be a whole number"* ]]; then
+      pass "without the schema, ${name}=${bad} fails the render naming the key"
+    else
+      fail "without the schema, ${name}=${bad} renders $(env_value_of "${CHART_DIR}" "${name}" --skip-schema-validation --set-json "${name}=${bad}"), expected a render error naming ${name}"
+    fi
+  done
+done
 
 # ── The agent Pod (authz-agent-ADR-0080) ─────────────────────────────────
 #
@@ -516,7 +422,7 @@ done
 # The M2M identity, which a platform install takes through a projected
 # service-account token. The default above does not render it.
 k8s_m2m="$(helm template t "${CHART_DIR}" -f "${SIZING}" --set M2M_AUTH_MODE=k8s)"
-if [[ "${k8s_m2m}" == *"serviceAccountToken"* && "${k8s_m2m}" != *"client-credentials"* ]]; then
+if [[ "${k8s_m2m}" == *"path: netcracker/token"* && "${k8s_m2m}" != *"client-credentials"* ]]; then
   pass "the agent Pod takes the projected token in M2M_AUTH_MODE k8s"
 else
   fail "the agent Pod does not take the projected token in M2M_AUTH_MODE k8s"
@@ -526,20 +432,34 @@ if [[ "${k8s_m2m}" != *"AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL"* ]]; then
 else
   fail "the agent Pod still sets AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL in M2M_AUTH_MODE k8s"
 fi
-# The token lands at /var/run/secrets/tokens/netcracker/token, where the
-# platform's charts put the netcracker-audience token and the agent reads its
-# own token from.
-token_summary="path=$(field "${k8s_m2m}" path:) audience=$(field "${k8s_m2m}" audience:) mount=$(field "$(grep -A1 'name: projected-tokens' <<<"${k8s_m2m}" | tail -1)" mountPath:)"
-if [[ "${token_summary}" == "path=netcracker/token audience=netcracker mount=/var/run/secrets/tokens" ]]; then
-  pass "the projected token is mounted at the platform's path, where the agent reads it"
-else
-  fail "the projected token renders ${token_summary}, expected path=netcracker/token audience=netcracker mount=/var/run/secrets/tokens"
-fi
-if [[ "${all_manifests}" == *"client-credentials"* && "${all_manifests}" != *"serviceAccountToken"* ]]; then
+if [[ "${all_manifests}" == *"client-credentials"* && "${all_manifests}" != *"path: netcracker/token"* ]]; then
   pass "the agent Pod takes the client-credentials Secret in M2M_AUTH_MODE legacy"
 else
   fail "the agent Pod does not take the client-credentials Secret in M2M_AUTH_MODE legacy"
 fi
+
+# The chart needs IDENTITY_PROVIDER_URL for each address that the values leave
+# out, and for no other reason.
+own_issuer='trustedProviders.identity-provider.issuerTemplate=https://sso/realms/{realm}'
+own_jwks='trustedProviders.identity-provider.jwksUri=http://idp/realms/{realm}/certs'
+while IFS='|' read -r left_out own mode want; do
+  sets=(--set IDENTITY_PROVIDER_URL= --set "M2M_AUTH_MODE=${mode}")
+  for set in ${own}; do
+    sets+=(--set-string "${set}")
+  done
+  got="$(helm template t "${CHART_DIR}" -f "${SIZING}" "${sets[@]}" 2>&1 || true)"
+  if [[ -n "${want}" && "${got}" == *"IDENTITY_PROVIDER_URL is empty. ${want}"* ]] ||
+    [[ -z "${want}" && "${got}" == *"kind: Deployment"* ]]; then
+    pass "with IDENTITY_PROVIDER_URL empty and the values leaving out ${left_out}, the render ${want:+fails and names the reason}${want:-succeeds}"
+  else
+    fail "with IDENTITY_PROVIDER_URL empty and the values leaving out ${left_out}, the render $(grep -m1 -o 'Error:.*' <<<"${got}" || echo 'succeeds'); expected ${want:-it to succeed}"
+  fi
+done <<EOF
+the token endpoint|${own_issuer} ${own_jwks}|legacy|While M2M_AUTH_MODE is legacy
+the issuer|${own_jwks}|k8s|While trustedProviders.identity-provider.issuerTemplate is not set
+the address of the keys|${own_issuer}|k8s|While trustedProviders.identity-provider.jwksUri is not set
+nothing|${own_issuer} ${own_jwks}|k8s|
+EOF
 
 # ADR-0096 R4, R17, R19, R20, R24: additional M2M render assertions (#450).
 # hybrid and k8s mount projected-tokens with expirationSeconds 1200, mount no
@@ -622,7 +542,7 @@ for k8s_flag in "--set" "--set-string"; do
       | (($c.env // []) | map({key: .name, value: .value}) | from_entries) as $env
       | ($env.M2M_AUTH_MODE == "legacy")
       and ((($pod.volumes // []) | map(select(.name == "client-credentials")) | length) == 1)
-      and ((($pod.volumes // []) | map(select(.name == "projected-tokens")) | length) == 0)
+      and (([$pod.volumes[]? | .projected.sources[]? | .serviceAccountToken.path // empty] | index("netcracker/token")) == null)
     ' >/dev/null <<<"${m2m_retired}"; then
     pass "retired KUBERNETES_M2M_ENABLED (${k8s_flag}) is accepted and ignored, keeping M2M_AUTH_MODE=legacy"
   else
@@ -630,9 +550,10 @@ for k8s_flag in "--set" "--set-string"; do
       .spec.template.spec as $pod
       | ([$pod.containers[] | select(.name == "authz-agent")] | first) as $c
       | {mode: (($c.env // []) | map(select(.name == "M2M_AUTH_MODE")) | first | .value),
-         volumes: (($pod.volumes // []) | map(.name))}
+         volumes: (($pod.volumes // []) | map(.name)),
+         tokens: [$pod.volumes[]? | .projected.sources[]? | .serviceAccountToken.path // empty]}
     ' <<<"${m2m_retired}")"
-    fail "retired KUBERNETES_M2M_ENABLED (${k8s_flag}) altered M2M config: got ${got_m2m}, expected mode legacy with client-credentials and no projected-tokens"
+    fail "retired KUBERNETES_M2M_ENABLED (${k8s_flag}) altered M2M config: got ${got_m2m}, expected mode legacy with client-credentials and no token netcracker/token"
   fi
 done
 
@@ -655,7 +576,7 @@ elif jq -e '
     | ([$pod.containers[] | select(.name == "authz-agent")] | first) as $c
     | (($c.env // []) | map({key: .name, value: .value}) | from_entries) as $env
     | ($env.M2M_AUTH_MODE == "k8s")
-    and ((($pod.volumes // []) | map(select(.name == "projected-tokens")) | length) == 1)
+    and (([$pod.volumes[]? | .projected.sources[]? | .serviceAccountToken.path // empty] | index("netcracker/token")) != null)
   ' >/dev/null <<<"${m2m_upper}"; then
   pass "authz-agent.m2mAuthMode lowercases M2M_AUTH_MODE=K8S when schema validation is skipped"
 else
@@ -663,35 +584,37 @@ else
     .spec.template.spec as $pod
     | ([$pod.containers[] | select(.name == "authz-agent")] | first) as $c
     | {mode: (($c.env // []) | map(select(.name == "M2M_AUTH_MODE")) | first | .value),
-       volumes: (($pod.volumes // []) | map(.name))}
+       volumes: (($pod.volumes // []) | map(.name)),
+       tokens: [$pod.volumes[]? | .projected.sources[]? | .serviceAccountToken.path // empty]}
   ' <<<"${m2m_upper}")"
-  fail "authz-agent.m2mAuthMode with M2M_AUTH_MODE=K8S rendered ${got_upper}, expected mode k8s with projected-tokens"
+  fail "authz-agent.m2mAuthMode with M2M_AUTH_MODE=K8S rendered ${got_upper}, expected mode k8s with the token netcracker/token"
 fi
 
 # IDENTITY_PROVIDER_URL may be empty in k8s and hybrid (or in legacy with an
-# explicit AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL) when explicit
-# AUTHZ_TRUSTED_PROVIDERS are set, while legacy still refuses it when
-# AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL is empty (R19, R20).
+# explicit AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL) when
+# trustedProviders.identity-provider sets both addresses, while legacy still
+# refuses it when AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL is empty (R19, R20).
+explicit_provider='{"issuerTemplate":"https://idp.example/realms/{realm}","jwksUri":"https://idp.example/realms/{realm}/certs"}'
 for non_legacy_mode in k8s hybrid; do
   if ! err="$(decoded_deployment "${CHART_DIR}" \
     --set "M2M_AUTH_MODE=${non_legacy_mode}" \
     --set IDENTITY_PROVIDER_URL= \
-    --set-json 'AUTHZ_TRUSTED_PROVIDERS=[{"id":"p","issuer":"https://idp.example/realms/a"}]' 2>&1)"; then
-    fail "M2M_AUTH_MODE=${non_legacy_mode} rejected empty IDENTITY_PROVIDER_URL with explicit AUTHZ_TRUSTED_PROVIDERS: $(head -3 <<<"${err}" | paste -sd ' ' -)"
+    --set-json "trustedProviders.identity-provider=${explicit_provider}" 2>&1)"; then
+    fail "M2M_AUTH_MODE=${non_legacy_mode} rejected empty IDENTITY_PROVIDER_URL with an explicit trustedProviders.identity-provider: $(head -3 <<<"${err}" | paste -sd ' ' -)"
   else
-    pass "M2M_AUTH_MODE=${non_legacy_mode} renders with empty IDENTITY_PROVIDER_URL when AUTHZ_TRUSTED_PROVIDERS is set"
+    pass "M2M_AUTH_MODE=${non_legacy_mode} renders with empty IDENTITY_PROVIDER_URL when trustedProviders.identity-provider sets both addresses"
   fi
 done
 if ! m2m_legacy_explicit="$(decoded_deployment "${CHART_DIR}" \
   --set M2M_AUTH_MODE=legacy \
   --set IDENTITY_PROVIDER_URL= \
   --set "AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL=${want_explicit_url}" \
-  --set-json 'AUTHZ_TRUSTED_PROVIDERS=[{"id":"p","issuer":"https://idp.example/realms/a"}]' 2>&1)"; then
-  fail "M2M_AUTH_MODE=legacy rejected empty IDENTITY_PROVIDER_URL even with explicit AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL and AUTHZ_TRUSTED_PROVIDERS: $(head -3 <<<"${m2m_legacy_explicit}" | paste -sd ' ' -)"
+  --set-json "trustedProviders.identity-provider=${explicit_provider}" 2>&1)"; then
+  fail "M2M_AUTH_MODE=legacy rejected empty IDENTITY_PROVIDER_URL even with explicit AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL and trustedProviders.identity-provider: $(head -3 <<<"${m2m_legacy_explicit}" | paste -sd ' ' -)"
 else
   got_legacy_explicit="$(jq -r '((([.spec.template.spec.containers[] | select(.name == "authz-agent")] | first).env // []) | map(select(.name == "AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL")) | first | .value) // "none"' <<<"${m2m_legacy_explicit}")"
   if [[ "${got_legacy_explicit}" == "${want_explicit_url}" ]]; then
-    pass "M2M_AUTH_MODE=legacy renders with empty IDENTITY_PROVIDER_URL when AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL and AUTHZ_TRUSTED_PROVIDERS are set"
+    pass "M2M_AUTH_MODE=legacy renders with empty IDENTITY_PROVIDER_URL when AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL and both addresses of trustedProviders.identity-provider are set"
   else
     fail "M2M_AUTH_MODE=legacy with empty IDENTITY_PROVIDER_URL and explicit token URL rendered '${got_legacy_explicit}', expected '${want_explicit_url}'"
   fi
@@ -699,7 +622,7 @@ fi
 if err="$(helm template t "${CHART_DIR}" -f "${SIZING}" \
   --set M2M_AUTH_MODE=legacy \
   --set IDENTITY_PROVIDER_URL= \
-  --set-json 'AUTHZ_TRUSTED_PROVIDERS=[{"id":"p","issuer":"https://idp.example/realms/a"}]' 2>&1)"; then
+  --set-json "trustedProviders.identity-provider=${explicit_provider}" 2>&1)"; then
   fail "M2M_AUTH_MODE=legacy accepted empty IDENTITY_PROVIDER_URL without AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL"
 elif [[ "${err}" == *"IDENTITY_PROVIDER_URL is empty"* ]]; then
   pass "M2M_AUTH_MODE=legacy refuses empty IDENTITY_PROVIDER_URL without AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL"
@@ -710,7 +633,7 @@ fi
 # Every setting the service reads has to reach it, and the objects it reads
 # them from have to be mounted.
 for env_name in AUTHZ_PUBLIC_ADDR AUTHZ_HTTP_ADDR \
-  AUTHZ_TRUSTED_PROVIDERS_FILE AUTHZ_JWKS_BOOTSTRAP_REQUIRED AUTHZ_PAP_CLIENT_SOURCE_URL \
+  POD_NAMESPACE AUTHZ_PAP_CLIENT_SOURCE_URL \
   AUTHZ_PAP_CLIENT_PULL_INTERVAL AUTHZ_ENTITLEMENTS_URL; do
   if [[ "${all_manifests}" == *"name: ${env_name}"* ]]; then
     pass "the agent Pod sets ${env_name}"
@@ -721,20 +644,21 @@ done
 
 # The chart fixes AUTHZ_HTTP_ADDR and AUTHZ_PUBLIC_ADDR to match its fixed
 # container ports, probes, Service, PodMonitor, and mesh routes; setting either
-# key in chart values must fail schema validation naming the key (#440).
-for fixed_addr_key in AUTHZ_HTTP_ADDR AUTHZ_PUBLIC_ADDR; do
+# key in chart values must fail schema validation naming the key (#440). So must
+# POD_NAMESPACE, which the chart takes from the Pod.
+for fixed_key in AUTHZ_HTTP_ADDR AUTHZ_PUBLIC_ADDR POD_NAMESPACE; do
   for val in ":9999" "" "0.0.0.0:8181" "0.0.0.0:8080" "null"; do
-    if err="$(helm template t "${CHART_DIR}" -f "${SIZING}" --set "${fixed_addr_key}=${val}" 2>&1)"; then
-      fail "the agent chart accepted ${fixed_addr_key}='${val}' instead of refusing it"
-    elif grep -qF "invalid propertyName '${fixed_addr_key}'" <<<"${err}"; then
-      pass "the agent chart refuses ${fixed_addr_key}='${val}' as an invalid propertyName"
+    if err="$(helm template t "${CHART_DIR}" -f "${SIZING}" --set "${fixed_key}=${val}" 2>&1)"; then
+      fail "the agent chart accepted ${fixed_key}='${val}' instead of refusing it"
+    elif grep -qF "invalid propertyName '${fixed_key}'" <<<"${err}"; then
+      pass "the agent chart refuses ${fixed_key}='${val}' as an invalid propertyName"
     else
-      fail "the agent chart error for ${fixed_addr_key}='${val}' did not report invalid propertyName '${fixed_addr_key}': ${err}"
+      fail "the agent chart error for ${fixed_key}='${val}' did not report invalid propertyName '${fixed_key}': ${err}"
     fi
   done
 done
 
-for volume in "authz-agent-trusted-providers" "authz-agent-client-credentials"; do
+for volume in "authz-agent-provider-files" "authz-agent-client-credentials"; do
   if [[ "${all_manifests}" == *"${volume}"* ]]; then
     pass "the agent Pod mounts ${volume}"
   else
@@ -742,25 +666,40 @@ for volume in "authz-agent-trusted-providers" "authz-agent-client-credentials"; 
   fi
 done
 
-# ADR-0106 R4, R5, R7: with SSL_SECRET set, the agent Pod mounts that Secret
-# read-only and non-optional at /tmp/cert with mode 0444, sets
-# CERTIFICATE_BUNDLE_<SSL_SECRET>_MD5SUM to CERTIFICATE_BUNDLE_MD5SUM, and sets
-# neither SSL_CERT_FILE nor SSL_CERT_DIR. With SSL_SECRET empty, the agent Pod
-# mounts a read-only emptyDir at /tmp/cert and sets no CERTIFICATE_BUNDLE_*
-# variable.
-if ca_doc="$(decoded_deployment "${CHART_DIR}" --set SSL_SECRET=corporate-ca --set CERTIFICATE_BUNDLE_MD5SUM=0123456789abcdef0123456789abcdef 2>&1)"; then
-  ca_mount="$(jq -r '
+# cert_mount_of prints what container $2 of the decoded Deployment $1 has at
+# /tmp/cert: the number of mounts, whether they are read-only, the type of the
+# volume, its mode, and the sources of a projected volume in their order.
+cert_mount_of() {
+  jq -r --arg cname "$2" '
     .spec.template.spec as $pod
-    | ([$pod.containers[] | select(.name == "authz-agent")] | first) as $c
+    | ([$pod.containers[] | select(.name == $cname)] | first) as $c
     | ($c.volumeMounts // [] | map(select(.mountPath == "/tmp/cert"))) as $ms
     | ($ms | first) as $m
-    | ($pod.volumes // [] | map(select(.name == ($m.name // ""))) | first) as $v
-    | "count=\($ms | length) name=\($m.name // "none") type=\(if $v.secret != null then "secret" elif $v.emptyDir != null then "emptyDir" elif $v != null then "other" else "none" end) secret=\($v.secret.secretName // "none") readOnly=\($m.readOnly // false) optional=\($v.secret.optional // false) mode=\($v.secret.defaultMode // 0)"
-  ' <<<"${ca_doc}")"
-  if [[ "${ca_mount}" == "count=1 name=ssl-secret type=secret secret=corporate-ca readOnly=true optional=false mode=292" ]]; then
-    pass "SSL_SECRET mounts the named Secret read-only, non-optional, and mode 0444 at /tmp/cert"
+    | ($pod.volumes // [] | map(select(.name == ($m.name // ""))) | first // {}) as $v
+    | ($v.projected.sources // [] | map(
+        if .secret then "secret:\(.secret.name)\(if .secret.items then "(items)" else "" end)\(if .secret.optional then "(optional)" else "" end)"
+        elif .configMap then "configMap:\(.configMap.name)[\(.configMap.items // [] | map("\(.key)>\(.path)") | join(","))]\(if .configMap.optional then "(optional)" else "" end)"
+        else "other" end) | join(" ")) as $sources
+    | "count=\($ms | length) readOnly=\($m.readOnly // false) type=\($v | del(.name) | keys | join(","))"
+      + (if $v.projected then " mode=\($v.projected.defaultMode) sources=\($sources)" else "" end)
+  ' <<<"$1"
+}
+cluster_ca_source='configMap:kube-root-ca.crt[ca.crt>kube-root-ca.crt]'
+
+# ADR-0106 R2, R4, R5, R7: /tmp/cert in the agent Pod is read-only, has mode
+# 0444, and holds the cluster CA. With SSL_SECRET set, it also holds every key
+# of that Secret, and the Secret comes before the cluster CA, because the
+# kubelet lets the file of a later source replace one of the same name. The Pod
+# then sets CERTIFICATE_BUNDLE_<SSL_SECRET>_MD5SUM to CERTIFICATE_BUNDLE_MD5SUM,
+# and it sets no CERTIFICATE_BUNDLE_* variable with SSL_SECRET empty. It never
+# sets SSL_CERT_FILE or SSL_CERT_DIR.
+if ca_doc="$(decoded_deployment "${CHART_DIR}" --set SSL_SECRET=corporate-ca --set CERTIFICATE_BUNDLE_MD5SUM=0123456789abcdef0123456789abcdef 2>&1)"; then
+  ca_mount="$(cert_mount_of "${ca_doc}" authz-agent)"
+  want_mount="count=1 readOnly=true type=projected mode=292 sources=secret:corporate-ca ${cluster_ca_source}"
+  if [[ "${ca_mount}" == "${want_mount}" ]]; then
+    pass "SSL_SECRET mounts every key of the named Secret at /tmp/cert, before the cluster CA"
   else
-    fail "with SSL_SECRET=corporate-ca, /tmp/cert renders '${ca_mount}', expected 'count=1 name=ssl-secret type=secret secret=corporate-ca readOnly=true optional=false mode=292'"
+    fail "with SSL_SECRET=corporate-ca, /tmp/cert renders '${ca_mount}', expected '${want_mount}'"
   fi
   ca_md5="$(jq -r '
     ([.spec.template.spec.containers[] | select(.name == "authz-agent")] | first | .env // [] | map(select(.name == "CERTIFICATE_BUNDLE_corporate-ca_MD5SUM")) | first).value // "none"
@@ -790,7 +729,7 @@ if special_ca_doc="$(decoded_deployment "${CHART_DIR}" --set-json 'SSL_SECRET="a
   if jq -e --arg want "${special_scalar}" '
     .spec.template.spec as $pod
     | ([$pod.containers[] | select(.name == "authz-agent")] | first) as $c
-    | ($pod.volumes // [] | map(select(.name == "ssl-secret")) | first).secret.secretName == $want
+    | ([$pod.volumes[] | select(.name == "tmp-cert") | .projected.sources[] | .secret.name // empty] == [$want])
       and (($c.env // [] | map(select(.name == ("CERTIFICATE_BUNDLE_" + $want + "_MD5SUM"))) | first).value == $want)
   ' >/dev/null <<<"${special_ca_doc}"; then
     pass "SSL_SECRET and CERTIFICATE_BUNDLE_MD5SUM survive YAML-special characters intact"
@@ -798,7 +737,7 @@ if special_ca_doc="$(decoded_deployment "${CHART_DIR}" --set-json 'SSL_SECRET="a
     got_special="$(jq -c '
       .spec.template.spec as $pod
       | ([$pod.containers[] | select(.name == "authz-agent")] | first) as $c
-      | {secretName: ($pod.volumes // [] | map(select(.name == "ssl-secret")) | first).secret.secretName,
+      | {secretNames: [$pod.volumes[] | select(.name == "tmp-cert") | .projected.sources[]? | .secret.name // empty],
          env: ($c.env // [] | map(select(.name | startswith("CERTIFICATE_BUNDLE_"))))}
     ' <<<"${special_ca_doc}")"
     fail "SSL_SECRET and CERTIFICATE_BUNDLE_MD5SUM with YAML-special characters rendered ${got_special}, expected '${special_scalar}'"
@@ -822,18 +761,12 @@ else
 fi
 
 if default_ca_doc="$(decoded_deployment "${CHART_DIR}" 2>&1)"; then
-  default_ca_mount="$(jq -r '
-    .spec.template.spec as $pod
-    | ([$pod.containers[] | select(.name == "authz-agent")] | first) as $c
-    | ($c.volumeMounts // [] | map(select(.mountPath == "/tmp/cert"))) as $ms
-    | ($ms | first) as $m
-    | ($pod.volumes // [] | map(select(.name == ($m.name // ""))) | first) as $v
-    | "count=\($ms | length) type=\(if $v.emptyDir != null then "emptyDir" elif $v.secret != null then "secret" elif $v != null then "other" else "none" end) readOnly=\($m.readOnly // false)"
-  ' <<<"${default_ca_doc}")"
-  if [[ "${default_ca_mount}" == "count=1 type=emptyDir readOnly=true" ]]; then
-    pass "with SSL_SECRET empty, authz-agent mounts a read-only emptyDir at /tmp/cert"
+  default_ca_mount="$(cert_mount_of "${default_ca_doc}" authz-agent)"
+  want_mount="count=1 readOnly=true type=projected mode=292 sources=${cluster_ca_source}"
+  if [[ "${default_ca_mount}" == "${want_mount}" ]]; then
+    pass "with SSL_SECRET empty, authz-agent mounts the cluster CA alone at /tmp/cert"
   else
-    fail "with SSL_SECRET empty, /tmp/cert renders '${default_ca_mount}', expected 'count=1 type=emptyDir readOnly=true'"
+    fail "with SSL_SECRET empty, /tmp/cert renders '${default_ca_mount}', expected '${want_mount}'"
   fi
   default_md5_vars="$(jq -r '
     [.spec.template.spec.containers[] | .env // [] | .[] | select(.name | test("^CERTIFICATE_BUNDLE_")) | .name] | sort | join(",")
@@ -864,9 +797,9 @@ else
   fail "a gateway registers /access/v1/authorize, which the agent does not serve"
 fi
 
-# /health answers once the trusted providers are in order and /ready once the
-# policies have loaded too, so a Pod waiting for its policy source is held out
-# of the Service instead of being restarted.
+# /ready waits for what the agent depends on and /health does not, so a Pod
+# waiting for its policy source is held out of the Service instead of being
+# restarted.
 if [[ "${all_manifests}" == *"path: /ready"* && "${all_manifests}" == *"path: /health"* ]]; then
   pass "the agent Pod probes /ready for readiness and /health for liveness"
 else
@@ -1173,12 +1106,17 @@ for chart in "${CHART_DIR}" "${STUB_CHART_DIR}"; do
     fail "${name}: readOnlyRootFilesystem renders ${ro_summary}, expected k8s=true openshift=false off=false"
   fi
 
-  # ADR-0106 R5 and R8: on both KUBERNETES (read-only and writable root) and
-  # OPENSHIFT, both charts mount writable emptyDir volumes at every path the
+  # ADR-0106 R2, R5, and R8: on both KUBERNETES (read-only and writable root)
+  # and OPENSHIFT, both charts mount writable emptyDir volumes at every path the
   # qubership-core-base usage guide lists plus /usr/local/share/ca-certificates,
-  # mount an empty read-only emptyDir at /tmp/cert by default so /tmp/cert
-  # exists inside the /tmp emptyDir when the base entrypoint scans it, and set
-  # neither SSL_CERT_FILE nor SSL_CERT_DIR.
+  # mount a read-only /tmp/cert by default so /tmp/cert exists inside the /tmp
+  # emptyDir when the base entrypoint scans it, and set neither SSL_CERT_FILE
+  # nor SSL_CERT_DIR. The volume at /tmp/cert holds the cluster CA for the
+  # agent and is empty for the policy admin.
+  want_cert_mount='count=1 readOnly=true type=emptyDir'
+  if [[ "${name}" == authz-agent ]]; then
+    want_cert_mount="count=1 readOnly=true type=projected mode=292 sources=${cluster_ca_source}"
+  fi
   for root in read-only-on-kubernetes writable-when-turned-off writable-on-openshift; do
     case "${root}" in
       read-only-on-kubernetes) root_args=(--set PAAS_PLATFORM=KUBERNETES --set READONLY_CONTAINER_FILE_SYSTEM_ENABLED=true) ;;
@@ -1211,18 +1149,11 @@ for chart in "${CHART_DIR}" "${STUB_CHART_DIR}"; do
     else
       fail "${name}: under ${root}, R8 writable path mounts differ: ${writable_mismatches} (expected one writable emptyDir at each)"
     fi
-    cert_mount="$(jq -r --arg cname "${name}" '
-      .spec.template.spec as $pod
-      | ([$pod.containers[] | select(.name == $cname)] | first) as $c
-      | ($c.volumeMounts // [] | map(select(.mountPath == "/tmp/cert"))) as $ms
-      | ($ms | first) as $m
-      | ($pod.volumes // [] | map(select(.name == ($m.name // ""))) | first) as $v
-      | "count=\($ms | length) type=\(if $v.emptyDir != null then "emptyDir" elif $v.secret != null then "secret" elif $v != null then "other" else "none" end) readOnly=\($m.readOnly // false)"
-    ' <<<"${root_doc}")"
-    if [[ "${cert_mount}" == "count=1 type=emptyDir readOnly=true" ]]; then
-      pass "${name}: under ${root}, /tmp/cert is mounted as a read-only emptyDir by default"
+    cert_mount="$(cert_mount_of "${root_doc}" "${name}")"
+    if [[ "${cert_mount}" == "${want_cert_mount}" ]]; then
+      pass "${name}: under ${root}, /tmp/cert is mounted as '${want_cert_mount}' by default"
     else
-      fail "${name}: under ${root}, /tmp/cert renders '${cert_mount}', expected 'count=1 type=emptyDir readOnly=true'"
+      fail "${name}: under ${root}, /tmp/cert renders '${cert_mount}', expected '${want_cert_mount}'"
     fi
     ssl_cert_env="$(jq -r '
       [.spec.template.spec.containers[] | .env // [] | .[] | select(.name == "SSL_CERT_FILE" or .name == "SSL_CERT_DIR") | .name] | sort | join(",")
@@ -1449,6 +1380,68 @@ for row in \
   fi
 done
 
+# ── Free-text values reach the environment as set ────────────────────────
+#
+# A string key of either chart that the Deployment passes to the service must
+# reach the environment variable exactly as set, or the render must fail
+# naming the key. The keys are not listed by hand: every string key without an
+# enum is rendered once with a plain marker, and the environment variables
+# that then hold the marker are the ones checked. Each is rendered again with
+# a value that holds a single quote, a double quote, `: `, ` #`, and a
+# backslash, which ends a hand-quoted scalar, starts a comment in a bare one,
+# or starts an escape in a double-quoted one.
+
+# Prints `NAME<TAB>value` for every environment variable of a rendered
+# Deployment, with the YAML quoting of the value removed.
+env_pairs() {
+  awk '
+    $1 == "-" && $2 == "name:" { name = $3; next }
+    name != "" && $1 == "value:" {
+      sub(/^[^:]*value: */, ""); printf "%s\t%s\n", name, $0; name = ""; next
+    }
+    { name = "" }
+  ' | while IFS=$'\t' read -r name raw; do
+    case "${raw}" in
+      \"*) value="$(jq -r . <<<"${raw}" 2>/dev/null || printf 'undecodable %s' "${raw}")" ;;
+      \'*) value="${raw:1:${#raw}-2}"; value="${value//\'\'/\'}" ;;
+      *) value="${raw}" ;;
+    esac
+    printf '%s\t%s\n' "${name}" "${value}"
+  done
+}
+
+tricky_value="o'brien: \"x #y\\z"
+tricky_values="$(mktemp)"
+for chart in "${CHART_DIR}" "${STUB_CHART_DIR}"; do
+  checked=0
+  for key in $(jq -r '.properties | to_entries[] | select(.value.type == "string" and .value.enum == null) | .key' "${chart}/values.schema.json"); do
+    marker="zqmarker${key//_/}zq"
+    targets="$(helm template t "${chart}" -f "${SIZING}" --set-string "${key}=${marker}" --show-only templates/deployment.yaml 2>/dev/null \
+      | env_pairs | awk -F'\t' -v m="${marker}" 'index($2, m) {print $1}' | paste -sd' ' - || true)"
+    [[ -n "${targets}" ]] || continue
+    checked=$((checked + 1))
+    # A values file, not --set-string, which reads the backslash as an escape.
+    jq -n --arg k "${key}" --arg v "${tricky_value}" '{($k): $v}' >"${tricky_values}"
+    render="$(helm template t "${chart}" -f "${SIZING}" -f "${tricky_values}" --show-only templates/deployment.yaml 2>&1 || true)"
+    if [[ "${render}" == *"at '/${key}'"* ]]; then
+      pass "$(basename "${chart}"): ${key} with a quote, a colon, and a hash is refused by the schema, naming the key"
+      continue
+    fi
+    pairs="$(env_pairs <<<"${render}")"
+    for target in ${targets}; do
+      got="$(awk -F'\t' -v n="${target}" '$1 == n {print $2; exit}' <<<"${pairs}")"
+      if [[ "${got}" == *"${tricky_value}"* ]]; then
+        pass "$(basename "${chart}"): ${key} reaches ${target} as set when it holds a quote, a colon, and a hash"
+      else
+        fail "$(basename "${chart}"): ${key}=${tricky_value} renders ${target} as '${got}'$(grep -m1 -o 'Error:.*' <<<"${render}" | sed 's/^/; /' || true); expected the value to hold it whole"
+      fi
+    done
+  done
+  if (( checked == 0 )); then
+    fail "$(basename "${chart}"): no string key reaches the environment, so the check above checked nothing"
+  fi
+done
+
 # -- Test-stand suite.envFile parsing, overrides, and guards ---------------
 decoded_suite_env() {
   local d out s=0
@@ -1564,6 +1557,7 @@ if ! special_agent="$(decoded_all "${CHART_DIR}" \
 else
   agent_mismatches="$(jq -r --arg svc 'a'\''b"c\d: #e' '
     ([.docs[] | select(.kind == "Deployment")][0]) as $dep
+    | ($dep.spec.template.spec.volumes) as $volumes
     | ([.docs[] | select(.kind == "Service")][0]) as $service
     | ([.docs[] | select(.kind == "ConfigMap")][0]) as $cm
     | ([.docs[] | select(.kind == "ServiceAccount")][0]) as $sa
@@ -1579,7 +1573,11 @@ else
         ["Container.image", $dep.spec.template.spec.containers[0].image, "reg'\''1/img:t'\''1: #x"],
         ["topologyKey", $dep.spec.template.spec.topologySpreadConstraints[0].topologyKey, "zone'\''1: #x"],
         ["Service.metadata.name", $service.metadata.name, $svc],
-        ["ConfigMap.metadata.name", $cm.metadata.name, ($svc + "-trusted-providers")],
+        ["ConfigMap.metadata.name", $cm.metadata.name, ($svc + "-provider-files")],
+        ["volume.provider-files", ($volumes | map(select(.name == "provider-files")) | first).configMap.name, ($svc + "-provider-files")],
+        ["volume.client-credentials", ($volumes | map(select(.name == "client-credentials")) | first).secret.secretName, ($svc + "-client-credentials")],
+        ["Pod.serviceAccountName", $dep.spec.template.spec.serviceAccountName, $svc],
+        ["Pod.annotations.checksum/provider-files", ($dep.spec.template.metadata.annotations["checksum/provider-files"] | type), "string"],
         ["ServiceAccount.metadata.namespace", $sa.metadata.namespace, "ns'\''1: #x"],
         ["HPA.scaleTargetRef.name", $hpa.spec.scaleTargetRef.name, $svc],
         ["PodMonitor.metadata.name", $pm.metadata.name, ($svc + "-pod-monitor")],

@@ -21,10 +21,10 @@ pipStub:
     entitlements-mock:
       port: 8090
 
-# The agent resolves the tenant realm default through the emulator. The realm
-# 0d9e8f7a-6b5c-4d3e-2f1a-0b9c8d7e6f5a, which values.yaml calls unregistered,
-# is left out on purpose: it exists in Keycloak, and the suite checks that a
-# token from it is refused.
+# The agent resolves the default tenant through the emulator. The tenant
+# unregistered, whose realm is 0d9e8f7a-6b5c-4d3e-2f1a-0b9c8d7e6f5a, is left out
+# on purpose: the suite checks that the agent accepts a token from its realm
+# although tenant-manager does not know the tenant.
 tenantManager:
   enabled: true
   imageRepository: local/tenant-manager
@@ -56,6 +56,8 @@ suite:
     - -test.run
     - $(RUNTIME_SUITE_RUN)
   serviceAccount: true
+  # The kubernetes_token steps send this token to the agent.
+  tokenAudience: netcracker
   # Shared runtime-suite variables live in test/runtime-suite.env (passed via
   # --set-file suite.envFile=test/runtime-suite.env by make e2e-harness and
   # shared with test/docker/compose.yaml). Only the kind-specific entries stay

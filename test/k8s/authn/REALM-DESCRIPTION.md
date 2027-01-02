@@ -25,7 +25,7 @@ This document describes the repository-managed Keycloak realm import used by the
 
 | Client                | Mapper Name                    | Type                   | Purpose                                                                                                          |
 | --------------------- | ------------------------------ | ---------------------- | ---------------------------------------------------------------------------------------------------------------- |
-| `authz-agent`         | `authz-agent-audience`         | `oidc-audience-mapper` | Adds `authz-agent` to the `aud` claim of both access and ID tokens so the trusted-provider audience check passes |
+| `authz-agent`         | `authz-agent-audience`         | `oidc-audience-mapper` | Adds `authz-agent` to the `aud` claim of access and ID tokens; the agent in the harness checks no audience       |
 | `authz-agent-expired` | `authz-agent-expired-audience` | `oidc-audience-mapper` | Adds `authz-agent` to the `aud` claim for short-lived expired-token test flow                                    |
 
 ## Token Lifetimes by Client
@@ -71,7 +71,8 @@ Both users have `emailVerified: true` and `enabled: true`.
    ConfigMap mounted at `/opt/keycloak/data/import`.
 2. The container starts with `start-dev --import-realm` and imports them at every start.
    `KC_HOSTNAME=http://keycloak:8080/auth` fixes the token issuer to the in-cluster Service name, so tokens carry
-   `iss: http://keycloak:8080/auth/realms/authz-test`, matching the trusted-provider config.
+   `iss: http://keycloak:8080/auth/realms/authz-test`, a realm of the `IDENTITY_PROVIDER_URL` that
+   `test/k8s/values.yaml` sets.
 3. The import creates the realm, clients, roles, and users from the JSON file. A change to the
    file takes effect after `make e2e-harness`, which regenerates the chart files and restarts
    the Pod.
@@ -80,9 +81,10 @@ Both users have `emailVerified: true` and `enabled: true`.
 
 1. `make e2e-harness` installs the test-stand chart with `test/k8s/test-stand-values.yaml`,
    which runs Keycloak with `authz-test-realm.json`, `cloud-common-realm.json`, and the two tenant realms below.
-2. `authz-agent` trusted-provider config points to `http://keycloak:8080/auth/realms/authz-test`.
-3. On startup, `authz-agent` bootstrap fetches OIDC discovery from the Keycloak issuer,
-   resolves the `jwks_uri`, downloads the JWKS, and writes it into the OPA data path.
+2. The chart of the agent makes a provider file from `IDENTITY_PROVIDER_URL` in `test/k8s/values.yaml`. With it the
+   agent trusts every realm at `http://keycloak:8080/auth/realms/`.
+3. The agent loads the keys of `cloud-common` and `authz-test` before it reports ready, and the keys of another realm
+   when the first token of that realm arrives.
 4. The Testify integration suite acquires tokens from Keycloak using the password grant:
    short-lived expired tokens via `authz-agent-expired`, and regular tokens via `authz-agent`.
 5. Acquired tokens carry `realm_access.roles` with the assigned realm roles, which is the
@@ -111,16 +113,16 @@ Two realm imports mimic the realms identity-provider creates for tenants: the re
 tenant's name is only the display name. Keycloak's directory import takes a file only when its name is
 `<realm name>-realm.json`, so each file is named by its identifier. Each realm holds the `authz-agent` client and the
 `admin` user with `ROLE_ADMINISTRATOR`, with the same secret and password as `authz-test`. The client has no audience
-mapper, so a tenant token carries no `aud: authz-agent`; the generated provider list checks no audience.
+mapper, so a tenant token carries no `aud: authz-agent`; the agent does not check the audience of a token of the
+identity provider.
 
 | File | Realm name | Display name | Known to the tenant-manager emulator |
 | --- | --- | --- | --- |
 | `6f1c2a9e-3b4d-4e8f-9a1b-2c3d4e5f6a7b-realm.json` | `6f1c2a9e-3b4d-4e8f-9a1b-2c3d4e5f6a7b` | `default` | Yes |
 | `0d9e8f7a-6b5c-4d3e-2f1a-0b9c8d7e6f5a-realm.json` | `0d9e8f7a-6b5c-4d3e-2f1a-0b9c8d7e6f5a` | `unregistered` | No |
 
-`test/k8s/values.yaml` lists both realms by display name in `AUTHZ_IDP_REALMS`. The agent asks the emulator
-(`tenantManager` in `test/k8s/test-stand-values.yaml`) for the identifier of each, so it loads the keys of `default` and has none for
-`unregistered`. The `tenant_realm.*` steps of the suite check both.
+The agent accepts the tokens of both realms: it does not ask tenant-manager about a realm. The `tenant_realm.*` steps of
+the suite check both. The emulator is `tenantManager` in `test/k8s/test-stand-values.yaml`.
 
 ## Artifact Location
 

@@ -24,14 +24,15 @@
 # Four checks:
 #
 #   - The image sets neither SSL_CERT_FILE nor SSL_CERT_DIR (ADR-0106 R5).
-#   - Behind the base image's entrypoint, the agent loads the required
-#     private-ca provider (signed by the test CA) and /health answers 200.
+#   - Behind the base image's entrypoint, the agent loads the signing keys of
+#     its provider from a server whose certificate the test CA signed, and
+#     /ready answers 200.
 #   - In that running container, /etc/ssl/certs/ca-certificates.crt (the bundle
 #     Go's crypto/x509 reads first on Linux) retains every PEM certificate from
 #     the unmodified image's bundle plus the injected private CA.
 #   - With --entrypoint /usr/local/bin/authz-agent (bypassing the base image's
-#     entrypoint), private-ca fails and /health does not answer 200: the
-#     default run passes because the base entrypoint built the trust store.
+#     entrypoint), the agent refuses that certificate and /ready answers 503:
+#     the default run passes because the base entrypoint built the trust store.
 #
 # Usage: test/scripts/test-image-ca.sh [image]   (default: local/authz-agent:ci)
 # Needs docker, openssl, and python3. No external network access is required
@@ -80,7 +81,7 @@ trap cleanup EXIT
 
 # A test CA, and a certificate for the JWKS server, whose name on the docker
 # network is jwks.
-mkdir -p "${work}/tls" "${work}/authz" "${work}/tokens/netcracker"
+mkdir -p "${work}/tls" "${work}/providers" "${work}/tokens/netcracker"
 openssl req -x509 -newkey rsa:2048 -nodes -keyout "${work}/ca.key" -out "${work}/ca.crt" -days 1 \
   -subj "/CN=authz-agent image-ca test CA" 2>/dev/null
 openssl req -newkey rsa:2048 -nodes -keyout "${work}/tls/tls.key" -out "${work}/tls/tls.csr" -subj "/CN=jwks" 2>/dev/null
@@ -107,10 +108,11 @@ server {
 }
 EOF
 
-cat >"${work}/authz/trusted-providers.json" <<'EOF'
-{"providers": [
-  {"id": "private-ca", "jwksUri": "https://jwks:8443/jwks.json", "required": true}
-]}
+cat >"${work}/providers/identity-provider.json" <<'EOF'
+{"providers": {"identity-provider": {
+  "type": "single", "issuer": "https://jwks:8443", "jwksUri": "https://jwks:8443/jwks.json",
+  "audience": {"mode": "ignore"}
+}}}
 EOF
 
 # Static token file for M2M_AUTH_MODE=k8s (ADR-0096 R20): no policy source is
@@ -149,8 +151,8 @@ jwks="$(docker run -d --name "jwks-${network}" --network "${network}" --network-
   "${NGINX_IMAGE}")"
 containers+=("${jwks}")
 
-# The agent loads its keys once at start, so the JWKS server has to answer
-# before the first agent starts.
+# The JWKS server has to answer before the first agent starts, so that the
+# first attempt of the agent to load the keys meets its certificate.
 deadline=$((SECONDS + WAIT_SECONDS))
 until docker exec "${jwks}" curl -sk -o /dev/null https://localhost:8443/jwks.json 2>/dev/null; do
   if ((SECONDS >= deadline)); then
@@ -171,8 +173,7 @@ run_agent() {
   shift
   docker run -d --name "agent-${label}-${network}" --network "${network}" \
     --read-only --cap-drop ALL --security-opt no-new-privileges:true --user 1000770000:1000770000 \
-    -v "${work}/cert:/tmp/cert:ro" -v "${work}/authz:/etc/authz:ro" -v "${work}/tokens:/var/run/secrets/tokens:ro" \
-    -e AUTHZ_TRUSTED_PROVIDERS_FILE=/etc/authz/trusted-providers.json \
+    -v "${work}/cert:/tmp/cert:ro" -v "${work}/providers:/etc/authz/providers:ro" -v "${work}/tokens:/var/run/secrets/tokens:ro" \
     -e M2M_AUTH_MODE=k8s -e SIGTERM_EXIT_DELAY=0 \
     "$@" "${IMAGE}"
 }
@@ -183,13 +184,13 @@ running() {
   [[ "$(docker inspect --format '{{.State.Running}}' "${container}" 2>/dev/null)" == true ]]
 }
 
-# bootstrap_line <container>: waits until the agent logs the outcome of its
-# first bootstrap and prints that line, or prints nothing once the container
-# has stopped or after WAIT_SECONDS.
-bootstrap_line() {
+# keys_line <container>: waits until the agent logs the outcome of its first
+# attempt to load the signing keys and prints that line, or prints nothing once
+# the container has stopped or after WAIT_SECONDS.
+keys_line() {
   local container="$1" deadline=$((SECONDS + WAIT_SECONDS)) line
   while ((SECONDS < deadline)); do
-    line="$(docker logs "${container}" 2>&1 | grep -o 'trusted providers: [0-9]* of [0-9]* providers bootstrapped' | head -1 || true)"
+    line="$(docker logs "${container}" 2>&1 | grep -m1 -o 'trusted providers: .*' || true)"
     if [[ -n "${line}" ]]; then
       echo "${line}"
       return
@@ -199,21 +200,12 @@ bootstrap_line() {
   done
 }
 
-# failed_providers <container>: prints the ids of the providers whose fetch the
-# agent logged as failed, separated by spaces.
-failed_providers() {
-  local container="$1"
-  docker logs "${container}" 2>&1 | grep 'trusted providers: ' | grep -o "for provider '[^']*'" |
-    sed "s/^for provider '\\(.*\\)'\$/\\1/" | sort -u | tr '\n' ' ' | sed 's/ $//' || true
-}
-
-# health <container>: prints the status /health answers, polling until the
-# listener answers at all, or prints none once the container has stopped or
-# after WAIT_SECONDS.
-health() {
+# ready <container>: prints the status that /ready answers once the listener
+# answers at all, or none once the container has stopped or after WAIT_SECONDS.
+ready() {
   local container="$1" deadline=$((SECONDS + WAIT_SECONDS)) status
   while ((SECONDS < deadline)); do
-    status="$(docker exec "${container}" curl -s -m 2 -o /dev/null -w '%{http_code}' localhost:8181/health 2>/dev/null || true)"
+    status="$(docker exec "${container}" curl -s -m 2 -o /dev/null -w '%{http_code}' localhost:8181/ready 2>/dev/null || true)"
     if [[ -n "${status}" && "${status}" != 000 ]]; then
       echo "${status}"
       return
@@ -224,8 +216,7 @@ health() {
   echo none
 }
 
-LOADED="trusted providers: 1 of 1 providers bootstrapped"
-NONE="trusted providers: 0 of 1 providers bootstrapped"
+LOADED='trusted providers: provider "identity-provider" now publishes 1 signing key'
 
 # Behind the base image's entrypoint, as the image runs by default, with the
 # writable mounts the chart provides under a read-only root file system.
@@ -237,12 +228,12 @@ agent="$(run_agent entrypoint \
   --tmpfs /etc/ssl/certs:mode=1777 \
   --tmpfs /usr/local/share/ca-certificates:mode=1777)"
 containers+=("${agent}")
-line="$(bootstrap_line "${agent}")"
-status="$(health "${agent}")"
-if [[ "${line}" == "${LOADED}" && "${status}" == 200 ]]; then
+line="$(keys_line "${agent}")"
+status="$(ready "${agent}")"
+if [[ "${line}" == "${LOADED}"* && "${status}" == 200 ]]; then
   pass "${IMAGE} trusts the CA under /tmp/cert"
 else
-  fail "${IMAGE} under the chart's restrictions logged '${line:-no bootstrap line within ${WAIT_SECONDS}s}' and /health answered ${status}, expected 1 of 1 providers and 200. Check that the image runs the base image's entrypoint (docker inspect --format '{{.Config.Entrypoint}} {{.Config.Cmd}}' ${IMAGE}) and look for 'Error updating CA certificates store' in the log:"
+  fail "${IMAGE} under the chart's restrictions logged '${line:-no line about its keys within ${WAIT_SECONDS}s}' and /ready answered ${status}, expected '${LOADED}' and 200. Check that the image runs the base image's entrypoint (docker inspect --format '{{.Config.Entrypoint}} {{.Config.Cmd}}' ${IMAGE}) and look for 'Error updating CA certificates store' in the log:"
   docker logs "${agent}" 2>&1 | tail -40 >&2
 fi
 
@@ -295,17 +286,16 @@ PY
 fi
 
 # The same run with the binary as the entrypoint. Without the base image's
-# entrypoint nothing builds the trust store, so private-ca must fail and
-# /health must not answer 200.
+# entrypoint nothing builds the trust store, so the agent must refuse the
+# certificate of the JWKS server and must not become ready.
 bypass="$(run_agent bypass --entrypoint /usr/local/bin/authz-agent)"
 containers+=("${bypass}")
-line="$(bootstrap_line "${bypass}")"
-failed="$(failed_providers "${bypass}")"
-status="$(health "${bypass}")"
-if [[ "${line}" == "${NONE}" && "${failed}" == private-ca && "${status}" != 200 ]]; then
-  pass "the same run without the base image's entrypoint fails private-ca and does not become healthy"
+line="$(keys_line "${bypass}")"
+status="$(ready "${bypass}")"
+if [[ "${line}" == *'"identity-provider"'*'x509: certificate signed by unknown authority'* && "${status}" == 503 ]]; then
+  pass "the same run without the base image's entrypoint refuses the certificate and does not become ready"
 else
-  fail "the same run with --entrypoint /usr/local/bin/authz-agent logged '${line:-no bootstrap line within ${WAIT_SECONDS}s}', failed providers '${failed}', and /health answered ${status}, expected 0 of 1, private-ca, and not 200:"
+  fail "the same run with --entrypoint /usr/local/bin/authz-agent logged '${line:-no line about its keys within ${WAIT_SECONDS}s}' and /ready answered ${status}, expected 'x509: certificate signed by unknown authority' and 503:"
   docker logs "${bypass}" 2>&1 | tail -40 >&2
 fi
 

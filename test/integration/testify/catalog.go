@@ -52,12 +52,14 @@ var Catalog = []StepEntry{
 	{"setup.pip_upload", "n/a", epUploadPIPs, "-", "-", "none"},
 	{"setup.wait_for_agent", "admin", epCheckResource, "-", "-", "ROLE_ADMINISTRATOR"},
 
+	{"check.body_over_4_mib.413", "n/a", "POST all check routes", "-", "-", "none"},
+
 	// ── check_resource ───────────────────────────────────────────────────
 	{"check_resource.order_read.rls_deny", userOrderReader, epCheckResource, "ORDER", "READ", "ROLE_ORDER_MANAGEMENT_RO_USER"},
 	{"check_resource.incoming_token_used_for_subject", userOrderReader, epCheckResource, "ORDER", "READ", "ROLE_ORDER_MANAGEMENT_RO_USER"},
 	{"check_resource.expired_authorization.401", userOrderReader, epCheckResource, "ATTACHMENT", "READ", "ROLE_ORDER_MANAGEMENT_RO_USER (expired)"},
 	{"check_resource.no_token.401", "n/a", epCheckResource, "ATTACHMENT", "READ", "none"},
-	{"check_resource.tenant_id_ignored", userOrderReader, epCheckResource, "ORDER", "READ", "ROLE_ORDER_MANAGEMENT_RO_USER"},
+	{"check_resource.unknown_tenant_id.403", userOrderReader, epCheckResource, "ORDER", "READ", "ROLE_ORDER_MANAGEMENT_RO_USER"},
 	{"check_resource.tenant_id_absent", userOrderReader, epCheckResource, "ORDER", "READ", "ROLE_ORDER_MANAGEMENT_RO_USER"},
 	{"check_resource.null_body.400", "admin", epCheckResource, "-", "-", "ROLE_ADMINISTRATOR"},
 	{"check_resource.boolean_response", "admin", epCheckResource, "ATTACHMENT", "READ", "ROLE_ADMINISTRATOR"},
@@ -77,12 +79,13 @@ var Catalog = []StepEntry{
 	{"check_resource_bulk.empty_array", "admin", epCheckResourceBulk, "-", "-", "ROLE_ADMINISTRATOR"},
 	{"check_resource_bulk.null_body.400", "admin", epCheckResourceBulk, "-", "-", "ROLE_ADMINISTRATOR"},
 	{"check_resource_bulk.response_is_array", "admin", epCheckResourceBulk, "ORDER", "READ", "ROLE_ADMINISTRATOR"},
-	{"check_resource_bulk.large_3000", "admin", epCheckResourceBulk, "BULK_OPEN", "READ", "ROLE_ADMINISTRATOR"},
+	{"check_resource_bulk.large_1000", "admin", epCheckResourceBulk, "BULK_OPEN", "READ", "ROLE_ADMINISTRATOR"},
+	{"check_resource_bulk.over_1000.400", "admin", epCheckResourceBulk, "BULK_OPEN", "READ", "ROLE_ADMINISTRATOR"},
 	{"check_resource_bulk.no_token.401", "n/a", epCheckResourceBulk, "ORDER", "READ", "none"},
 	{"check_resource_bulk.no_id_empty", "admin", epCheckResourceBulk, "ORDER", "READ", "ROLE_ADMINISTRATOR"},
 	{"check_resource_bulk.missing_type_op.400", "admin", epCheckResourceBulk, "-", "-", "ROLE_ADMINISTRATOR"},
 	{"check_resource_bulk.duplicate_ids.400", "admin", epCheckResourceBulk, "ORDER", "READ,DELETE", "ROLE_ADMINISTRATOR"},
-	{"check_resource_bulk.tenant_id_ignored", userOrderReader, epCheckResourceBulk, "ORDER", "READ", "ROLE_ORDER_MANAGEMENT_RO_USER"},
+	{"check_resource_bulk.unknown_tenant_id.403", userOrderReader, epCheckResourceBulk, "ORDER", "READ", "ROLE_ORDER_MANAGEMENT_RO_USER"},
 	{"check_resource_bulk.wrong_address.404", "admin", "POST /access/v1/check/resource/bul", "ORDER", "READ", "ROLE_ADMINISTRATOR"},
 
 	// ── check_filter ─────────────────────────────────────────────────────
@@ -91,9 +94,10 @@ var Catalog = []StepEntry{
 	{"check_filter.deny_all_fields", "admin", epCheckFilter, "NONEXISTENT", "READ", "ROLE_ADMINISTRATOR"},
 	{"check_filter.known_resource.not_null", userOrderReader, epCheckFilter, "ATTACHMENT", "READ", "ROLE_ORDER_MANAGEMENT_RO_USER"},
 	{"check_filter.missing_operation", userOrderReader, epCheckFilter, "ATTACHMENT", "-", "ROLE_ORDER_MANAGEMENT_RO_USER"},
-	{"check_filter.tenant_id_ignored", "admin", epCheckFilter, "NONEXISTENT", "READ", "ROLE_ADMINISTRATOR"},
+	{"check_filter.unknown_tenant_id.403", "admin", epCheckFilter, "NONEXISTENT", "READ", "ROLE_ADMINISTRATOR"},
 	{"check_filter.no_token.401", "n/a", epCheckFilter, "ORDER", "READ", "none"},
 	{"check_filter.missing_resource_type.400", "admin", epCheckFilter, "-", "READ", "ROLE_ADMINISTRATOR"},
+	{"check_filter.empty_resource_type.deny", "admin", epCheckFilter, "-", "READ", "ROLE_ADMINISTRATOR"},
 	{"check_filter.wrong_address.404", "admin", "POST /access/v1/check/filte", "ORDER", "READ", "ROLE_ADMINISTRATOR"},
 	{"check_filter.predicate_subject_attr_substituted", "admin", epCheckFilter, "PUBLIC_DOC", "READ", "ROLE_ADMINISTRATOR"},
 
@@ -153,13 +157,11 @@ var Catalog = []StepEntry{
 	{"wildcard_access.upload_wildcard_policies", "n/a", "PUT /access/v1/simplifiedPolicies/domainPolicies/{domain}", "-", "-", "none"},
 	{"wildcard_access.all_all.no_predicates", "admin", epCheckFilter, "ORDER", "READ", "ROLE_ADMINISTRATOR"},
 	{"wildcard_access.all_all.exact_type_allowed", "admin", epCheckResource, "WC_EXACT_ONLY", "READ", "ROLE_ADMINISTRATOR"},
-	{"wildcard_access.all_op.reader_delete_denied", userOrderReader, epCheckResource, "UNKNOWN_TYPE", "DELETE", "ROLE_ORDER_MANAGEMENT_RO_USER"},
 	{"wildcard_access.rt_all.reader_any_op", userOrderReader, epCheckFilter, "WC_RT_TARGET", "DELETE", "ROLE_ORDER_MANAGEMENT_RO_USER"},
 	{"wildcard_access.rt_all.reader_other_rt_denied", userOrderReader, epCheckResource, "OTHER_TYPE", "DELETE", "ROLE_ORDER_MANAGEMENT_RO_USER"},
-	{"wildcard_access.mixed.partial_wildcard", userOrderReader, epCheckResourceBulk, "WC_RT_TARGET,INVOICE", "DELETE,READ", "ROLE_ORDER_MANAGEMENT_RO_USER"},
+	{"wildcard_access.mixed.partial_wildcard", userOrderReader, epCheckResourceBulk, "WC_RT_TARGET,OTHER_TYPE", "DELETE,DELETE", "ROLE_ORDER_MANAGEMENT_RO_USER"},
 	{"wildcard_access.legacy.check_resource_all_all", "admin", epCheckResource, "UNKNOWN_TYPE", "DELETE", "ROLE_ADMINISTRATOR"},
 	{"wildcard_access.legacy.check_resource_bulk_all_all", "admin", epCheckResourceBulk, "UNKNOWN_TYPE", "DELETE", "ROLE_ADMINISTRATOR"},
-	{"wildcard_access.legacy.check_filter_all_op", userOrderReader, epCheckFilter, "UNKNOWN_TYPE", "READ", "ROLE_ORDER_MANAGEMENT_RO_USER"},
 	{"wildcard_access.restore_original_policies", "n/a", "PUT /access/v1/simplifiedPolicies/domainPolicies/{domain}", "-", "-", "none"},
 
 	// ── m2m_keycloak ────────────────────────────────────────────────────
@@ -177,11 +179,25 @@ var Catalog = []StepEntry{
 	{"lockdown.store_write_absent.404", "n/a", "PUT /v1/data/lockdown-probe (internal port)", "-", "-", "none"},
 	{"lockdown.check_explain_ignored.200", "admin", "POST /access/v1/check/resource (plain and with ?explain=full)", "ORDER", "READ", "ROLE_ADMINISTRATOR"},
 
+	// ── metrics ─────────────────────────────────────────────────────────
+	// /prometheus on the internal port serves the agent's own metrics.
+	{"metrics.policy_tenants_exported", "n/a", "GET /prometheus (internal port)", "-", "-", "none"},
+
 	// ── tenant_realm ────────────────────────────────────────────────────
-	// A tenant realm is named by an identifier; the agent learns it from the
-	// tenant-manager emulator, which knows default and not unregistered.
+	// A tenant realm is named by an identifier. The agent takes a token of any
+	// realm of the harness Keycloak, whether or not tenant-manager knows its
+	// tenant.
 	{"tenant_realm.resolved_realm_token_accepted", "admin (tenant default)", epCheckResource, "ORDER", "READ", "ROLE_ADMINISTRATOR"},
-	{"tenant_realm.unregistered_realm_token.401", "admin (tenant unregistered)", epCheckResource, "ORDER", "READ", "ROLE_ADMINISTRATOR"},
+	{"tenant_realm.unregistered_realm_token_accepted", "admin (tenant unregistered)", epCheckResource, "ORDER", "READ", "ROLE_ADMINISTRATOR"},
+	// The keys of a realm that Keycloak does not have cannot be found, so its
+	// token is refused rather than answered with 503.
+	{"tenant_realm.absent_realm_authorization.401", "n/a", epCheckResource, "ORDER", "READ", "ROLE_ADMINISTRATOR (absent realm)"},
+	{"tenant_realm.absent_realm_incoming_token.deny", "admin (Authorization)", epCheckResource, "ORDER", "READ", "ROLE_ADMINISTRATOR (absent realm)"},
+
+	// ── kubernetes_token ────────────────────────────────────────────────
+	// The caller is the service account of the suite's own Pod.
+	{"kubernetes_token.caller_asks_for_a_user", "admin (Incoming-Token)", epCheckResource, "ORDER", "READ", "ROLE_ADMINISTRATOR"},
+	{"kubernetes_token.caller_asks_for_itself.deny", "n/a", epCheckResource, "ORDER", "READ", "none (service account)"},
 
 	// ── route_security ───────────────────────────────────────────────────
 	{"route_security.authorize_hidden.404", "admin", "POST /authorize", "ORDER", "READ", "ROLE_ADMINISTRATOR"},

@@ -22,40 +22,22 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/gofiber/fiber/v2"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 
-	"authz-agent/components/authz-agent/internal/authn"
-	"authz-agent/components/authz-agent/internal/engine"
-	"authz-agent/components/authz-agent/internal/pull"
+	"authz-agent/components/authz-agent/internal/snapshot"
+	"authz-agent/internal/logline"
 )
 
-// testPolicies mirror the shape of the product policies: a decision that
-// allows each resource when the subject token names data.users.admin.
-const testPolicies = `package authorize
-
-import rego.v1
-
-rlsIgnored := false
-
-results := [{"isAllowed": input.subject == concat(" ", ["Bearer", data.users.admin])} | some _ in input.resources]
-`
-
-// newApp builds the internal surface over testPolicies, with
-// data.users.admin set to root.
-func newApp(t *testing.T, health func() Report) (*fiber.App, *engine.Engine) {
+// newApp builds the internal surface.
+func newApp(t *testing.T, health func() Report) *fiber.App {
 	t.Helper()
-	eng, err := engine.New(engine.Options{Modules: map[string]string{"authorize.rego": testPolicies}})
-	if err != nil {
-		t.Fatalf("engine: %v", err)
-	}
-	if err := eng.Put(context.Background(), []string{"users"}, map[string]any{"admin": "root"}); err != nil {
-		t.Fatal(err)
-	}
 	app := fiber.New(fiber.Config{Immutable: true, DisableStartupMessage: true})
-	Register(app, eng, Options{Health: health})
-	return app, eng
+	Register(app, Options{Health: health})
+	return app
 }
 
 // pullServer registers both surfaces with pullNow as [Options.PullNow] and
@@ -64,7 +46,7 @@ func pullServer(t *testing.T, pullNow func(context.Context) error) (internal, pu
 	t.Helper()
 	internal = fiber.New(fiber.Config{Immutable: true, DisableStartupMessage: true})
 	public = fiber.New(fiber.Config{Immutable: true, DisableStartupMessage: true})
-	Register(internal, nil, Options{PullNow: pullNow}).RegisterPublic(public)
+	Register(internal, Options{PullNow: pullNow}).RegisterPublic(public, parityTokens.sign(t))
 	return internal, public
 }
 
@@ -95,6 +77,7 @@ func do(t *testing.T, app *fiber.App, method, path, body string, headers map[str
 		t.Fatalf("%s %s: %v", method, path, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
+	checkAgainstSpec(t, app, req, resp.StatusCode)
 	raw, _ := io.ReadAll(resp.Body)
 	var parsed map[string]any
 	if len(raw) > 0 {
@@ -103,62 +86,59 @@ func do(t *testing.T, app *fiber.App, method, path, body string, headers map[str
 	return resp.StatusCode, parsed, string(raw)
 }
 
-// TestReady_WaitsForThePolicies: /ready is 503 with the health reason
-// while the report is unhealthy, 503 "policies not loaded yet" while it is
-// healthy but the policies have not loaded, 200 once they have, and 200
-// when there is no report.
-func TestReady_WaitsForThePolicies(t *testing.T) {
-	report := Report{Healthy: false, Message: "bootstrap threshold not met"}
-	app, _ := newApp(t, func() Report { return report })
-	if code, body, _ := do(t, app, http.MethodGet, "/ready", "", nil); code != 503 || body["message"] != "bootstrap threshold not met" {
-		t.Errorf("GET /ready unhealthy = %d %v, want 503 with the health reason", code, body)
-	}
-	report = Report{Healthy: true}
-	if code, body, _ := do(t, app, http.MethodGet, "/ready", "", nil); code != 503 || body["message"] != "policies not loaded yet" {
-		t.Errorf("GET /ready before the policies = %d %v, want 503 policies not loaded yet", code, body)
-	}
-	if code, _, raw := do(t, app, http.MethodGet, "/health", "", nil); code != 200 {
-		t.Errorf("GET /health before the policies = %d %s, want 200: the policies are not a liveness matter", code, raw)
-	}
-	report = Report{Healthy: true, Loaded: true}
-	if code, _, raw := do(t, app, http.MethodGet, "/ready", "", nil); code != 200 || raw != `{"status":"ready"}` {
-		t.Errorf("GET /ready loaded = %d %s, want 200 {\"status\":\"ready\"}", code, raw)
-	}
-	plain, _ := newApp(t, nil)
-	if code, _, raw := do(t, plain, http.MethodGet, "/ready", "", nil); code != 200 || raw != `{"status":"ready"}` {
-		t.Errorf("GET /ready without a report = %d %s, want 200", code, raw)
+func TestReady_NamesEachConditionTheServiceWaitsFor(t *testing.T) {
+	const ready = `{"status":"ready"}`
+	for _, tc := range []struct {
+		name   string
+		health func() Report
+		status int
+		want   string
+	}{
+		{"no report", nil, 200, ready},
+		{"nothing left to wait for", func() Report { return Report{} }, 200, ready},
+		{"one condition", func() Report { return Report{Unready: []string{"policies not loaded yet"}} }, 503,
+			`{"message":"policies not loaded yet","details":{}}`},
+		{"two conditions and the state of a tenant", func() Report {
+			return Report{Unready: []string{"no key of a", "no policies of b"},
+				Snapshots: &snapshot.Health{Tenants: []snapshot.TenantHealth{{Tenant: "b"}}}}
+		}, 503, `{"message":"no key of a; no policies of b","details":{"snapshots":{"tenants":[{"tenant":"b","ready":false}]}}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			code, _, raw := do(t, newApp(t, tc.health), http.MethodGet, "/ready", "", nil)
+			if code != tc.status || raw != tc.want {
+				t.Errorf("GET /ready = %d %s, want %d %s", code, raw, tc.status, tc.want)
+			}
+		})
 	}
 }
 
-// TestHealth_ReportsTheLoops: /health is 200 with the conversion counts
-// when the report is healthy, 503 with the reason and its details when it
-// is not, and 200 without details when there is no report.
-func TestHealth_ReportsTheLoops(t *testing.T) {
-	report := Report{Healthy: false, Message: "bootstrap threshold not met", Bootstrap: &authn.Details{Mode: "strict", SuccessCount: 0, RequiredCount: 1}}
-	app, _ := newApp(t, func() Report { return report })
-	code, body, raw := do(t, app, http.MethodGet, "/health", "", nil)
-	if code != 503 || body["message"] != "bootstrap threshold not met" {
-		t.Fatalf("GET /health unhealthy = %d %s, want 503 with the message", code, raw)
-	}
-	details := body["details"].(map[string]any)
-	if details["opaReady"] != true || details["bootstrap"].(map[string]any)["requiredCount"] != float64(1) {
-		t.Errorf("details = %v, want opaReady true and the bootstrap counts", details)
-	}
-	report = Report{Healthy: true, Conversion: &pull.Conversion{PolicySets: 2, Policies: 3}}
-	code, body, raw = do(t, app, http.MethodGet, "/health", "", nil)
-	if code != 200 || body["status"] != "healthy" || body["policyConversion"].(map[string]any)["policies"] != float64(3) {
-		t.Fatalf("GET /health healthy = %d %s, want 200 with the conversion counts", code, raw)
-	}
-	plain, _ := newApp(t, nil)
-	if code, _, raw := do(t, plain, http.MethodGet, "/health", "", nil); code != 200 || raw != `{"status":"healthy"}` {
-		t.Fatalf("GET /health without a report = %d %s, want 200 {\"status\":\"healthy\"}", code, raw)
+// A restart brings neither a key nor a policy source back, so a service that
+// waits for one is alive.
+func TestHealth_StaysHealthyWhileTheServiceIsNotReady(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		health func() Report
+		want   string
+	}{
+		{"no report", nil, `{"status":"healthy"}`},
+		{"not ready", func() Report {
+			return Report{Unready: []string{"no key of a"},
+				Snapshots: &snapshot.Health{Tenants: []snapshot.TenantHealth{{Tenant: "b"}}}}
+		}, `{"status":"healthy","snapshots":{"tenants":[{"tenant":"b","ready":false}]}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			code, _, raw := do(t, newApp(t, tc.health), http.MethodGet, "/health", "", nil)
+			if code != 200 || raw != tc.want {
+				t.Errorf("GET /health = %d %s, want 200 %s", code, raw, tc.want)
+			}
+		})
 	}
 }
 
 // TestAPIVersion_LegacyBody: the body is the legacy JSON, byte for byte,
 // with integer versions.
 func TestAPIVersion_LegacyBody(t *testing.T) {
-	app, _ := newApp(t, nil)
+	app := newApp(t, nil)
 	code, body, raw := do(t, app, http.MethodGet, "/api-version", "", nil)
 	if code != 200 || raw != LegacyAPIVersion {
 		t.Fatalf("api-version: %d %s", code, raw)
@@ -169,35 +149,23 @@ func TestAPIVersion_LegacyBody(t *testing.T) {
 	}
 }
 
-// TestRegister_TheStoreIsNotWritableOverHTTP: the internal surface serves no
-// route that writes a document, so a PUT or a PATCH under /v1/data is 404 and
-// the store holds what it held before.
-func TestRegister_TheStoreIsNotWritableOverHTTP(t *testing.T) {
-	app, eng := newApp(t, nil)
-	writes := map[string]string{
-		http.MethodPut:   `{"admin": "mallory"}`,
-		http.MethodPatch: `[{"op": "replace", "path": "/admin", "value": "mallory"}]`,
-	}
-	for method, body := range writes {
-		if code, _, raw := do(t, app, method, "/v1/data/users", body, nil); code != 404 {
-			t.Errorf("%s /v1/data/users = %d %s, want 404", method, code, raw)
-		}
-	}
-	admin, _, err := eng.Eval(context.Background(), []string{"users", "admin"}, nil)
-	if err != nil || admin != "root" {
-		t.Errorf("data.users.admin after the writes = %v (%v), want root", admin, err)
-	}
-}
-
 // TestRegister_ServesNoDecision: the internal surface has no decision route,
 // so a decision request there is 404 like any path it does not serve.
 func TestRegister_ServesNoDecision(t *testing.T) {
-	app, _ := newApp(t, nil)
+	app := newApp(t, nil)
 	for _, path := range []string{"/access/v1/authorize", "/access/v1/check/resource", "/v1/data/authorize"} {
 		if code, _, raw := do(t, app, http.MethodPost, path, `{"input": {}}`, nil); code != 404 {
 			t.Errorf("POST %s on the internal surface = %d %s, want 404", path, code, raw)
 		}
 	}
+}
+
+// escaping is to behind the logger that the agent gives the server.
+func escaping(to Logger) Logger {
+	return logline.New(struct {
+		Logger
+		logline.Lines
+	}{Logger: to})
 }
 
 // levels keeps the level of every line, for a test whose subject is what the
@@ -210,6 +178,9 @@ func (l *levels) record(level, format string, args ...any) {
 
 func (l *levels) DebugC(_ context.Context, format string, args ...any) {
 	l.record("debug", format, args...)
+}
+func (l *levels) WarnC(_ context.Context, format string, args ...any) {
+	l.record("warn", format, args...)
 }
 func (l *levels) ErrorC(_ context.Context, format string, args ...any) {
 	l.record("error", format, args...)
@@ -227,71 +198,94 @@ func (l *levels) at(level string) []string {
 }
 
 // TestDecide_ReportsTheDecisionAtDebug: the decision is the line a policy
-// author asks for, and it names the document and whether it was defined. It
-// is debug because every request writes one, and it carries neither the
-// input nor the result, because those hold the caller's token and claims.
+// author asks for, and it names the document and the tenant. It is debug
+// because every request writes one, and it does not carry the input, which
+// holds the claims of the subject.
 func TestDecide_ReportsTheDecisionAtDebug(t *testing.T) {
 	reported := &levels{}
-	app := newPublicAppOver(t, map[string]string{"authorize.rego": testPolicies}, Options{Log: reported})
+	app := newPublicAppWithLog(t, reported)
 
-	if code, _, raw := checkAs(t, app, "alice", nil); code != 200 {
+	if code, _, raw := checkAs(t, app, "u1", nil); code != 200 {
 		t.Fatalf("POST /access/v1/check/resource = %d %s, want 200", code, raw)
 	}
 	debug := reported.at("debug")
 	if len(debug) != 1 {
 		t.Fatalf("one decision reported %v, want one debug line", reported.lines)
 	}
-	if !strings.Contains(debug[0], "path=authorize") || !strings.Contains(debug[0], "defined=true") {
-		t.Errorf("the decision reported %q, want the path authorize and defined=true", debug[0])
+	if !strings.Contains(debug[0], "path=authorize") || !strings.Contains(debug[0], "tenant=default") {
+		t.Errorf("the decision reported %q, want the path authorize and tenant=default", debug[0])
 	}
-	if strings.Contains(debug[0], "alice") {
+	if strings.Contains(debug[0], "u1") {
 		t.Errorf("the decision reported %q, which carries the input", debug[0])
 	}
 }
 
-// conflictingPolicies makes the decision fail at evaluation rather than
-// deciding: two complete definitions of allowed produce different values for
-// the same request, which OPA reports as a conflict.
-const conflictingPolicies = `package authorize
-
-import rego.v1
-
-allowed := true if input.subject != ""
-
-allowed := false if input.subject != ""
-
-results := [{"isAllowed": allowed} | some _ in input.resources]
-`
-
-// TestDecide_ReportsADecisionThatCouldNotBeEvaluated: a policy that fails to
-// evaluate answers 500, and the error line is the only account of it. A caller
-// that passes no logger gets no line and the same answer.
-func TestDecide_ReportsADecisionThatCouldNotBeEvaluated(t *testing.T) {
+// TestRegister_APanicAnswers500: a handler that panics answers its request
+// with 500, on the internal and the public surface, each counted under its
+// surface, and the next request is answered.
+func TestRegister_APanicAnswers500(t *testing.T) {
 	reported := &levels{}
-	for name, log := range map[string]Logger{"a logger was passed": reported, "no logger was passed": nil} {
-		t.Run(name, func(t *testing.T) {
-			app := newPublicAppOver(t, map[string]string{"authorize.rego": conflictingPolicies}, Options{Log: log})
+	internal := fiber.New(fiber.Config{DisableStartupMessage: true})
+	srv := Register(internal, Options{Log: reported, Health: func() Report { panic("health exploded") }})
+	public := fiber.New(fiber.Config{DisableStartupMessage: true})
+	srv.RegisterPublic(public, parityTokens.sign(t))
 
-			code, body, _ := checkAs(t, app, "alice", nil)
-			if code != 500 || body["code"] != "internal_error" {
-				t.Fatalf("POST /access/v1/check/resource under a failing policy = %d %v, want 500 internal_error", code, body)
+	for _, app := range []struct {
+		name string
+		app  *fiber.App
+	}{{"internal", internal}, {"public", public}} {
+		t.Run(app.name, func(t *testing.T) {
+			for i := range 2 {
+				code, body, _ := call(t, app.app, http.MethodGet, "/health", "", nil)
+				if code != http.StatusInternalServerError || body != `{"code":"internal_error","message":"internal error"}` {
+					t.Errorf("GET /health %d = %d %s, want 500 internal_error", i+1, code, body)
+				}
+			}
+			if got := testutil.ToFloat64(srv.panics.WithLabelValues(app.name, "/health")); got != 2 {
+				t.Errorf(`%s{surface=%q,route="/health"} = %v after 2 panics there, want 2`, panicsName, app.name, got)
 			}
 		})
 	}
-	errors := reported.at("error")
-	if len(errors) != 1 {
-		t.Fatalf("a decision that could not be evaluated reported %v, want one error", reported.lines)
-	}
-	if !strings.Contains(errors[0], "path=authorize") {
-		t.Errorf("the failure reported %q, want the path authorize", errors[0])
-	}
 }
 
-// TestDecide_AnUndefinedDecisionIsAnEmptyEnvelope: a check request whose
-// decision is undefined is answered 200 with an object that holds nothing.
-func TestDecide_AnUndefinedDecisionIsAnEmptyEnvelope(t *testing.T) {
-	app := newPublicAppOver(t, map[string]string{"other.rego": "package other\n"}, Options{})
-	if code, _, raw := checkAs(t, app, "root", nil); code != 200 || raw != "{}" {
-		t.Errorf("undefined decision = %d %s, want 200 {}", code, raw)
+// Each panic is counted, while its stack is logged once for each place in
+// the code that panics.
+func TestRegister_APanicIsCountedAndItsStackLoggedOncePerSite(t *testing.T) {
+	var elsewhere atomic.Bool
+	reported := &levels{}
+	app := fiber.New(fiber.Config{DisableStartupMessage: true})
+	srv := Register(app, Options{Log: escaping(reported), Health: func() Report {
+		if elsewhere.Load() {
+			panic("health exploded elsewhere")
+		}
+		panic("health exploded")
+	}})
+
+	for range 100 {
+		if code, _, _ := call(t, app, http.MethodGet, "/health", "", nil); code != http.StatusInternalServerError {
+			t.Fatalf("GET /health = %d, want 500", code)
+		}
+	}
+	elsewhere.Store(true)
+	call(t, app, http.MethodGet, "/health", "", nil)
+
+	if got := testutil.ToFloat64(srv.panics.WithLabelValues("internal", "/health")); got != 101 {
+		t.Errorf(`%s{surface="internal",route="/health"} = %v after 101 panics, want 101`, panicsName, got)
+	}
+	errs := reported.at("error")
+	if len(errs) != 2 || !strings.Contains(errs[0], ": health exploded; ") || !strings.Contains(errs[1], ": health exploded elsewhere; ") {
+		t.Fatalf("error lines %q, want one for each of the two panics", errs)
+	}
+	for _, e := range errs {
+		if strings.Count(e, " [running]:\n") != 1 || !strings.Contains(e, "TestRegister_APanicIsCountedAndItsStackLoggedOncePerSite") {
+			t.Errorf("error line %q, want the stack of the panic once, with its line breaks, through the function that panicked", e)
+		}
+	}
+	debugs := reported.at("debug")
+	if len(debugs) != 99 {
+		t.Fatalf("%d debug lines, want 99, one for each repeated panic", len(debugs))
+	}
+	if strings.Contains(debugs[0], " [running]:") {
+		t.Errorf("debug line %q, want no stack", debugs[0])
 	}
 }

@@ -96,27 +96,80 @@ func numericDate(claims map[string]json.RawMessage, name string) (t time.Time, p
 	return time.Unix(int64(whole), int64(fraction*float64(time.Second))), true, nil
 }
 
-// checkSubject refuses a Kubernetes token whose sub does not start with
-// serviceAccountPrefix, where a Kubernetes token is one whose source is the
-// provider [keys.KubernetesID]. The rest of sub is not parsed, because the
-// namespace of the token comes from its kubernetes.io claim.
+// checkSubject refuses a sub that is a number, a boolean, a list, or an
+// object. A Kubernetes token, one whose source is the provider
+// [keys.KubernetesID], also needs a sub that starts with serviceAccountPrefix;
+// any other token may have no sub or a null. The rest of the sub of a
+// Kubernetes token is not parsed, because the namespace of the token comes from
+// its kubernetes.io claim.
 func checkSubject(claims map[string]json.RawMessage, from keys.Source) *Error {
+	raw, present := claims["sub"]
+	value := decode(raw)
+	sub, isString := value.(string)
+	if value != nil && !isString {
+		return fail(CodeSubjectInvalid, "claim sub is %s, not a string", jsonType(value))
+	}
 	if !from.Kubernetes() {
 		return nil
 	}
 	id := from.Provider.ID
-	raw, present := claims["sub"]
 	if !present {
 		return fail(CodeSubjectInvalid, "token has no sub claim, and provider %q issues only service account tokens, whose sub starts with %s", id, serviceAccountPrefix)
 	}
-	sub, isString := decode(raw).(string)
 	if !isString {
-		return fail(CodeSubjectInvalid, "claim sub is not a string, and provider %q issues only service account tokens, whose sub starts with %s", id, serviceAccountPrefix)
+		return fail(CodeSubjectInvalid, "claim sub is null, and provider %q issues only service account tokens, whose sub starts with %s", id, serviceAccountPrefix)
 	}
 	if !strings.HasPrefix(sub, serviceAccountPrefix) {
 		return fail(CodeSubjectInvalid, "sub %s does not start with %s, and provider %q issues only service account tokens", short(sub), serviceAccountPrefix, id)
 	}
 	return nil
+}
+
+// checkRoles refuses a realm_access that is not an object, and a
+// realm_access.roles that is not a list or holds a null, a list, or an object
+// among its elements. Either claim may be absent or null. The detail names the
+// JSON type at fault and quotes no value.
+func checkRoles(claims map[string]json.RawMessage) *Error {
+	access := decode(claims["realm_access"])
+	if access == nil {
+		return nil
+	}
+	object, isObject := access.(map[string]any)
+	if !isObject {
+		return fail(CodeRolesInvalid, "claim realm_access is %s, not an object", jsonType(access))
+	}
+	switch value := object["roles"].(type) {
+	case nil:
+		return nil
+	case []any:
+		for i, role := range value {
+			switch role.(type) {
+			case nil, []any, map[string]any:
+				return fail(CodeRolesInvalid, "claim realm_access.roles holds %s at index %d, and a list of roles holds no null, list, or object", jsonType(role), i)
+			}
+		}
+		return nil
+	default:
+		return fail(CodeRolesInvalid, "claim realm_access.roles is %s, not a list of roles", jsonType(value))
+	}
+}
+
+// jsonType names the JSON type of value, a result of [decode], with its article.
+func jsonType(value any) string {
+	switch value.(type) {
+	case nil:
+		return "null"
+	case string:
+		return "a string"
+	case bool:
+		return "a boolean"
+	case []any:
+		return "a list"
+	case map[string]any:
+		return "an object"
+	default:
+		return "a number"
+	}
 }
 
 // kindOf returns the kind of a token that a key of the source from verified.
@@ -144,6 +197,17 @@ func namesM2M(s Standard) bool {
 	}
 	roles, _ := decode(s.Roles).([]any)
 	return slices.Contains(roles, any(m2mRole))
+}
+
+// NamesM2M reports whether the claims of payload, the JSON text of a token's
+// payload, make the token machine-to-machine by the rule that [Token.IsM2M]
+// states for [KindIdentityProvider]: by the level claim or by a role. It checks
+// neither the signature nor any claim, and it does not recognize a Kubernetes
+// token, which only the key that verified it identifies. It returns false for a
+// payload that is not a JSON object.
+func NamesM2M(payload []byte) bool {
+	claims, err := decodeClaims(payload)
+	return err == nil && namesM2M(standardOf(claims))
 }
 
 // kubernetesAudience is the aud that a token of the provider

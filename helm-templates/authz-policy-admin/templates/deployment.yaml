@@ -115,6 +115,10 @@ spec:
             # pips.json and reloaded at startup.
             - name: AUTHZ_POLICY_ADMIN_DATA_DIR
               value: {{ .Values.AUTHZ_POLICY_ADMIN_DATA_DIR | quote }}
+            - name: AUTHZ_POLICY_ADMIN_DEFAULT_TENANT_ID
+              value: {{ .Values.AUTHZ_POLICY_ADMIN_DEFAULT_TENANT_ID | quote }}
+            - name: AUTHZ_POLICY_ADMIN_REQUIRE_DECLARED_PIPS
+              value: {{ .Values.AUTHZ_POLICY_ADMIN_REQUIRE_DECLARED_PIPS | quote }}
           volumeMounts:
             - name: data
               mountPath: {{ .Values.AUTHZ_POLICY_ADMIN_DATA_DIR | quote }}

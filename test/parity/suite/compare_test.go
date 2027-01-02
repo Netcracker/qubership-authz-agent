@@ -14,7 +14,9 @@
 
 package paritysuite
 
-import "testing"
+import (
+	"testing"
+)
 
 // TestNormalizeRsqlInElements_SortsInClauseBothDirections pins the
 // D-AF-AA (2026-04-19) comparator-allowlist contract: for RSQL `in`

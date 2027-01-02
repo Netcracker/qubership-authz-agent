@@ -12,58 +12,43 @@ empty, which leaves the pull loop off.
 {{- end -}}
 
 {{/*
-Trusted providers (authz-agent-ADR-0075).
-
-When AUTHZ_TRUSTED_PROVIDERS is set it wins outright — an operator naming their
-own providers has decided something the chart cannot second-guess.
-
-When it is empty the list is built from the platform's own convention rather
-than left empty: the IdP base URL comes from IDENTITY_PROVIDER_URL and the
-issuer is composed as `<base>/auth/realms/<realm>`, which is exactly what the
-security libraries do (IdentityProviderConfig.java, security/token/keycloak.go).
-The composed issuer is only the address to fetch keys from; the `iss` claim is
-not checked at all any more, so a realm reached through a gateway hostname
-verifies the same way. authz-agent.validateValues refuses an
-IDENTITY_PROVIDER_URL that is empty or has no http or https scheme or no host.
-
-`cloud-common` — the platform M2M realm — is the one entry marked required, so a
-Pod that cannot reach it does not report Ready. The rest are optional because
-most namespaces genuinely do not have them. No entry carries `audiences`: a
-generated provider accepts any token its realm's keys signed, and separating
-external subjects from internal ones is left to policies and roles.
+authz-agent.identityProviderFile is the provider file of the provider
+identity-provider (authz-agent-ADR-0105 R3, R15, R16). An issuerTemplate or a
+jwksUri that the values leave out is derived from IDENTITY_PROVIDER_URL, never
+from the other one.
 */}}
-{{- define "authz-agent.trustedProviders" -}}
-{{- if .Values.AUTHZ_TRUSTED_PROVIDERS -}}
-{{- toJson .Values.AUTHZ_TRUSTED_PROVIDERS -}}
-{{- else -}}
-{{- $base := .Values.IDENTITY_PROVIDER_URL | default "" | toString | trimSuffix "/" -}}
-{{- $providers := list -}}
-{{- range .Values.AUTHZ_IDP_REALMS -}}
-{{- $entry := dict "id" . "issuer" (printf "%v/auth/realms/%v" $base .) -}}
-{{- if eq . "cloud-common" -}}
-{{- $_ := set $entry "required" true -}}
+{{- define "authz-agent.identityProviderFile" -}}
+{{- $values := index (.Values.trustedProviders | default dict) "identity-provider" | default dict -}}
+{{- $realm := printf "%v/auth/realms/{realm}" (.Values.IDENTITY_PROVIDER_URL | default "" | toString | trimSuffix "/") -}}
+{{- if not (kindIs "slice" $values.readinessRealms) -}}
+{{- fail (printf "trustedProviders.identity-provider.readinessRealms must be a list of realm names, or [] to wait for no realm; got %v" ($values.readinessRealms | toJson)) -}}
 {{- end -}}
-{{- $providers = append $providers $entry -}}
-{{- end -}}
-{{- toJson $providers -}}
-{{- end -}}
+{{- $provider := dict
+      "type" "realms"
+      "issuerTemplate" ($values.issuerTemplate | default $realm)
+      "jwksUri" ($values.jwksUri | default (printf "%v/protocol/openid-connect/certs" $realm))
+      "readinessRealms" $values.readinessRealms
+      "audience" (dict "mode" "ignore") -}}
+{{- dict "providers" (dict "identity-provider" $provider) | toPrettyJson -}}
 {{- end -}}
 
 {{/*
-The bootstrap threshold that goes with the list above.
-
-A generated list names four realms and most namespaces have one, so strict mode
-would hold every Pod out of its Service on realms that were never expected to be
-there. Readiness for a generated list is carried by the `required` marker on
-cloud-common instead. An explicitly configured list keeps whatever the operator
-set.
+authz-agent.kubernetesProviderFile is the provider file of the provider
+kubernetes (authz-agent-ADR-0105 R5, R6). It names the file of the Pod's token
+for the API server unless jwksAuthentication is none.
 */}}
-{{- define "authz-agent.jwksBootstrapRequired" -}}
-{{- if .Values.AUTHZ_TRUSTED_PROVIDERS -}}
-{{- .Values.AUTHZ_JWKS_BOOTSTRAP_REQUIRED -}}
-{{- else -}}
-false
+{{- define "authz-agent.kubernetesProviderFile" -}}
+{{- $values := (.Values.trustedProviders | default dict).kubernetes | default dict -}}
+{{- $provider := dict
+      "type" "single"
+      "issuer" (required "trustedProviders.kubernetes.issuer must be the iss of the tokens that the API server signs, such as https://kubernetes.default.svc.cluster.local" $values.issuer)
+      "jwksUri" (required "trustedProviders.kubernetes.jwksUri must be the address of the API server's keys, such as https://kubernetes.default.svc/openid/v1/jwks" $values.jwksUri) -}}
+{{- if eq (toString $values.jwksAuthentication) "serviceAccountToken" -}}
+{{- $_ := set $provider "jwksBearerTokenFile" "/var/run/secrets/tokens/kubernetes/token" -}}
+{{- else if ne (toString $values.jwksAuthentication) "none" -}}
+{{- fail (printf "trustedProviders.kubernetes.jwksAuthentication must be serviceAccountToken or none, got %v" ($values.jwksAuthentication | toJson)) -}}
 {{- end -}}
+{{- dict "providers" (dict "kubernetes" $provider) | toPrettyJson -}}
 {{- end -}}
 
 {{/*
@@ -167,24 +152,19 @@ API server or breaking YAML syntax.
 {{- end -}}
 {{- end -}}
 {{/*
-The chart builds two values from IDENTITY_PROVIDER_URL. With M2M_AUTH_MODE
-legacy and AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL empty, the Deployment sets
-AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL to it followed by the token path of the
-realm cloud-common, whatever AUTHZ_TRUSTED_PROVIDERS holds. With
-AUTHZ_TRUSTED_PROVIDERS empty, the trusted-providers ConfigMap gets the issuer
-`<base>/auth/realms/<realm>` for each realm in AUTHZ_IDP_REALMS, whatever
-M2M_AUTH_MODE is. Where the chart builds either one, this check
-refuses a value that is empty or has no http or https scheme or no host. The
-message has one sentence for each value built, naming the setting that makes the
-chart build it.
+The chart builds up to three addresses from IDENTITY_PROVIDER_URL: the token
+endpoint AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL, with M2M_AUTH_MODE legacy and that
+value empty, and the issuerTemplate and the jwksUri of the provider
+identity-provider, each where trustedProviders leaves it out. Where the chart
+builds any of them, this check refuses a value that is empty or has no http or
+https scheme or no host. The message has one sentence for each address built,
+naming the setting that makes the chart build it.
 
-The agent refuses such a token endpoint when it starts, with an error that names
-AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL, which the operator did not set when the
-chart builds it, so this check names IDENTITY_PROVIDER_URL instead. Like that error, the
-check leaves the value out of the message, because a URL can hold a password.
-The agent accepts such an issuer and fails its discovery, so the provider never
-bootstraps. A generated cloud-common provider is marked required, and without it
-the agent returns 503 on /health and /ready.
+The agent refuses such an address when it starts, with an error that names the
+address, which the operator did not set when the chart builds it, so this check
+names IDENTITY_PROVIDER_URL instead. Like the agent's error about the token
+endpoint, the check leaves the value out of the message, because a URL can hold
+a password.
 
 The scheme and the host are read with regexMatch, which returns false for a
 value it does not match and never stops the render with an error. urlParse would
@@ -196,16 +176,19 @@ text in brackets, which is how an IPv6 address is written, or a name without
 brackets. An optional `:port` may follow either form. Any other value with an
 http or https scheme and a host renders. In a token endpoint, the agent refuses
 at start a user, a query, a fragment, a port outside 1 to 65535, or a character
-outside RFC 3986, such as a newline. The agent does not check an issuer at
-start, and the discovery of an issuer with a port that is not a number, or with
-a newline, fails.
+outside RFC 3986, such as a newline. ADR-0104 R19 and R23 state what it refuses in an
+address of a provider.
 */}}
 {{- $uses := list -}}
 {{- if and (eq (include "authz-agent.m2mAuthMode" .) "legacy") (not .Values.AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL) -}}
 {{- $uses = append $uses "While M2M_AUTH_MODE is legacy and AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL is empty, the chart builds the agent's token endpoint AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL from it." -}}
 {{- end -}}
-{{- if and (not .Values.AUTHZ_TRUSTED_PROVIDERS) .Values.AUTHZ_IDP_REALMS -}}
-{{- $uses = append $uses "While AUTHZ_TRUSTED_PROVIDERS is empty, its default, the chart builds the issuer of each realm in AUTHZ_IDP_REALMS from it." -}}
+{{- $provider := index (.Values.trustedProviders | default dict) "identity-provider" | default dict -}}
+{{- if not $provider.issuerTemplate -}}
+{{- $uses = append $uses "While trustedProviders.identity-provider.issuerTemplate is not set, the chart builds the issuers of the realms from it." -}}
+{{- end -}}
+{{- if not $provider.jwksUri -}}
+{{- $uses = append $uses "While trustedProviders.identity-provider.jwksUri is not set, the chart builds the address of the keys of the realms from it." -}}
 {{- end -}}
 {{- if $uses -}}
 {{- $idp := .Values.IDENTITY_PROVIDER_URL | default "" | toString -}}
@@ -234,4 +217,26 @@ template: `350m` gives 350, `15` gives 15000.
   {{- else -}}
     {{ mulf $value 1000 }}
   {{- end -}}
+{{- end -}}
+
+{{/*
+A whole number from the values, as decimal digits, for a setting the agent
+reads as seconds or as a count. Takes (list "KEY" value). The schema types each
+such key as an integer; this check holds where the schema is skipped, since
+`int64` alone turns `30s` into 0, which the agent reads as "off" for the pull
+interval. Helm reads a number in a values file as a float, so a
+float without a fraction passes and prints without an exponent.
+*/}}
+{{- define "authz-agent.wholeNumber" -}}
+{{- $key := index . 0 -}}
+{{- $value := index . 1 -}}
+{{- if or (kindIs "int" $value) (kindIs "int64" $value) -}}
+{{- $value -}}
+{{- else if and (kindIs "float64" $value) (eq $value (floor $value)) -}}
+{{- int64 $value -}}
+{{- else if and (kindIs "string" $value) (regexMatch "^-?[0-9]+$" $value) -}}
+{{- $value -}}
+{{- else -}}
+{{- fail (printf "%s must be a whole number, such as 30; got %v" $key ($value | toJson)) -}}
+{{- end -}}
 {{- end -}}

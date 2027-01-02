@@ -10,6 +10,12 @@ of the check API, `/api-version`, `/health`, and `/internal/v1/decision-logs`.
 The policy mount mode named in the Decision, `AUTHZ_POLICY_MOUNT_DIR` in the agent and `AUTHZ_POLICY_CONFIGMAP` in the
 chart, was removed in [PR #115](https://github.com/Netcracker/qubership-authz-agent/pull/115): policies reach the agent
 only through the pull from the policy source.
+The Decision says that the Rego policies are compiled and prepared once at start, and that Go code writes the data
+documents into the store. Neither holds any more: the agent ships no Rego policies and keeps no documents in a store. Go
+code in `internal/token` checks the tokens. The agent generates Rego for each tenant from the policies and PIPs of the
+policy source and compiles it when a load changes that tenant, and the check and filter decisions come from that Rego
+([authz-agent-ADR-0083](20261024-authz-agent-adr-0083-operands-as-java-values.md),
+[authz-agent-ADR-0090](20261025-authz-agent-adr-0090-one-strict-reader-for-the-legacy-export.md)).
 
 <!-- markdownlint-disable-next-line MD001 -->
 #### Date

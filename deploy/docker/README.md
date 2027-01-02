@@ -1,8 +1,8 @@
 # Run authz-agent under Docker
 
 `compose.yaml` runs the agent from its image with Docker Compose, without Kubernetes, on `linux/amd64` or `linux/arm64`.
-The agent accepts the tokens of the providers in `authz/trusted-providers.json`, and no provider in that file serves the
-keys of a Kubernetes API server, so the agent refuses a Kubernetes service account token. By default
+The agent accepts the tokens of the realms that `authz/providers/identity-provider.json` describes. No file there
+describes a Kubernetes API server, so the agent refuses a Kubernetes service account token. By default
 (`M2M_AUTH_MODE=legacy`), it gets its own token from the identity provider with client credentials; `agent.env` also
 lists what `hybrid` and `k8s` need on this target
 ([ADR-0096](../../docs/decisions/20261105-authz-agent-adr-0096-token-the-agent-sends.md) R2, R20).
@@ -11,7 +11,7 @@ lists what `hybrid` and `k8s` need on this target
 | --- | --- |
 | `compose.yaml` | The service: image, ports, mounts, stop grace period, healthcheck, restart policy |
 | `agent.env` | The settings of the agent and of the entrypoint of its image, each with its default and what it does |
-| `authz/trusted-providers.json` | The identity providers whose tokens the agent accepts |
+| `authz/providers/identity-provider.json` | The identity provider whose tokens the agent accepts |
 | `secret/username`, `secret/password` | The client id and secret of the agent; you create them, git ignores them |
 
 ## Before you start
@@ -28,13 +28,14 @@ lists what `hybrid` and `k8s` need on this target
 ## Start the agent
 
 1. Copy this directory to the host.
-2. In `authz/trusted-providers.json`, set `issuer` to the issuer of the `cloud-common` realm, which is the `iss` claim
-   of its tokens, such as `https://keycloak.example.com/auth/realms/cloud-common`. Add one provider for each further
-   issuer whose tokens the agent accepts. The `id` of a provider names the provider in the log lines of the agent,
-   and in the details of `/ready` while the provider is marked `"required": true` and has no keys. Each `id` is
-   unique in the file and holds only ASCII letters, digits, `.`, `_`, and `-`. With
-   `AUTHZ_JWKS_BOOTSTRAP_REQUIRED=true`, the default, the agent needs the keys of every provider before it is ready.
-   With `false`, it needs the keys of one provider and of every provider marked `"required": true`.
+2. In `authz/providers/identity-provider.json`, replace `https://keycloak.example.com` with the address of your
+   Keycloak. In `issuerTemplate`, it is the address that the `iss` claim of its tokens names, which the agent compares
+   byte for byte; in `jwksUri`, it is the address that the container reaches Keycloak at. Where the path of a realm
+   differs, such as `/realms/{realm}` without `/auth`, change it in both. The agent accepts the tokens of every realm of
+   that Keycloak. It becomes ready once it has the keys of each realm in `readinessRealms`, and loads the keys of
+   any other realm with the first token of that realm.
+   [The tokens the agent accepts](../../components/authz-agent/README.md#the-tokens-the-agent-accepts) describes the
+   file, which also takes an identity provider with a single issuer.
 3. Put the client id of the agent in `secret/username` and its client secret in `secret/password`. The agent runs as
    uid 10001, so that uid has to be able to enter the directory and read each file in it, for example with
    `chmod 0400 secret/*`, `chmod 0500 secret`, and then `sudo chown -R 10001 secret`. Make sure uid 10001 belongs to
@@ -45,9 +46,9 @@ lists what `hybrid` and `k8s` need on this target
 4. In `agent.env`, set `AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL` to the token endpoint of the `cloud-common` realm and
    `AUTHZ_PAP_CLIENT_SOURCE_URL` to the base URL of the policy source. Over `http`, anyone on the network path can
    read the client secret and the token of the agent, and can send the agent keys, realms, or policies of their own.
-   Give the issuers in `authz/trusted-providers.json` and `AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL` the `https` scheme. Give
-   `AUTHZ_PAP_CLIENT_SOURCE_URL`, `AUTHZ_TENANT_MANAGER_URL`, and `AUTHZ_ENTITLEMENTS_URL` the `https` scheme too
-   wherever their service runs on another host or on a network that others share. A service without TLS of its own,
+   Give `jwksUri` in `authz/providers/identity-provider.json` and `AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL` the `https`
+   scheme. Give `AUTHZ_PAP_CLIENT_SOURCE_URL`, `AUTHZ_TENANT_MANAGER_URL`, and `AUTHZ_ENTITLEMENTS_URL` the `https`
+   scheme too wherever their service runs on another host or on a network that others share. A service without TLS of its own,
    such as `authz-policy-admin`, runs behind a proxy that terminates TLS, or on a network that only it and the agent
    share.
 5. Start the agent and wait until it is ready:
@@ -62,13 +63,14 @@ lists what `hybrid` and `k8s` need on this target
    curl http://127.0.0.1:8181/ready
    ```
 
-   `/ready` answers 200 once the trusted providers have their keys and the first policies are loaded, and 503 with the
-   reason until then.
+   `/ready` answers 200 once the realms in `readinessRealms` have their keys and the first policies are loaded, and 503
+   with the reason until then.
 
 A value that the row of its variable in the [configuration table](../../components/authz-agent/README.md#configuration)
 does not accept, such as `AUTHZ_PAP_CLIENT_PULL_INTERVAL=2s`, stops the start: the container exits with status 1,
 Docker restarts it under the restart policy, and `docker compose up --wait` reports it as unhealthy.
-`docker compose logs authz-agent` shows a line that names each such variable with the values it accepts.
+`docker compose logs authz-agent` shows a line that names each such variable with the values it accepts. A
+fault in a file under `authz/providers` stops the start in the same way, with a line that names the file.
 
 After you change `agent.env` or `compose.yaml`, run `docker compose up --detach` again: it recreates the container with
 the new settings. `docker compose restart` keeps the old ones.
@@ -120,9 +122,9 @@ seconds, or Docker kills the agent before it stops.
 [Stopping the agent](../../components/authz-agent/README.md#stopping-the-agent) describes the delay.
 
 `restart: unless-stopped` restarts the agent when the process exits. Docker does not restart a container that its
-healthcheck marks unhealthy, so the monitoring of the installation has to act on that state. When a provider does not
-answer while the agent starts, the agent fetches its keys again only after `authz/trusted-providers.json` changes or
-the container restarts: once Keycloak answers, run `docker compose restart authz-agent`.
+healthcheck marks unhealthy, so the monitoring of the installation has to act on that state. The
+agent reads the files under `authz/providers` at its start alone, so after a change there run
+`docker compose restart authz-agent`.
 
 ## Settings
 

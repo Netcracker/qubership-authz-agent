@@ -1,14 +1,11 @@
-# Trusted token providers live in their own ConfigMap because it is meant to
-# be edited on a live installation: the agent re-reads the file and
-# republishes `data.authn` without a Pod restart (authz-agent-ADR-0070).
-#
-# The Deployment mounts this ConfigMap as a directory and NOT with `subPath`:
-# the kubelet never updates a subPath mount, so a subPath'd file would leave
-# every edit invisible inside the container until the Pod was recreated.
+# The provider files, one for each provider whose tokens the agent accepts
+# (authz-agent-ADR-0105 R2). The agent reads them when it starts, so the
+# Deployment carries their checksum and an upgrade that changes one replaces the
+# Pods (R13).
 apiVersion: v1
 kind: ConfigMap
 metadata:
-  name: {{ printf "%v-trusted-providers" .Values.SERVICE_NAME | quote }}
+  name: {{ printf "%v-provider-files" .Values.SERVICE_NAME | quote }}
   labels:
     app.kubernetes.io/name: {{ .Values.SERVICE_NAME | quote }}
     app.kubernetes.io/part-of: {{ .Values.APPLICATION_NAME | quote }}
@@ -17,13 +14,16 @@ metadata:
     deployment.netcracker.com/sessionId: {{ .Values.DEPLOYMENT_SESSION_ID | quote }}
     {{- end }}
 data:
-  trusted-providers.json: |-
-{{ (dict "providers" (include "authz-agent.trustedProviders" . | fromJsonArray)) | toPrettyJson | indent 4 }}
+  identity-provider.json: {{ include "authz-agent.identityProviderFile" . | quote }}
+  kubernetes.json: {{ include "authz-agent.kubernetesProviderFile" . | quote }}
 ---
-# ServiceAccount of the agent's Pod. With M2M_AUTH_MODE k8s or hybrid the
-# kubelet projects its token for the netcracker audience into the Pod, and the
-# agent sends that token as a Bearer credential on the policy pull and on its
-# PIP calls. The ServiceAccount itself needs no RBAC.
+# ServiceAccount of the agent's Pod. The kubelet projects its tokens into the
+# Pod: one for the netcracker audience with M2M_AUTH_MODE k8s or hybrid, which
+# the agent sends as a Bearer credential on the policy pull and on its PIP calls,
+# and one for the API server, which it sends with the requests for the API
+# server's keys. The ServiceAccount needs no RBAC of its own: the built-in role
+# system:service-account-issuer-discovery lets every service account read those
+# keys.
 apiVersion: v1
 kind: ServiceAccount
 metadata:

@@ -23,3 +23,21 @@ func TestText_ObjectKeepsDocumentOrder(t *testing.T) {
 		t.Errorf("Text(%s) = %q, want %q", doc, got, want)
 	}
 }
+
+func TestFilterText_PrintsNullAsNoneAndAnyOtherValueAsText(t *testing.T) {
+	for _, tc := range []struct{ name, doc, want string }{
+		{"null", `null`, "None"},
+		{"a number with an exponent", `1e3`, "1000.0"},
+		{"a number with a fraction", `5.0`, "5.0"},
+		{"an integer", `5`, "5"},
+		{"a string", `"a"`, "a"},
+		{"the string null", `"null"`, "null"},
+		{"a boolean", `true`, "true"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := FilterText(mustDecode(t, tc.doc)); got != tc.want {
+				t.Errorf("FilterText(%s) = %q, want %q", tc.doc, got, tc.want)
+			}
+		})
+	}
+}

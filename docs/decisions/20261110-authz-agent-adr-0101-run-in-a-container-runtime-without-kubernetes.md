@@ -136,7 +136,7 @@ runtime, or the operator, or record it as lost. The repository ships an example 
   | A pause before the stop | Operator | Sets `SIGTERM_EXIT_DELAY` to `0`, so that nothing delays `SIGTERM` to the agent. |
   | Trust in a private CA | Operator | Does what the chart does on Kubernetes for the CA files of ADR-0106 R4 and the writable paths of ADR-0106 R8. After it changes the CAs, re-creates the container without the volumes of the earlier container (ADR-0106, Negative consequences). |
   | Replicas, their spread over nodes, autoscaling, and a rolling update | None | Nothing keeps a second agent serving while the agent is replaced or while its host is down, so an upgrade or a failure of the host stops the authorization checks for its duration, and nothing adds an agent under load. |
-  | The token for the API server, the cluster CA, and the topology file | None | Nothing gives the agent a token for the API server, the cluster CA, or a topology file. With provider files that hold no provider `kubernetes`, the agent needs none of them (R5). |
+  | The token for the API server, the cluster CA, the namespace of the agent, and the topology file | None | Nothing gives the agent a token for the API server, the cluster CA, the name of a namespace in `POD_NAMESPACE`, or a topology file. With provider files that hold no provider `kubernetes`, the agent needs none of them (R5). |
 
 - **R34** (`container`). The Compose example, with its placeholders replaced by the addresses and the credentials of an
   installation, brings the agent to ready on the container target. It meets the duties of R33 for container hardening,

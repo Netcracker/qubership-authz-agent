@@ -16,6 +16,8 @@ package runtimetest
 
 import (
 	"fmt"
+	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -85,6 +87,18 @@ func (l *stepLog) add(r stepResult) {
 	l.mu.Lock()
 	l.results = append(l.results, r)
 	l.mu.Unlock()
+}
+
+// stepsWith returns the steps of catalog that a stand with the given
+// [RuntimeConfig.KubernetesTokenFile] runs: all of them, without the
+// kubernetes_token steps where the stand has no service account token.
+func stepsWith(kubernetesTokenFile string, catalog []StepEntry) []StepEntry {
+	if kubernetesTokenFile != "" {
+		return catalog
+	}
+	return slices.DeleteFunc(slices.Clone(catalog), func(e StepEntry) bool {
+		return strings.HasPrefix(e.Name, "kubernetes_token.")
+	})
 }
 
 // fullRunErrors returns a message for each step of catalog that a full run

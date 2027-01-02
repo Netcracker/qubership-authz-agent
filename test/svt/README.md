@@ -31,7 +31,7 @@ tests/svt/
 │   │   ├── docker-compose.yml         # SVT stack (authz-agent, authz-policy-admin, keycloak, cadvisor, prometheus, grafana, jmeter)
 │   │   ├── keycloak/
 │   │   │   ├── svt-realm.json
-│   │   │   └── trusted-providers.json
+│   │   │   └── provider.json
 │   │   └── seed/
 │   │       └── svt-policies.json
 │   ├── grafana/
@@ -56,17 +56,6 @@ tests/svt/
 │   └── tools/
 │       ├── opa_direct_matrix.py
 │       └── svt_individual_matrix.py   # per-mode scenario matrix + workbook orchestration
-├── profiler/                          # static OPA profiler assets
-│   ├── README.md
-│   ├── rls-condition/
-│   ├── rls-predicate/
-│   ├── rls-predicate-pips/
-│   ├── ols-single/
-│   ├── ols-bulk-50/
-│   ├── identity-verify-token/
-│   ├── identity-validate-jwt/
-│   ├── wildcard-all-single/
-│   └── wildcard-mixed-bulk/
 ├── load-tests/                        # per-test load scenarios
 │   ├── run                            # suite-level runner (all full, then all opa-direct)
 │   ├── full/                          # public-surface tests (canonical + legacy pairs)
@@ -133,30 +122,6 @@ tests/svt/load-tests/<format>/<family>/<rps>/
     └── .gitkeep
 ```
 
-Each profiler directory follows this structure:
-
-```text
-tests/svt/profiler/<scenario>/
-├── data.json
-├── input.json
-├── profile.sh
-├── bench.sh
-└── profile-trace.sh
-```
-
-Authorize-result profiler directories (`ols-*`, `rls-*`, `wildcard-*`) may also include:
-
-```text
-├── data-real-token.json
-├── input-real-token.json
-├── profile-real-token.sh
-└── bench-real-token.sh
-```
-
-Those additive files keep the same semantic scenario but swap the cached synthetic token for a
-fixed signed JWT plus committed public JWKS data in the same canonical authn runtime shape used by
-bootstrap (`trustedProviders.byId` plus the `jwksByKid` candidate index, authz-agent-ADR-0075).
-
 ## Quick Start
 
 ```bash
@@ -176,35 +141,17 @@ TESTS_CSV=full/mixed/100rps,opa-direct/mixed/100rps tests/svt/load-tests/run
 tests/svt/scripts/run
 tests/svt/scripts/run-opa-direct
 
-# 6. Profiler wrappers
-tests/svt/profiler/ols-single/profile.sh          # opa eval --profile
-tests/svt/profiler/ols-single/bench.sh             # opa bench (5 runs)
-tests/svt/profiler/ols-single/profile-trace.sh     # opa eval --explain=full
-tests/svt/profiler/ols-single/profile-real-token.sh
-tests/svt/profiler/ols-single/bench-real-token.sh
-tests/svt/profiler/identity-validate-jwt/profile.sh
-TOKEN_KIND=service tests/svt/profiler/identity-validate-jwt/profile.sh
-tests/svt/profiler/rls-predicate-pips/profile-real-token.sh
-tests/svt/profiler/rls-predicate-pips/bench-real-token.sh
-tests/svt/profiler/wildcard-mixed-bulk/profile-real-token.sh
-tests/svt/profiler/wildcard-mixed-bulk/bench-real-token.sh
-
-# 7. Individual per-mode scenario matrix
+# 6. Individual per-mode scenario matrix
 tests/svt/scripts/run-individual-svt-matrix
 tests/svt/scripts/run-individual-svt-matrix --transport-modes public-canonical,public-legacy,opa-direct --scenarios ols-single,rls-filter --target-rps 500,1000 --output-dir tests/svt/load-tests/individual/artifacts/example
 tests/svt/scripts/run-individual-svt-matrix --transport-modes public-legacy --scenarios rls-filter --target-rps 25 --threads 1 --ramp-seconds 1 --duration-seconds 6 --output-dir tests/svt/load-tests/individual/artifacts/smoke
 
-# 8. Stop the environment when you are done
+# 7. Stop the environment when you are done
 tests/svt/scripts/down
 
-# 9. Optional: remove Compose volumes as well
+# 8. Optional: remove Compose volumes as well
 REMOVE_VOLUMES=1 tests/svt/scripts/down
 ```
-
-If an older local SVT volume was created before the bootstrap authn-cleanup follow-up and
-`tests/svt/scripts/up` fails its smoke check with `HTTP 401`, run
-`REMOVE_VOLUMES=1 tests/svt/scripts/down` once and start the environment again. Current builds also
-remove legacy `authn/internal.json` and stale `authn/jwks/*` artifacts during bootstrap.
 
 ## Load Test Matrix
 
@@ -330,8 +277,8 @@ load-tests/mixed-flow/
         └── mixed-load-report-<mode>-<timestamp>.md
 ```
 
-The 8-scenario mix is composed from the existing profiler set (same fixtures as
-`tests/svt/scripts/bench-report`). Per-thread-group share: `20% ols-single-10roles
+The 8-scenario mix takes the request shapes that `scripts/build-mixed-flow-seeds.py` seeds for the scenarios of the
+same names. Per-thread-group share: `20% ols-single-10roles
 / 5% rls-predicate / 5% rls-condition / 5% ols-bulk-100 / 25% rls-condition-2-expression
 / 25% rls-predicate-summary-2-predicates / 10% rls-predicate-pips-2-token-pip
 / 5% wildcard-all-single`. `ols-bulk-100` follows D-4 (1 HTTP request = 1 RPS slot,

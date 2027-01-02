@@ -29,10 +29,11 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"authz-agent/components/authz-agent/internal/authn"
 	"authz-agent/components/authz-agent/internal/m2m"
 	"authz-agent/components/authz-agent/internal/pull"
-	"authz-agent/internal/pips"
+	"authz-agent/components/authz-agent/internal/urltext"
+	"authz-agent/internal/regobuiltins"
+	"authz-agent/internal/tenant"
 )
 
 // config is what the service needs to start. Every value that a setting
@@ -46,8 +47,9 @@ type config struct {
 	Addr string
 	// PublicAddr is the listen address of the surface the clients call.
 	PublicAddr string
-	// Authn configures the trusted providers; an empty File disables them.
-	Authn authn.Config
+	// Namespace is the Kubernetes namespace the agent runs in, whose tokens
+	// it always admits; "" outside Kubernetes.
+	Namespace string
 	// Pull configures the policy pull; [pull.Config] says what disables it.
 	Pull pull.Config
 	// M2M configures the token that the agent sends, which M2M.Origin
@@ -56,6 +58,18 @@ type config struct {
 	M2M m2m.Config
 	// Mode is the value of M2M_AUTH_MODE, one of authModes.
 	Mode string
+	// DefaultTenant is the name of the tenant a check request is decided in
+	// when neither the tenant-id claim of the user's token in Incoming-Token nor
+	// the request names one. The tenant-manager at TenantManagerURL
+	// resolves it to the tenant's ID; with an empty URL it is the ID.
+	DefaultTenant    string
+	TenantManagerURL string
+	// PIPTimeout bounds one call of a PIP the generated policies make.
+	PIPTimeout time.Duration
+	// EntitlementsURL is the base URL of the entitlements service, which a
+	// condition on subject.entitledResources calls for a user; empty fails
+	// such a condition's operand.
+	EntitlementsURL string
 }
 
 // The values of M2M_AUTH_MODE; ADR-0096 R2 gives the token that each one
@@ -76,11 +90,6 @@ var logLevels = []string{"debug", "info", "warn", "error", "fatal"}
 // maxSeconds is the largest whole number of seconds a [time.Duration] holds:
 // 9223372036, about 292 years.
 const maxSeconds = math.MaxInt64 / int64(time.Second)
-
-// maxRetries is the largest number of attempts per request that
-// AUTHZ_JWKS_HTTP_RETRIES and AUTHZ_ENTITLEMENTS_HTTP_RETRIES accept. The
-// chart's values schema has the same maximum.
-const maxRetries = 100
 
 // urlForm states the form of every URL setting. loadConfig ends an error that
 // refuses a URL with it, once.
@@ -115,6 +124,7 @@ func loadConfig(environ []string, tokenFile string) (config, error) {
 // each name it reads, and each refusal as one part of the error that
 // [loadConfig] returns. A method that checks a value returns its fallback
 // where the value is empty or refused, except httpURL, which returns "".
+// [settings.name] refuses an empty value too.
 type settings struct {
 	values     map[string]string
 	read       map[string]bool
@@ -144,14 +154,7 @@ func (s *settings) config(tokenFile string) config {
 	cfg := config{
 		Addr:       s.address("AUTHZ_HTTP_ADDR", "0.0.0.0:8181"),
 		PublicAddr: s.address("AUTHZ_PUBLIC_ADDR", "0.0.0.0:8080"),
-		Authn: authn.Config{
-			File:             s.get("AUTHZ_TRUSTED_PROVIDERS_FILE", authn.DefaultFile),
-			Required:         s.boolean("AUTHZ_JWKS_BOOTSTRAP_REQUIRED", true),
-			HTTPTimeout:      s.seconds("AUTHZ_JWKS_HTTP_TIMEOUT", 1, authn.DefaultHTTPTimeout),
-			HTTPRetries:      s.integer("AUTHZ_JWKS_HTTP_RETRIES", 1, maxRetries, authn.DefaultHTTPRetries),
-			TenantManagerURL: s.httpURL("AUTHZ_TENANT_MANAGER_URL"),
-			ReloadInterval:   s.seconds("AUTHZ_TRUSTED_PROVIDERS_RELOAD_INTERVAL", 0, authn.DefaultReloadInterval),
-		},
+		Namespace:  s.namespace("POD_NAMESPACE"),
 		Pull: pull.Config{
 			SourceURL:   strings.TrimRight(s.httpURL("AUTHZ_PAP_CLIENT_SOURCE_URL"), "/"),
 			Interval:    s.seconds("AUTHZ_PAP_CLIENT_PULL_INTERVAL", 0, pull.DefaultInterval),
@@ -165,6 +168,10 @@ func (s *settings) config(tokenFile string) config {
 			TokenFile:        tokenFile,
 			WatchInterval:    m2m.DefaultWatchInterval,
 		},
+		DefaultTenant:    s.name("AUTHZ_DEFAULT_TENANT", tenant.DefaultName, "a tenant display name"),
+		TenantManagerURL: s.httpURL("AUTHZ_TENANT_MANAGER_URL"),
+		PIPTimeout:       s.seconds("AUTHZ_PIP_TIMEOUT", 1, regobuiltins.DefaultTimeout),
+		EntitlementsURL:  s.httpURL("AUTHZ_ENTITLEMENTS_URL"),
 	}
 	// A refused M2M_AUTH_MODE chooses no token, so no input of a token is
 	// checked beyond the form of its setting.
@@ -172,13 +179,6 @@ func (s *settings) config(tokenFile string) config {
 	cfg.Mode = s.fromList("M2M_AUTH_MODE", authModes, legacyMode)
 	if len(s.refused) == refusedBefore {
 		s.outgoingToken(&cfg.M2M, cfg.Mode)
-	}
-	// The entitlements timeout and retries are checked whether or not a URL
-	// turns the PIP on, as the chart's values schema checks them.
-	timeout := s.seconds("AUTHZ_ENTITLEMENTS_HTTP_TIMEOUT", 1, pips.DefaultEntitlementsHTTPTimeout*time.Second)
-	retries := s.integer("AUTHZ_ENTITLEMENTS_HTTP_RETRIES", 1, maxRetries, pips.DefaultEntitlementsHTTPRetries)
-	if url := strings.TrimRight(s.httpURL("AUTHZ_ENTITLEMENTS_URL"), "/"); url != "" {
-		cfg.Pull.Entitlements = &pips.EntitlementsConfig{URL: url, HTTPTimeoutSeconds: int(timeout / time.Second), HTTPRetries: retries}
 	}
 	// The platform logger applies LOG_LEVEL itself, and runs at info where the
 	// value is not a level name; fromList refuses such a value instead. Of the
@@ -189,15 +189,25 @@ func (s *settings) config(tokenFile string) config {
 }
 
 // get returns the value of the variable name, the empty string included, or
-// fallback where name is unset. The caller decides what an empty value means:
-// an empty AUTHZ_TRUSTED_PROVIDERS_FILE runs the service without trusted
-// providers.
+// fallback where name is unset. The caller decides what an empty value means.
 func (s *settings) get(name, fallback string) string {
 	s.read[name] = true
 	if value, ok := s.values[name]; ok {
 		return value
 	}
 	return fallback
+}
+
+// name reads a name without the white space around it, and refuses one that is
+// empty or only white space. what says what the variable names.
+func (s *settings) name(name, fallback, what string) string {
+	raw := s.get(name, fallback)
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		s.refuse(name, raw, what+", not empty")
+		return fallback
+	}
+	return trimmed
 }
 
 // seconds reads a whole number of seconds from minimum to [maxSeconds].
@@ -214,34 +224,23 @@ func (s *settings) seconds(name string, minimum int64, fallback time.Duration) t
 	return time.Duration(n) * time.Second
 }
 
-// integer reads an integer from minimum to maximum.
-func (s *settings) integer(name string, minimum, maximum, fallback int) int {
+// namespace reads the name of a Kubernetes namespace, "" where it is empty.
+func (s *settings) namespace(name string) string {
 	raw := s.get(name, "")
-	if raw == "" {
-		return fallback
+	if raw != "" && (len(raw) > maxNamespace || !namespaceName.MatchString(raw)) {
+		s.refuse(name, raw, fmt.Sprintf("the name of a Kubernetes namespace: up to %d lower-case letters, digits, "+
+			"and hyphens, with a letter or a digit at each end", maxNamespace))
+		return ""
 	}
-	n, err := strconv.Atoi(raw)
-	if err != nil || n < minimum || n > maximum {
-		s.refuse(name, raw, fmt.Sprintf("an integer from %d to %d", minimum, maximum))
-		return fallback
-	}
-	return n
+	return raw
 }
 
-// boolean reads true or false without regard to case.
-func (s *settings) boolean(name string, fallback bool) bool {
-	raw := s.get(name, "")
-	switch {
-	case raw == "":
-		return fallback
-	case strings.EqualFold(raw, "true"):
-		return true
-	case strings.EqualFold(raw, "false"):
-		return false
-	}
-	s.refuse(name, raw, "true or false")
-	return fallback
-}
+// maxNamespace is the longest name of a Kubernetes namespace, an RFC 1123
+// label, in characters.
+const maxNamespace = 63
+
+// namespaceName matches an RFC 1123 label of any length.
+var namespaceName = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?$`)
 
 // fromList reads one of values, compared without regard to case, and
 // returns it as values spells it.
@@ -321,8 +320,9 @@ func (s *settings) httpURL(name string) string {
 	return raw
 }
 
-// urlProblem names the first rule of [urlForm] that raw breaks, or returns ""
-// for a URL that keeps them all. The result quotes no part of a value that
+// urlProblem names the first rule of [urlForm] that raw breaks, or else why
+// [regobuiltins.CheckURL] refuses a call of raw, and returns "" for a URL
+// that passes both. The result quotes no part of a value that
 // holds an @, since the part before the @ can be a password. For a character
 // outside RFC 3986 it gives the 1-based position, and the character itself
 // where raw holds no @; for a value that does not parse, it adds the reason
@@ -358,6 +358,11 @@ func urlProblem(raw string) string {
 		return "has a user"
 	case !urlPort(u.Port()):
 		return "has a port outside 1 to 65535"
+	}
+	// The form above is that of a base url. A call of a url built on it also
+	// has to pass the check of every call.
+	if err := regobuiltins.CheckURL(raw); err != nil {
+		return "is not a URL the agent calls: " + err.Error()
 	}
 	return ""
 }
@@ -452,7 +457,7 @@ func (c config) tokenChoice() string {
 		return fmt.Sprintf("M2M_AUTH_MODE is hybrid and a file is present at %s, so the agent sends the token in that file", c.M2M.TokenFile)
 	}
 	return fmt.Sprintf("M2M_AUTH_MODE is hybrid and no file is present at %s, so the agent sends its client credentials token from %s",
-		c.M2M.TokenFile, c.M2M.TokenURL)
+		c.M2M.TokenFile, urltext.Text(c.M2M.TokenURL))
 }
 
 func (s *settings) refuse(name, raw, accepted string) {

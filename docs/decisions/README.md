@@ -1,10 +1,9 @@
 # Architecture decision records
 
 The records in this directory state what the agent and authz-policy-admin must do and why. Records from ADR-0091 on use
-numbered rules, so that a person or an agent can check a change against each rule. ADR-0090 has numbered rules too, and
-so does ADR-0083, beside operator definitions in prose. The other earlier records are prose, so the walk of "Check a
-change" does not reach them: read a change of `internal/jsonpath` against ADR-0082, and a change of a comparison against
-the operators of ADR-0083 too.
+numbered rules, so that a person or an agent can check a change against each rule. ADR-0083 and ADR-0090 have numbered
+rules too. The other earlier records are prose, so the walk of "Check a change" does not reach them: read a change of
+`internal/jsonpath` against ADR-0082.
 
 ## Read a record with numbered rules
 
@@ -38,13 +37,13 @@ A rule names the layer where its check runs, or several layers, in parentheses:
 | `namespaces` | The topology file and the allowed namespaces | `internal/token/namespaces` |
 | `handler` | Each request before policy evaluation, and the responses of the check routes | `components/authz-agent/internal/{legacy,server}`, `api/openapi.yaml` |
 | `startup` | Settings read at start, readiness, and liveness | `components/authz-agent/internal/` packages, `components/authz-agent/main.go` and `config.go`, and the `## Configuration` section of `components/authz-agent/README.md` |
-| `client` | Outgoing calls, the policy pull, and the agent's token | `components/authz-agent/internal/{m2m,pull}`, `internal/pips`, `internal/tenant`, `internal/token/outbound`, `internal/httpclient`, `internal/regobuiltins`, and the source calls in `internal/regogen` (the last three added by PR #205) |
-| `policy` | The policies and the input they read | `policies/` |
+| `client` | Outgoing calls, the policy pull, and the agent's token | `components/authz-agent/internal/{m2m,pull}`, `internal/tenant`, `internal/token/outbound`, `internal/httpclient`, `internal/regobuiltins`, and the source calls in `internal/regogen` |
+| `policy` | The Rego generated for a tenant, which decides its requests, and the input about the subject that it reads | `internal/regogen`, `internal/regobuiltins`, and `components/authz-agent/internal/snapshot/subject.go` |
 | `chart` | The Helm chart and its values schema | `helm-templates/authz-agent` |
 | `image` | The image of the agent and its entrypoint | `build/authz-agent` |
 | `container` | The Compose example, the page for running the agent without Kubernetes, and the links to that page | `deploy/docker`, and the links to `deploy/docker/README.md` in `README.md` and `components/authz-agent/README.md` |
-| `translate` | The translation of a tenant's policy data into the module that decides its requests | `internal/legacyvalue`, `internal/policyir`, `internal/regobuiltins`, and `internal/regogen` (added by PR #205) |
-| `snapshot` | Building, publishing, and rejecting a tenant's snapshot, and its state in `/health` | `components/authz-agent/internal/snapshot` (added by PR #205) |
+| `translate` | The translation of a tenant's policy data into the module that decides its requests | `internal/legacyvalue`, `internal/policyir`, `internal/regobuiltins`, and `internal/regogen` |
+| `snapshot` | Building, publishing, and rejecting a tenant's snapshot, and its state in `/health` | `components/authz-agent/internal/snapshot` |
 | `parity` | The parity suite, its goldens, and the departures it accepts | `test/parity` |
 | `docs` | The documentation of a release | `docs/`, the `README.md` of each component |
 | `policy-admin` | The service that stores tenant configurations and serves them: its routes, storage, and background work | `components/authz-policy-admin` |

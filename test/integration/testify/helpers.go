@@ -22,6 +22,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -41,15 +42,24 @@ type RuntimeConfig struct {
 	KcAdminUser           string
 	KcPassword            string
 	KcTokenScope          string
-	KcExpiredWaitSeconds  int
+	// KcExpiredWaitSeconds is how long the suite waits after it acquired the
+	// tokens of the expired client before it uses them as expired ones
+	// (KC_EXPIRED_WAIT_SECONDS): their lifetime of 5 seconds and the 30 seconds
+	// by which the agent accepts a token after its exp, with a margin.
+	KcExpiredWaitSeconds int
 	// KcTenantBaseURL is the base URL of a tenant realm that Keycloak names by
-	// an identifier and the tenant-manager emulator knows by the name the
-	// trusted providers file gives it; KcUnregisteredTenantBaseURL is the base
-	// URL of a tenant realm the emulator does not know. Both realms have a
+	// the identifier the tenant-manager emulator gives the default tenant;
+	// KcUnregisteredTenantBaseURL is the base URL of a tenant realm the
+	// emulator does not know. Both realms have a
 	// client and an admin user with the client id, secret, and password of
 	// KcBaseURL.
 	KcTenantBaseURL             string
 	KcUnregisteredTenantBaseURL string
+	// KubernetesTokenFile holds a service account token of the suite's own
+	// namespace for the audience netcracker (KUBERNETES_TOKEN_FILE). It is
+	// empty where the variable is set to the empty string: the stand has no
+	// Kubernetes API server, and the run has no kubernetes_token steps.
+	KubernetesTokenFile string
 	// EntitlementsMockURL is the control URL of the second pip-stub instance
 	// that serves the entitlements endpoint; the suite pins and resets it
 	// there. The agent reaches the same stub through AUTHZ_ENTITLEMENTS_URL.
@@ -88,7 +98,7 @@ type RuntimeConfig struct {
 // (runtime-suite). The defaults only keep the config well-formed: the suite
 // runs on the network of its stand, where every target is reachable by name.
 func LoadConfig() RuntimeConfig {
-	waitSec := 6
+	waitSec := 40
 	if v := os.Getenv("KC_EXPIRED_WAIT_SECONDS"); v != "" {
 		if n, err := strconv.Atoi(v); err == nil {
 			waitSec = n
@@ -99,6 +109,10 @@ func LoadConfig() RuntimeConfig {
 		if n, err := strconv.Atoi(v); err == nil && n > 0 {
 			pullInterval = time.Duration(n) * time.Second
 		}
+	}
+	kubernetesTokenFile, set := os.LookupEnv("KUBERNETES_TOKEN_FILE")
+	if !set {
+		kubernetesTokenFile = "/var/run/secrets/tokens/netcracker/token"
 	}
 	clientID := envOr("KC_CLIENT_ID", "authz-agent")
 	clientSecret := envOr("KC_CLIENT_SECRET", "authz-agent-secret")
@@ -122,6 +136,7 @@ func LoadConfig() RuntimeConfig {
 		PullInterval:          pullInterval,
 		AgentPullURL:          os.Getenv("AGENT_PULL_URL"),
 		M2MKeycloakProfile:    os.Getenv("M2M_KEYCLOAK_PROFILE") == "true",
+		KubernetesTokenFile:   kubernetesTokenFile,
 		// The tenant realms of test/k8s/authn, described in REALM-DESCRIPTION.md.
 		KcTenantBaseURL:             envOr("KC_TENANT_BASE_URL", "http://localhost:15556/auth/realms/6f1c2a9e-3b4d-4e8f-9a1b-2c3d4e5f6a7b"),
 		KcUnregisteredTenantBaseURL: envOr("KC_UNREGISTERED_TENANT_BASE_URL", "http://localhost:15556/auth/realms/0d9e8f7a-6b5c-4d3e-2f1a-0b9c8d7e6f5a"),
@@ -246,7 +261,7 @@ func WaitForAgent(baseURL, adminToken string, timeout time.Duration, requestID s
 
 	for time.Now().Before(deadline) {
 		req, err := http.NewRequest("POST",
-			baseURL+"/access/v1/check/resource?tenant_id=default",
+			baseURL+"/access/v1/check/resource",
 			strings.NewReader(body))
 		if err != nil {
 			time.Sleep(1 * time.Second)
@@ -398,4 +413,42 @@ func DoHTTPFull(method, rawURL string, headers map[string]string, body interface
 		return resp.StatusCode, nil, bodyBytes, resp.Header.Clone(), err
 	}
 	return resp.StatusCode, respBody, bodyBytes, resp.Header.Clone(), nil
+}
+
+// MetricSeries returns, sorted, the series of the counter or gauge family
+// named name in a Prometheus text exposition: each sample line of the family
+// up to the blank before its value, such as `name{label="value"}`. A blank
+// inside a quoted label value is part of the series. A family with no sample
+// gives nil.
+func MetricSeries(exposition []byte, name string) []string {
+	var series []string
+	for _, line := range strings.Split(string(exposition), "\n") {
+		if strings.HasPrefix(line, "#") {
+			continue
+		}
+		sample, found := seriesOf(line)
+		if found && (sample == name || strings.HasPrefix(sample, name+"{")) {
+			series = append(series, sample)
+		}
+	}
+	slices.Sort(series)
+	return series
+}
+
+// seriesOf returns the series of a sample line: the text before the first
+// space or tab outside a quoted label value, where a backslash escapes the
+// byte after it. It reports false for a line with no such blank.
+func seriesOf(line string) (string, bool) {
+	quoted := false
+	for i := 0; i < len(line); i++ {
+		switch c := line[i]; {
+		case quoted && c == '\\':
+			i++
+		case c == '"':
+			quoted = !quoted
+		case !quoted && (c == ' ' || c == '\t'):
+			return line[:i], true
+		}
+	}
+	return "", false
 }

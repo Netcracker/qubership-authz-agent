@@ -20,7 +20,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"maps"
 	"os"
@@ -35,11 +34,8 @@ import (
 	"go.yaml.in/yaml/v3"
 )
 
-// oneProvider is an explicit list of trusted providers. With it the chart
-// passes AUTHZ_JWKS_BOOTSTRAP_REQUIRED through as set; with an empty list it
-// builds that variable from AUTHZ_TRUSTED_PROVIDERS, which the agent does not
-// read (ADR-0107 R7).
-var oneProvider = []any{map[string]any{"id": "probe", "issuer": "https://idp.example/realms/probe"}}
+// podNamespace is the namespace that [renderEnv] gives the Pod.
+const podNamespace = "the-namespace-of-the-pod"
 
 // TestChart_RendersWhatTheAgentReads renders the chart with helm template and
 // checks ADR-0107 R1 against the agent. The chart is rendered once with each
@@ -85,9 +81,6 @@ func TestChart_RendersWhatTheAgentReads(t *testing.T) {
 	})
 
 	t.Run("renders each accepted value as the agent reads it", func(t *testing.T) {
-		withProvider := c
-		withProvider.values = maps.Clone(c.values)
-		withProvider.values["AUTHZ_TRUSTED_PROVIDERS"] = oneProvider
 		accepted := make([][]probe, len(c.keys))
 		batches := 0
 		for k, key := range c.keys {
@@ -95,7 +88,7 @@ func TestChart_RendersWhatTheAgentReads(t *testing.T) {
 				continue
 			}
 			for _, p := range c.probes(t, key) {
-				if withProvider.schema.Validate(withProvider.with(key, p)) == nil {
+				if c.schema.Validate(c.with(key, p)) == nil {
 					accepted[k] = append(accepted[k], p)
 				}
 			}
@@ -121,7 +114,7 @@ func TestChart_RendersWhatTheAgentReads(t *testing.T) {
 			}
 		}
 		for i := range batches {
-			values := map[string]any{"AUTHZ_TRUSTED_PROVIDERS": oneProvider}
+			values := map[string]any{}
 			batch := map[string]probe{}
 			for k, key := range c.keys {
 				if len(accepted[k]) == 0 {
@@ -149,11 +142,17 @@ func TestChart_RendersWhatTheAgentReads(t *testing.T) {
 	})
 
 	t.Run("renders the agent's defaults", func(t *testing.T) {
-		env, err := renderEnv(t, map[string]any{"AUTHZ_TRUSTED_PROVIDERS": oneProvider})
+		env, err := renderEnv(t, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
 		for _, name := range slices.Sorted(maps.Keys(env)) {
+			if name == "POD_NAMESPACE" {
+				if env[name] != podNamespace {
+					t.Errorf("the chart renders POD_NAMESPACE=%q, want the namespace of the Pod, %q", env[name], podNamespace)
+				}
+				continue
+			}
 			unset, err := urls.load(name)
 			if err != nil {
 				t.Fatalf("loadConfig() without %s: %v", name, err)
@@ -168,7 +167,7 @@ func TestChart_RendersWhatTheAgentReads(t *testing.T) {
 				continue
 			}
 			if err != nil || !reflect.DeepEqual(got, unset) {
-				t.Errorf("the chart renders %s=%q by default, which the agent reads otherwise than an unset %s: %s (error %v), want %s", name, env[name], name, shown(got), err, shown(unset))
+				t.Errorf("the chart renders %s=%q by default, which the agent reads otherwise than an unset %s: %+v (error %v), want %+v", name, env[name], name, got, err, unset)
 			}
 		}
 		if !strings.EqualFold(env["LOG_LEVEL"], "info") {
@@ -178,9 +177,8 @@ func TestChart_RendersWhatTheAgentReads(t *testing.T) {
 }
 
 // newFeatureURLs is the environment of newAgentEnv with each URL setting of
-// the agent set to a URL. The agent stores some settings only while a URL
-// turns their feature on, such as the timeout and the retries of the
-// entitlements PIP, so a comparison of two configurations sets them.
+// the agent set to a URL, so that a setting stored only while a URL turns its
+// feature on takes part in a comparison of two configurations.
 func newFeatureURLs(t *testing.T) agentEnv {
 	t.Helper()
 	e := newAgentEnv(t)
@@ -211,20 +209,11 @@ func compareRendered(t *testing.T, e agentEnv, key string, p probe, env map[stri
 		if set {
 			rendering = "renders " + strconv.Quote(rendered)
 		}
-		t.Errorf("%s %v: the chart %s, which the agent reads as %s (error %v); set by hand, it reads %s (error %v)", key, p, rendering, shown(got), gotErr, shown(want), wantErr)
+		t.Errorf("%s %v: the chart %s, which the agent reads as %+v (error %v); set by hand, it reads %+v (error %v)", key, p, rendering, got, gotErr, want, wantErr)
 	}
 	if key == "LOG_LEVEL" && !strings.EqualFold(rendered, p.raw) {
 		t.Errorf("LOG_LEVEL %v: the chart renders %q", p, rendered)
 	}
-}
-
-// shown prints c as %+v does, and the entitlements configuration that c points
-// to in place of its address, so that a message shows the value that differs.
-func shown(c config) string {
-	if c.Pull.Entitlements == nil {
-		return fmt.Sprintf("%+v", c)
-	}
-	return fmt.Sprintf("%+v Entitlements:%+v", c, *c.Pull.Entitlements)
 }
 
 // manifest is the part of a rendered manifest that holds a container's
@@ -240,8 +229,13 @@ type manifest struct {
 				Containers []struct {
 					Name string `yaml:"name"`
 					Env  []struct {
-						Name  string  `yaml:"name"`
-						Value *string `yaml:"value"`
+						Name      string  `yaml:"name"`
+						Value     *string `yaml:"value"`
+						ValueFrom struct {
+							FieldRef struct {
+								FieldPath string `yaml:"fieldPath"`
+							} `yaml:"fieldRef"`
+						} `yaml:"valueFrom"`
 					} `yaml:"env"`
 				} `yaml:"containers"`
 			} `yaml:"spec"`
@@ -251,26 +245,14 @@ type manifest struct {
 
 // renderEnv renders the chart with sizing and values and returns the
 // environment of the container authz-agent of the Deployment authz-agent. An
-// entry without a value is an empty variable, as Kubernetes sets it. The error
-// is Helm's, where it refuses the values.
+// entry without a value is an empty variable, as Kubernetes sets it, and one
+// that refers to the namespace of the Pod holds [podNamespace]. The error is
+// Helm's, where it refuses the values.
 func renderEnv(t *testing.T, values map[string]any) (map[string]string, error) {
 	t.Helper()
-	merged := maps.Clone(sizing)
-	maps.Copy(merged, values)
-	data, err := json.Marshal(merged)
+	out, err := helmTemplate(t, chartDir, []map[string]any{values})
 	if err != nil {
-		t.Fatal(err)
-	}
-	file := filepath.Join(t.TempDir(), "values.json")
-	if err := os.WriteFile(file, data, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	var stderr bytes.Buffer
-	cmd := exec.Command("helm", "template", "t", chartDir, "-f", file)
-	cmd.Stderr = &stderr
-	out, err := cmd.Output()
-	if err != nil {
-		return nil, errors.New(strings.TrimSpace(stderr.String()))
+		return nil, err
 	}
 	decoder := yaml.NewDecoder(bytes.NewReader(out))
 	for {
@@ -293,10 +275,48 @@ func renderEnv(t *testing.T, values map[string]any) (map[string]string, error) {
 				if entry.Value != nil {
 					env[entry.Name] = *entry.Value
 				}
+				if entry.ValueFrom.FieldRef.FieldPath == "metadata.namespace" {
+					env[entry.Name] = podNamespace
+				}
 			}
 			return env, nil
 		}
 	}
 	t.Fatal("helm template rendered no container authz-agent in a Deployment authz-agent")
 	return nil, nil
+}
+
+// helmTemplate renders the chart in dir with sizing and then each of values as
+// a values file of its own, so that Helm merges them, and with args. The error
+// is Helm's, where it refuses the values.
+func helmTemplate(t *testing.T, dir string, values []map[string]any, args ...string) ([]byte, error) {
+	t.Helper()
+	dir, err := filepath.Abs(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	args = append([]string{"template", "t", dir}, args...)
+	files := t.TempDir()
+	for i, v := range append([]map[string]any{sizing}, values...) {
+		data, err := yaml.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		file := strconv.Itoa(i) + ".yaml"
+		if err := os.WriteFile(filepath.Join(files, file), data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		args = append(args, "-f", file)
+	}
+	var stderr bytes.Buffer
+	cmd := exec.Command("helm", args...)
+	// Helm splits the value of -f at a comma, which the directory of a test
+	// may hold, so the names of the files are relative.
+	cmd.Dir = files
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		return nil, errors.New(strings.TrimSpace(stderr.String()))
+	}
+	return out, nil
 }

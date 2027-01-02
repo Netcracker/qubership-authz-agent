@@ -140,6 +140,26 @@ func TestFullRunErrors_RefusesAStepNeverExecuted(t *testing.T) {
 	}
 }
 
+func TestStepsWith_LeavesOutTheKubernetesTokenStepsWithoutATokenFile(t *testing.T) {
+	catalog := catalogOf("health.ok", "kubernetes_token.a", "kubernetes_token.b", "filter.ok")
+	for _, tc := range []struct {
+		name, file, want string
+	}{
+		{"a token file", "/token", "health.ok kubernetes_token.a kubernetes_token.b filter.ok"},
+		{"no token file", "", "health.ok filter.ok"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var got []string
+			for _, e := range stepsWith(tc.file, catalog) {
+				got = append(got, e.Name)
+			}
+			if names := strings.Join(got, " "); names != tc.want {
+				t.Errorf("stepsWith(%q) = %s, want %s", tc.file, names, tc.want)
+			}
+		})
+	}
+}
+
 func catalogOf(names ...string) []StepEntry {
 	entries := make([]StepEntry, len(names))
 	for i, name := range names {

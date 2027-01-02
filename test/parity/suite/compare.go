@@ -57,7 +57,8 @@ func (gc *GoldenComparator) GoldenPath(id ParityEndpointID, subCase string) stri
 }
 
 // Compare asserts parity between the actual (freshly-decoded) response and
-// the committed golden at <row,subCase>.
+// the committed golden at <row,subCase>, or, for a case with an
+// [AcceptedDivergence], with its recorded answer alone.
 //
 // The actual parameter must be a typed Go pointer matching the row's
 // NewGoldenTarget factory; passing the wrong type is a test-authoring
@@ -65,32 +66,47 @@ func (gc *GoldenComparator) GoldenPath(id ParityEndpointID, subCase string) stri
 func (gc *GoldenComparator) Compare(id ParityEndpointID, subCase string, actual any) error {
 	goldenPath := gc.GoldenPath(id, subCase)
 
-	raw, err := os.ReadFile(goldenPath)
+	expected, err := readResponse(id, subCase, goldenPath)
 	if err != nil {
-		return fmt.Errorf("read golden %s: %w", goldenPath, err)
-	}
-
-	expected := NewGoldenTarget(id)
-	if err := json.Unmarshal(raw, expected); err != nil {
-		return fmt.Errorf("unmarshal golden %s: %w", goldenPath, err)
+		return fmt.Errorf("read golden: %w", err)
 	}
 
 	if reflect.TypeOf(actual) != reflect.TypeOf(expected) {
 		panic(fmt.Sprintf("paritysuite: comparator type mismatch for row %d: actual=%T expected=%T", int(id), actual, expected))
 	}
 
-	expected = normalizeComparable(id, subCase, expected)
 	actual = normalizeComparable(id, subCase, actual)
 
 	opts := compareOptionsFor(id)
+	accepted, registered := acceptedDivergenceFor(id, subCase)
 	if diff := cmp.Diff(expected, actual, opts...); diff != "" {
 		gc.writeObservedSidecar(goldenPath, actual)
-		if accepted, ok := acceptedDivergenceFor(id, subCase); ok {
+		if registered {
 			return gc.compareAgainstAccepted(id, subCase, goldenPath, actual, accepted, opts)
 		}
 		return &GoldenMismatchError{GoldenPath: goldenPath, Diff: diff}
 	}
+	if registered {
+		return &StaleAcceptedDivergenceError{
+			GoldenPath:   goldenPath,
+			AcceptedPath: acceptedDivergencePath(gc.goldenRoot, goldenPath),
+		}
+	}
 	return nil
+}
+
+// readResponse reads a recorded response of the row, a golden or an accepted
+// divergence, normalized as [normalizeComparable] does for the case.
+func readResponse(id ParityEndpointID, subCase, path string) (any, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	response := NewGoldenTarget(id)
+	if err := json.Unmarshal(raw, response); err != nil {
+		return nil, fmt.Errorf("unmarshal %s: %w", path, err)
+	}
+	return normalizeComparable(id, subCase, response), nil
 }
 
 // compareAgainstAccepted handles a case registered in acceptedDivergences. The
@@ -107,18 +123,11 @@ func (gc *GoldenComparator) compareAgainstAccepted(
 ) error {
 	acceptedPath := acceptedDivergencePath(gc.goldenRoot, goldenPath)
 
-	raw, err := os.ReadFile(acceptedPath)
+	recorded, err := readResponse(id, subCase, acceptedPath)
 	if err != nil {
-		return fmt.Errorf(
-			"case %s/%s is registered as an accepted divergence but its recorded answer is missing at %s: %w",
-			Meta(id).GoldenDir, subCase, acceptedPath, err)
+		return fmt.Errorf("case %s/%s is registered as an accepted divergence, but its recorded answer cannot be read: %w",
+			Meta(id).GoldenDir, subCase, err)
 	}
-
-	recorded := NewGoldenTarget(id)
-	if err := json.Unmarshal(raw, recorded); err != nil {
-		return fmt.Errorf("unmarshal accepted divergence %s: %w", acceptedPath, err)
-	}
-	recorded = normalizeComparable(id, subCase, recorded)
 
 	if diff := cmp.Diff(recorded, actual, opts...); diff != "" {
 		return &AcceptedDivergenceDriftError{
@@ -131,6 +140,11 @@ func (gc *GoldenComparator) compareAgainstAccepted(
 
 	// Passing quietly would let the suite read as fully equivalent to legacy when
 	// it is not. Say so on every run.
+	if accepted.StandGap != "" {
+		fmt.Printf("STAND GAP %s/%s: differs from %s because of the test stand, tracked in %s — %s\n",
+			Meta(id).GoldenDir, subCase, goldenPath, accepted.StandGap, accepted.Reason)
+		return nil
+	}
 	fmt.Printf("ACCEPTED DIVERGENCE %s/%s: differs from %s as decided in %s — %s\n",
 		Meta(id).GoldenDir, subCase, goldenPath, accepted.Decision, accepted.Reason)
 	return nil

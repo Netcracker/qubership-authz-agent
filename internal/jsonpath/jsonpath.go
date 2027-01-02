@@ -38,8 +38,9 @@
 // # Steps
 //
 //   - .key and ['key'] select a member. A key after a dot holds letters,
-//     digits, _, -, and any of : $ ~ @ ! & |; after its first character it
-//     may also hold *. A key of digits is a key, not an index: .roles.1 reads
+//     digits, _, -, any of : $ ~ @ ! & | /, and the comma; after its first
+//     character it may also hold *. A / there is part of the key and opens no regular
+//     expression. A key of digits is a key, not an index: .roles.1 reads
 //     the member "1" of an object. A bracket step may follow a dot, as in
 //     .[*] and .a.['k']. A key in brackets is unescaped as Jayway does, so
 //     ['a\nb'] reads the member whose key holds a newline.
@@ -48,8 +49,11 @@
 //   - [n] selects an element; a negative n counts from the end.
 //   - [n,m,...] selects the listed elements that exist, and [a:b], [a:], and
 //     [:b] select a range of elements, where a negative bound counts from the
-//     end. An index or a bound beyond Java's int range is refused, and so is
-//     [:].
+//     end. Jayway does not compile [:], an index or a bound beyond Java's
+//     int range, or one with a digit outside the Basic Multilingual Plane;
+//     the legacy service reads the attribute of such a path as absent, so
+//     the path compiles and selects nothing ([KindMissing]) whatever the
+//     document.
 //   - [*] selects every element of a list and every member of an object.
 //   - [?(filter)] tests every element of a list and every object; over one
 //     value that is neither, the path selects nothing.
@@ -84,12 +88,25 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"authz-agent/internal/jsonvalue"
 )
 
 // ErrUnsupported is the error [Compile] wraps for a path outside the subset.
 var ErrUnsupported = errors.New("jsonpath: unsupported path")
+
+// errJaywayRefuses marks a step Jayway does not compile, which makes the path
+// select nothing rather than leave the subset.
+var errJaywayRefuses = errors.New("jsonpath: Jayway does not compile the path")
+
+// errGoRegex marks a filter pattern that Jayway compiles and Go cannot match
+// as java.util.regex does, which leaves the path outside the subset.
+var errGoRegex = errors.New("a pattern Go does not match as java.util.regex does")
+
+// errBeyondInt marks a number beyond the int range, which Jayway does not
+// compile as an index or a slice bound.
+var errBeyondInt = fmt.Errorf("beyond the int range: %w", errJaywayRefuses)
 
 // Kind is how a path selected.
 type Kind string
@@ -134,6 +151,9 @@ type Result struct {
 // Path is a compiled path. It is safe for concurrent use.
 type Path struct {
 	steps []step
+	// refused is set for a path Jayway does not compile: it selects
+	// nothing.
+	refused bool
 }
 
 type stepKind int
@@ -174,8 +194,8 @@ var (
 	filterToken = `\[\?\((?:[^\[\]()]|\([^()]*\)|\[[^\[\]?]*\]|\[\?\((?:[^\[\]()]|\([^()]*\)|\[[^\[\]?]*\])*\)\])*\)\]`
 	// A bracket step may follow a dot, as in .[*] and .['key'].
 	tokenRE = regexp.MustCompile(`\.(?:length|min|max|avg|sum|first|last|keys)\(\)$` +
-		`|\.\.[` + word + `:$~@!&|-]+` +
-		`|\.[` + word + `:$~@!&|-][` + word + `:$~@!&|*-]*` +
+		`|\.\.[` + word + `:$~@!&|/,-]+` +
+		`|\.[` + word + `:$~@!&|/,-][` + word + `:$~@!&|*/,-]*` +
 		`|\.?` + filterToken +
 		`|\.?\[[^\]]*\]`)
 	bracketKeyRE = regexp.MustCompile(`^\['([^']*)'\]$`)
@@ -184,41 +204,134 @@ var (
 	indexRE      = regexp.MustCompile(`^\[(-?\p{Nd}+)\]$`)
 )
 
+// cutsOutsideLiterals reports whether s ends outside every quoted string and
+// /…/ regular expression, and every byte offset in the ascending cuts falls
+// outside them too. Inside a quoted string or a regular expression a
+// backslash escapes the next byte, and the other delimiters are text. A byte
+// whose text entry is true opens no literal, as a / in the key of a dot step
+// does; a nil text marks no byte. A cut inside a nested filter counts as outside:
+// the text there is syntax Jayway compiles too.
+func cutsOutsideLiterals(s string, cuts []int, text []bool) bool {
+	var open byte // the quote or the slash that opened the current literal
+	next := 0
+	for i := 0; i < len(s); i++ {
+		if next < len(cuts) && cuts[next] == i {
+			if open != 0 {
+				return false
+			}
+			next++
+		}
+		switch c := s[i]; {
+		case open != 0:
+			switch c {
+			case '\\':
+				i++
+			case open:
+				open = 0
+			}
+		case (c == '\'' || c == '"' || c == '/') && (text == nil || !text[i]):
+			open = c
+		}
+	}
+	return open == 0 && next == len(cuts)
+}
+
+// opensLiterals reports whether the token t of a path may open a quoted
+// string or a regular expression. A step in brackets and a filter may. A key
+// after one dot or two, which holds a / as text, and a function may not.
+func opensLiterals(t string) bool {
+	return strings.HasPrefix(t, "[") || strings.HasPrefix(t, ".[")
+}
+
 // Compile parses path. It returns an error that wraps [ErrUnsupported] for a
-// path outside the subset, including one Jayway refuses to compile, such as
-// [:] or an index beyond the int range, and a filter whose regular expression
-// Go cannot match as java.util.regex does.
+// path outside the subset, such as a filter whose regular expression Go
+// cannot match as java.util.regex does. A path that Jayway does not compile
+// compiles to a path that selects nothing, as the legacy service reads it as
+// absent, also where a step or a filter part outside the subset stands before
+// or after the form Jayway does not compile: [:], an index or a slice bound
+// beyond the int range, and a decimal digit outside the Basic Multilingual
+// Plane in an index, a slice bound, a filter's number literal, or a size. A
+// path with text Compile does not split into steps, such as ..* or a function
+// before another step, stays outside the subset whatever any part holds. A
+// path that Compile splits into steps or filter parts inside a quoted string
+// or a regular expression, where Jayway reads one literal, stays outside the
+// subset whatever a part after the first one outside the subset holds.
 func Compile(path string) (*Path, error) {
+	return compile(path, false)
+}
+
+// CompileRootKey parses path as [Compile] does, except that a leading
+// ['key'] step selects the member key of the document, as a .['key'] step
+// does, where [Compile] gives a path that selects [KindBracket]. A PIP reads
+// its claim and its jsonPath this way.
+func CompileRootKey(path string) (*Path, error) {
+	return compile(path, true)
+}
+
+func compile(path string, rootKey bool) (*Path, error) {
 	toks := tokenRE.FindAllString(path, -1)
 	if strings.Join(toks, "") != path {
 		return nil, fmt.Errorf("%w: %q", ErrUnsupported, path)
 	}
 	p := &Path{steps: make([]step, 0, len(toks))}
 	deep := false
+	// Jayway compiles the whole path or none of it, so a step it does not
+	// compile decides wherever it stands. The error of the first step
+	// outside the subset is held while later steps are read, but only
+	// where every token boundary lies outside a literal.
+	starts := make([]int, len(toks))
+	for i, off := 1, 0; i < len(toks); i++ {
+		off += len(toks[i-1])
+		starts[i] = off
+	}
+	text := make([]bool, len(path))
+	for i, t := range toks {
+		if !opensLiterals(t) {
+			for j := range len(t) {
+				text[starts[i]+j] = true
+			}
+		}
+	}
+	steps := cutsOutsideLiterals(path, starts, text)
+	var unsupported error
 	for pos, t := range toks {
-		s, err := parseStep(t, pos)
-		if err != nil {
-			return nil, fmt.Errorf("%w: %q: %w", ErrUnsupported, path, err)
+		s, err := parseStep(t, pos == 0 && !rootKey)
+		if errors.Is(err, errJaywayRefuses) {
+			return &Path{refused: true}, nil
 		}
 		deep = deep || s.kind == stepDeep
-		if deep && s.kind == stepFunction {
+		if err == nil && deep && s.kind == stepFunction {
 			// Jayway computes a function after a deep scan over more values
-			// than the scan selects.
-			return nil, fmt.Errorf("%w: %q: a function after a deep scan", ErrUnsupported, path)
+			// than the scan selects
+			err = errors.New("a function after a deep scan")
+		}
+		if err != nil {
+			if unsupported == nil {
+				unsupported = fmt.Errorf("%w: %q: %w", ErrUnsupported, path, err)
+			}
+			if !steps {
+				return nil, unsupported
+			}
+			continue
 		}
 		p.steps = append(p.steps, s)
+	}
+	if unsupported != nil {
+		return nil, unsupported
 	}
 	return p, nil
 }
 
-func parseStep(t string, pos int) (step, error) {
+// parseStep parses the token t of a path. rootBracket is set for the first
+// token of a path that [Compile] parses, where ['key'] selects
+// [KindBracket].
+func parseStep(t string, rootBracket bool) (step, error) {
 	if strings.HasPrefix(t, ".[") {
-		// .['key'] is a key wherever it stands; only a path that starts
-		// with [ is read as KindBracket.
-		t, pos = t[1:], -1
+		// .['key'] is a key wherever it stands
+		t, rootBracket = t[1:], false
 	}
 	if m := bracketKeyRE.FindStringSubmatch(t); m != nil {
-		if pos == 0 {
+		if rootBracket {
 			return step{kind: stepRootBracket}, nil
 		}
 		key, err := quotedText(m[1])
@@ -251,7 +364,7 @@ func parseStep(t string, pos int) (step, error) {
 	}
 	if m := sliceRE.FindStringSubmatch(t); m != nil {
 		if m[1] == "" && m[2] == "" {
-			return step{}, fmt.Errorf("slice %q has no bound", t)
+			return step{}, fmt.Errorf("slice %q has no bound: %w", t, errJaywayRefuses)
 		}
 		s := step{kind: stepSlice}
 		for i, bound := range []**int{&s.lo, &s.hi} {
@@ -274,33 +387,84 @@ func parseStep(t string, pos int) (step, error) {
 }
 
 // parseInt reads an optional minus and Unicode decimal digits as Java's
-// Integer.parseInt does, and refuses a value outside the int range.
+// Integer.parseInt does. A value outside the int range and a digit outside
+// the Basic Multilingual Plane, which Integer.parseInt refuses, are an error
+// that wraps errJaywayRefuses.
 func parseInt(s string) (int, error) {
+	if strings.ContainsFunc(s, func(r rune) bool { return r > 0xFFFF && unicode.IsDigit(r) }) {
+		return 0, fmt.Errorf("index %q has a digit outside the Basic Multilingual Plane: %w", s, errJaywayRefuses)
+	}
 	d, ok := jsonvalue.ParseDecimal(s)
 	if !ok || strings.ContainsAny(s, "+.eE") {
 		return 0, fmt.Errorf("index %q", s)
 	}
 	n, err := strconv.ParseInt(d.String(), 10, 32)
 	if err != nil {
-		return 0, fmt.Errorf("index %q beyond the int range", s)
+		return 0, fmt.Errorf("index %q: %w", s, errBeyondInt)
 	}
 	return int(n), nil
+}
+
+// Bounded reports whether Select never stops with [KindTooLarge]: every step
+// of p selects one member or one element of one value.
+func (p *Path) Bounded() bool {
+	for _, s := range p.steps {
+		if s.kind != stepKey && s.kind != stepIndex {
+			return false
+		}
+	}
+	return true
+}
+
+// Keys returns the member keys of p, outermost first, and false when p is
+// refused or has a step other than a member key.
+func (p *Path) Keys() ([]string, bool) {
+	if p.refused {
+		return nil, false
+	}
+	keys := make([]string, 0, len(p.steps))
+	for _, s := range p.steps {
+		if s.kind != stepKey {
+			return nil, false
+		}
+		keys = append(keys, s.key)
+	}
+	return keys, true
 }
 
 // Select applies the path to doc. The selected values are parts of doc, not
 // copies. Select gives [KindTooLarge] once its work exceeds a fixed multiple
 // of the size of doc: each value a step visits, each member a filter reads,
-// and the size of the final selection, counting a value as often as a step
-// reaches it.
+// and the size of a selection of many values, counting a value as often as
+// the selection holds it.
 func (p *Path) Select(doc jsonvalue.Value) Result {
+	if p.refused {
+		return Result{Kind: KindMissing}
+	}
 	if doc == nil && (len(p.steps) == 0 || p.steps[0].kind != stepRootBracket) {
 		// Jayway refuses a null document. A path that starts with ['key']
 		// never reaches Jayway, so its kind does not depend on the document.
 		return Result{Kind: KindMissing}
 	}
+	b := budget{doc: doc}
+	res := p.run(doc, &b)
+	// A single value is one part of doc or a number or a string that a
+	// function builds once, and a list of many can repeat one part.
+	if res.Kind == KindMany {
+		for _, v := range res.Value.([]jsonvalue.Value) {
+			if !b.chargeWeight(v) {
+				return Result{Kind: KindTooLarge}
+			}
+		}
+	}
+	return res
+}
+
+// run runs the steps of p over doc and charges their work to b. It does not
+// charge the weight of the selection, which [Path.Select] does.
+func (p *Path) run(doc jsonvalue.Value, b *budget) Result {
 	many := false
 	cur := []jsonvalue.Value{doc}
-	b := budget{doc: doc}
 	tooLarge := Result{Kind: KindTooLarge}
 	for pos, s := range p.steps {
 		var next []jsonvalue.Value
@@ -318,7 +482,7 @@ func (p *Path) Select(doc jsonvalue.Value) Result {
 			many = true
 			for _, v := range cur {
 				var ok bool
-				if next, ok = walk(v, s.key, next, &b); !ok {
+				if next, ok = walk(v, s.key, next, b); !ok {
 					return tooLarge
 				}
 			}
@@ -433,11 +597,6 @@ func (p *Path) Select(doc jsonvalue.Value) Result {
 		cur = next
 	}
 	if many {
-		for _, v := range cur {
-			if !b.chargeWeight(v) {
-				return tooLarge
-			}
-		}
 		if cur == nil {
 			cur = []jsonvalue.Value{}
 		}

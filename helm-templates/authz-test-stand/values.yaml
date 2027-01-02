@@ -116,8 +116,12 @@ suite:
   # Variables read from a Secret key, by name: {secret: <name>, key: <key>}.
   secretEnv: {}
   # A ServiceAccount of the Job's name, granted no rules. The Job does not
-  # mount its token either way.
+  # mount a token for the API server either way.
   serviceAccount: false
+  # The audience of a token of the Job's service account, which the Job gets at
+  # /var/run/secrets/tokens/<audience>/token. The agent accepts such a token
+  # for the audience netcracker. Empty: no token.
+  tokenAudience: ''
   resources:
     requests:
       cpu: 100m

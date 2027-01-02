@@ -1,0 +1,16 @@
+{
+  "providers": {
+    "identity-provider": {
+      "type": "realms",
+      "issuerTemplate": "http://keycloak:8080/auth/realms/{realm}",
+      "jwksUri": "http://keycloak:8080/auth/realms/{realm}/protocol/openid-connect/certs",
+      "readinessRealms": [
+        "cloud-common",
+        "authz-test"
+      ],
+      "audience": {
+        "mode": "ignore"
+      }
+    }
+  }
+}

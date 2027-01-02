@@ -4,8 +4,9 @@
 # the plain Service names below resolve.
 #
 # TestDockerStandParity in test/standparity compares the rendered authz-agent
-# env and trusted-providers.json against test/docker/compose.yaml and
-# test/docker/authz/trusted-providers.json in CI.
+# env and the file of the provider identity-provider against
+# test/docker/compose.yaml and test/docker/authz/providers/identity-provider.json
+# in CI.
 
 # The images come from `make e2e-images`, which side-loads them into the kind
 # node.
@@ -17,21 +18,20 @@ TAG: ci
 MESH_ROUTES_ENABLED: false
 MONITORING_ENABLED: false
 
-# The harness Keycloak. The chart composes <base>/auth/realms/<realm> for each
-# realm: cloud-common is the M2M realm the agent takes its token from,
-# authz-test is where the suite's users and clients live. default and
-# unregistered are tenant realms, which Keycloak names by an identifier: the
-# agent resolves default through the tenant-manager emulator, which does not
-# know unregistered, so the keys of that realm are never loaded.
+# The harness Keycloak. The agent accepts a token of every realm at
+# <base>/auth/realms/, and waits before /ready for the keys of these two:
+# cloud-common is the M2M realm the agent takes its token from, and authz-test
+# is where the suite's users and clients live. The keys of the tenant realms are
+# loaded with the first token of each.
 IDENTITY_PROVIDER_URL: http://keycloak:8080
-AUTHZ_IDP_REALMS:
-  - cloud-common
-  - authz-test
-  - default
-  - unregistered
+trustedProviders:
+  identity-provider:
+    readinessRealms:
+      - cloud-common
+      - authz-test
 
 # The tenant-manager emulator of the test stand (tenantManager in
-# test-stand-values.yaml).
+# test-stand-values.yaml), which resolves the default tenant.
 AUTHZ_TENANT_MANAGER_URL: http://tenant-manager:8080
 
 # The suite uploads policies and PIPs through the authz-policy-admin stub,

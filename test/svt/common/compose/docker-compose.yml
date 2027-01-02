@@ -61,11 +61,8 @@ services:
     environment:
       AUTHZ_PUBLIC_ADDR: "0.0.0.0:8080"
       AUTHZ_HTTP_ADDR: "0.0.0.0:8181"
-      AUTHZ_TRUSTED_PROVIDERS_FILE: /etc/authz/trusted-providers.json
-      AUTHZ_JWKS_HTTP_TIMEOUT: "2"
-      AUTHZ_JWKS_HTTP_RETRIES: "20"
-      # No tenant-manager on the stand; an empty value disables realm
-      # resolution by tenant display name.
+      # No tenant-manager on the stand; an empty value makes default the ID of
+      # the default tenant.
       AUTHZ_TENANT_MANAGER_URL: ""
       # Pull loop: the cadence comes from SVT_PAP_PULL_INTERVAL so the
       # host-side wait after a re-seed and the puller's own interval cannot
@@ -79,7 +76,9 @@ services:
       # base image entrypoint's default 10-second hold on SIGTERM.
       SIGTERM_EXIT_DELAY: "0"
     volumes:
-      - ./keycloak/trusted-providers.json:/etc/authz/trusted-providers.json:ro
+      # The agent reads each file of /etc/authz/providers as providers of tokens
+      # that it trusts.
+      - ./keycloak/provider.json:/etc/authz/providers/identity-provider.json:ro
       # The agent reads its own token at this path, and a static dummy there
       # passes the stub's Authorization check.
       - ./keycloak/ac-pull-token:/var/run/secrets/tokens/netcracker/token:ro

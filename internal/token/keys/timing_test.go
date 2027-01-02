@@ -523,7 +523,7 @@ func TestRun_ReloadsOnTheInterval(t *testing.T) {
 
 // A required source fails in each of the two ways a reload reports, and then
 // recovers. The attempts run at 0 s and 1 s, and the third at 3 s finds the
-// key. Ready stays false until then, and nothing ends Run.
+// key. Unready names the source until then, and nothing ends Run.
 func TestRun_RetriesARequiredSourceUntilItHasAKey(t *testing.T) {
 	tests := []struct {
 		name    string
@@ -562,14 +562,14 @@ func TestRun_RetriesARequiredSourceUntilItHasAKey(t *testing.T) {
 				if got := log.count(tt.cause); got != 2 {
 					t.Errorf("warnings that name %q after two attempts = %d, want 2; warnings: %q", tt.cause, got, log.warnings)
 				}
-				if set.Ready() {
-					t.Errorf("Ready() = true while the provider has no keys, want false")
+				if len(set.Unready()) == 0 {
+					t.Errorf("Unready() is empty while the provider has no keys, want a source")
 				}
 				tt.recover(t, transport)
 				time.Sleep(2 * time.Second)
 				synctest.Wait()
-				if !set.Ready() {
-					t.Errorf("Ready() after the attempt at 3 s = false, want true")
+				if got := set.Unready(); len(got) != 0 {
+					t.Errorf("Unready() after the attempt at 3 s = %v, want none", got)
 				}
 				if got := log.count("retrying in"); got != 2 {
 					t.Errorf("warnings about a retry after the attempt at 3 s found the key = %d, want 2; warnings: %q", got, log.warnings)
@@ -618,8 +618,8 @@ func TestRun_ReloadsEveryHourWhileARequiredSourceStaysDown(t *testing.T) {
 		if _, err := set.Lookup(Query{Issuer: iss("tenant-1"), KID: "rotated"}); err != nil {
 			t.Errorf("Lookup(the rotated key) after the hourly reload error = %v, want none", err)
 		}
-		if set.Ready() {
-			t.Errorf("Ready() = true while the required provider is down, want false")
+		if len(set.Unready()) == 0 {
+			t.Errorf("Unready() is empty while the required provider is down, want a source")
 		}
 	})
 }
@@ -966,11 +966,11 @@ func TestLookupOrReload_ReturnsAKeyStoredByAReloadWhileTheOnDemandLoadOutlastsTh
 	})
 }
 
-// Ready turns true only when every required source holds a usable key at the
-// same moment (ADR-0091 R14). Before readiness is reached, a required source
-// that loses its keys is retried with pauses of at most 10 s (R19). Once Ready
-// has turned true, a later reload that removes keys leaves it true (R20).
-func TestReady_WaitsUntilEveryRequiredSourceHoldsAKey(t *testing.T) {
+// Unready is empty only while every required source holds a usable key at the
+// same moment (ADR-0091 R14). A required source that loses its keys before the
+// service calls StopRetries is retried with pauses of at most 10 s (R19), and
+// after that call it waits for the scheduled reload (R20).
+func TestUnready_IsEmptyOnlyWhileEveryRequiredSourceHoldsAKey(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		kc := newKeycloakTransport(t)
 		key := ecJWK(t, "k1", nil)
@@ -985,39 +985,31 @@ func TestReady_WaitsUntilEveryRequiredSourceHoldsAKey(t *testing.T) {
 		kc.publishRealm("b", key)
 		time.Sleep(10 * time.Second)
 		synctest.Wait()
-		if set.Ready() {
-			t.Error("Ready() = true while realm a holds no key, want false")
-		}
+		wantUnready(t, set, "realm/a")
 		kc.publishRealm("a", key)
 		time.Sleep(11 * time.Second)
 		synctest.Wait()
 		if _, err := set.Lookup(Query{Issuer: iss("a"), KID: "k1"}); err != nil {
 			t.Errorf("11 s after realm a published k1 again, Lookup() error = %v", err)
 		}
-		if !set.Ready() {
-			t.Error("Ready() = false after both realms hold a key, want true")
-		}
+		wantUnready(t, set)
+		set.StopRetries()
 		kc.publishRealm("a", ecJWK(t, "", map[string]any{"kid": nil}))
 		time.Sleep(time.Hour)
 		synctest.Wait()
-		if !set.Ready() {
-			t.Error("Ready() = false after a reload removed keys once ready, want true")
-		}
-		// Once Ready has turned true, loadRequired has exited and does not
-		// resume startup retries when a loses its keys.
-		loadsAfterReadyLoss := kc.loadsOf("a")
+		wantUnready(t, set, "realm/a")
+		loadsAfterLoss := kc.loadsOf("a")
 		time.Sleep(15 * time.Second)
 		synctest.Wait()
-		if got := kc.loadsOf("a"); got != loadsAfterReadyLoss {
-			t.Errorf("loadsOf(a) 15 s after losing keys post-readiness = %d, want %d (no startup retry after ready)", got, loadsAfterReadyLoss)
+		if got := kc.loadsOf("a"); got != loadsAfterLoss {
+			t.Errorf("loadsOf(a) 15 s after losing keys = %d, want %d (no startup retry after StopRetries)", got, loadsAfterLoss)
 		}
 	})
 }
 
-// With three required sources, Set.Ready stays false when the middle source
-// loses its keys before the last required source loads, and turns true only
-// once all three hold usable keys at the same moment.
-func TestReady_RequiresAllThreeRequiredSourcesAtOnce(t *testing.T) {
+// The middle source of three loses its keys before the last one loads, so a
+// source that once held a key does not count as loaded.
+func TestUnready_ListsAMiddleSourceThatLostItsKeys(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		kc := newKeycloakTransport(t)
 		key := ecJWK(t, "k1", nil)
@@ -1026,30 +1018,24 @@ func TestReady_RequiresAllThreeRequiredSourcesAtOnce(t *testing.T) {
 		cfg := Config{Providers: []Provider{keycloakProvider("a", "b", "c")}}
 		set := bubbleSetOf(t, cfg, Options{}, kc)
 		_ = set.Refresh(t.Context())
-		if set.Ready() {
-			t.Fatal("Ready() = true while realm c holds no key, want false")
-		}
+		wantUnready(t, set, "realm/c")
 		kc.publishRealm("b", ecJWK(t, "", map[string]any{"kid": nil}))
 		_ = set.Refresh(t.Context())
 		kc.publishRealm("c", key)
 		_ = set.Refresh(t.Context())
-		if set.Ready() {
-			t.Fatal("Ready() = true after realm b lost keys and realm c loaded, want false")
-		}
+		wantUnready(t, set, "realm/b")
 		kc.publishRealm("b", key)
 		if err := set.Refresh(t.Context()); err != nil {
 			t.Fatalf("Refresh() error = %v", err)
 		}
-		if !set.Ready() {
-			t.Error("Ready() = false once all three required realms hold a key, want true")
-		}
+		wantUnready(t, set)
 	})
 }
 
-// Once every required source holds a key and Set.Ready turns true, a
-// loadRequired goroutine that was waiting on another required source exits
-// without waiting for ctx to end.
-func TestLoadRequired_ReturnsWhenSetBecomesReady(t *testing.T) {
+// A loadRequired goroutine whose source holds a key goes on until StopRetries,
+// also once every required source holds one, because the service can still wait
+// for another condition. It then exits without waiting for ctx to end.
+func TestLoadRequired_ReturnsOnStopRetries(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		kc := newKeycloakTransport(t)
 		key := ecJWK(t, "k1", nil)
@@ -1069,29 +1055,33 @@ func TestLoadRequired_ReturnsWhenSetBecomesReady(t *testing.T) {
 		synctest.Wait()
 		select {
 		case <-done:
-			t.Fatal("loadRequired exited before Set became ready")
+			t.Fatal("loadRequired exited while realm b holds no key")
 		default:
 		}
 		kc.publishRealm("b", key)
 		if err := set.Refresh(t.Context()); err != nil {
 			t.Fatalf("Refresh() error = %v", err)
 		}
-		if !set.Ready() {
-			t.Fatal("Ready() = false after both required realms loaded, want true")
+		wantUnready(t, set)
+		synctest.Wait()
+		select {
+		case <-done:
+			t.Fatal("loadRequired exited before StopRetries")
+		default:
 		}
+		set.StopRetries()
 		synctest.Wait()
 		select {
 		case <-done:
 		default:
-			t.Error("loadRequired stayed parked after Set became ready")
+			t.Error("loadRequired stayed parked after StopRetries")
 		}
 	})
 }
 
-// When Set.Ready turns true while loadRequired is sleeping in a retry pause,
-// loadRequired exits immediately and does not resume retrying even if the
-// source loses its keys before the pause would have elapsed.
-func TestLoadRequired_StopsRetryingWhenSetBecomesReadyDuringAPause(t *testing.T) {
+// StopRetries during a retry pause ends loadRequired at once, and a source that
+// loses its keys before the end of that pause is not retried.
+func TestLoadRequired_StopsRetryingOnStopRetriesDuringAPause(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		kc := newKeycloakTransport(t)
 		key := ecJWK(t, "k1", nil)
@@ -1112,14 +1102,13 @@ func TestLoadRequired_StopsRetryingWhenSetBecomesReadyDuringAPause(t *testing.T)
 		if err := set.Refresh(t.Context()); err != nil {
 			t.Fatalf("Refresh() error = %v", err)
 		}
-		if !set.Ready() {
-			t.Fatal("Ready() = false after required realm loaded, want true")
-		}
+		wantUnready(t, set)
+		set.StopRetries()
 		synctest.Wait()
 		select {
 		case <-done:
 		default:
-			t.Fatal("loadRequired stayed in retry pause after Set became ready")
+			t.Fatal("loadRequired stayed in the retry pause after StopRetries")
 		}
 		kc.publishRealm("a", ecJWK(t, "", map[string]any{"kid": nil}))
 		_ = set.Refresh(t.Context())
@@ -1127,7 +1116,24 @@ func TestLoadRequired_StopsRetryingWhenSetBecomesReadyDuringAPause(t *testing.T)
 		time.Sleep(time.Hour)
 		synctest.Wait()
 		if got := kc.loadsOf("a"); got != loadsAfter {
-			t.Errorf("loadsOf(a) after pause elapsed post-readiness = %d, want %d", got, loadsAfter)
+			t.Errorf("loadsOf(a) after the pause elapsed = %d, want %d", got, loadsAfter)
+		}
+	})
+}
+
+func TestLoadRequired_RequestsNoKeysAfterStopRetries(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		kc := newKeycloakTransport(t)
+		log := &warnRecorder{}
+		cfg := Config{Providers: []Provider{keycloakProvider("a")}}
+		set := bubbleSetOf(t, cfg, Options{Log: log}, kc)
+		set.StopRetries()
+		set.loadRequired(t.Context(), set.required[0])
+		if got := kc.loadsOf("a"); got != 0 {
+			t.Errorf("loadsOf(a) after StopRetries = %d, want 0", got)
+		}
+		if len(log.warnings) != 0 {
+			t.Errorf("warnings after StopRetries = %q, want none", log.warnings)
 		}
 	})
 }
@@ -1174,9 +1180,7 @@ func TestLoadRequired_ResetsBackoffAfterHoldingAKey(t *testing.T) {
 	})
 }
 
-// Ready counts a realm named more than once in ReadinessRealms once, so
-// repeating a required realm name does not leave Ready false forever.
-func TestReady_CountsARealmNamedTwiceOnce(t *testing.T) {
+func TestUnready_CountsARealmNamedTwiceOnce(t *testing.T) {
 	for _, readiness := range [][]string{{"a", "a"}, {"a", "b", "a"}} {
 		t.Run("Run "+strings.Join(readiness, ", "), func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -1191,9 +1195,7 @@ func TestReady_CountsARealmNamedTwiceOnce(t *testing.T) {
 				if _, err := set.Lookup(Query{Issuer: iss("a"), KID: "k1"}); err != nil {
 					t.Fatalf("Lookup() error = %v", err)
 				}
-				if !set.Ready() {
-					t.Errorf("after 3 h and %d loads of realm a, Ready() = false, want true", kc.loadsOf("a"))
-				}
+				wantUnready(t, set)
 			})
 		})
 	}
@@ -1207,9 +1209,7 @@ func TestReady_CountsARealmNamedTwiceOnce(t *testing.T) {
 			if err := set.Refresh(t.Context()); err != nil {
 				t.Fatalf("Refresh() error = %v", err)
 			}
-			if !set.Ready() {
-				t.Errorf("after Refresh with repeated readinessRealms, Ready() = false, want true")
-			}
+			wantUnready(t, set)
 		})
 	})
 	t.Run("duplicate before another required realm still requires the later realm", func(t *testing.T) {
@@ -1219,16 +1219,12 @@ func TestReady_CountsARealmNamedTwiceOnce(t *testing.T) {
 			cfg := Config{Providers: []Provider{keycloakProvider("a", "a", "b")}}
 			set := bubbleSetOf(t, cfg, Options{}, kc)
 			_ = set.Refresh(t.Context())
-			if set.Ready() {
-				t.Fatal("Ready() = true while later required realm b has no key, want false")
-			}
+			wantUnready(t, set, "realm/b")
 			kc.publishRealm("b", ecJWK(t, "k1", nil))
 			if err := set.Refresh(t.Context()); err != nil {
 				t.Fatalf("Refresh() error = %v", err)
 			}
-			if !set.Ready() {
-				t.Errorf("Ready() = false after both a and b loaded, want true")
-			}
+			wantUnready(t, set)
 		})
 	})
 }
@@ -1791,14 +1787,164 @@ func TestRun_LoadsARequiredRealmAndReadinessWaitsForEveryRequiredSource(t *testi
 		if key := onlyKey(t, found); key.Source.Realm != "cloud-common" || key.Source.Provider == nil || key.Source.Provider.ID != IdentityProviderID {
 			t.Errorf("Lookup(the key of the required realm).Source = %+v, want the realm cloud-common of provider %q", key.Source, IdentityProviderID)
 		}
-		if set.Ready() {
-			t.Errorf("Ready() = true while the provider is down, want false")
+		if len(set.Unready()) == 0 {
+			t.Errorf("Unready() is empty while the provider is down, want a source")
 		}
 		transport.setStatus("idp.test", 0)
 		time.Sleep(time.Second)
 		synctest.Wait()
-		if !set.Ready() {
-			t.Errorf("Ready() after the provider answered = false, want true")
+		if got := set.Unready(); len(got) != 0 {
+			t.Errorf("Unready() after the provider answered = %v, want none", got)
+		}
+	})
+}
+
+// Realm a loads its key while realm b answers 404, and the hourly reload finds
+// a JWKS of a without a usable key. The key that b then publishes leaves a
+// alone without keys, until a publishes one again.
+func TestUnready_ListsTheRequiredSourcesThatHoldNoKeyNow(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		kc := newKeycloakTransport(t)
+		key := ecJWK(t, "k1", nil)
+		kc.publishRealm("a", key)
+		opts := Options{jitter: func(time.Duration) time.Duration { return 0 }}
+		set := bubbleSetOf(t, Config{Providers: []Provider{keycloakProvider("a", "b")}}, opts, kc)
+		defer runSet(t, set)()
+		synctest.Wait()
+		wantUnready(t, set, "realm/b")
+
+		kc.publishRealm("a", ecJWK(t, "", nil))
+		time.Sleep(time.Hour)
+		synctest.Wait()
+		wantUnready(t, set, "realm/a", "realm/b")
+
+		kc.publishRealm("b", key)
+		time.Sleep(maxRetryDelay)
+		synctest.Wait()
+		wantUnready(t, set, "realm/a")
+
+		kc.publishRealm("a", key)
+		time.Sleep(maxRetryDelay)
+		synctest.Wait()
+		wantUnready(t, set)
+	})
+}
+
+func TestNew_KeepsOneSourceOfARealmThatReadinessRealmsRepeats(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		load func(t *testing.T, set *Set)
+	}{
+		{"loaded by Refresh", func(t *testing.T, set *Set) {
+			if err := set.Refresh(t.Context()); err != nil {
+				t.Errorf("Refresh() error = %v, want none", err)
+			}
+		}},
+		{"loaded by Run", func(t *testing.T, set *Set) {
+			t.Cleanup(runSet(t, set))
+			synctest.Wait()
+		}},
+		{"loaded by LookupOrReload", func(t *testing.T, set *Set) {
+			for _, realm := range []string{"a", "b"} {
+				if _, err := lookupRealm(t, set, realm); err != nil {
+					t.Errorf("LookupOrReload(k1 of realm %s) error = %v, want none", realm, err)
+				}
+			}
+		}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				kc := newKeycloakTransport(t)
+				kc.publishRealm("a", ecJWK(t, "k1", nil))
+				kc.publishRealm("b", ecJWK(t, "k1", nil))
+				set := bubbleSetOf(t, Config{Providers: []Provider{keycloakProvider("b", "a", "b")}}, Options{}, kc)
+				wantUnready(t, set, "realm/b", "realm/a")
+
+				tt.load(t, set)
+
+				wantUnready(t, set)
+				kc.mu.Lock()
+				got := slices.Sorted(slices.Values(kc.requests))
+				kc.mu.Unlock()
+				if want := []string{jwksPath("a"), jwksPath("b")}; !slices.Equal(got, want) {
+					t.Errorf("requests for the keys = %q, want %q", got, want)
+				}
+			})
+		})
+	}
+}
+
+// wantUnready checks that Unready returns the sources with the ids.
+func wantUnready(t *testing.T, set *Set, ids ...string) {
+	t.Helper()
+	var got []string
+	for _, src := range set.Unready() {
+		got = append(got, src.ID())
+	}
+	if !slices.Equal(got, ids) {
+		t.Errorf("Unready() = %q, want %q", got, ids)
+	}
+}
+
+// Every required source holds a key, and then the hourly reload of realm a
+// finds a JWKS without a usable key. A service that still waits for another
+// condition, such as its policies, needs the key back soon. One that became
+// ready calls StopRetries and leaves the source to the scheduled reload.
+func TestRun_RetriesASourceThatLostItsKeysUntilStopRetries(t *testing.T) {
+	for _, tt := range []struct {
+		name        string
+		stop        bool
+		wantUnready []string
+	}{
+		{"service that is not ready yet", false, nil},
+		{"service that called StopRetries", true, []string{"realm/a"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				kc := newKeycloakTransport(t)
+				key := ecJWK(t, "k1", nil)
+				kc.publishRealm("a", key)
+				log := &warnRecorder{}
+				opts := Options{Log: log, jitter: func(time.Duration) time.Duration { return 0 }}
+				set := bubbleSetOf(t, Config{Providers: []Provider{keycloakProvider("a")}}, opts, kc)
+				defer runSet(t, set)()
+				synctest.Wait()
+				wantUnready(t, set)
+				if tt.stop {
+					set.StopRetries()
+				}
+
+				kc.publishRealm("a", ecJWK(t, "", nil))
+				time.Sleep(time.Hour + maxRetryDelay)
+				synctest.Wait()
+				wantUnready(t, set, "realm/a")
+				if got := log.count("retrying in 1s"); got > 0 == tt.stop {
+					t.Errorf("warnings about a retry in 1 s = %d, want some: %t; warnings: %q", got, !tt.stop, log.warnings)
+				}
+
+				kc.publishRealm("a", key)
+				time.Sleep(maxRetryDelay)
+				synctest.Wait()
+				wantUnready(t, set, tt.wantUnready...)
+			})
+		})
+	}
+}
+
+// A provider that is down when the service calls StopRetries gets no further
+// attempt before the hourly reload.
+func TestStopRetries_EndsTheRetriesOfASourceThatNeverLoaded(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		kc := newKeycloakTransport(t)
+		kc.setStatus(keycloakHost, http.StatusServiceUnavailable)
+		set := bubbleSetOf(t, Config{Providers: []Provider{keycloakProvider("a")}}, Options{}, kc)
+		defer runSet(t, set)()
+		synctest.Wait()
+		set.StopRetries()
+		time.Sleep(30 * time.Minute)
+		synctest.Wait()
+		if got := kc.loadsOf("a"); got != 1 {
+			t.Errorf("JWKS requests for the realm = %d, want 1", got)
 		}
 	})
 }

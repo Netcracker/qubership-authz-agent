@@ -6,8 +6,8 @@ executed as a Job inside that cluster. CI runs the same Makefile targets
 (`.github/workflows/integration-tests.yaml`), and the image CA check of [Related checks](#7-related-checks) after it
 builds the images.
 
-> Scope: runtime integration only. OPA contract tests, the chart render check, the image CA check, and the parity replay
-> are in [Related checks](#7-related-checks) at the end.
+> Scope: runtime integration only. The chart render check, the image CA check, and the parity replay are in
+> [Related checks](#7-related-checks) at the end.
 
 ---
 
@@ -43,9 +43,6 @@ builds the images.
 
 The targets use no tool feature newer than these versions; `kubectl` and `kind` may be any version that supports the
 cluster.
-
-You do **not** need a local OPA binary for the runtime tests (the agent carries the engine). It is only needed for the
-Rego contract tests (section 7).
 
 `kind`, `kubectl`, and `helm` install from their release pages or a package manager (Homebrew on macOS). On a
 Debian/Ubuntu-family host Docker installs with:
@@ -131,7 +128,8 @@ example of [`deploy/docker`](../deploy/docker/README.md). It replaces the releas
 `make stand-images`, runs the agent as uid `12345` in group `0` with no entry in `/etc/passwd` to check
 [ADR-0101](decisions/20261110-authz-agent-adr-0101-run-in-a-container-runtime-without-kubernetes.md) R4, and adds
 Keycloak, the policy source, the PIP stubs, and the tenant-manager emulator. Shared suite variables come from
-`test/runtime-suite.env`. CI runs it in the job `Docker end-to-end`.
+`test/runtime-suite.env`. The stand has no Kubernetes API server, so the suite leaves out the `kubernetes_token` steps
+there. CI runs it in the job `Docker end-to-end`.
 
 ```bash
 make docker-e2e         # stand-images, docker-e2e-up, and docker-e2e-suite, in that order
@@ -166,7 +164,7 @@ on the host: the suite reaches the agent by its service name.
   `make e2e-harness e2e-suite` on kind (`e2e-suite` runs the Job as the release last installed it), or
   `make docker-e2e-suite` under Docker (`runtime-suite` reads `test/runtime-suite.env` directly on each run).
 - Changed a realm file: `make e2e-harness e2e-suite`. The harness replaces the Keycloak Pod, and a dev-mode Keycloak
-  mints new realm keys on every start, so the harness also restarts the agent, whose JWKS bootstrap holds the old keys,
+  mints new realm keys on every start, so the harness also restarts the agent, which would otherwise keep the old keys,
   and waits until it is Ready.
 - Another agent URL: `make e2e-suite E2E_BASE_URL=<url>` (`PARITY_AC_BASE_URL` for `parity-suite`) writes the URL into
   the installed test-stand release, together with any realm edit not yet applied, and runs the suite against it. The URL
@@ -206,13 +204,6 @@ go test -v -count=1 ./...    # no -tags integration
 ---
 
 ## 7. Related checks
-
-OPA / Rego contract tests, no cluster needed:
-
-```bash
-mise install                   # puts the opa version mise.toml pins on PATH
-test/scripts/test-opa.sh
-```
 
 Chart render check and parity replay:
 

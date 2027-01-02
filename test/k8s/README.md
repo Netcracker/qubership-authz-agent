@@ -16,8 +16,9 @@ The Docker stand of the `docker-e2e-*` targets shares the runtime suite environm
 [`test/runtime-suite.env`](../runtime-suite.env) (passed to `authz-test-stand` through `--set-file suite.envFile` and
 to `runtime-suite` through `env_file`), and its Keycloak imports every realm file of `authn/` as it is. The `chart` CI
 job runs `go test -count=1 -tags charttest -run TestDockerStandParity ./test/standparity/` to keep
-`test/docker/compose.yaml` and `test/docker/authz/trusted-providers.json` in step with the `authz-agent` chart rendered
-from `values.yaml` and the `runtime-suite` Job rendered from `test-stand-values.yaml`.
+`test/docker/compose.yaml` and `test/docker/authz/providers/identity-provider.json` in step with the `authz-agent` chart
+rendered from `values.yaml`, the variables that `policy-admin-values.yaml` changes in the `authz-policy-admin` chart,
+and the `runtime-suite` Job rendered from `test-stand-values.yaml`.
 
 The test stand runs the public Keycloak image, `quay.io/keycloak/keycloak`, in
 dev mode. The chart puts the realm files into a ConfigMap, and Keycloak imports
@@ -36,11 +37,10 @@ installing the stand does not start it.
 `parity/` holds the same shape for the parity replay suite (`test/parity`):
 its `test-stand-values.yaml` sets up Keycloak as `idp` with the realms of
 `parity/idp-seed/` and the users of `test/parity/suite/testdata/realm/`,
-`pip-mock`, `entitlements-mock`, and the parity
-suite Job. Its chart values add the parity realm as an explicit trusted
-provider. It runs in its own namespace, so its Keycloak can be named `idp`, the
-issuer host in the parity realm's tokens, next to the e2e namespace's
-`keycloak`.
+`pip-mock`, `entitlements-mock`, and the parity suite Job. Its chart values name
+the realms whose keys the agent loads before it becomes ready. It runs in its
+own namespace, so its Keycloak can be named `idp`, the issuer host in the parity
+realm's tokens, next to the e2e namespace's `keycloak`.
 
 ## Run
 
@@ -99,4 +99,7 @@ A suite run in which no step or case ran without skipping fails, with a log line
 
 The Job reaches every target by Service name and asks the API server for
 nothing, so the `runtime-suite` ServiceAccount the chart creates for it
-is granted no rules and its token is not mounted.
+is granted no rules and no token for the API server is mounted. The Job gets a
+token of that ServiceAccount for the audience `netcracker`, which the
+`kubernetes_token.*` steps send to the agent as the token of a service in the
+same namespace.

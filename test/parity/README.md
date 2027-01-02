@@ -91,18 +91,29 @@ the management endpoints too, which is why the probes hit `/auth/health/ready`.
 The 129 committed goldens represent the legacy service's answers. The
 authz-agent is expected to match all of them; cases where it intentionally
 differs are listed in
-[`suite/accepted_divergences.go`](suite/accepted_divergences.go), each with
-a `Decision` that names the ADR rule allowing the departure.
+[`suite/accepted_divergences.go`](suite/accepted_divergences.go). An entry
+gives:
+
+- `Reason`: why the answer differs;
+- `Decision`: the ADR rule that allows it, such as `ADR-0097 R5`;
+- `AllowsMore`: `yes` if the agent allows a resource or a row that the golden
+  denies, otherwise `no`.
+
+The answer of the agent goes into `suite/testdata/accepted-divergences/`, under
+the path that the golden has in `suite/testdata/golden/`. Where the test stand
+differs rather than the agent, the entry gives the URL of the issue in
+`StandGap` instead of `Decision` and `AllowsMore`. `TestEveryAcceptedDivergenceIsValid`
+checks the entries and the recorded answers.
 
 When the agent answers a case differently from its golden, one of these
 applies:
 
 - An ADR rule allows the departure: add an entry to
   `accepted_divergences.go` whose `Decision` names that rule, record the
-  agent's answer in it (ADR-0097 R8),
-  and mark it as allowing more if the agent allows what the golden denies
-  (ADR-0097 R9). Until an entry has a field for that mark, say so in its
-  `Reason`. A legacy bug that allows access is kept until a rule names it (ADR-0097 R1).
+  agent's answer (ADR-0097 R8), and set `AllowsMore` to `yes` if the agent
+  allows what the golden denies (ADR-0097 R9). When the agent gives the golden
+  answer again, delete the entry and the recorded answer: the case fails until
+  both are gone. A legacy bug that allows access is kept until a rule names it (ADR-0097 R1).
 - The answers differ only in an order or in the text of an error that ADR-0097 R7
   leaves out of the legacy answer: normalize it in the comparison of the suite.
   The case gets no entry (ADR-0097 R8).

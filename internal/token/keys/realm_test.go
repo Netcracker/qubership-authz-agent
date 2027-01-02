@@ -690,7 +690,7 @@ func TestRefresh_ReloadsTheRealmsThatTokensNamed(t *testing.T) {
 	})
 }
 
-func TestReady_WaitsForTheRequiredRealmAndNotForAnyOther(t *testing.T) {
+func TestUnready_ListsTheRequiredRealmAndNoOther(t *testing.T) {
 	tests := []struct {
 		name     string
 		required []string
@@ -706,17 +706,8 @@ func TestReady_WaitsForTheRequiredRealmAndNotForAnyOther(t *testing.T) {
 				kc.setStatus(keycloakHost, http.StatusServiceUnavailable)
 				set := bubbleSetOf(t, Config{Providers: []Provider{keycloakProvider(tt.required...)}}, testOptions(), kc)
 				_, _ = lookupRealm(t, set, "tenant-1")
-				if got := set.Ready(); got != tt.want {
-					t.Errorf("Ready() = %t, want %t", got, tt.want)
-				}
-				readyClosed := false
-				select {
-				case <-set.readyCh:
-					readyClosed = true
-				default:
-				}
-				if readyClosed != tt.want {
-					t.Errorf("readyCh closed = %t, want %t", readyClosed, tt.want)
+				if got := len(set.Unready()) == 0; got != tt.want {
+					t.Errorf("Unready() is empty = %t, want %t", got, tt.want)
 				}
 			})
 		})
@@ -831,8 +822,8 @@ func TestRun_RetriesARequiredRealmThatAnswers404(t *testing.T) {
 		stop := runSet(t, set)
 		defer stop()
 		synctest.Wait()
-		if set.Ready() {
-			t.Errorf("Ready() = true while the required realm answers 404, want false")
+		if len(set.Unready()) == 0 {
+			t.Errorf("Unready() is empty while the required realm answers 404, want a source")
 		}
 		if _, err := set.Lookup(Query{Issuer: iss("cloud-common"), KID: "k1"}); !errors.Is(err, ErrKeyUnknown) {
 			t.Errorf("Lookup() while the required realm answers 404: error = %v, want %v", err, ErrKeyUnknown)
@@ -840,8 +831,8 @@ func TestRun_RetriesARequiredRealmThatAnswers404(t *testing.T) {
 		kc.publishRealm("cloud-common", ecJWK(t, "k1", nil))
 		time.Sleep(time.Second)
 		synctest.Wait()
-		if !set.Ready() {
-			t.Errorf("Ready() after the required realm answered = false, want true")
+		if got := set.Unready(); len(got) != 0 {
+			t.Errorf("Unready() after the required realm answered = %v, want none", got)
 		}
 	})
 }

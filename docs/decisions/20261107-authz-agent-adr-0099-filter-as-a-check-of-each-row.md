@@ -16,7 +16,7 @@ vlsi
 
 #### Related ADRs
 
-- [authz-agent-ADR-0083: Compare operands as the Java values legacy reads, and a number by value](20261024-authz-agent-adr-0083-operands-as-java-values.md)
+- [authz-agent-ADR-0083: Compare two scalars by one rule in every operator, and two lists or two objects exactly](20261024-authz-agent-adr-0083-operands-as-java-values.md)
 - [authz-agent-ADR-0097: Answer as legacy access-control, and depart from it only to narrow access or by a recorded decision](20261107-authz-agent-adr-0097-departures-from-legacy.md)
 - [authz-agent-ADR-0098: Treat a value the agent could not read as unknown, and read each value once per request](20261107-authz-agent-adr-0098-unknown-values-and-source-calls.md)
 - [authz-agent-ADR-0100: Reject a tenant's candidate snapshot whole when it holds a form the agent cannot evaluate](20261107-authz-agent-adr-0100-forms-the-agent-cannot-evaluate.md)
@@ -90,8 +90,10 @@ predicate of each rule as its condition on the row, and narrow that set where a 
 - **R1** (`translate`). The rows that a `check/filter` answer admits are the rows that `check/resource` would allow for
   the same subject and operation, where the predicate of each rule is its condition on the row. ADR-0099 R3, for a
   condition that stays unknown, ADR-0099 R5, ADR-0099 R6, ADR-0099 R9, ADR-0099 R12, ADR-0099 R16, ADR-0098 R11, and
-  ADR-0098 R23 are the exceptions. ADR-0098 R11 item 2 also names the rows that the filter admits although
-  `check/resource` denies them.
+  ADR-0098 R23 are the exceptions. The filter can admit a row that `check/resource` denies where ADR-0098 R11 denies
+  it because of a value that `check/filter` does not read: an attribute of the resource that is `null` (ADR-0098 R11
+  item 2), a PIP that ADR-0098 R31 leaves uncalled, or a jsonPath over the resource that stops at the limit of
+  ADR-0098 R26.
 - **R2** (`translate`). With A the allowed rows and D the denied rows of the children of a node, the node gets these
   sets:
 
@@ -135,7 +137,8 @@ predicate of each rule as its condition on the row, and narrow that set where a 
 - **R10** (`translate`). In `check/resource`, a rule, a policy, or a set whose target is an unknown target on the
   resource gives DENY if it is a node that can deny, and is not applicable otherwise. ADR-0098 R11 and ADR-0098 R23 are
   the exceptions: a resource that one of them denies stays denied, whatever this rule gives the node and whatever its
-  siblings allow.
+  siblings allow. Neither this rule nor R9 decides what `subject allowed` or `subject denied` gives over a nested
+  decision with an unknown target: ADR-0098 R33 does.
 - **R4** (`translate`). The children of the root are the top-level policy sets of the tenant, and the root combines them
   as `PERMIT_OVERRIDES` does, as in legacy (`two-external-ids-allow-and-deny`, `t16-02`). A row on which the tree is not
   applicable is denied. The answer is `DENY` when the allowed rows of the root are no rows, `ALLOW` when they are all
@@ -172,7 +175,8 @@ predicate of each rule as its condition on the row, and narrow that set where a 
   the root allows no rows. If no rule that counts declares a predicate in any dialect, it names all five dialects. For
   each dialect that it names, it also names the cause. The cause is a set of rules that have no predicate in the
   dialect, none of them a DENY rule to which R3 gives all rows: if each of them declared one, the root would allow rows
-  in the dialect, and if any of them still had none, it would not. The denial reason names one ALLOW rule and one DENY
+  in the dialect, and if any of them still had none, it would not. Inside an `iterate`, a rule counts once per pass, so
+  the reason can name a rule that another pass makes unnecessary. The denial reason names one ALLOW rule and one DENY
   rule of such a set, each where the set holds one. Where no such set exists, such as where the target of a policy that
   can deny reads the resource (R9), it names the dialect alone. An answer of `ALLOW` or `DENY` holds `null` in every
   dialect.

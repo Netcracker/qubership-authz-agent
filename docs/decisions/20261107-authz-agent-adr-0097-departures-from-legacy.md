@@ -17,7 +17,7 @@ vlsi
 #### Related ADRs
 
 - [authz-agent-ADR-0082: Evaluate jsonPath with our own Go package instead of a third-party library](20261023-authz-agent-adr-0082-own-jsonpath-evaluator.md)
-- [authz-agent-ADR-0083: Compare operands as the Java values legacy reads, and a number by value](20261024-authz-agent-adr-0083-operands-as-java-values.md)
+- [authz-agent-ADR-0083: Compare two scalars by one rule in every operator, and two lists or two objects exactly](20261024-authz-agent-adr-0083-operands-as-java-values.md)
 - [authz-agent-ADR-0090: Read the legacy configuration export through one strict reader](20261025-authz-agent-adr-0090-one-strict-reader-for-the-legacy-export.md)
 - [authz-agent-ADR-0093: Take the tenant of a decision from the verified user token, then from the request](20261029-authz-agent-adr-0093-tenant-of-a-decision.md)
 - [authz-agent-ADR-0095: Refuse a check request before policy evaluation](20261029-authz-agent-adr-0095-refuse-before-policy-evaluation.md)
@@ -116,7 +116,8 @@ meaning and only toward less access, and record every other departure in an ADR 
   and any other answer, that of the golden included, fails the suite. A normalization in the comparison of the suite
   that removes only an order or the text of an error that R7 excludes from the legacy answer is not a departure and
   needs no entry; any other normalization that hides a difference needs one. R11 states the exception for a known defect
-  of the agent.
+  of the agent. Where the test stand causes the difference rather than the agent, the entry gives the URL of the issue
+  about the stand in `StandGap` instead of a `Decision` and the mark of R9.
 - **R9** (`parity`). An entry whose agent answer allows a resource or a row that the golden denies is marked as allowing
   more (`AllowsMore`), and its `Decision` names a rule under R5.
 - **R10** (`parity`). A golden stays as it was recorded when the agent departs from it. The agent's answer goes into
@@ -285,19 +286,9 @@ Negative:
 
 Follow-ups:
 
-- The entries for `general-pip-dict` in `test/parity/suite/accepted_divergences.go` name
-  `docs/parity/general-pip-dict-divergences.md`, which is not in the repository, and they allow what legacy denies. The
-  departure is the one that ADR-0083 R12 names, so R8 requires the entries to cite that rule (#266, #267).
-- Three records depart from legacy without a numbered rule that names the departure, so their parity entries have no
+- Two records depart from legacy without a numbered rule that names the departure, so their parity entries have no
   rule to cite under R8. Each needs a rule that names it, as ADR-0083 R12 does for a number or a boolean that a PIP
   gives:
   1. ADR-0082, whose first Negative table lists the bugs of Jayway 2.9.0 that the agent does not repeat, some of which
      allow more, such as `=~` over a missing member in the condition of a DENY rule.
   2. ADR-0093, whose first Negative bullet turns `tenant-claim/tc7-claim-in-the-end-user-token` from `false` to `true`.
-  3. ADR-0083 (#266), whose rules numbered below 11, which PR #205 adds, define how two values compare and name none of
-     these departures, each of which can allow more: a number equals a number of the same value
-     (`vm-in-numbers-alone/decimal-integral`, `sp44-literals-ln-elem-leading-zero-or/a-n`) and a string that holds it;
-     `IS SUBSET` ignores case (`vm-is-subset-strings-alone/upper-case-string`); an element that is not a string matches
-     on the right of `IS SUBSET` (`v16-is-subset-119/p13-a-n`, `v16-is-subset-119/p09-a-n`); a list compares with its
-     text in document order; and an order comparison with the whole `resource`, such as
-     `resource > 5 OR resource.a == 'y'`, is false, where legacy ends the rule (`ok-whole-resource-greater-than-or`).

@@ -228,7 +228,6 @@ func (c chart) numberLiterals() []string {
 	literals := []string{
 		"-1", "0", "1",
 		strconv.FormatInt(maxSeconds, 10), strconv.FormatInt(maxSeconds+1, 10),
-		strconv.Itoa(maxRetries), strconv.Itoa(maxRetries + 1),
 		strconv.FormatInt(math.MaxInt64, 10), "9223372036854775808",
 		// Helm reads each of these as a float64 and renders it with int64.
 		"1.0", "-0", "1e+06", "9007199254740993", "1.5",
@@ -371,7 +370,7 @@ func TestLoadConfig_AgreesWithTheChartSchema(t *testing.T) {
 		} {
 			err := c.schema.Validate(c.with(key, p))
 			if err == nil {
-				t.Errorf("%s %v: the chart schema accepts a chart-fixed listen address, want refused", key, p)
+				t.Errorf("%s %v: the chart schema accepts a variable that the chart sets itself, want refused", key, p)
 			} else if !strings.Contains(err.Error(), key) || !strings.Contains(err.Error(), "propertyName") {
 				t.Errorf("%s %v: schema error %q does not name refused propertyName %q", key, p, err, key)
 			}
@@ -481,11 +480,13 @@ func enumReading(property map[string]any, p probe) (as probe, read bool) {
 	return probe{}, false
 }
 
-// chartRefusedVariables are the agent variables that the chart fixes to match
-// its container ports, probes, Service, PodMonitor, and mesh routes, and
-// refuses in values.schema.json whenever an operator sets them (issue #440).
+// chartRefusedVariables are the agent variables that the chart sets itself
+// whatever the values hold, and refuses in values.schema.json whenever an
+// operator sets them (issue #440). The addresses match its container ports,
+// probes, Service, PodMonitor, and mesh routes, and POD_NAMESPACE is the
+// namespace of the Pod.
 var chartRefusedVariables = map[string]bool{
-	"AUTHZ_PUBLIC_ADDR": true, "AUTHZ_HTTP_ADDR": true,
+	"AUTHZ_PUBLIC_ADDR": true, "AUTHZ_HTTP_ADDR": true, "POD_NAMESPACE": true,
 }
 
 // chartSetVariables are the client credentials variables that the chart passes
@@ -512,4 +513,26 @@ func leftToTheAgent(key string, err error) string {
 		}
 	}
 	return ""
+}
+
+// Each of these keys chose how the agent loaded keys before the provider
+// files (ADR-0091 R65).
+func TestTheChartSchemaRefusesARemovedKey(t *testing.T) {
+	c := readChart(t)
+	for key, value := range map[string]any{
+		"AUTHZ_IDP_REALMS":                        []any{"cloud-common"},
+		"AUTHZ_JWKS_BOOTSTRAP_REQUIRED":           true,
+		"AUTHZ_JWKS_HTTP_RETRIES":                 float64(3),
+		"AUTHZ_JWKS_HTTP_TIMEOUT":                 float64(5),
+		"AUTHZ_TRUSTED_PROVIDERS":                 []any{},
+		"AUTHZ_TRUSTED_PROVIDERS_FILE":            "/etc/authz/trusted-providers.json",
+		"AUTHZ_TRUSTED_PROVIDERS_RELOAD_INTERVAL": float64(30),
+	} {
+		t.Run(key, func(t *testing.T) {
+			err := c.schema.Validate(c.with(key, probe{value: value}))
+			if err == nil || !strings.Contains(err.Error(), "'/"+key+"'") {
+				t.Errorf("the chart schema validates %s=%v with the error %v, want one that names the key", key, value, err)
+			}
+		})
+	}
 }

@@ -20,8 +20,8 @@
 // [ReadDir] reads the provider files, and [New] builds a [Set] from them.
 // [Set.Run] loads the keys of the required sources, retrying until they
 // arrive, and reloads every source on an interval, which also drops the keys a
-// source no longer publishes. [Set.Ready] reports whether the required
-// keys have arrived; keys that do not arrive stop nothing but readiness.
+// source no longer publishes. [Set.Unready] returns the required sources that
+// hold no keys now; keys that do not arrive stop nothing but readiness.
 //
 // [Set.Lookup] finds a key among the keys loaded. [Set.LookupOrReload] first
 // starts an on-demand load of the source of a token whose key is not loaded,
@@ -41,7 +41,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/lestrrat-go/jwx/v3/jwk"
@@ -49,16 +48,22 @@ import (
 
 // Defaults of [Options].
 const (
+	// DefaultHTTPTimeout bounds one request for a JWKS. The Limits section of
+	// components/authz-agent/README.md lists this limit.
 	DefaultHTTPTimeout     = 5 * time.Second
 	DefaultRefreshInterval = time.Hour
-	DefaultReloadWait      = 3 * time.Second
+	// DefaultReloadWait bounds the wait of one lookup for an on-demand load.
+	// The Limits section of components/authz-agent/README.md lists this limit.
+	DefaultReloadWait = 3 * time.Second
 )
 
 // The pauses between two attempts of a required source start at
 // defaultFirstRetryDelay and double after every failure, up to maxRetryDelay.
 const (
 	defaultFirstRetryDelay = time.Second
-	maxRetryDelay          = 10 * time.Second
+	// maxRetryDelay is the longest of these pauses. The Limits section of
+	// components/authz-agent/README.md lists this limit.
+	maxRetryDelay = 10 * time.Second
 )
 
 const (
@@ -70,11 +75,13 @@ const (
 	// sees, over all the sources of one provider, per loadWindow. It bounds
 	// what a stream of invented realms and kids costs the server of the
 	// provider. A token that needs a load past the bound is checked against
-	// the keys already loaded.
+	// the keys already loaded. The Limits section of
+	// components/authz-agent/README.md lists this limit.
 	maxLoadsPerMinute = 10
 	// loadWindow is the time over which maxLoadsPerMinute counts loads.
 	loadWindow = time.Minute
-	// defaultMaxRealms bounds the realms a [Set] keeps.
+	// defaultMaxRealms bounds the realms a [Set] keeps. The Limits section of
+	// components/authz-agent/README.md lists this limit.
 	defaultMaxRealms = 1000
 	// reloadConcurrency bounds the sources [Set.Refresh] fetches at a time,
 	// so a reload of every realm does not send them all at once to one
@@ -257,6 +264,7 @@ func (k Key) Allows(alg string) bool {
 	if k.alg != "" {
 		return alg == k.alg
 	}
+	//nolint:gocritic // not a defect: the String of a jwa.KeyType is its registered name
 	if algorithmKeyType[alg] != k.JWK.KeyType().String() {
 		return false
 	}
@@ -283,16 +291,17 @@ type Set struct {
 	// templates holds the realms providers. It does not change after
 	// New.
 	templates []*trusted
-	// required holds every source that [Set.Ready] requires: every single
+	// required holds every source that [Set.Unready] checks: every single
 	// provider and every realm of [Provider.ReadinessRealms]. It does not
 	// change after New.
 	required []*source
-	// readyMu serializes required-source key-presence updates and the
-	// readiness check in [Set.storeRequired]. readyCh closes once when ready
-	// turns true.
+	// readyMu makes [Set.Unready] return the required sources that hold no
+	// usable key at one moment: a load that adds or removes the keys of a
+	// required source stores its result under it.
 	readyMu sync.Mutex
-	ready   atomic.Bool
-	readyCh chan struct{}
+	// stopRetries closes retriesStopped, which ends the retries of [Set.Run].
+	stopRetries    func()
+	retriesStopped chan struct{}
 	// warnings admits one warning a minute about a refused load, because a
 	// stream of tokens can reach that refusal on every request.
 	warnings *windowLimit
@@ -348,10 +357,12 @@ func New(cfg Config, opts Options) (*Set, error) {
 	s := &Set{
 		opts:     opts,
 		single:   make(map[string]*source, len(cfg.Providers)),
-		readyCh:  make(chan struct{}),
 		warnings: newWindowLimit(1),
 		realms:   make(map[realmKey]*source),
+
+		retriesStopped: make(chan struct{}),
 	}
+	s.stopRetries = sync.OnceFunc(func() { close(s.retriesStopped) })
 	for _, p := range cfg.Providers {
 		t := &trusted{provider: &p, client: newClient(opts.HTTPTimeout), loads: newWindowLimit(maxLoadsPerMinute)}
 		if p.Type == Single {
@@ -371,10 +382,6 @@ func New(cfg Config, opts Options) (*Set, error) {
 			s.realms[key] = src
 			s.required = append(s.required, src)
 		}
-	}
-	if len(s.required) == 0 {
-		s.ready.Store(true)
-		close(s.readyCh)
 	}
 	return s, nil
 }
@@ -408,34 +415,18 @@ func (s *Set) newSource(t *trusted, from Source, address string, key realmKey, r
 	return src
 }
 
-// storeRequired stores r on a required source under readyMu, waking
-// [Set.loadRequired] if its keys were removed and marking the Set ready once
-// every required source holds at least one usable key at the same moment.
+// storeRequired stores r on a required source under readyMu, and wakes
+// [Set.loadRequired] when r holds no keys.
 func (s *Set) storeRequired(src *source, r *loadResult) {
 	s.readyMu.Lock()
-	s.storeRequiredLocked(src, r)
-	s.readyMu.Unlock()
-}
-
-func (s *Set) storeRequiredLocked(src *source, r *loadResult) {
 	src.current.Store(r)
+	s.readyMu.Unlock()
 	if len(r.keys) == 0 {
 		select {
 		case src.lostKeys <- struct{}{}:
 		default:
 		}
-		return
 	}
-	if s.ready.Load() {
-		return
-	}
-	for _, req := range s.required {
-		if !req.hasKeys() {
-			return
-		}
-	}
-	s.ready.Store(true)
-	close(s.readyCh)
 }
 
 // warnOnce logs a warning unless one went out in the last minute.
@@ -445,14 +436,28 @@ func (s *Set) warnOnce(now time.Time, format string, args ...any) {
 	}
 }
 
-// Ready reports whether every required source has held a usable key at the
-// same moment: each single provider, and each realm of
-// [Provider.ReadinessRealms]. Once true, it stays true, also when a reload
-// later removes those keys, so a server that fails does not take a running
-// service out of rotation.
-func (s *Set) Ready() bool {
-	return s.ready.Load()
+// Unready returns the required sources that hold no usable key now: each single
+// provider, and each realm of [Provider.ReadinessRealms], in the order of
+// [Config.Providers] and of that list. A source can lose its keys, so a service
+// that became ready records that itself and ignores a later list, as ADR-0091
+// R20 requires.
+func (s *Set) Unready() []Source {
+	s.readyMu.Lock()
+	defer s.readyMu.Unlock()
+	var out []Source
+	for _, src := range s.required {
+		if !src.hasKeys() {
+			out = append(out, src.fetcher.source)
+		}
+	}
+	return out
 }
+
+// StopRetries ends the retries of [Set.Run] for the required sources that hold
+// no usable key. A service calls it once it is ready for the first time, on all
+// its conditions and not only on the keys. The scheduled and the on-demand
+// loads go on. A later call does nothing.
+func (s *Set) StopRetries() { s.stopRetries() }
 
 // sources returns every source of the Set at the time of the call.
 func (s *Set) sources() []*source {
@@ -685,7 +690,7 @@ func sortedErrors(failures []failure) []error {
 }
 
 // Run loads the required sources, retrying any required source without a
-// usable key with growing pauses until [Set.Ready] turns true, and reloads
+// usable key with growing pauses until [Set.StopRetries], and reloads
 // every source every [Options.RefreshInterval]. Each source waits a random
 // delay of less than a tenth of the interval before its reload, so the pods
 // of one rollout do not reload in step. It logs every failure and returns
@@ -712,11 +717,17 @@ func (s *Set) Run(ctx context.Context) {
 	}
 }
 
-// loadRequired reloads src until the Set is ready or ctx ends, retrying with
-// growing pauses whenever src holds no usable key before readiness is reached.
+// loadRequired keeps src loaded until [Set.StopRetries] or the end of ctx: it
+// reloads src with growing pauses whenever src holds no usable key.
 func (s *Set) loadRequired(ctx context.Context, src *source) {
 	delay := s.opts.firstRetryDelay
-	for !s.Ready() {
+	for {
+		// The select below picks at random between a stop and lost keys.
+		select {
+		case <-s.retriesStopped:
+			return
+		default:
+		}
 		if !src.hasKeys() {
 			err := src.reload(ctx)
 			if ctx.Err() != nil {
@@ -724,7 +735,7 @@ func (s *Set) loadRequired(ctx context.Context, src *source) {
 			}
 			if err != nil {
 				s.opts.Log.Warnf("trusted providers: %v; retrying in %s", err, delay)
-				if !pauseUntil(ctx, s.readyCh, delay) {
+				if !pauseUntil(ctx, s.retriesStopped, delay) {
 					return
 				}
 				delay = min(delay*2, maxRetryDelay)
@@ -732,12 +743,12 @@ func (s *Set) loadRequired(ctx context.Context, src *source) {
 			}
 		}
 		delay = s.opts.firstRetryDelay
-		// src holds usable keys while another required source may not; wait
-		// until the Set becomes ready, src loses its keys, or ctx ends.
+		// A scheduled or on-demand load can remove the keys before the service
+		// is ready.
 		select {
 		case <-ctx.Done():
 			return
-		case <-s.readyCh:
+		case <-s.retriesStopped:
 			return
 		case <-src.lostKeys:
 		}

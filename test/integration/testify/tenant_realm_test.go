@@ -16,33 +16,81 @@
 
 package runtimetest
 
-// TestTenantRealm checks tenant realms, which Keycloak names by an identifier
-// the trusted providers file cannot know. The file names such a realm by its
-// tenant's name, and the agent asks tenant-manager for the identifier before
-// it loads the realm's keys. The tenant-manager emulator knows the name
-// default and not unregistered, whose realm is otherwise built the same way,
-// so the token from default is accepted because of that lookup and not
-// because the agent accepts any token the harness Keycloak signs.
+import (
+	"crypto"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
+	"strings"
+	"time"
+)
+
+// TestTenantRealm checks tenant realms, which Keycloak names by an identifier.
+// The agent loads the keys of a realm when a token of it arrives, and does not
+// ask tenant-manager about the realm: the tenant-manager emulator knows the
+// tenant of the first realm, default, and not that of the second, unregistered.
 func (s *RuntimeSuite) TestTenantRealm() {
-	body := map[string]interface{}{"type": "ORDER", "operation": "READ", "resource": map[string]interface{}{}}
+	for _, tc := range []struct{ step, realm string }{
+		{"tenant_realm.resolved_realm_token_accepted", s.cfg.KcTenantBaseURL},
+		{"tenant_realm.unregistered_realm_token_accepted", s.cfg.KcUnregisteredTenantBaseURL},
+	} {
+		s.Step(tc.step, func() {
+			token, err := GetKeycloakToken(tc.realm, s.cfg.KcClientID, s.cfg.KcClientSecret,
+				s.cfg.KcTokenScope, s.cfg.KcAdminUser, s.cfg.KcPassword, s.currentRequestID())
+			s.Require().NoError(err, "token from %s", tc.realm)
 
-	s.Step("tenant_realm.resolved_realm_token_accepted", func() {
-		token, err := GetKeycloakToken(s.cfg.KcTenantBaseURL, s.cfg.KcClientID, s.cfg.KcClientSecret,
-			s.cfg.KcTokenScope, s.cfg.KcAdminUser, s.cfg.KcPassword, s.currentRequestID())
-		s.Require().NoError(err, "token from %s", s.cfg.KcTenantBaseURL)
+			code, b := s.post("/access/v1/check/resource", incomingTokenHeader(token),
+				map[string]interface{}{"type": "ORDER", "operation": "READ", "resource": map[string]interface{}{}})
+			s.Require().Equal(200, code, "body: %s", string(b))
+			s.Assert().Equal("true", bodyStr(b))
+		})
+	}
+}
 
-		code, b := s.post("/access/v1/check/resource", incomingTokenHeader(token), body)
+// TestAbsentRealm sends a token whose iss names a realm that Keycloak does not
+// have. The token is well formed and current, so the agent refuses it for its
+// key alone.
+func (s *RuntimeSuite) TestAbsentRealm() {
+	token := s.tokenOfAbsentRealm()
+	order := map[string]interface{}{"type": "ORDER", "operation": "READ", "resource": map[string]interface{}{}}
+
+	s.Step("tenant_realm.absent_realm_authorization.401", func() {
+		s.postRefusedWith401("/access/v1/check/resource", incomingTokenHeader(token), order, challengeInvalidToken)
+	})
+
+	s.Step("tenant_realm.absent_realm_incoming_token.deny", func() {
+		h := incomingTokenHeader(s.validAdminToken)
+		h["Incoming-Token"] = "Bearer " + token
+		code, b := s.post("/access/v1/check/resource", h, order)
 		s.Require().Equal(200, code, "body: %s", string(b))
-		s.Assert().Equal("true", bodyStr(b))
+		s.Assert().Equal("false", bodyStr(b), "admin in Authorization may read ORDER and must not replace the refused subject")
 	})
+}
 
-	s.Step("tenant_realm.unregistered_realm_token.401", func() {
-		token, err := GetKeycloakToken(s.cfg.KcUnregisteredTenantBaseURL, s.cfg.KcClientID, s.cfg.KcClientSecret,
-			s.cfg.KcTokenScope, s.cfg.KcAdminUser, s.cfg.KcPassword, s.currentRequestID())
-		s.Require().NoError(err, "token from %s", s.cfg.KcUnregisteredTenantBaseURL)
-
-		code, b := s.post("/access/v1/check/resource", incomingTokenHeader(token), body)
-		s.Require().Equal(401, code, "body: %s", string(b))
-		s.Assert().Equal("JWT kid is not found in trusted provider keys", jsonObj(b)["message"])
-	})
+// tokenOfAbsentRealm returns a token of an administrator, signed RS256 with a
+// key of its own, whose iss is the issuer of the suite's realm with another
+// realm name.
+func (s *RuntimeSuite) tokenOfAbsentRealm() string {
+	s.T().Helper()
+	realms := s.cfg.KcBaseURL[:strings.LastIndex(s.cfg.KcBaseURL, "/")+1]
+	now := time.Now().Unix()
+	encode := func(v map[string]interface{}) string {
+		b, err := json.Marshal(v)
+		s.Require().NoError(err)
+		return base64.RawURLEncoding.EncodeToString(b)
+	}
+	signed := encode(map[string]interface{}{"alg": "RS256", "typ": "JWT", "kid": "key-of-absent-realm"}) + "." +
+		encode(map[string]interface{}{
+			"iss": realms + "absent-realm", "sub": "u1", "preferred_username": "admin",
+			"iat": now, "exp": now + 600,
+			"realm_access": map[string]interface{}{"roles": []string{"ROLE_ADMINISTRATOR"}},
+		})
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	s.Require().NoError(err)
+	digest := sha256.Sum256([]byte(signed))
+	signature, err := rsa.SignPKCS1v15(rand.Reader, key, crypto.SHA256, digest[:])
+	s.Require().NoError(err)
+	return signed + "." + base64.RawURLEncoding.EncodeToString(signature)
 }

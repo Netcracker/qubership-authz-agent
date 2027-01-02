@@ -17,6 +17,7 @@ package runtimetest
 import (
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -78,5 +79,58 @@ func TestRequestAgentPull_ReportsAnUnreachableAgent(t *testing.T) {
 
 	if loaded, err := RequestAgentPull(url); loaded || err == nil {
 		t.Errorf("RequestAgentPull(%q) = %v, %v with the server closed; want false and an error", url, loaded, err)
+	}
+}
+
+func TestMetricSeriesListsTheSamplesOfOneFamily(t *testing.T) {
+	exposition := []byte(`# HELP authz_agent_policy_tenants Tenants by the snapshot they answer from.
+# TYPE authz_agent_policy_tenants gauge
+authz_agent_policy_tenants{snapshot="none"} 0
+authz_agent_policy_tenants{snapshot="current"} 2
+authz_agent_policy_tenants_total 7
+go_goroutines 12
+`)
+
+	got := MetricSeries(exposition, "authz_agent_policy_tenants")
+
+	want := []string{`authz_agent_policy_tenants{snapshot="current"}`, `authz_agent_policy_tenants{snapshot="none"}`}
+	if !slices.Equal(got, want) {
+		t.Errorf("MetricSeries(authz_agent_policy_tenants) = %q, want %q", got, want)
+	}
+}
+
+func TestMetricSeriesListsASampleWithNoLabels(t *testing.T) {
+	exposition := []byte("requests_total 3\nrequests_total_created 1.7e+09\n")
+
+	if got, want := MetricSeries(exposition, "requests_total"), []string{"requests_total"}; !slices.Equal(got, want) {
+		t.Errorf("MetricSeries(%q, requests_total) = %q, want %q", exposition, got, want)
+	}
+}
+
+func TestMetricSeriesOfAFamilyWithNoSampleIsEmpty(t *testing.T) {
+	exposition := []byte("# HELP go_goroutines Number of goroutines.\n# TYPE go_goroutines gauge\ngo_goroutines 12\n")
+
+	if got := MetricSeries(exposition, "authz_agent_policy_tenants"); got != nil {
+		t.Errorf("MetricSeries(authz_agent_policy_tenants) = %q, want nil", got)
+	}
+}
+
+func TestMetricSeriesKeepsABlankInsideALabelValue(t *testing.T) {
+	for _, tc := range []struct {
+		name, exposition, want string
+	}{
+		{"a space in a label value", `requests_total{route="order search"} 1`, `requests_total{route="order search"}`},
+		{"an escaped quote before a space", `requests_total{route="a\" b"} 1`, `requests_total{route="a\" b"}`},
+		{"an escaped backslash ending a value before a label with a space",
+			`requests_total{a="x\\",b="y z"} 1`, `requests_total{a="x\\",b="y z"}`},
+		{"a tab before the value", "requests_total{route=\"a\"}\t1", `requests_total{route="a"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := MetricSeries([]byte(tc.exposition), "requests_total")
+
+			if want := []string{tc.want}; !slices.Equal(got, want) {
+				t.Errorf("MetricSeries(%q) = %q, want %q", tc.exposition, got, want)
+			}
+		})
 	}
 }

@@ -82,8 +82,22 @@ spec:
           volumeMounts:
             - name: tmp
               mountPath: /tmp
+            {{- if .Values.suite.tokenAudience }}
+            - name: token
+              mountPath: {{ printf "/var/run/secrets/tokens/%v" .Values.suite.tokenAudience | quote }}
+              readOnly: true
+            {{- end }}
       volumes:
         - name: tmp
           emptyDir:
             sizeLimit: {{ .Values.suite.resources.limits | default dict | dig "ephemeral-storage" "256Mi" }}
+        {{- if .Values.suite.tokenAudience }}
+        - name: token
+          projected:
+            sources:
+              - serviceAccountToken:
+                  path: token
+                  audience: {{ .Values.suite.tokenAudience | quote }}
+                  expirationSeconds: 3600
+        {{- end }}
 {{- end }}

@@ -13,9 +13,8 @@
 // limitations under the License.
 
 // authz-agent is the authorization agent as one service: the HTTP surface
-// the clients call, the embedded policy engine, and the loops that feed it
-// with the trusted providers' keys, the policies and PIPs, and the agent's
-// own token.
+// the clients call, and the loops that feed it with the trusted providers'
+// keys, the policies and PIPs, and the agent's own token.
 package main
 
 import (
@@ -38,16 +37,122 @@ import (
 	// its init function; importing it is the whole configuration.
 	_ "github.com/netcracker/qubership-core-lib-go/v3/memlimit"
 	"github.com/netcracker/qubership-core-lib-go/v3/serviceloader"
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/valyala/fasthttp"
 
-	"authz-agent/components/authz-agent/internal/authn"
-	"authz-agent/components/authz-agent/internal/engine"
 	"authz-agent/components/authz-agent/internal/m2m"
 	"authz-agent/components/authz-agent/internal/pull"
 	"authz-agent/components/authz-agent/internal/server"
-	"authz-agent/policies"
+	"authz-agent/components/authz-agent/internal/snapshot"
+	"authz-agent/internal/httpclient"
+	"authz-agent/internal/logline"
+	"authz-agent/internal/regobuiltins"
+	"authz-agent/internal/regogen"
+	"authz-agent/internal/token/keys"
 )
 
-var logger logging.Logger
+var logger logline.Logger
+
+// maxRequestBody is the largest body of a request to either surface on the
+// wire, 4 MiB (4194304 bytes), and of a request to a public check route after
+// each decoding step. The server answers a longer one with 413 before parsing
+// the JSON. The agent decodes the whole body before it reads a value, which
+// takes up to about 60 times its size for a body of many small objects.
+//
+// The Limits section of components/authz-agent/README.md lists this limit.
+const maxRequestBody = 4 << 20
+
+// requestReadTimeout is how long a request to either surface may take to
+// arrive, its headers and its body together. The server answers a slower one
+// with 408 and closes the connection. The body takes up to [maxRequestBody]
+// of memory from the end of the headers on, before any token is checked. The
+// timeout is shorter than [shutdownTimeout], so a stopping agent does not
+// spend its whole wait on a request that never arrives.
+//
+// The Limits section of components/authz-agent/README.md lists this limit.
+const requestReadTimeout = 5 * time.Second
+
+// connectionIdleTimeout is how long a connection to either surface stays open
+// between two requests. It is longer than the 90 seconds after which
+// [net/http.DefaultTransport] drops an idle connection, so that such a client
+// closes the connection first and sends no request on one the agent is
+// closing.
+//
+// The Limits section of components/authz-agent/README.md lists this limit.
+const connectionIdleTimeout = 120 * time.Second
+
+// responseWriteTimeout is how long a client of either surface may take to
+// read an answer, counted from the moment the answer is ready. The server
+// closes the connection of a slower one. The timeout is shorter than
+// [shutdownTimeout], so an unread answer does not take up the whole wait of a
+// stopping agent.
+//
+// The Limits section of components/authz-agent/README.md lists this limit.
+const responseWriteTimeout = 5 * time.Second
+
+// internalConfig is the configuration of the server of the internal port.
+// Immutable: strings handed out by the request context must not alias the
+// buffer the server reuses for the next request.
+func internalConfig() fiber.Config {
+	return fiber.Config{
+		Immutable:             true,
+		BodyLimit:             maxRequestBody,
+		ReadTimeout:           requestReadTimeout,
+		IdleTimeout:           connectionIdleTimeout,
+		WriteTimeout:          responseWriteTimeout,
+		DisableStartupMessage: true,
+	}
+}
+
+// publicConfig is the configuration of the server of the public port, as
+// [internalConfig], with the public routes matched the way Envoy's path
+// matches did: exact, case-sensitive, and without a trailing slash.
+func publicConfig() fiber.Config {
+	cfg := internalConfig()
+	cfg.StrictRouting, cfg.CaseSensitive = true, true
+	return cfg
+}
+
+// newInternalServer returns the server of the internal port, which serves the
+// default Prometheus registry on /prometheus.
+func newInternalServer() (*fiber.App, error) {
+	return newServer(fiberserver.New(internalConfig()).WithPrometheus("/prometheus"))
+}
+
+// newPublicServer returns the server of the public port.
+func newPublicServer() (*fiber.App, error) {
+	return newServer(fiberserver.New(publicConfig()))
+}
+
+// newServer returns the server that b describes, with [responseWriteTimeout]
+// started for each answer the server writes.
+//
+// fasthttp starts its write timeout only when a handler returns, and keeps
+// that deadline until the next handler returns. An error answer, such as a
+// 408 or a 413, and "100 Continue" are written without a handler, so the
+// hooks that fasthttp calls right before those writes start the timeout anew.
+func newServer(b *fiberserver.Builder) (*fiber.App, error) {
+	app, err := b.Process()
+	if err != nil {
+		return nil, err
+	}
+	// ctx.SetWriteDeadline would turn off the timeout after the handler. A
+	// connection that takes no deadline is closed, and the write fails too.
+	startWriteTimeout := func(ctx *fasthttp.RequestCtx) {
+		_ = ctx.Conn().SetWriteDeadline(time.Now().Add(responseWriteTimeout))
+	}
+	srv := app.Server()
+	answerError := srv.ErrorHandler
+	srv.ErrorHandler = func(ctx *fasthttp.RequestCtx, err error) {
+		startWriteTimeout(ctx)
+		answerError(ctx, err)
+	}
+	srv.ExpectHandler = func(ctx *fasthttp.RequestCtx) int {
+		startWriteTimeout(ctx)
+		return fasthttp.StatusContinue
+	}
+	return app, nil
+}
 
 func init() {
 	// The environment is the only property source: the image ships no
@@ -55,100 +160,121 @@ func init() {
 	// environment variables.
 	configloader.Init(configloader.EnvPropertySource())
 	serviceloader.Register(1, &security.DummyFiberServerSecurityMiddleware{})
-	logger = logging.GetLogger("authz-agent")
+	logger = logline.Get("authz-agent")
 }
 
 func main() {
-	cfg, err := loadConfig(os.Environ(), m2m.DefaultTokenFile)
+	os.Exit(run(os.Environ(), m2m.DefaultTokenFile, keys.Dir))
+}
+
+// run runs the agent with the settings in environ, its token file, and the
+// provider directory providersDir until a signal stops it or a surface fails,
+// and returns the exit status of the process. It logs why the agent stops
+// where that status is not 0.
+//
+// The surfaces listen before the keys, the policies, and the default tenant
+// arrive: what is missing keeps /ready at 503 and never ends the process.
+func run(environ []string, tokenFile, providersDir string) int {
+	cfg, err := loadConfig(environ, tokenFile)
 	if err != nil {
 		logStop("configuration: %v", err)
-		os.Exit(1)
+		return 1
 	}
 	if choice := cfg.tokenChoice(); choice != "" {
 		logger.Infof("authz-agent: %s", choice)
 	}
-	modules, err := policies.Modules()
+	check, err := newTokenCheck(providersDir, cfg.Namespace, logger)
 	if err != nil {
-		logStop("policies: %v", err)
-		os.Exit(1)
+		logStop("trusted providers: %v", err)
+		return 1
 	}
-	eng, err := engine.New(engine.Options{Modules: modules})
+	tokens := m2m.New(cfg.M2M, logger)
+	table, err := regogen.DefaultTable()
 	if err != nil {
-		logStop("policy engine: %v", err)
-		os.Exit(1)
+		logStop("specification table: %v", err)
+		return 1
+	}
+	pipLog := regobuiltins.NewPIPLog(logger)
+	snapshots := snapshot.New(snapshot.Config{
+		HTTP:         sourceHTTP(tokens.Bearer, cfg.PIPTimeout, pipLog),
+		Entitlements: cfg.EntitlementsURL,
+	}, table, logger)
+	cfg.Pull.Snapshots = snapshots
+	defaultTenant, err := newDefaultTenant(cfg, tokens, logger)
+	if err != nil {
+		logStop("configuration of AUTHZ_TENANT_MANAGER_URL: %v", err)
+		return 1
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
-
-	// The trusted providers' keys are fetched before the service listens:
-	// a token cannot be verified without them, and the outcome, whatever
-	// it is, goes into the health report.
-	var providers *authn.Manager
-	if cfg.Authn.File != "" {
-		providers = authn.New(cfg.Authn, eng, logger)
-		providers.Bootstrap(ctx)
-	}
-	puller := newPuller(ctx, cfg, eng)
+	puller := newPuller(ctx, cfg.Pull, tokens)
+	ready := &readiness{keys: check.keys, policies: puller.Status, defaultTenant: defaultTenant.ID, defaultTenantName: cfg.DefaultTenant}
 	opts := server.Options{
 		Log:     logger,
-		Health:  func() server.Report { return report(providers, puller) },
 		PullNow: puller.PullNow,
+		Health: func() server.Report {
+			h := snapshots.Health()
+			return server.Report{Unready: ready.unmet(), Snapshots: &h}
+		},
+		Snapshots:     snapshots,
+		DefaultTenant: defaultTenant.ID,
 	}
 
-	// Immutable: strings handed out by the request context must not alias the
-	// buffer the server reuses for the next request.
-	internal, err := fiberserver.New(fiber.Config{
-		Immutable:             true,
-		BodyLimit:             32 << 20,
-		DisableStartupMessage: true,
-	}).WithPrometheus("/prometheus").Process()
+	internal, err := newInternalServer()
 	if err != nil {
 		logStop("fiber: %v", err)
-		os.Exit(1)
+		return 1
 	}
-	// The public routes match the way Envoy's path matches did: exact,
-	// case-sensitive, and without a trailing slash.
-	public, err := fiberserver.New(fiber.Config{
-		Immutable:             true,
-		BodyLimit:             32 << 20,
-		StrictRouting:         true,
-		CaseSensitive:         true,
-		DisableStartupMessage: true,
-	}).Process()
+	public, err := newPublicServer()
 	if err != nil {
 		logStop("fiber: %v", err)
-		os.Exit(1)
+		return 1
 	}
-	srv := server.Register(internal, eng, opts)
-	srv.RegisterPublic(public)
+	srv := server.Register(internal, opts)
+	// /prometheus serves the default registry
+	registerMetrics(prometheus.DefaultRegisterer, snapshots, puller, pipLog, srv)
+	srv.RegisterPublic(public, check.verifier)
 
 	go puller.Run(ctx)
-	if providers != nil {
-		go providers.Run(ctx)
+	go defaultTenant.Run(ctx)
+	check.run(ctx)
+	if serve(ctx, stop, cfg, public, internal) {
+		return 1
 	}
-	if serve(ctx, stop, cfg, len(modules), public, internal) {
-		os.Exit(1)
-	}
+	return 0
 }
 
-// newPuller starts a goroutine that keeps the agent's own token current until
-// ctx ends, from the source that cfg.M2M selects. It returns the policy puller
-// for cfg.Pull, which fetches with that token; the caller starts the puller.
-func newPuller(ctx context.Context, cfg config, eng *engine.Engine) *pull.Puller {
-	tokens := m2m.New(cfg.M2M, eng, logger)
+// sourceHTTP returns what makes the calls of the sources of a decision
+// request: each presents token and takes up to timeout, and so does the
+// connection attempt and the TLS handshake of the transport they share.
+func sourceHTTP(token func() (string, error), timeout time.Duration, log *regobuiltins.PIPLog) *regobuiltins.HTTP {
+	return &regobuiltins.HTTP{Token: token, Timeout: timeout, TimeoutSetting: "AUTHZ_PIP_TIMEOUT",
+		Transport: httpclient.SourceTransport(timeout), Log: log}
+}
+
+// newPuller starts the token source shared by the puller and the PIPs.
+// The caller starts the puller.
+func newPuller(ctx context.Context, cfg pull.Config, tokens *m2m.Source) *pull.Puller {
 	go tokens.Run(ctx)
-	return pull.New(cfg.Pull, eng, tokens, logger)
+	return pull.New(cfg, tokens, logger)
+}
+
+// registerMetrics registers on reg the metrics of the snapshots, the policy
+// pull, the PIP calls, and the handler panics of srv.
+func registerMetrics(reg prometheus.Registerer, snapshots *snapshot.Registry, puller *pull.Puller,
+	pipLog *regobuiltins.PIPLog, srv *server.Server) {
+	reg.MustRegister(snapshot.NewCollector(snapshots), puller, pipLog, srv.Collector())
 }
 
 // serve binds the sockets of the public and the internal surface, logs the
-// startup line with the number of policy modules, and runs both surfaces
-// through [serveUntilShutdown]. It reports whether the service failed: a
-// socket that could not be bound, or a surface that ended on its own.
+// startup line, and runs both surfaces through [serveUntilShutdown]. It
+// reports whether the service failed: a socket that could not be bound, or a
+// surface that ended on its own.
 //
 // Both sockets are bound before either surface serves, so an address
 // already in use fails the start rather than leaving one surface up; the
 // public socket is closed again when the internal one cannot be bound.
-func serve(ctx context.Context, stop func(), cfg config, modules int, public, internal *fiber.App) bool {
+func serve(ctx context.Context, stop func(), cfg config, public, internal *fiber.App) bool {
 	publicSocket, err := net.Listen("tcp", cfg.PublicAddr)
 	if err != nil {
 		logStop("public listener on AUTHZ_PUBLIC_ADDR=%q: %v", cfg.PublicAddr, err)
@@ -160,8 +286,7 @@ func serve(ctx context.Context, stop func(), cfg config, modules int, public, in
 		logStop("internal listener on AUTHZ_HTTP_ADDR=%q: %v", cfg.Addr, err)
 		return true
 	}
-	logger.Infof("authz-agent: %d policy modules, public surface on %s, internal surface on %s",
-		modules, cfg.PublicAddr, cfg.Addr)
+	logger.Infof("authz-agent: public surface on %s, internal surface on %s", cfg.PublicAddr, cfg.Addr)
 	return serveUntilShutdown(ctx, stop, []surface{
 		{"public", public, publicSocket},
 		{"internal", internal, internalSocket},
@@ -176,10 +301,18 @@ type surface struct {
 	socket net.Listener
 }
 
-// serveUntilShutdown runs the surfaces until ctx ends and shuts them down,
-// giving each five seconds to finish the requests still in its handlers. It
-// reports whether a surface ended on its own, which is a failed start rather
-// than a shutdown; stop ends ctx for the rest of the process when one does.
+// shutdownTimeout is how long a stopping agent waits for the requests still in
+// flight on all surfaces together. ADR-0101 R31 has the agent finish each
+// request that ends within it, and exit within it.
+//
+// The Limits section of components/authz-agent/README.md lists this limit.
+const shutdownTimeout = 10 * time.Second
+
+// serveUntilShutdown runs the surfaces until ctx ends and shuts them down
+// together, so that each stops accepting connections at once and the requests
+// still in the handlers of all of them share [shutdownTimeout]. It reports
+// whether a surface ended on its own, which is a failed start rather than a
+// shutdown; stop ends ctx for the rest of the process when one does.
 func serveUntilShutdown(ctx context.Context, stop func(), surfaces []surface) bool {
 	// A surface that ends on its own cancels the signal context, and the
 	// caller then ends the other one and the loops; one that ends because
@@ -198,11 +331,17 @@ func serveUntilShutdown(ctx context.Context, stop func(), surfaces []surface) bo
 		}()
 	}
 	<-ctx.Done()
+	drain, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
+	defer cancel()
+	var shutdowns sync.WaitGroup
 	for _, s := range surfaces {
-		if err := s.app.ShutdownWithTimeout(5 * time.Second); err != nil {
-			logger.Warnf("shutdown: %v", err)
-		}
+		shutdowns.Go(func() {
+			if err := s.app.ShutdownWithContext(drain); err != nil {
+				logger.Warnf("shutdown: %v", err)
+			}
+		})
 	}
+	shutdowns.Wait()
 	// The shutdown above does nothing for a server still on its way to
 	// Serve, so the sockets are closed as well; one already closed by its
 	// own shutdown returns the error this ignores.
@@ -224,21 +363,4 @@ func logStop(format string, args ...any) {
 	_, _ = fmt.Fprintf(os.Stdout,
 		"[%s] [ERROR] [request_id=-] [tenant_id=-] [thread=-] [class=authz-agent] [x_channel_request_id=-] %s\n",
 		time.Now().Format(logging.TimeFormat), fmt.Sprintf(format, args...))
-}
-
-// report composes the state of the loops: the trusted providers' outcome
-// under the bootstrap rules decides Healthy, and the policies' first load
-// decides Loaded. providers may be nil; puller may not.
-func report(providers *authn.Manager, puller *pull.Puller) server.Report {
-	r := server.Report{Healthy: true}
-	if providers != nil {
-		healthy, message, configError, details := authn.Evaluate(providers.Status())
-		if !healthy {
-			r.Healthy, r.Message, r.ConfigError, r.Bootstrap = false, message, configError, details
-		}
-	}
-	status := puller.Status()
-	r.Conversion = status.Conversion
-	r.Loaded = status.PoliciesLoaded
-	return r
 }

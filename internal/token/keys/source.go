@@ -31,14 +31,14 @@ type source struct {
 	// key is the map key in [Set.realms] for a realm source, and zero for a
 	// single provider.
 	key realmKey
-	// required marks a source [Set.Ready] waits for.
+	// required marks a source that [Set.Unready] returns while it holds no
+	// usable key.
 	required bool
 	// lostKeys is signaled when a reload removes the keys of a required
-	// source, waking [Set.loadRequired] while the Set is not yet ready.
+	// source, waking [Set.loadRequired].
 	lostKeys chan struct{}
 	// onStore, set on required sources, stores a new loadResult under
-	// [Set.readyMu], signals lostKeys when keys are removed, and updates Set
-	// readiness when keys are stored.
+	// [Set.readyMu] and signals lostKeys when keys are removed.
 	onStore func(*loadResult)
 	// onDemand runs the on-demand loads of [Set.LookupOrReload].
 	onDemand onDemand
@@ -93,8 +93,8 @@ func (src *source) last() loadResult { return *src.current.Load() }
 // hasKeys reports whether the source currently holds at least one usable key.
 func (src *source) hasKeys() bool { return len(src.last().keys) > 0 }
 
-// store publishes r, routing required sources through onStore so readiness
-// checks observe all required-source key transitions atomically.
+// store publishes r, routing required sources through onStore so [Set.Unready]
+// observes all required-source key transitions atomically.
 func (src *source) store(r *loadResult) {
 	if src.onStore != nil {
 		src.onStore(r)
@@ -159,7 +159,7 @@ func (src *source) reload(ctx context.Context) error {
 		if isNotFound(err) {
 			result, ended = notFound, "a load that got HTTP 404"
 		}
-		// Keys are unchanged, so readiness cannot change.
+		// Keys are unchanged, so what [Set.Unready] returns cannot change.
 		src.current.Store(&loadResult{keys: previous, result: result})
 		if len(previous) == 0 {
 			return fmt.Errorf("%s has no keys after %s: %w", src.label(), ended, err)

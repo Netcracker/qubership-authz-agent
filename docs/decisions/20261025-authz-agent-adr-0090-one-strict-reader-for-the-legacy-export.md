@@ -24,7 +24,7 @@ is reviewed.
   the agent is one Go process, and this record fixes where that process reads its configuration.
 - [authz-agent-ADR-0082: Evaluate jsonPath with our own Go package instead of a third-party library](20261023-authz-agent-adr-0082-own-jsonpath-evaluator.md):
   the semantics of a jsonPath, which the reader keeps as written.
-- [authz-agent-ADR-0083: Compare operands as the Java values legacy reads, and a number by value](20261024-authz-agent-adr-0083-operands-as-java-values.md):
+- [authz-agent-ADR-0083: Compare two scalars by one rule in every operator, and two lists or two objects exactly](20261024-authz-agent-adr-0083-operands-as-java-values.md):
   the semantics of a value, which the reader keeps as written.
 - [authz-agent-ADR-0097: Answer as legacy access-control, and depart from it only to narrow access or by a recorded decision](20261107-authz-agent-adr-0097-departures-from-legacy.md):
   the departures that allow more, one of which ADR-0090 R3 names.
@@ -89,10 +89,10 @@ follows five rules.
 
   A field legacy stores that no decision reads is known, and the reader skips it: `description` and `deprecated`
   everywhere, `uiTarget` on a set, a policy, and a rule, `previousStatus` on a set, and `uiCondition` on a rule. The
-  agent defines no input field of its own, except fields that an ADR adds as an explicit extension of the contract
-  (today the PIP request and response extension); that ADR lists them, and they are never inferred. Changing either
-  list takes a change to this record. The reader drops an unknown key, as the PAP does, and lists it in
-  `Export.Dropped`.
+  agent defines no input field of its own. A PIP declaration with `query`, `body`, `timeoutSeconds`, or `response`,
+  which legacy does not store, is listed in the unsupported forms, so the agent rejects the candidate snapshot of the
+  tenant. Changing either list takes a change to this record. The reader drops an unknown key, as the PAP does, and
+  lists it in `Export.Dropped`, except in a top-level set that R2 isolates, whose other keys the reader does not read.
 - **R2** (`translate`). Legacy invariants are checked once, when the export is read. A top-level set that ADR-0100 R14
   drops is left out before every check of this rule. A top-level set or a PIP declaration without a usable `tenantId`
   belongs to no tree and is reported in `Export.Orphans`. A nested element without `tenantId` takes the tenant of its
@@ -171,5 +171,4 @@ We considered four alternatives:
   drops in `Export.Dropped`, maps `externalId`, `cacheable`, and `cachePeriod` as written, and trims a constant
   condition as R3 says.
 - New questions about legacy input go to R1 or R2 first.
-- The runtime reader `internal/acconfig` is replaced by `internal/policyir` once the Rego generator reads the tree.
-  Until then, the runtime reader follows R1 for predicate fields.
+- `internal/policyir` is the one reader of the export at runtime: the Rego generator reads its tree.

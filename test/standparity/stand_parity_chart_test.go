@@ -22,6 +22,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -32,12 +33,13 @@ import (
 	"go.yaml.in/yaml/v3"
 )
 
-// TestDockerStandParity compares the authz-agent and runtime-suite
-// configuration rendered for kind (helm-templates/authz-agent with
-// test/k8s/values.yaml, and helm-templates/authz-test-stand with
+// TestDockerStandParity compares the authz-agent, authz-policy-admin, and
+// runtime-suite configuration rendered for kind (helm-templates/authz-agent with
+// test/k8s/values.yaml, helm-templates/authz-policy-admin with
+// test/k8s/policy-admin-values.yaml, and helm-templates/authz-test-stand with
 // test/k8s/test-stand-values.yaml plus test/runtime-suite.env) against the
 // Docker Compose stand (deploy/docker/compose.yaml, test/docker/compose.yaml,
-// and test/docker/authz/trusted-providers.json).
+// and the provider files of test/docker/authz/providers).
 // Only helm and docker compose read the charts and Compose files, so Go's test
 // cache does not see changes to them: run with -count=1, as the CI chart job
 // does on both Helm 3 and Helm 4.
@@ -57,26 +59,43 @@ func TestDockerStandParity(t *testing.T) {
 		"config", "--format", "json",
 	)
 
-	t.Run("trusted-providers.json", func(t *testing.T) {
-		agentYAML := agentRender(t)
-		chartRaw, err := extractK8sConfigMapKey(agentYAML, "trusted-providers.json")
+	t.Run("provider files", func(t *testing.T) {
+		chartFiles, err := extractK8sConfigMapData(agentRender(t), "authz-agent-provider-files")
 		if err != nil {
-			t.Fatalf("extract chart trusted-providers.json: %v", err)
+			t.Fatalf("extract the provider files of the chart: %v", err)
 		}
-		dockerRaw, err := os.ReadFile(filepath.Join(root, "test/docker/authz/trusted-providers.json"))
-		if err != nil {
-			t.Fatalf("read test/docker/authz/trusted-providers.json: %v", err)
+		// The Docker stand has no API server that signs tokens, so it has no
+		// file for the provider kubernetes.
+		delete(chartFiles, "kubernetes.json")
+		if len(chartFiles) == 0 {
+			t.Fatal("the chart renders no provider file besides kubernetes.json in ConfigMap authz-agent-provider-files")
 		}
-		chartCanon, err := canonicalJSON(chartRaw)
-		if err != nil {
-			t.Fatalf("parse chart trusted-providers.json: %v", err)
+		dockerFiles := readProviderFiles(t, filepath.Join(root, "test/docker/authz/providers"))
+
+		for name, chartRaw := range chartFiles {
+			dockerRaw, ok := dockerFiles[name]
+			if !ok {
+				t.Errorf("test/docker/authz/providers has no %s, which the chart renders", name)
+				continue
+			}
+			chartCanon, err := canonicalJSON([]byte(chartRaw))
+			if err != nil {
+				t.Errorf("parse %s of the chart: %v", name, err)
+				continue
+			}
+			dockerCanon, err := canonicalJSON([]byte(dockerRaw))
+			if err != nil {
+				t.Errorf("parse test/docker/authz/providers/%s: %v", name, err)
+				continue
+			}
+			if !bytes.Equal(chartCanon, dockerCanon) {
+				t.Errorf("test/docker/authz/providers/%s differs from the file the chart renders\nchart:\n%s\ndocker:\n%s", name, chartCanon, dockerCanon)
+			}
 		}
-		dockerCanon, err := canonicalJSON(dockerRaw)
-		if err != nil {
-			t.Fatalf("parse test/docker/authz/trusted-providers.json: %v", err)
-		}
-		if !bytes.Equal(chartCanon, dockerCanon) {
-			t.Errorf("test/docker/authz/trusted-providers.json differs from the chart's generated trusted-providers.json\nchart:\n%s\ndocker:\n%s", chartCanon, dockerCanon)
+		for name := range dockerFiles {
+			if _, ok := chartFiles[name]; !ok {
+				t.Errorf("test/docker/authz/providers/%s has no counterpart among the files the chart renders for the Docker stand", name)
+			}
 		}
 	})
 
@@ -94,13 +113,37 @@ func TestDockerStandParity(t *testing.T) {
 		// SIGTERM_EXIT_DELAY: deploy/docker/agent.env sets 0 (ADR-0101 R33/R34);
 		// the Helm chart leaves it unset so Kubernetes Pods wait the base
 		// entrypoint's default 10 seconds during rollouts.
+		// POD_NAMESPACE: the chart takes it from the Pod; deploy/docker/agent.env
+		// leaves it empty, which fits a stand without the provider kubernetes.
 		allowed := map[string]envExpectation{
+			"POD_NAMESPACE":      {Chart: new(fieldRefValue("metadata.namespace")), Docker: new("")},
 			"SIGTERM_EXIT_DELAY": {Chart: nil, Docker: new("0")},
 		}
 		assertEnvParity(t, "authz-agent",
 			"test/k8s/values.yaml",
 			"deploy/docker/agent.env, test/docker/compose.yaml",
 			chartEnv, dockerEnv, allowed,
+		)
+	})
+
+	t.Run("authz-policy-admin env", func(t *testing.T) {
+		// The Docker stand sets only the variables that policy-admin-values.yaml
+		// changes. The others may differ between the stands: the chart names a
+		// data directory on its volume, and the Docker stand has no volume.
+		chartEnv := policyAdminEnv(t, root, "-f", "test/k8s/policy-admin-values.yaml")
+		defaultEnv := policyAdminEnv(t, root)
+		maps.DeleteFunc(chartEnv, func(name, value string) bool {
+			defaultValue, ok := defaultEnv[name]
+			return ok && value == defaultValue
+		})
+		dockerEnv, err := extractComposeEnv(composeRender(t), "authz-policy-admin")
+		if err != nil {
+			t.Fatalf("extract Docker authz-policy-admin env: %v", err)
+		}
+		assertEnvParity(t, "authz-policy-admin",
+			"what test/k8s/policy-admin-values.yaml changes",
+			"test/docker/compose.yaml",
+			chartEnv, dockerEnv, nil,
 		)
 	})
 
@@ -126,8 +169,12 @@ func TestDockerStandParity(t *testing.T) {
 		// suite.args so operators can select a subset through Helm values;
 		// test/docker/compose.yaml passes `-test.run ^TestRuntimeSuite$`
 		// directly in runtime-suite's command.
+		// KUBERNETES_TOKEN_FILE: kind leaves it unset, and the suite then reads
+		// the token that the Job mounts; test/docker/compose.yaml sets it empty,
+		// because no API server signs tokens for the Docker stand.
 		allowed := map[string]envExpectation{
-			"RUNTIME_SUITE_RUN": {Chart: new("^TestRuntimeSuite$"), Docker: nil},
+			"KUBERNETES_TOKEN_FILE": {Chart: nil, Docker: new("")},
+			"RUNTIME_SUITE_RUN":     {Chart: new("^TestRuntimeSuite$"), Docker: nil},
 		}
 		assertEnvParity(t, "runtime-suite",
 			"test/k8s/test-stand-values.yaml, test/runtime-suite.env",
@@ -143,7 +190,7 @@ func assertEnvParity(t *testing.T, label, kindSources, dockerSources string, cha
 		t.Fatalf("rendered kind %s environment is empty", label)
 	}
 	if len(dockerEnv) == 0 {
-		t.Fatalf("rendered Docker %s environment is empty", label)
+		t.Errorf("rendered Docker %s environment is empty", label)
 	}
 	if diffs := diffEnv(chartEnv, dockerEnv, allowed); len(diffs) > 0 {
 		t.Errorf("%s environment differs between kind (%s) and Docker (%s):\n%s",
@@ -151,9 +198,44 @@ func assertEnvParity(t *testing.T, label, kindSources, dockerSources string, cha
 	}
 }
 
-func extractK8sConfigMapKey(yamlDoc []byte, key string) ([]byte, error) {
+// policyAdminEnv returns the environment of the authz-policy-admin chart
+// rendered with its dev profile and the extra helm arguments.
+func policyAdminEnv(t *testing.T, root string, extraArgs ...string) map[string]string {
+	t.Helper()
+	args := append([]string{
+		"template", "authz-policy-admin", "helm-templates/authz-policy-admin",
+		"-f", "helm-templates/authz-policy-admin/resource-profiles/dev.yaml",
+	}, extraArgs...)
+	env, err := extractK8sEnv(runCommand(t, root, "helm", args...), "Deployment")
+	if err != nil {
+		t.Fatalf("extract the env of helm %s: %v", strings.Join(args, " "), err)
+	}
+	return env
+}
+
+// readProviderFiles returns the content of every .json file in dir by file name.
+func readProviderFiles(t *testing.T, dir string) map[string]string {
+	t.Helper()
+	paths, err := filepath.Glob(filepath.Join(dir, "*.json"))
+	if err != nil {
+		t.Fatalf("list the provider files of %s: %v", dir, err)
+	}
+	files := make(map[string]string, len(paths))
+	for _, path := range paths {
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("read a provider file: %v", err)
+		}
+		files[filepath.Base(path)] = string(raw)
+	}
+	return files
+}
+
+// extractK8sConfigMapData returns the data of the single ConfigMap called name
+// in yamlDoc.
+func extractK8sConfigMapData(yamlDoc []byte, name string) (map[string]string, error) {
 	dec := yaml.NewDecoder(bytes.NewReader(yamlDoc))
-	var matches []string
+	var matches []map[string]string
 	for {
 		var doc yaml.Node
 		if err := dec.Decode(&doc); errors.Is(err, io.EOF) {
@@ -165,19 +247,22 @@ func extractK8sConfigMapKey(yamlDoc []byte, key string) ([]byte, error) {
 			continue
 		}
 		var cm struct {
+			Metadata struct {
+				Name string `yaml:"name"`
+			} `yaml:"metadata"`
 			Data map[string]string `yaml:"data"`
 		}
 		if err := doc.Decode(&cm); err != nil {
 			return nil, fmt.Errorf("decode ConfigMap YAML: %w", err)
 		}
-		if val, ok := cm.Data[key]; ok && val != "" {
-			matches = append(matches, val)
+		if cm.Metadata.Name == name {
+			matches = append(matches, cm.Data)
 		}
 	}
 	if len(matches) != 1 {
-		return nil, fmt.Errorf("expected 1 ConfigMap with non-empty data[%q], got %d", key, len(matches))
+		return nil, fmt.Errorf("expected 1 ConfigMap %s in rendered chart, got %d", name, len(matches))
 	}
-	return []byte(matches[0]), nil
+	return matches[0], nil
 }
 
 func canonicalJSON(raw []byte) ([]byte, error) {

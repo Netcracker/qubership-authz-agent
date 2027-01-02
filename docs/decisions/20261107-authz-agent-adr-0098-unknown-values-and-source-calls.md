@@ -16,7 +16,7 @@ vlsi
 
 #### Related ADRs
 
-- [authz-agent-ADR-0083: Compare operands as the Java values legacy reads, and a number by value](20261024-authz-agent-adr-0083-operands-as-java-values.md)
+- [authz-agent-ADR-0083: Compare two scalars by one rule in every operator, and two lists or two objects exactly](20261024-authz-agent-adr-0083-operands-as-java-values.md)
 - [authz-agent-ADR-0090: Read the legacy configuration export through one strict reader](20261025-authz-agent-adr-0090-one-strict-reader-for-the-legacy-export.md)
 - [authz-agent-ADR-0092: Accept any verified token in Authorization and limit a caller that is not M2M to its tenant](20261029-authz-agent-adr-0092-tokens-in-authorization.md)
 - [authz-agent-ADR-0096: Choose the token the agent sends by `M2M_AUTH_MODE`](20261105-authz-agent-adr-0096-token-the-agent-sends.md)
@@ -101,7 +101,7 @@ it, answer 200, and read each value from its source at most once per request and
      MAPPING PIP or where a key of a mapping table names a GENERAL or FILTERED PIP of the tenant;
   3. an attribute of the resource during `check/filter`;
   4. the result of `subject allowed` or `subject denied` over a decision that depends on an unknown value, that R11 or
-     R23 denies, or that R32 leaves unevaluated;
+     R23 denies, or that R32 leaves unevaluated. R33 says when that decision depends on one;
   5. the decision of a policy set that legacy never evaluates, as ADR-0100 defines it;
   6. a value of a PIP that ADR-0090 R2 isolates, or `subject.permissions` where it isolates a MAPPING PIP;
   7. the decision of a policy set that ADR-0090 R2 isolates, or of a policy or a policy set that ADR-0100 R10,
@@ -171,10 +171,19 @@ it, answer 200, and read each value from its source at most once per request and
   ADR-0083 R14, ADR-0083 R15, ADR-0083 R16, ADR-0083 R17, ADR-0083 R18, ADR-0098 R18, ADR-0098 R27, or, in a target,
   ADR-0098 R21 makes false is false, also where an operand or its result would otherwise be an unknown value.
 - **R2** (`translate`). A resource is allowed only if it is allowed for every value that each unknown value could take.
-  Otherwise it is denied. R3, R11, and R23 deny some resources that this rule alone would allow. Legacy reads a nested
-  decision that failed on a source as an ordinary denial (`q20-allowed-over-a-failing-decision-in-a-deny-rule`,
-  `q20-denied-over-a-failing-decision-in-an-allow-rule`), where the agent has an unknown result (item 4 of the unknown
-  values): this is a narrowing departure.
+  Otherwise it is denied. ADR-0098 R3, ADR-0098 R11, ADR-0098 R23, ADR-0098 R33, and ADR-0099 R10 deny some resources
+  that this rule alone would allow. Legacy reads a nested decision that failed on a source as an ordinary denial
+  (`q20-allowed-over-a-failing-decision-in-a-deny-rule`, `q20-denied-over-a-failing-decision-in-an-allow-rule`), where
+  the agent has an unknown result (item 4 of the unknown values): this is a narrowing departure.
+- **R33** (`translate`). In a decision that `subject allowed` or `subject denied` names, each target, and each
+  condition of a rule, that is neither true nor false under R1 may hold or not hold on its own, whatever the others do,
+  and separately in each pass of an `iterate`. The result of the operator is an unknown value (item 4 of the unknown
+  values) where the decision allows the resource for some combination of them and does not allow it for another, also
+  where no value that they could read gives one of the two combinations. For example, take two rules, each the only one
+  for its operation, under `DENY_UNLESS_PERMIT`: an ALLOW rule for `WRITE` with the target
+  `resource.status == 'draft'` and the condition `resource.status != 'draft'`, and an ALLOW rule for `READ` with the
+  condition `subject denied 'WRITE' on resource`. No resource allows `WRITE`, so `check/resource` allows `READ` on
+  every resource, but `check/filter` for `READ` answers `DENY`.
 - **R32** (`translate`). The agent evaluates nested decisions up to level 5. The decision that a request asks for, and
   the check of R29, are at level 0, and each item of a bulk request starts at level 0. A decision that
   `subject allowed` or `subject denied` names is one level deeper than the decision whose evaluation reads the operator,
@@ -460,32 +469,35 @@ it, answer 200, and read each value from its source at most once per request and
   (`r36gaps-ra-descendant-claim-selects-nothing`), and probably for a claim that is `[]`. Where the PIP declares a
   `defaultValue`, the `defaultValue` goes in for the claim `[]` and for such a path. For the path, that is the value
   that a condition over the same TOKEN PIP reads. Legacy probably sends `[]` in both cases, so the called PIP can answer
-  otherwise. R12 item 12 names the departure. An object that a placeholder of the resource reads as the whole value goes
-  in as `null` too, such as `${resource.obj}`, as in legacy (`ra-resource-object`), or `${resource}`, where legacy
-  probably does the same. The exception is a placeholder of the resource during `check/filter`, which R31 decides. A PIP
-  also has a source failure, without a call, where the whole value of one of its `requestAttributes` is a placeholder
-  that starts with `${subject.` and names neither one of the attributes `subject.id`, `subject.name`, `subject.type`,
-  `subject.roles`, `subject.scopes`, `subject.serviceAccount`, and `subject.isM2M` nor a HEADER or TOKEN PIP that the
-  tenant declares, such as `{"a": "${subject.inner}"}` over a GENERAL PIP `subject.inner`. It does not matter whether
-  the agent could read the value. A placeholder with the name of one of these attributes means the attribute also where
-  the tenant declares a PIP of that name, so such a PIP does not prevent the call. The tenant still loads, and the
-  internal `/health` names the PIP and the reason among the failures of the load. The PAP of legacy refuses
-  the upload of such a PIP with 400, whether the placeholder names a remote PIP (`r29pipfield-ra-general`,
-  `r30open-ra-filtered`), a MAPPING PIP (`r29pipfield-ra-mapping`), the permissions (`r36gaps-ra-empty-permissions`),
-  the entitlements (`r37open-ra-entitled-resources`), the permission scope (`r37open-ra-permission-scope`), or a PIP
-  that the tenant does not declare (`r35gaps-request-attribute-undeclared`). Legacy does not substitute
-  `${subject.isM2M}`, and it accepts the upload of a PIP whose attribute has that whole value. Where a condition in a
-  top-level set of the status ACTIVE reads the PIP, legacy answers 400 to every check of the tenant
-  (`r37open-ra-is-m2m`, `r39open-m2m-simplified-other-operation`, `r40open-m2m-held-simplified-frontend`). A set of the
-  status INACTIVE, DRAFT, or ARCHIVED does not cause the 400 (`r40open-m2m-held-inactive`, `r40open-m2m-held-draft`,
+  otherwise. R12 item 12 names the departure. A member whose whole value is `${subject.roles}` goes in as `null` where
+  the claim `realm_access.roles` is absent or `null`, as in legacy (`r36gaps-ra-no-roles`), and as `[]` where the claim
+  is `[]`. A member whose whole value is `${subject.isM2M}` goes in as the JSON boolean `true` or `false`. An object
+  that a placeholder of the resource reads as the whole value goes in as `null` too, such as `${resource.obj}`, as in
+  legacy (`ra-resource-object`), or `${resource}`, where legacy probably does the same. The exception is a placeholder
+  of the resource during `check/filter`, which R31 decides. A PIP also has a source failure, without a call, where the
+  whole value of one of its `requestAttributes` is a placeholder that starts with `${subject.` and names neither one of
+  the attributes `subject.id`, `subject.name`, `subject.type`, `subject.roles`, `subject.scopes`,
+  `subject.serviceAccount`, and `subject.isM2M` nor a HEADER or TOKEN PIP that the tenant declares, such as `{"a":
+  "${subject.inner}"}` over a GENERAL PIP `subject.inner`. It does not matter whether the agent could read the value. A
+  placeholder with the name of one of these attributes means the attribute also where the tenant declares a PIP of that
+  name, so such a PIP does not prevent the call. The tenant still loads, and the internal `/health` names the PIP and
+  the reason among the failures of the load. The PAP of legacy refuses the upload of such a PIP with 400, whether the
+  placeholder names a remote PIP (`r29pipfield-ra-general`, `r30open-ra-filtered`), a MAPPING PIP
+  (`r29pipfield-ra-mapping`), the permissions (`r36gaps-ra-empty-permissions`), the entitlements
+  (`r37open-ra-entitled-resources`), the permission scope (`r37open-ra-permission-scope`), or a PIP that the tenant does
+  not declare (`r35gaps-request-attribute-undeclared`). Legacy does not substitute `${subject.isM2M}`, and it accepts
+  the upload of a PIP whose attribute has that whole value. Where a condition in a top-level set of the status ACTIVE
+  reads the PIP, legacy answers 400 to every check of the tenant (`r37open-ra-is-m2m`,
+  `r39open-m2m-simplified-other-operation`, `r40open-m2m-held-simplified-frontend`). A set of the status INACTIVE,
+  DRAFT, or ARCHIVED does not cause the 400 (`r40open-m2m-held-inactive`, `r40open-m2m-held-draft`,
   `r40open-m2m-held-archived`). Where only a predicate reads the PIP, legacy answers `DENY` to `check/filter`
-  (`r38open-m2m-filter`). R12 item 11 names the departure. A placeholder of
-  the subject or of the resource inside a longer text, such as `id-${resource.id}`, is not such a value and reads none,
-  in `check/filter` too: the agent sends the text as written. Legacy does so for the subject (`r37open-ra-id-in-text`,
-  `r37open-ra-permissions-in-text`, `r36gaps-ra-undeclared-inside-a-text`), and for the resource it is an inference from
-  these goldens. The agent reads a string at any depth of nested objects in `requestAttributes` as it reads a string at
-  the top level, and that legacy does so is an inference. A list goes as written, with the placeholders in it
-  (`r35gaps-request-attribute-list`, `r36gaps-ra-list-resource-placeholder`).
+  (`r38open-m2m-filter`). R12 item 11 names the departure. A placeholder of the subject or of the resource inside a
+  longer text, such as `id-${resource.id}`, is not such a value and reads none, in `check/filter` too: the agent sends
+  the text as written. Legacy does so for the subject (`r37open-ra-id-in-text`, `r37open-ra-permissions-in-text`,
+  `r36gaps-ra-undeclared-inside-a-text`), and for the resource it is an inference from these goldens. The agent reads a
+  string at any depth of nested objects in `requestAttributes` as it reads a string at the top level, and that legacy
+  does so is an inference. A list goes as written, with the placeholders in it (`r35gaps-request-attribute-list`,
+  `r36gaps-ra-list-resource-placeholder`).
 
   Both causes of a source failure through `requestAttributes` cover only a call that sends them, which a call with the
   `httpMethod` `GET` does not, and not a PIP that R27 or R28 leaves uncalled for the subject.
@@ -574,6 +586,11 @@ a fault that a condition reads in the same way as a failed call, so it is a fail
 set that legacy never evaluates, an isolated set, and `subject allowed` over a decision that depends on a failed value
 are a nested decision that is unknown, so R2 decides them: a resource is allowed only where the answer does not depend
 on that decision.
+
+R1 reads two comparisons of one condition on their own, so `subject.g == 'x' OR subject.g != 'x'` is unknown while
+`subject.g` fails. The conditions of a nested decision are read in the same way. The owner decided on 2027-01-02 that
+its targets are read so as well, whatever made them unknown, although R2 alone asks for the exact result (R33). An
+operator that is unknown for this reason is an unknown value like any other, in `check/resource` and in `check/filter`.
 
 A policy can ask about its own decision, so the depth needs a bound. The goldens record that a chain of
 `subject allowed` whose last operation is allowed gives `true` where that operation is at level 5 and `false` where it
@@ -734,6 +751,12 @@ request, and no source offers a way to invalidate it (R10).
 - **A10. Answer 500 to a request with `obligations=true` for a subject without roles, as legacy does with obligations
   on.** Rejected by R3: nothing failed there, and one such answer would tell the caller about a fault that does not
   exist.
+- **A11. Link the targets and the conditions of a nested decision that read the same unknown value, and count only the
+  combinations that some value gives.** Rejected by R33: `k` of them have up to 2^k combinations, each a full
+  evaluation of the decision, and each needs a check that some value satisfies it
+  ([#425](https://github.com/Netcracker/qubership-authz-agent/issues/425)).
+  [#428](https://github.com/Netcracker/qubership-authz-agent/issues/428) describes a neighboring case in the decision
+  that the request itself asks for: two targets that cannot both be false, where only the denial reason is at stake.
 
 ## Consequences
 
@@ -749,6 +772,11 @@ Negative:
 - `subject denied` in an ALLOW rule, and `subject allowed` in a DENY rule, over a decision that fails on a source deny
   the resource, where legacy allows it (item 4 of the unknown values, R2). So they do over a decision nested deeper than
   the bound of R32, where legacy probably allows the resource.
+- `subject allowed` and `subject denied` can be unknown although every value that the nested decision could read gives
+  them the same result, where several of its targets and conditions, or one of them in several passes of an `iterate`,
+  read one unknown value (R33). `check/resource` can then deny a resource that the exact result allows, and
+  `check/filter` can leave out such a row. `check/filter` can also admit rows where the exact result would make the
+  whole answer `DENY` under ADR-0099 R5 item 4 or ADR-0099 R6.
 - The timeout of R7 covers one call. The calls that a decision request makes one after another add up, and nothing
   bounds their sum.
 - An entitlements service that redirects to another host or port makes the agent deny where legacy follows the redirect

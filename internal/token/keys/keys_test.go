@@ -139,6 +139,34 @@ func TestRefresh_SkipsAWeakRSAKeyWithTheJWXFloorsLowered(t *testing.T) {
 	}
 }
 
+// A server may answer 406 to a request whose Accept names no media type it
+// produces. The API server of Kubernetes produces application/jwk-set+json
+// alone, and another provider may produce application/json alone.
+func TestRefresh_LeavesTheMediaTypeOfTheJWKSToTheServer(t *testing.T) {
+	jwks, err := json.Marshal(map[string]any{"keys": []json.RawMessage{ecJWK(t, "k1", nil)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, produced := range []string{"application/jwk-set+json", "application/json"} {
+		t.Run(produced, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if accept := r.Header.Get("Accept"); accept != "" && !strings.Contains(accept, produced) && !strings.Contains(accept, "*/*") {
+					w.WriteHeader(http.StatusNotAcceptable)
+					return
+				}
+				w.Header().Set("Content-Type", produced)
+				_, _ = w.Write(jwks)
+			}))
+			defer srv.Close()
+			provider := singleOf(IdentityProviderID, &fakeIdP{srv: srv})
+			set := mustNew(t, Config{Providers: []Provider{provider}}, testOptions())
+			if err := set.Refresh(t.Context()); err != nil {
+				t.Errorf("Refresh() from a server that produces %s alone: %v", produced, err)
+			}
+		})
+	}
+}
+
 func TestRefresh_AcceptsAJWKSOfExactly1MiB(t *testing.T) {
 	idp := newIdP(t)
 	idp.jwks = paddedJWKS(ecJWK(t, "k1", nil), maxResponseBytes)
@@ -186,8 +214,8 @@ func TestRefresh_ReportsAProviderWhoseKeysCannotBeRead(t *testing.T) {
 			if err == nil || !containsAll(err.Error(), `provider "identity-provider" `+tt.result, tt.want) {
 				t.Errorf("Refresh() error = %v, want an error that contains %q and %q", err, `provider "identity-provider" `+tt.result, tt.want)
 			}
-			if set.Ready() {
-				t.Errorf("Ready() = true, want false while the provider has no keys")
+			if len(set.Unready()) == 0 {
+				t.Errorf("Unready() is empty while the provider has no keys, want a source")
 			}
 		})
 	}
@@ -358,7 +386,7 @@ func TestRefresh_ReportsABodyItCannotRead(t *testing.T) {
 		return &http.Response{StatusCode: http.StatusOK, Body: errorBody{}}, nil
 	})
 	set := bubbleSetOf(t, Config{Providers: []Provider{provider}}, testOptions(), transport)
-	if err := set.Refresh(t.Context()); err == nil || !strings.Contains(err.Error(), "GET https://idp.test/jwks: read body: connection reset by peer") {
+	if err := set.Refresh(t.Context()); err == nil || !strings.Contains(err.Error(), `Get "https://idp.test/jwks": "read body: connection reset by peer"`) {
 		t.Errorf("Refresh() error = %v, want an error saying that the body of the JWKS could not be read", err)
 	}
 }
@@ -543,6 +571,30 @@ func TestRefresh_CutsTheErrorOfAMalformedRedirect(t *testing.T) {
 	}
 }
 
+func TestRefresh_CutsTheErrorOfAMalformedTrailer(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		conn, buf, err := http.NewResponseController(w).Hijack()
+		if err != nil {
+			t.Errorf("Hijack() error = %v", err)
+			return
+		}
+		defer func() { _ = conn.Close() }()
+		_, _ = buf.WriteString("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n0\r\nbad" + strings.Repeat("z", 3000) + "\r\n\r\n")
+		_ = buf.Flush()
+	}))
+	defer srv.Close()
+	set := mustNew(t, Config{Providers: []Provider{singleOf(IdentityProviderID, &fakeIdP{srv: srv})}}, testOptions())
+
+	err := set.Refresh(t.Context())
+	if err == nil {
+		t.Fatal("Refresh() error = nil, want the error of the malformed trailer")
+	}
+	want := `Get "` + srv.URL + `/jwks": "read body: malformed MIME header`
+	if msg := err.Error(); !strings.Contains(msg, want) || !strings.HasSuffix(msg, `"...`) || len(msg) >= 1000 {
+		t.Errorf("Refresh() error = %s (%d bytes), want one that holds %s and a quoted cut ending in \"..., under 1000 bytes", msg, len(msg), want)
+	}
+}
+
 // requestError prints the method and the URL of a *url.Error and quotes its
 // cause: whole up to 200 runes, and its first 200 runes with "..." after them
 // when it is longer. The quoting escapes control characters, and the cut
@@ -607,8 +659,8 @@ func TestRefresh_AJWKSWithoutAUsableKeyRemovesTheProvidersKeys(t *testing.T) {
 			if got := loaded(set, provider, "old"); got != tt.wantKept {
 				t.Errorf("Lookup(%q) found = %t, want %t", "old", got, tt.wantKept)
 			}
-			if !set.Ready() {
-				t.Errorf("Ready() = false after the source once loaded, want true")
+			if got := len(set.Unready()) == 0; got != tt.wantKept {
+				t.Errorf("Unready() is empty = %t, want %t", got, tt.wantKept)
 			}
 		})
 	}
@@ -893,15 +945,15 @@ func TestRefresh_NamesTheReasonsOfAJWKSWithoutAUsableKey(t *testing.T) {
 	}
 }
 
-func TestReady_StaysTrueWhenAReloadFails(t *testing.T) {
+func TestUnready_StaysEmptyWhenAReloadFails(t *testing.T) {
 	idp := newIdP(t, ecJWK(t, "k1", nil))
 	set := mustLoad(t, testOptions(), singleOf(IdentityProviderID, idp))
 	idp.setStatus(http.StatusServiceUnavailable)
 	if err := set.Refresh(t.Context()); err == nil {
 		t.Fatalf("Refresh() error = nil, want the HTTP 503")
 	}
-	if !set.Ready() {
-		t.Errorf("Ready() after a failed reload = false, want true")
+	if got := set.Unready(); len(got) != 0 {
+		t.Errorf("Unready() after a failed reload = %v, want none", got)
 	}
 }
 

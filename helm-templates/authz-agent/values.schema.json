@@ -14,6 +14,27 @@
           "type": "string"
         }
       ]
+    },
+    "httpUrl": {
+      "description": "An address over http or https.",
+      "type": "string",
+      "pattern": "^[Hh][Tt][Tt][Pp][Ss]?://"
+    },
+    "url": {
+      "description": "An absolute URL of printable ASCII characters, without a space, a fragment, {, or }.",
+      "type": "string",
+      "pattern": "^[A-Za-z][A-Za-z0-9+.-]*://[^/?#{}]+([/?][^#{}]*)?$",
+      "not": {
+        "pattern": "[^\\x21-\\x7e]"
+      }
+    },
+    "realmTemplateUrl": {
+      "description": "Like url, except that it holds {realm} once, as one whole path segment.",
+      "type": "string",
+      "pattern": "^[A-Za-z][A-Za-z0-9+.-]*://[^/?#{}]+(/[^/?#{}]*)*/\\{realm\\}(/[^/?#{}]*)*(\\?[^#{}]*)?$",
+      "not": {
+        "pattern": "[^\\x21-\\x7e]"
+      }
     }
   },
   "properties": {
@@ -291,19 +312,14 @@
     },
     "AUTHZ_TRUSTED_PROVIDERS_FILE": {
       "$id": "#/properties/AUTHZ_TRUSTED_PROVIDERS_FILE",
-      "type": "string",
-      "title": "The AUTHZ_TRUSTED_PROVIDERS_FILE schema",
-      "description": "Path where the trusted-providers ConfigMap is mounted; the agent watches this file",
-      "default": "/etc/authz/trusted-providers.json",
-      "examples": [
-        "/etc/authz/trusted-providers.json"
-      ]
+      "description": "Removed, with no replacement. The chart mounts the provider files where the agent reads them",
+      "not": {}
     },
     "IDENTITY_PROVIDER_URL": {
       "$id": "#/properties/IDENTITY_PROVIDER_URL",
       "type": "string",
       "title": "The IDENTITY_PROVIDER_URL schema",
-      "description": "Base URL of the platform identity provider, without a realm. While AUTHZ_TRUSTED_PROVIDERS is empty, the chart builds the issuer of each realm in AUTHZ_IDP_REALMS from it. While M2M_AUTH_MODE is legacy and AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL is empty, the chart builds the agent's token endpoint from it. Where the chart builds either one, it must be an http or https URL with a host",
+      "description": "Base URL of the platform identity provider, without a realm. The chart builds the issuers of the realms and the address of their keys from it, each where trustedProviders.identity-provider leaves it out. While M2M_AUTH_MODE is legacy and AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL is empty, the chart builds the agent's token endpoint from it. Where the chart builds an address, it must be an http or https URL with a host",
       "default": "http://identity-provider:8080",
       "examples": [
         "http://identity-provider:8080",
@@ -312,160 +328,172 @@
     },
     "AUTHZ_IDP_REALMS": {
       "$id": "#/properties/AUTHZ_IDP_REALMS",
-      "type": "array",
-      "title": "The AUTHZ_IDP_REALMS schema",
-      "description": "Realms to trust when the provider list is generated from IDENTITY_PROVIDER_URL. Each name becomes a provider id; cloud-common is marked required. An empty list means no providers",
-      "default": [
-        "cloud-common",
-        "default",
-        "cpq",
-        "external"
+      "description": "Removed. The agent accepts tokens of every realm of the platform's Keycloak; list the realms it waits for at start in trustedProviders.identity-provider.readinessRealms",
+      "not": {}
+    },
+    "trustedProviders": {
+      "$id": "#/properties/trustedProviders",
+      "type": "object",
+      "title": "The trustedProviders schema",
+      "description": "The parts of the two trusted token providers that an installation may change. The chart builds one provider file for each of them, and an upgrade that changes one replaces the Pods",
+      "additionalProperties": false,
+      "required": [
+        "identity-provider",
+        "kubernetes"
       ],
-      "examples": [
-        [
-          "cloud-common",
-          "default"
-        ]
-      ],
-      "items": {
-        "type": "string",
-        "pattern": "^[A-Za-z0-9._-]+$"
-      },
-      "uniqueItems": true
+      "properties": {
+        "identity-provider": {
+          "type": "object",
+          "description": "The platform's Keycloak. The agent trusts every realm of it and does not check aud",
+          "additionalProperties": false,
+          "required": [
+            "readinessRealms"
+          ],
+          "properties": {
+            "issuerTemplate": {
+              "description": "The iss of the tokens, with {realm} in place of the realm name. Left out or null, it is <IDENTITY_PROVIDER_URL>/auth/realms/{realm}. Set it where Keycloak names another address in iss, such as its public one; a wrong value leaves the Pod ready and refuses every token of Keycloak with TOKEN_ISSUER_UNKNOWN",
+              "anyOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "$ref": "#/definitions/realmTemplateUrl"
+                }
+              ],
+              "examples": [
+                "https://sso.example.com/auth/realms/{realm}"
+              ]
+            },
+            "jwksUri": {
+              "description": "The http or https address of the keys of a realm, with {realm} in place of its name. Left out or null, it is <IDENTITY_PROVIDER_URL>/auth/realms/{realm}/protocol/openid-connect/certs, whatever issuerTemplate is",
+              "anyOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "allOf": [
+                    {
+                      "$ref": "#/definitions/httpUrl"
+                    },
+                    {
+                      "$ref": "#/definitions/realmTemplateUrl"
+                    }
+                  ]
+                }
+              ],
+              "examples": [
+                "http://keycloak:8080/realms/{realm}/protocol/openid-connect/certs"
+              ]
+            },
+            "readinessRealms": {
+              "description": "Realms whose keys a Pod loads before it reports ready, named as in iss after percent-decoding: at most 255 bytes of UTF-8, not . or .., without /, ?, #, and control characters. A list here replaces the default list; an empty one waits for no realm",
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "pattern": "^[^/?#\\x00-\\x1f\\x7f-\\x9f]*$",
+                "not": {
+                  "enum": [
+                    ".",
+                    ".."
+                  ]
+                }
+              },
+              "default": [
+                "cloud-common"
+              ],
+              "examples": [
+                [
+                  "cloud-common",
+                  "billing"
+                ],
+                []
+              ]
+            }
+          }
+        },
+        "kubernetes": {
+          "type": "object",
+          "description": "The API server of the cluster, which signs the tokens of service accounts",
+          "additionalProperties": false,
+          "required": [
+            "issuer",
+            "jwksUri",
+            "jwksAuthentication"
+          ],
+          "properties": {
+            "issuer": {
+              "description": "The iss of the tokens that the API server signs, its --service-account-issuer. The default is what kubeadm sets for the DNS domain cluster.local; a managed cluster has its own. `kubectl get --raw /.well-known/openid-configuration` prints it as issuer",
+              "allOf": [
+                {
+                  "$ref": "#/definitions/url"
+                }
+              ],
+              "default": "https://kubernetes.default.svc.cluster.local",
+              "examples": [
+                "https://oidc.eks.eu-west-1.amazonaws.com/id/EXAMPLE"
+              ]
+            },
+            "jwksUri": {
+              "description": "The https address of the keys. Unless jwksAuthentication is none, its host has to be kubernetes.default.svc or kubernetes.default.svc.cluster.local, so that the Pod's token reaches the API server alone",
+              "allOf": [
+                {
+                  "$ref": "#/definitions/url"
+                },
+                {
+                  "pattern": "^[Hh][Tt][Tt][Pp][Ss]://"
+                }
+              ],
+              "default": "https://kubernetes.default.svc/openid/v1/jwks"
+            },
+            "jwksAuthentication": {
+              "description": "How the agent authenticates the request for the keys. serviceAccountToken: with a token of the Pod's service account, as a standard cluster requires. none: with no token, for a cluster that serves its keys to an anonymous request",
+              "type": "string",
+              "enum": [
+                "serviceAccountToken",
+                "none"
+              ],
+              "default": "serviceAccountToken"
+            }
+          }
+        }
+      }
     },
     "AUTHZ_TRUSTED_PROVIDERS": {
       "$id": "#/properties/AUTHZ_TRUSTED_PROVIDERS",
-      "type": "array",
-      "title": "The AUTHZ_TRUSTED_PROVIDERS schema",
-      "description": "Explicit trusted token providers, rendered into the trusted-providers ConfigMap. An entry names either an issuer, resolved through OIDC discovery, or a jwksUri, never both. Empty means the list is generated from IDENTITY_PROVIDER_URL and AUTHZ_IDP_REALMS",
-      "default": [],
-      "examples": [
-        [
-          {
-            "id": "cloud-common",
-            "issuer": "http://identity-provider:8080/auth/realms/cloud-common",
-            "audiences": [
-              "account"
-            ],
-            "required": true,
-            "allowMissingAud": true
-          }
-        ]
-      ],
-      "items": {
-        "type": "object",
-        "required": [
-          "id"
-        ],
-        "additionalProperties": false,
-        "properties": {
-          "id": {
-            "type": "string",
-            "pattern": "^[A-Za-z0-9._-]+$"
-          },
-          "issuer": {
-            "type": "string",
-            "minLength": 1
-          },
-          "jwksUri": {
-            "type": "string",
-            "minLength": 1
-          },
-          "audiences": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            }
-          },
-          "required": {
-            "type": "boolean"
-          },
-          "allowMissingAud": {
-            "type": "boolean"
-          }
-        },
-        "oneOf": [
-          {
-            "required": [
-              "issuer"
-            ],
-            "not": {
-              "required": [
-                "jwksUri"
-              ]
-            }
-          },
-          {
-            "required": [
-              "jwksUri"
-            ],
-            "not": {
-              "required": [
-                "issuer"
-              ]
-            }
-          }
-        ]
-      }
+      "description": "Removed. Set trustedProviders instead",
+      "not": {}
     },
     "AUTHZ_TENANT_MANAGER_URL": {
       "$id": "#/properties/AUTHZ_TENANT_MANAGER_URL",
       "type": "string",
       "title": "The AUTHZ_TENANT_MANAGER_URL schema",
-      "description": "Address of tenant-manager, used to resolve a realm named by its tenant display name once discovery for that name has failed. Empty disables the lookup. Otherwise an http or https URL with no user, query, or fragment, in the characters RFC 3986 allows; the agent also checks its host, its port, and its percent-escapes when it starts",
+      "description": "Address of tenant-manager, which resolves AUTHZ_DEFAULT_TENANT to a tenant ID, in a request with the token that M2M_AUTH_MODE chooses. Until it is resolved, /ready answers 503, and so does a check request that names no tenant or whose caller is not an M2M client and has no non-empty tenant-id claim. Empty turns the lookup off and uses the display name as the ID; set it empty where the namespace has no tenant-manager. Otherwise an http or https URL with no user, query, or fragment, in the characters RFC 3986 allows; the agent also checks its host, its port, and its percent-escapes when it starts",
       "default": "http://tenant-manager:8080",
       "examples": [
         "http://tenant-manager:8080"
       ],
-      "pattern": "^$|^[Hh][Tt][Tt][Pp][Ss]?://[-A-Za-z0-9._~!$&'()*+,;=%:\\[\\]]+(/[-A-Za-z0-9._~!$&'()*+,;=%:@/\\[\\]]*)?$"
+      "pattern": "^$|^[Hh][Tt][Tt][Pp][Ss]?://[-A-Za-z0-9._~!$&'()*+,;=%:\\[\\]]+(/[-A-Za-z0-9._~!$&'()*+,;=%:@/]*)?$"
     },
     "AUTHZ_JWKS_BOOTSTRAP_REQUIRED": {
       "$id": "#/properties/AUTHZ_JWKS_BOOTSTRAP_REQUIRED",
-      "type": "boolean",
-      "title": "The AUTHZ_JWKS_BOOTSTRAP_REQUIRED schema",
-      "description": "true: every explicitly configured provider must be fetched before the Pod is Ready; false: one is enough. A generated provider list always behaves as false, and providers marked required must bootstrap either way",
-      "default": true,
-      "examples": [
-        true,
-        false
-      ]
+      "description": "Removed. trustedProviders.identity-provider.readinessRealms lists the realms whose keys a Pod waits for before it is ready",
+      "not": {}
     },
     "AUTHZ_JWKS_HTTP_TIMEOUT": {
       "$id": "#/properties/AUTHZ_JWKS_HTTP_TIMEOUT",
-      "type": "integer",
-      "title": "The AUTHZ_JWKS_HTTP_TIMEOUT schema",
-      "description": "Per-request timeout in seconds for OIDC discovery and JWKS fetches",
-      "default": 5,
-      "examples": [
-        5
-      ],
-      "minimum": 1,
-      "maximum": 9223372036
+      "description": "Removed, with no replacement. The timeout of a request for keys is fixed",
+      "not": {}
     },
     "AUTHZ_JWKS_HTTP_RETRIES": {
       "$id": "#/properties/AUTHZ_JWKS_HTTP_RETRIES",
-      "type": "integer",
-      "title": "The AUTHZ_JWKS_HTTP_RETRIES schema",
-      "description": "Retry count for OIDC discovery and JWKS fetches",
-      "default": 3,
-      "examples": [
-        3
-      ],
-      "minimum": 1,
-      "maximum": 100
+      "description": "Removed, with no replacement. The agent retries a failed request for keys on its own schedule",
+      "not": {}
     },
     "AUTHZ_TRUSTED_PROVIDERS_RELOAD_INTERVAL": {
       "$id": "#/properties/AUTHZ_TRUSTED_PROVIDERS_RELOAD_INTERVAL",
-      "type": "integer",
-      "title": "The AUTHZ_TRUSTED_PROVIDERS_RELOAD_INTERVAL schema",
-      "description": "Seconds between checks of the mounted trusted-providers file. 0 turns the watcher off, so provider changes need a Pod restart",
-      "default": 30,
-      "examples": [
-        30,
-        0
-      ],
-      "minimum": 0,
-      "maximum": 9223372036
+      "description": "Removed, with no replacement. An upgrade that changes a provider file replaces the Pods",
+      "not": {}
     },
     "AUTHZ_PAP_CLIENT_SOURCE_URL": {
       "$id": "#/properties/AUTHZ_PAP_CLIENT_SOURCE_URL",
@@ -476,7 +504,7 @@
       "examples": [
         "http://authz-policy-admin:18090"
       ],
-      "pattern": "^$|^[Hh][Tt][Tt][Pp][Ss]?://[-A-Za-z0-9._~!$&'()*+,;=%:\\[\\]]+(/[-A-Za-z0-9._~!$&'()*+,;=%:@/\\[\\]]*)?$"
+      "pattern": "^$|^[Hh][Tt][Tt][Pp][Ss]?://[-A-Za-z0-9._~!$&'()*+,;=%:\\[\\]]+(/[-A-Za-z0-9._~!$&'()*+,;=%:@/]*)?$"
     },
     "AUTHZ_PAP_CLIENT_PULL_INTERVAL": {
       "$id": "#/properties/AUTHZ_PAP_CLIENT_PULL_INTERVAL",
@@ -491,40 +519,39 @@
       "minimum": 0,
       "maximum": 9223372036
     },
-    "AUTHZ_ENTITLEMENTS_URL": {
-      "$id": "#/properties/AUTHZ_ENTITLEMENTS_URL",
+    "AUTHZ_DEFAULT_TENANT": {
+      "$id": "#/properties/AUTHZ_DEFAULT_TENANT",
       "type": "string",
-      "title": "The AUTHZ_ENTITLEMENTS_URL schema",
-      "description": "Base URL of the entitlements aggregator the ENTITLEMENT PIP calls. Empty leaves the resolver off, and entitlement-based policies evaluate against an empty set. Otherwise an http or https URL with no user, query, or fragment, in the characters RFC 3986 allows; the agent also checks its host, its port, and its percent-escapes when it starts",
-      "default": "",
+      "title": "The AUTHZ_DEFAULT_TENANT schema",
+      "description": "Display name of the tenant a check request is decided in when neither the tenant-id claim of the user's token in Incoming-Token nor the request names one; tenant-manager resolves it to the tenant ID. The agent does not start with it empty",
+      "default": "default",
       "examples": [
-        "http://entitlements-aggregator:8080"
+        "default"
       ],
-      "pattern": "^$|^[Hh][Tt][Tt][Pp][Ss]?://[-A-Za-z0-9._~!$&'()*+,;=%:\\[\\]]+(/[-A-Za-z0-9._~!$&'()*+,;=%:@/\\[\\]]*)?$"
+      "pattern": "\\S"
     },
-    "AUTHZ_ENTITLEMENTS_HTTP_TIMEOUT": {
-      "$id": "#/properties/AUTHZ_ENTITLEMENTS_HTTP_TIMEOUT",
+    "AUTHZ_PIP_TIMEOUT": {
+      "$id": "#/properties/AUTHZ_PIP_TIMEOUT",
       "type": "integer",
-      "title": "The AUTHZ_ENTITLEMENTS_HTTP_TIMEOUT schema",
-      "description": "Per-request timeout in seconds for the entitlements aggregator call",
-      "default": 5,
+      "title": "The AUTHZ_PIP_TIMEOUT schema",
+      "description": "Seconds a policy waits for one call of a PIP or of the entitlements service",
+      "default": 2,
       "examples": [
-        5
+        2
       ],
       "minimum": 1,
       "maximum": 9223372036
     },
-    "AUTHZ_ENTITLEMENTS_HTTP_RETRIES": {
-      "$id": "#/properties/AUTHZ_ENTITLEMENTS_HTTP_RETRIES",
-      "type": "integer",
-      "title": "The AUTHZ_ENTITLEMENTS_HTTP_RETRIES schema",
-      "description": "Has no effect: each call to the entitlements aggregator is one attempt",
-      "default": 3,
+    "AUTHZ_ENTITLEMENTS_URL": {
+      "$id": "#/properties/AUTHZ_ENTITLEMENTS_URL",
+      "type": "string",
+      "title": "The AUTHZ_ENTITLEMENTS_URL schema",
+      "description": "Base URL of the entitlements service a condition on subject.entitledResources calls. The agent calls it for a user alone: for a service and for an anonymous subject a rule with such a condition does not apply. Empty makes the condition fail for a user, and the item is denied. Otherwise an http or https URL with no user, query, or fragment, in the characters RFC 3986 allows; the agent also checks its host, its port, and its percent-escapes when it starts",
+      "default": "",
       "examples": [
-        3
+        "http://entitlements-aggregator:8080"
       ],
-      "minimum": 1,
-      "maximum": 100
+      "pattern": "^$|^[Hh][Tt][Tt][Pp][Ss]?://[-A-Za-z0-9._~!$&'()*+,;=%:\\[\\]]+(/[-A-Za-z0-9._~!$&'()*+,;=%:@/]*)?$"
     },
     "HPA_ENABLED": {
       "$id": "#/properties/HPA_ENABLED",
@@ -803,7 +830,8 @@
     "not": {
       "enum": [
         "AUTHZ_HTTP_ADDR",
-        "AUTHZ_PUBLIC_ADDR"
+        "AUTHZ_PUBLIC_ADDR",
+        "POD_NAMESPACE"
       ]
     }
   },
@@ -811,7 +839,8 @@
     "CPU_REQUEST",
     "CPU_LIMIT",
     "MEMORY_REQUEST",
-    "MEMORY_LIMIT"
+    "MEMORY_LIMIT",
+    "trustedProviders"
   ],
   "additionalProperties": true
 }

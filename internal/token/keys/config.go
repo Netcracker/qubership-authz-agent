@@ -156,10 +156,10 @@ type Provider struct {
 	// restart. Only the provider [KubernetesID] may set it, and [New] fails
 	// when the file cannot be read or holds only white space.
 	JWKSBearerTokenFile string
-	// ReadinessRealms lists the realms whose keys [Set.Ready] requires, by the
+	// ReadinessRealms lists the realms that [Set.Unready] waits for, by the
 	// realm names that tokens carry, percent-decoded as [Source.Realm] holds
-	// them. Only a realms provider may set it, and no realm is required
-	// without it.
+	// them. A repeated name counts once. Only a realms provider may set it,
+	// and no realm is required without it.
 	ReadinessRealms []string
 	// Audience says how the aud of the provider's tokens is checked. It is
 	// zero in the provider [KubernetesID], since the aud that a Kubernetes
@@ -946,7 +946,8 @@ func pathBounds(s string, authority int) (start, end int) {
 	return start, end
 }
 
-// maxRealmNameBytes bounds a realm name, in bytes.
+// maxRealmNameBytes bounds a realm name, in bytes. The Limits section of
+// components/authz-agent/README.md lists this limit.
 const maxRealmNameBytes = 255
 
 // checkRealmName accepts a realm name: valid UTF-8 of 1 to 255 bytes, neither

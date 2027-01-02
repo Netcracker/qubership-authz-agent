@@ -22,16 +22,15 @@ import (
 
 // TestHealth covers the GET /health endpoint runtime integration scenarios
 // that the agent under test answers itself. Scenarios that need a differently
-// configured agent or state the harness cannot produce (partial or failed JWKS
-// bootstrap in strict and permissive mode, OPA not ready, missing or invalid
-// status, transitions) are covered by the unit tests in
-// components/pap-client/internal/policyadmin/health_test.go.
+// configured agent or state the harness cannot produce, such as an agent that
+// is not ready, are covered by TestReady_NamesEachConditionTheServiceWaitsFor
+// and TestHealth_StaysHealthyWhileTheServiceIsNotReady in
+// components/authz-agent/internal/server/server_test.go.
 func (s *RuntimeSuite) TestHealth() {
 
 	// ── Scenario 1: Healthy strict ─────────────────────────────────────────
-	// The stack starts the agent after Keycloak is up and the JWKS bootstrap
-	// completes, and the suite itself runs only after setup.wait_for_agent
-	// passes. A direct GET /health call confirms the endpoint.
+	// The suite runs only after setup.wait_for_agent passes, so /health reports
+	// no failure.
 	s.Step("health.healthy_strict", func() {
 		code, body := s.get("/health", nil)
 		s.Require().Equal(200, code, "GET /health should return 200 when stack is ready; body: %s", string(body))
