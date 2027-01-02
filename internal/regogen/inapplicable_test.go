@@ -1294,3 +1294,28 @@ func TestAPolicyForAnotherOperationLeavesTheOrderOfTheSources(t *testing.T) {
 		})
 	}
 }
+
+func TestASetForAnotherOperationOverAPIPLeavesARequestOverSubjectDeniedUnchanged(t *testing.T) {
+	sets := []string{inappAllow("s1", "operation == 'write' AND subject.id == 'u2'", "true"),
+		inappAllow("s2", "operation == 'read'", "subject denied 'write' on resource")}
+	r := inappRequest{claims: inappClaims, items: []Body{inappItem(t, "read", `{"a": "x"}`)}}
+	base := inappLoad(t, sets)
+	for _, tc := range []struct{ name, policyTarget, ruleTarget string }{
+		{"in the target of a policy", "subject.g == 'x'", "true"},
+		{"in the target of a rule", "true", "subject.g == 'x'"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			with := inappLoad(t, append(slices.Clone(sets), inappSet("s3", "operation == 'other'", inappDUP,
+				inappPolicy("p3", tc.policyTarget, inappDUP, inappRule("r3", tc.ruleTarget, "true", "ALLOW")))))
+			for _, mode := range inappModes {
+				want, got := base.answer(t, mode, r), with.answer(t, mode, r)
+				for what, d := range inappDiffer(want, got) {
+					t.Errorf("%s: %s: %s", mode, what, d)
+				}
+				if got.statuses != want.statuses {
+					t.Errorf("%s: the module answers %d statuses, want %d as without the set", mode, got.statuses, want.statuses)
+				}
+			}
+		})
+	}
+}
