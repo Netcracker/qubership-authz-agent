@@ -90,8 +90,10 @@ predicate of each rule as its condition on the row, and narrow that set where a 
 - **R1** (`translate`). The rows that a `check/filter` answer admits are the rows that `check/resource` would allow for
   the same subject and operation, where the predicate of each rule is its condition on the row. ADR-0099 R3, for a
   condition that stays unknown, ADR-0099 R5, ADR-0099 R6, ADR-0099 R9, ADR-0099 R12, ADR-0099 R16, ADR-0098 R11, and
-  ADR-0098 R23 are the exceptions. ADR-0098 R11 item 2 also names the rows that the filter admits although
-  `check/resource` denies them.
+  ADR-0098 R23 are the exceptions. The filter can admit a row that `check/resource` denies where ADR-0098 R11 denies
+  it because of a value that `check/filter` does not read: an attribute of the resource that is `null` (ADR-0098 R11
+  item 2), a PIP that ADR-0098 R31 leaves uncalled, or a jsonPath over the resource that stops at the limit of
+  ADR-0098 R26.
 - **R2** (`translate`). With A the allowed rows and D the denied rows of the children of a node, the node gets these
   sets:
 
