@@ -307,6 +307,7 @@ type inappRequest struct {
 	// kubernetes marks the claims as those of a Kubernetes token, the only one
 	// that names a service account.
 	kubernetes bool
+	anonymous  bool
 }
 
 func inappItem(t *testing.T, operation, resource string) Body {
@@ -366,7 +367,7 @@ func (m *inappModule) answerOpt(t *testing.T, mode string, r inappRequest, trace
 	req := Request{Tenant: "t1", Claims: mustDecode(t, r.claims).(*jsonvalue.Object),
 		Headers: map[string]string{"x-h": "hh"}, Entitlements: "http://s"}
 	tok := tokenOf(req.Claims)
-	tok.Kubernetes = r.kubernetes
+	tok.Kubernetes, tok.Anonymous = r.kubernetes, r.anonymous
 	SubjectOf(tok).Apply(&req)
 	view.ResolveSubject(&req)
 	req.LoadScope = func() *Scope {
@@ -1206,33 +1207,81 @@ func TestAPolicyForAServiceAppliesByTheTokenAndTheOperation(t *testing.T) {
 	}
 }
 
-func TestAConditionOnTheServiceAccountDecidesAlikeWithAndWithoutSubjectGroups(t *testing.T) {
+// inappTokenConditions are conditions on the kind of the token that join a
+// subject group. subject.isM2M as an operand has no value, so a comparison with
+// it joins one only where its answer depends on the state of the other side.
+var inappTokenConditions = []string{"subject.serviceAccount == 'x'", "subject.isM2M",
+	"subject.id CONTAINS subject.isM2M", "subject.permissions == subject.isM2M"}
+
+// inappTokens returns a request for the items for each kind of token.
+func inappTokens(items ...Body) map[string]inappRequest {
+	const service = `{"sub": "u1", "level": "m2m"}`
+	out := map[string]inappRequest{
+		"a user":               {claims: inappClaims, items: items},
+		"an M2M token":         {claims: service, items: items},
+		"an anonymous subject": {claims: service, anonymous: true, items: items},
+	}
+	for _, account := range []string{"x", "y", "z", ""} {
+		out[fmt.Sprintf("the service account %q", account)] = inappRequest{kubernetes: account != "", items: items,
+			claims: `{"sub": "u1", "kubernetes.io": {"serviceaccount": {"name": "` + account + `"}}}`}
+	}
+	return out
+}
+
+func TestAConditionOnTheKindOfTheTokenDecidesAlikeInASubjectGroup(t *testing.T) {
 	ungrouped := agentOptions()
 	ungrouped.Groups = false
 	conditions := slices.DeleteFunc(inappReads(t), func(c string) bool { return !strings.HasPrefix(c, "subject.serviceAccount ") })
 	if len(conditions) == 0 {
 		t.Fatal("inappReads has no condition on subject.serviceAccount")
 	}
-	grouped := 0
+	requests := inappTokens(inappItem(t, "read", `{"a": "x"}`), inappItem(t, "read", `{"a": "z"}`))
+	conditions = slices.Compact(slices.Sorted(slices.Values(append(conditions, inappTokenConditions...))))
 	for _, condition := range conditions {
 		sets := []string{inappAllow("s1", "true", condition)}
 		with, without := inappLoad(t, sets), inappLoadOpt(t, inappPIPs, sets, ungrouped)
-		if len(with.check.Groups) > 0 {
-			grouped++
+		if slices.Contains(inappTokenConditions, condition) && len(with.check.Groups) == 0 {
+			t.Errorf("%s joins no subject group", condition)
 		}
-		for _, account := range []string{"x", "y", "z", ""} {
-			r := inappRequest{kubernetes: account != "", claims: `{"sub": "u1", "kubernetes.io": {"serviceaccount": {"name": "` + account + `"}}}`,
-				items: []Body{inappItem(t, "read", `{"a": "x"}`), inappItem(t, "read", `{"a": "z"}`)}}
+		for _, subject := range slices.Sorted(mapKeys(requests)) {
 			for _, mode := range []string{inappCheck, inappBulk, inappFilter} {
-				got, want := with.answer(t, mode, r).answers, without.answer(t, mode, r).answers
+				got, want := with.answer(t, mode, requests[subject]).answers, without.answer(t, mode, requests[subject]).answers
 				if !slices.Equal(got, want) {
-					t.Errorf("%s of %s for the service account %q = %q, want %q as without subject groups", mode, condition, account, got, want)
+					t.Errorf("%s of %s for %s = %q, want %q as without subject groups", mode, condition, subject, got, want)
 				}
 			}
 		}
 	}
-	if grouped == 0 {
-		t.Error("no condition on subject.serviceAccount joins a subject group")
+}
+
+func TestAnExcludedPolicyOverTheKindOfTheTokenPreparesNothing(t *testing.T) {
+	base := []string{inappAllow("s1", inappDoc, "resource.a == 'x'")}
+	alone := inappLoad(t, base)
+	requests := inappTokens(inappItem(t, "read", `{"a": "x"}`), inappItem(t, "read", `{"a": "z"}`))
+	for _, condition := range inappTokenConditions {
+		beside := func(target string) *inappModule {
+			return inappLoad(t, append(slices.Clone(base), inappAllow("s2", target, condition)))
+		}
+		applies := beside(inappDoc)
+		excluded := map[string]*inappModule{}
+		for _, target := range []string{"resourceType == 'zzz'", "operation == 'pay'"} {
+			excluded[target] = beside(target)
+		}
+		for _, subject := range slices.Sorted(mapKeys(requests)) {
+			bulk := alone.answer(t, inappBulk, requests[subject])
+			if inappDiffer(bulk, applies.answer(t, inappBulk, requests[subject]))["input"] == "" {
+				t.Errorf("bulk for %s: a policy with %s that applies adds nothing to the input", subject, condition)
+			}
+			for _, mode := range inappModes {
+				want := alone.answer(t, mode, requests[subject])
+				for _, target := range slices.Sorted(mapKeys(excluded)) {
+					changes := inappDiffer(want, excluded[target].answer(t, mode, requests[subject]))
+					for _, what := range slices.Sorted(mapKeys(changes)) {
+						t.Errorf("%s for %s, beside a policy with %s under %s: %s %s", mode, subject, condition, target, what, changes[what])
+					}
+				}
+			}
+		}
 	}
 }
 
