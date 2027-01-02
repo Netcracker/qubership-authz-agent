@@ -179,15 +179,15 @@ it, answer 200, and read each value from its source at most once per request and
   value leaves neither true nor false under R1 may hold or not hold on its own, whatever the other targets do, also
   where several targets read the same unknown value. The target of a node inside a set with `iterate` counts on its own
   in each pass. The result of the operator is an unknown value (item 4 of the unknown values) where the decision allows
-  the resource for some combination of these targets and does not allow it for another, also where no single value of
-  the source gives both. For example, take as the only rule for `WRITE` an ALLOW rule in a policy with the target
-  `subject.g == 'y'`, in a set with the target `subject.g == 'x'`, both under `DENY_UNLESS_PERMIT`. No value of
-  `subject.g` allows `WRITE`, but while the PIP of `subject.g` fails, `subject denied 'WRITE' on resource` is unknown,
-  and an ALLOW rule for `READ` with that condition allows nothing. In `check/filter` an attribute of the resource is an
-  unknown value too (item 3 of the unknown values), although no source failed. Take the targets
-  `resource.status != 'draft'` of the policy and `resource.status == 'draft'` of the set instead, and that ALLOW rule as
-  the only rule for `READ`, also under `DENY_UNLESS_PERMIT`. Then `check/resource` allows `READ` on every resource, and
-  `check/filter` for `READ` answers `DENY`.
+  the resource for some combination of these targets and does not allow it for another, also where no value that the
+  targets could read gives one of the two combinations. For example, take as the only rule for `WRITE` an ALLOW rule
+  in a policy with the target `subject.g == 'y'`, in a set with the target `subject.g == 'x'`, both under
+  `DENY_UNLESS_PERMIT`. No value of `subject.g` allows `WRITE`, but while the PIP of `subject.g` fails,
+  `subject denied 'WRITE' on resource` is unknown, and an ALLOW rule for `READ` with that condition allows nothing. In
+  `check/filter` an attribute of the resource is an unknown value too (item 3 of the unknown values), although no
+  source failed. Take the targets `resource.status != 'draft'` of the policy and `resource.status == 'draft'` of the
+  set instead, and that ALLOW rule as the only rule for `READ`, also under `DENY_UNLESS_PERMIT`. Then `check/resource`
+  allows `READ` on every resource, and `check/filter` for `READ` answers `DENY`.
 - **R32** (`translate`). The agent evaluates nested decisions up to level 5. The decision that a request asks for, and
   the check of R29, are at level 0, and each item of a bulk request starts at level 0. A decision that
   `subject allowed` or `subject denied` names is one level deeper than the decision whose evaluation reads the operator,
@@ -595,8 +595,15 @@ R1 already reads two comparisons of one condition on their own, so `subject.g ==
 while `subject.g` fails. The owner accepted on 2027-01-02 that the targets of a nested decision are read the same way
 where they read a PIP that failed or is not declared, although R2 alone asks for the exact answer. The owner decided on
 the same day that R33 covers every unknown value, an attribute of the resource in `check/filter` included, so that one
-rule holds whatever made a target unknown. Reading a target on its own only adds combinations, so the error is always a
-denial, or a filter that leaves out rows (R33).
+rule holds whatever made a target unknown.
+
+Reading a target on its own only adds combinations, so the error can only be that the operator is unknown where its
+exact value is true or false (R33). In `check/resource` and in a bulk request, this error can deny a resource that the
+exact value allows, and never the reverse. In `check/filter`, it can leave out a row that `check/resource` allows. Where
+the exact value would make the whole answer `DENY` under ADR-0099 R5 item 4 or ADR-0099 R6, it can also replace that
+`DENY` with an answer that admits rows. Even then, the answer admits no row that `check/resource` denies, except the
+rows that R11 item 2 names. An unknown target of a policy or a set can replace such a `DENY` whatever made the target
+unknown, so this effect is not specific to R33.
 
 A policy can ask about its own decision, so the depth needs a bound. The goldens record that a chain of
 `subject allowed` whose last operation is allowed gives `true` where that operation is at level 5 and `false` where it
