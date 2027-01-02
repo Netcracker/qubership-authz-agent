@@ -1453,7 +1453,7 @@ func (g *gen) access(a policyir.Access) (leafRails, error) {
 	// the failed rail, the leaf is an unknown value of item 4 of ADR-0098, and
 	// not a failed one: R2 alone decides a resource that depends on it.
 	sure, may, failed := g.decFlag(name, surePermit), g.decFlag(name, mayPermitAnyValue), g.decFlag(name, onFailedRail)
-	three := may != sure || failed != ""
+	three := may != sure
 	l := leafRails{t: ruleRef(sure, false), f: ruleRef(may, true), threeValued: three, undecided: three}
 	if may != sure {
 		l.unknown = g.product(ruleRef(sure, true), ruleRef(may, false))
