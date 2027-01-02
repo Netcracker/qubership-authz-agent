@@ -593,14 +593,14 @@ const (
 type knownDefect uint8
 
 const (
-	// failedTargetNeverPermits is F863 of the round 10 review of PR 205: a node
+	// failedTargetNeverPermits is issue #594: a node
 	// whose target is unknown only through a failed source never permits, unless
 	// another unknown value but the resource is in the target or below it, so a
 	// decision that depends on it is a denial, where item 4 of the unknown values
 	// of ADR-0098 makes it unknown. The filter can then admit rows that ADR-0098 R2
 	// denies.
 	failedTargetNeverPermits knownDefect = 1 << iota
-	// twoFailedTargetsLeaveADenialUnknown is issue #NNNN: a decision over two
+	// twoFailedTargetsLeaveADenialUnknown is issue #611: a decision over two
 	// failed targets, one of them of a node that may deny, is unknown also where no
 	// value of the sources permits, where ADR-0098 R2 makes it a denial. The filter
 	// can then leave out rows, or lack a dialect that ADR-0099 R5 answers with DENY.
@@ -610,8 +610,8 @@ const (
 // knownDefects names each [knownDefect]. [TestTheFilterAdmitsTheRowsTheCheckAllows]
 // fails for one that no tree shows.
 var knownDefects = map[knownDefect]string{
-	failedTargetNeverPermits:            "F863, a failed target that never permits",
-	twoFailedTargetsLeaveADenialUnknown: "#NNNN, two failed targets that leave a denial unknown",
+	failedTargetNeverPermits:            "#594, a failed target that never permits",
+	twoFailedTargetsLeaveADenialUnknown: "#611, two failed targets that leave a denial unknown",
 }
 
 // allKnownDefects is the set of every [knownDefect].
