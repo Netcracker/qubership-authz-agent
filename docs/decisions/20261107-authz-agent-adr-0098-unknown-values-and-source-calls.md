@@ -183,7 +183,11 @@ it, answer 200, and read each value from its source at most once per request and
   the source gives both. For example, take as the only rule for `WRITE` an ALLOW rule in a policy with the target
   `subject.g == 'y'`, in a set with the target `subject.g == 'x'`, both under `DENY_UNLESS_PERMIT`. No value of
   `subject.g` allows `WRITE`, but while the PIP of `subject.g` fails, `subject denied 'WRITE' on resource` is unknown,
-  and an ALLOW rule for `READ` with that condition allows nothing.
+  and an ALLOW rule for `READ` with that condition allows nothing. In `check/filter` an attribute of the resource is an
+  unknown value too (item 3 of the unknown values), although no source failed. Take the targets
+  `resource.status != 'draft'` of the policy and `resource.status == 'draft'` of the set instead, and that ALLOW rule as
+  the only rule for `READ`, also under `DENY_UNLESS_PERMIT`. Then `check/resource` allows `READ` on every resource, and
+  `check/filter` for `READ` answers `DENY`.
 - **R32** (`translate`). The agent evaluates nested decisions up to level 5. The decision that a request asks for, and
   the check of R29, are at level 0, and each item of a bulk request starts at level 0. A decision that
   `subject allowed` or `subject denied` names is one level deeper than the decision whose evaluation reads the operator,
@@ -589,9 +593,10 @@ on that decision.
 
 R1 already reads two comparisons of one condition on their own, so `subject.g == 'x' OR subject.g != 'x'` is unknown
 while `subject.g` fails. The owner accepted on 2027-01-02 that the targets of a nested decision are read the same way
-where they read a PIP that failed or is not declared, although R2 alone asks for the exact answer. R33 covers every
-unknown value, so that one rule holds whatever made a target unknown. Reading a target on its own only adds
-combinations, so the error is always a denial (R33).
+where they read a PIP that failed or is not declared, although R2 alone asks for the exact answer. The owner decided on
+the same day that R33 covers every unknown value, an attribute of the resource in `check/filter` included, so that one
+rule holds whatever made a target unknown. Reading a target on its own only adds combinations, so the error is always a
+denial, or a filter that leaves out rows (R33).
 
 A policy can ask about its own decision, so the depth needs a bound. The goldens record that a chain of
 `subject allowed` whose last operation is allowed gives `true` where that operation is at level 5 and `false` where it
@@ -776,6 +781,10 @@ Negative:
 - A rule that asks `subject allowed` or `subject denied` can lead to a denial although every single value of a PIP would
   allow the resource. This happens while the PIP fails, or as long as the tenant does not declare it, where several
   targets of the nested decision, or one target in several passes of an `iterate`, read it (R33).
+- Where `subject allowed` or `subject denied` has the same value for every resource, `check/filter` can still read it as
+  unknown, although no source failed, and leave out rows that `check/resource` allows. It can do so where several
+  targets of the nested decision, or one target in several passes of an `iterate`, read the same attribute of the
+  resource (R33).
 - The timeout of R7 covers one call. The calls that a decision request makes one after another add up, and nothing
   bounds their sum.
 - An entitlements service that redirects to another host or port makes the agent deny where legacy follows the redirect
