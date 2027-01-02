@@ -1277,6 +1277,67 @@ func TestSubjectDeniedOverTwoTargetsThatNeverHoldTogetherIsUnknownOnlyWhereBothA
 	}
 }
 
+// The set w and its policy wp hold the only rule for write. Where the target of
+// wp is resource.status != 'draft', no resource makes it and the target of w
+// both true, but check/filter reads subject denied over write as unknown. Where
+// the target of wp is subject.id == 'nobody', it is false for the subject of
+// the test, and subject denied is true.
+func TestAFilterOverSubjectDeniedAdmitsOnlyWhatTheCheckAllows(t *testing.T) {
+	t.Parallel()
+	const (
+		neverBoth = "resource.status != 'draft'"
+		nobody    = "subject.id == 'nobody'"
+		denied    = "subject denied 'write' on resource"
+	)
+	set := func(id, target, rule string) string {
+		return inappSet(id, target, inappDUP, inappPolicy("p"+id, "true", inappDUP, rule))
+	}
+	unread := []string{
+		set("s1", "operation == 'read' AND "+denied,
+			withRSQL(inappRule("r1", "true", "true", "ALLOW"), "a==${subject.f}")),
+		set("s2", "operation == 'read'", inappRule("r2", "true", "true", "ALLOW"))}
+	dialects := []string{
+		set("s1", "operation == 'read'", withRSQL(inappRule("r1", "true", denied, "DENY"), "x==1")),
+		set("s2", "operation == 'read'", strings.Replace(inappRule("r2", "true", "resource.a == '1'", "ALLOW"),
+			`"effect"`, `"sqlPredicate": "a = '1'", "effect"`, 1))}
+	for _, tc := range []struct {
+		name, policyTarget string
+		read               []string
+		filter             string
+		check              []string
+	}{
+		{"an unread placeholder below an unknown target", neverBoth, unread,
+			"{Result:ALLOW Text:map[] ", []string{"allow", "allow", "allow"}},
+		{"an unread placeholder below a true target", nobody, unread,
+			"{Result:DENY Text:map[] ", []string{"allow", "allow", "allow"}},
+		{"a DENY rule in another dialect, with an unknown condition", neverBoth, dialects,
+			"{Result:USE_FILTER_CONDITION Text:map[sql:a = '1'] ", []string{"allow", "deny", "deny"}},
+		{"a DENY rule in another dialect, with a true condition", nobody, dialects,
+			"{Result:DENY Text:map[] ", []string{"allow", "deny", "deny"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			m := inappLoad(t, append([]string{inappSet("w", "operation == 'write' AND resource.status == 'draft'",
+				inappDUP, inappPolicy("wp", tc.policyTarget, inappDUP, inappRule("wr", "true", "true", "ALLOW")))},
+				tc.read...))
+			ask := func(mode, resource string) string {
+				return m.answer(t, mode, inappRequest{claims: inappClaims,
+					items: []Body{inappItem(t, "read", resource)}}).answers[0]
+			}
+			if got := ask(inappFilter, `{}`); !strings.HasPrefix(got, tc.filter) {
+				t.Errorf("check/filter for read = %s, want %s...}; by ADR-0098 R33 subject denied is unknown where "+
+					"wp reads resource.status, and for these policies ADR-0099 R5 item 4 and ADR-0099 R6 deny the whole "+
+					"answer only where it is known to be true", got, tc.filter)
+			}
+			for i, resource := range []string{`{"a": "1"}`, `{"a": "2", "status": "draft"}`, `{}`} {
+				if got := ask(inappCheck, resource); got != tc.check[i] {
+					t.Errorf("check/resource for read of %s = %s, want %s", resource, got, tc.check[i])
+				}
+			}
+		})
+	}
+}
+
 // A target that is the disjunction of a comparison over a failed PIP and
 // subject allowed over a decision with a node the agent never evaluates may be
 // true whatever the failed value is: the node may permit. So the decision
